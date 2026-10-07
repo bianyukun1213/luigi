@@ -1,0 +1,145 @@
+import type {
+  Capabilities,
+  Classification,
+  CredentialFlow,
+  ErrorDisposition,
+  Fetched,
+  FetchResult,
+  ItemAvailability,
+  PollBounds,
+  SiloExtension,
+  SiloIdentity,
+  SiloItemId,
+} from '../extension/interface.ts';
+import { siloItemId } from '../extension/interface.ts';
+import type { NormalizedInteraction } from '../extension/interface.ts';
+import { collectStrings, RecordingLog } from './recording-log.ts';
+
+/**
+ * The fixture extension: a silo that exists only to be driven.
+ *
+ * It does no network I/O of its own; it answers from the items it was
+ * constructed with. Everything it is handed is written to a `RecordingLog`, so a
+ * test can assert what crossed the seam.
+ */
+
+export interface FakeItem {
+  /** The silo-native id. May contain slashes, like an AT-URI or a repo path. */
+  readonly id: string;
+  /**
+   * Wider than the core's vocabulary on purpose: a fixture can declare a type
+   * the core does not know, and the core is expected to refuse it (ticket 09).
+   */
+  readonly classification: Classification | string;
+  readonly normalized: NormalizedInteraction;
+}
+
+export interface FakeExtensionOptions {
+  readonly id?: string;
+  readonly displayName?: string;
+  /** What `deriveIdentity` answers, regardless of the credential. */
+  readonly identity?: SiloIdentity;
+  readonly items?: readonly FakeItem[];
+  readonly nextCursor?: string;
+  readonly log?: RecordingLog;
+  readonly credentialFlow?: CredentialFlow;
+  readonly capabilities?: Capabilities;
+  readonly pollBounds?: PollBounds;
+  /** URLs `fetchItems` asks the injected client for. Requires an injected `fetch`. */
+  readonly fetchedUrls?: readonly string[];
+  /** What `fetchItem` answers for an id. Defaults to ok for a known item, deleted otherwise. */
+  readonly availability?: (id: SiloItemId) => ItemAvailability<FakeItem>;
+  readonly disposition?: (error: unknown) => ErrorDisposition;
+  readonly canonicalize?: (url: string, identity: SiloIdentity) => SiloItemId | null;
+}
+
+export interface FakeExtension extends SiloExtension<FakeItem> {
+  readonly log: RecordingLog;
+  readonly items: readonly FakeItem[];
+  /**
+   * Change what the silo reports, as a real silo does between polls.
+   *
+   * State here belongs to the fixture's silo, not to the extension: the contract
+   * still says an extension holds nothing between calls.
+   */
+  setItems(items: readonly FakeItem[]): void;
+}
+
+export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension {
+  const log = options.log ?? new RecordingLog();
+  let items = options.items ?? [];
+  const identity: SiloIdentity = options.identity ?? {
+    accountId: '@alice@fake.example',
+    displayName: 'Alice',
+    profileUrl: 'https://fake.example/@alice',
+  };
+  const find = (id: string): FakeItem | undefined => items.find((entry) => entry.id === id);
+
+  return {
+    id: options.id ?? 'fake',
+    displayName: options.displayName ?? 'Fake Application',
+    credentialFlow: options.credentialFlow ?? { kind: 'pasteToken', label: 'Access token' },
+    capabilities: options.capabilities ?? {
+      canEnumerateReactions: true,
+      canBackfillHistory: true,
+      supportsSingleItemFetch: true,
+    },
+    pollBounds: options.pollBounds ?? { minMs: 60_000, maxMs: 3_600_000 },
+    log,
+    get items(): readonly FakeItem[] {
+      return items;
+    },
+    setItems(next: readonly FakeItem[]): void {
+      items = next;
+    },
+
+    async deriveIdentity(ctx, credential): Promise<SiloIdentity> {
+      log.record('deriveIdentity', [credential, ...collectStrings(ctx)]);
+      return identity;
+    },
+
+    async fetchItems(ctx, who): Promise<FetchResult<FakeItem>> {
+      log.record('fetchItems', [ctx.cursor, who.accountId, ...collectStrings(ctx)]);
+      for (const url of options.fetchedUrls ?? []) {
+        log.record('fetch', [url]);
+        await ctx.fetch(url);
+      }
+      const fetched: Fetched<FakeItem>[] = items.map((item) => ({
+        itemId: siloItemId(item.id),
+        item,
+      }));
+      return options.nextCursor === undefined
+        ? { items: fetched }
+        : { items: fetched, nextCursor: options.nextCursor };
+    },
+
+    async fetchItem(ctx, who, id): Promise<ItemAvailability<FakeItem>> {
+      log.record('fetchItem', [id, who.accountId, ...collectStrings(ctx)]);
+      if (options.availability !== undefined) {
+        return options.availability(id);
+      }
+      const found = find(id);
+      return found === undefined ? { kind: 'deleted' } : { kind: 'ok', item: found };
+    },
+
+    classify(item, who): Classification {
+      log.record('classify', [item.id, who.accountId]);
+      return item.classification as Classification;
+    },
+
+    normalize(item, who): NormalizedInteraction {
+      log.record('normalize', [item.id, who.accountId]);
+      return item.normalized;
+    },
+
+    canonicalizeSiloUrl(url, who): SiloItemId | null {
+      log.record('canonicalizeSiloUrl', [url, who.accountId]);
+      return options.canonicalize === undefined ? null : options.canonicalize(url, who);
+    },
+
+    classifyError(error): ErrorDisposition {
+      log.record('classifyError', [String(error)]);
+      return options.disposition === undefined ? 'permanent' : options.disposition(error);
+    },
+  };
+}

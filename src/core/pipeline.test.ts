@@ -1,0 +1,433 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mf2 } from 'microformats-parser';
+
+import { siloItemId } from '../extension/interface.ts';
+import { InvalidClassificationError } from './errors.ts';
+import { INTERACTION_TYPES } from './interaction-types.ts';
+import { BASE_URL, item, link, sourcePages, walkthrough } from '../fixtures/harness.ts';
+import { ScriptedTransport } from '../fixtures/test-doubles.ts';
+import type { FakeItem } from '../fixtures/fake-extension.ts';
+import { stubFetch } from '../fixtures/test-doubles.ts';
+
+const OWN = 'https://own.example';
+const FRIEND = 'https://friend.example';
+
+/** The fixture of the walkthrough: five propagatable items, an own post, and noise. */
+function checklistFixture(): FakeItem[] {
+  return [
+    item({
+      id: 'reply-1',
+      classified: 'in-reply-to',
+      body: 'I disagree, slightly.',
+      links: [link(`${OWN}/post/1`, 'reply-to')],
+    }),
+    item({ id: 'like-1', classified: 'like-of', links: [link(`${OWN}/post/1`)] }),
+    item({ id: 'boost-1', classified: 'repost-of', links: [link(`${OWN}/post/2`)] }),
+    item({ id: 'bookmark-1', classified: 'bookmark-of', links: [link(`${OWN}/post/2`)] }),
+    item({
+      id: 'mention-1',
+      classified: 'mention-of',
+      body: 'Worth reading: https://own.example/post/3',
+      links: [link(`${OWN}/post/3`, 'in-body')],
+    }),
+    item({
+      id: 'own-post-1',
+      classified: 'own-post',
+      author: '@alice@fake.example',
+      links: [link(`${OWN}/post/1`)],
+    }),
+    item({ id: 'noise-1', classified: null }),
+  ];
+}
+
+async function polledChecklist() {
+  const w = await walkthrough({ items: checklistFixture() });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  return { w, poll };
+}
+
+test('a poll records five interactions, one own post, and stores the unclassifiable item nowhere', async () => {
+  const { w, poll } = await polledChecklist();
+  const records = await w.repo.listInteractions(w.account.id);
+  const interactions = records.filter((record) => record.kind !== 'own-post');
+  const ownPosts = records.filter((record) => record.kind === 'own-post');
+
+  assert.equal(poll.fetched, 7);
+  assert.equal(interactions.length, 5, 'five interactions');
+  assert.deepEqual(
+    interactions.map((record) => record.kind).sort(),
+    ['bookmark-of', 'in-reply-to', 'like-of', 'mention-of', 'repost-of'],
+  );
+  assert.equal(ownPosts.length, 1, 'the own post is stored');
+  assert.equal(ownPosts[0]?.siloItemId, 'own-post-1');
+
+  assert.equal(poll.dropped, 1);
+  assert.equal(
+    await w.repo.findInteractionBySiloItem(w.account.id, 'noise-1'),
+    undefined,
+    'nothing is stored for an item classified as nothing',
+  );
+});
+
+test('each propagatable interaction is served at its own permanent source page', async () => {
+  const { w, poll } = await polledChecklist();
+
+  assert.equal(poll.sourcePagesMinted.length, 5);
+  const opaqueIds = poll.sourcePagesMinted.map((page) => page.opaqueId);
+  assert.equal(new Set(opaqueIds).size, 5);
+
+  for (const page of poll.sourcePagesMinted) {
+    const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    assert.equal(rendered.sourceUrl, `${BASE_URL}/i/${page.opaqueId}`);
+    assert.equal(rendered.state, 'live');
+    assert.ok(rendered.html.includes('h-entry'));
+  }
+
+  const ownPost = (await w.repo.listInteractions(w.account.id)).find(
+    (record) => record.kind === 'own-post',
+  );
+  assert.ok(ownPost !== undefined);
+  assert.equal(
+    await w.repo.findSourcePageByInteraction(ownPost.id),
+    undefined,
+    'an own post never becomes a source page',
+  );
+});
+
+test('each of the six interaction types renders as its matching property on the served page', async () => {
+  const items = INTERACTION_TYPES.map((type) =>
+    item({ id: `item-${type}`, classified: type, links: [link(`${OWN}/post/1`)] }),
+  );
+  const w = await walkthrough({ items });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+
+  assert.equal(poll.created, 6);
+
+  for (const type of INTERACTION_TYPES) {
+    const record = await w.repo.findInteractionBySiloItem(w.account.id, `item-${type}`);
+    assert.ok(record !== undefined);
+    const page = await w.repo.findSourcePageByInteraction(record.id);
+    assert.ok(page !== undefined);
+
+    const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    const parsed = mf2(rendered.html, { baseUrl: rendered.sourceUrl });
+    assert.deepEqual(
+      parsed.items[0]?.properties[type],
+      [`${OWN}/post/1`],
+      `${type} renders as the ${type} property`,
+    );
+  }
+});
+
+test('the served page links each target exactly, with no normalization in between', async () => {
+  const awkward = `${OWN}/@alice/post%20one?x=1&y=%20+2#frag`;
+  const w = await walkthrough({
+    items: [item({ id: 'reply-1', classified: 'in-reply-to', links: [link(awkward)] })],
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+
+  const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+
+  const parsed = mf2(rendered.html, { baseUrl: rendered.sourceUrl });
+  assert.deepEqual(parsed.items[0]?.properties['in-reply-to'], [awkward]);
+
+  const [target] = await w.repo.listTargets(page.id);
+  assert.equal(target?.targetUrl, awkward, 'the row holds the URL byte for byte');
+});
+
+test('links that point only at other people sites produce no target and send nothing', async () => {
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'reply-1',
+        classified: 'in-reply-to',
+        links: [
+          link(`${FRIEND}/post/1`, 'reply-to'),
+          link('https://third.example/post/2', 'quoted-post'),
+        ],
+      }),
+    ],
+    transport,
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+
+  assert.equal(poll.created, 1);
+  assert.deepEqual(poll.targetsCreated, []);
+  assert.equal(transport.requests.length, 0);
+  assert.equal(poll.delivery.attempted, 0);
+
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined, 'the page is still minted, so its URL is already fixed');
+  assert.deepEqual(await w.repo.listTargets(page.id), []);
+});
+
+test('an interaction naming the user own site produces one target per distinct URL', async () => {
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'reply-1',
+        classified: 'in-reply-to',
+        links: [
+          link(`${OWN}/post/1`, 'reply-to'),
+          link(`${OWN}/post/1`, 'mentioned'),
+          link(`${OWN}/post/2`, 'in-body'),
+          link(`${FRIEND}/post/9`, 'mentioned'),
+        ],
+      }),
+    ],
+    transport,
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+
+  assert.deepEqual(
+    poll.targetsCreated.map((target) => target.targetUrl),
+    [`${OWN}/post/1`, `${OWN}/post/2`],
+  );
+  assert.deepEqual(
+    transport.requests.map((request) => request.target),
+    [`${OWN}/post/1`, `${OWN}/post/2`],
+  );
+  assert.deepEqual(poll.delivery, {
+    attempted: 2,
+    sent: 2,
+    skipped: 0,
+    failed: 0,
+    errored: 0,
+  });
+});
+
+test('re-polling an unchanged fixture re-sends nothing and duplicates nothing', async () => {
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({ items: checklistFixture(), transport });
+  await w.pipeline.recordPoll(w.account.id);
+  const afterFirst = {
+    interactions: await w.repo.listInteractions(w.account.id),
+    requests: transport.requests.length,
+    sourcePages: await sourcePages(w),
+  };
+  assert.equal(afterFirst.requests, 5);
+
+  const second = await w.pipeline.recordPoll(w.account.id);
+
+  assert.equal(second.created, 0);
+  assert.equal(second.updated, 0);
+  assert.equal(second.unchanged, 5);
+  assert.deepEqual(second.sourcePagesMinted, []);
+  assert.deepEqual(second.targetsCreated, []);
+  assert.equal(transport.requests.length, afterFirst.requests, 'nothing re-sent');
+  assert.deepEqual(
+    await w.repo.listInteractions(w.account.id),
+    afterFirst.interactions,
+    'no duplicate or rewritten interaction',
+  );
+  assert.deepEqual(
+    await sourcePages(w),
+    afterFirst.sourcePages,
+    'the same source pages, unchanged',
+  );
+});
+
+test('a target row survives an edit that stops linking it', async () => {
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'reply-1',
+        classified: 'in-reply-to',
+        links: [link(`${OWN}/post/1`), link(`${OWN}/post/2`)],
+      }),
+    ],
+    transport,
+  });
+  const first = await w.pipeline.recordPoll(w.account.id);
+  const page = first.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const before = await w.repo.listTargets(page.id);
+  assert.equal(before.length, 2);
+  const removed = before.find((target) => target.targetUrl === `${OWN}/post/2`);
+  assert.equal(removed?.state, 'sent');
+
+  // The silo reports the reply edited so that it no longer names post/2.
+  w.extension.setItems([
+    item({ id: 'reply-1', classified: 'in-reply-to', links: [link(`${OWN}/post/1`)] }),
+  ]);
+  const second = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(second.updated, 1);
+
+  const after = await w.repo.listTargets(page.id);
+  assert.equal(after.length, 2, 'the row is what was previously notified; it is never removed');
+  const survivor = after.find((target) => target.targetUrl === `${OWN}/post/2`);
+  assert.equal(survivor?.state, 'sent');
+  assert.equal(survivor?.attempts, 1);
+  assert.equal(survivor?.id, removed?.id);
+
+  const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(
+    !rendered.html.includes(`${OWN}/post/2`),
+    'a target that is no longer linked is no longer rendered',
+  );
+  assert.ok(rendered.html.includes(`${OWN}/post/1`));
+});
+
+test('a silo whose native identifiers contain slashes needs no core change', async () => {
+  const atUri = 'at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.post/3k2abc';
+  const repoPath = 'owner/repo#issuecomment-1234';
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({
+    items: [
+      item({ id: atUri, classified: 'like-of', links: [link(`${OWN}/post/1`)] }),
+      item({ id: repoPath, classified: 'in-reply-to', links: [link(`${OWN}/post/2`)] }),
+    ],
+    transport,
+  });
+
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(poll.created, 2);
+
+  for (const page of poll.sourcePagesMinted) {
+    assert.match(page.opaqueId, /^[A-Za-z0-9_-]+$/, 'the URL segment carries no separators');
+    assert.equal(w.pipeline.sourceUrl(page.opaqueId), `${BASE_URL}/i/${page.opaqueId}`);
+  }
+
+  const atPage = await w.repo.findSourcePageByInteraction(
+    (await w.repo.findInteractionBySiloItem(w.account.id, atUri))!.id,
+  );
+  assert.equal(
+    atPage?.opaqueId.includes('3k2abc'),
+    false,
+    'the silo identifier never reaches the URL',
+  );
+
+  const second = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(second.unchanged, 2, 'the slash-bearing ids are stable dedup keys');
+  assert.equal(transport.requests.length, 2);
+});
+
+test('the fixture is handed no URL that luigi serves', async () => {
+  const w = await walkthrough({ items: checklistFixture(), nextCursor: 'silo-cursor-1' });
+  await w.pipeline.recordPoll(w.account.id);
+  const pages = await w.repo.listInteractions(w.account.id);
+  for (const record of pages) {
+    const page = await w.repo.findSourcePageByInteraction(record.id);
+    if (page !== undefined) {
+      await w.pipeline.renderSourcePage(page.opaqueId);
+    }
+  }
+  await w.extension.fetchItem(
+    { fetch: stubFetch(), signal: new AbortController().signal, logger: w.logger },
+    w.account.identity,
+    siloItemId(w.extension.items[0]!.id),
+  );
+
+  const recorded = w.log.strings();
+  assert.ok(recorded.length > 0, 'the fixture recorded what it was handed');
+  assert.ok(w.log.methods().includes('fetchItems'));
+  assert.ok(w.log.methods().includes('classify'));
+  assert.ok(w.log.methods().includes('normalize'));
+
+  for (const value of recorded) {
+    assert.equal(value.startsWith(BASE_URL), false, `luigi URL crossed the seam: ${value}`);
+  }
+  for (const page of await sourcePages(w)) {
+    assert.equal(
+      recorded.some((value) => value.includes(page.opaqueId)),
+      false,
+      `a source page id crossed the seam: ${page.opaqueId}`,
+    );
+  }
+});
+
+test('a classification outside the closed vocabulary is refused rather than rendered', async () => {
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({
+    items: [item({ id: 'quote-1', classified: 'quote-of', links: [link(`${OWN}/post/1`)] })],
+    transport,
+  });
+
+  await assert.rejects(
+    () => w.pipeline.recordPoll(w.account.id),
+    (error: unknown) => {
+      assert.ok(error instanceof InvalidClassificationError);
+      assert.equal(error.value, 'quote-of');
+      return true;
+    },
+  );
+  assert.deepEqual(await w.repo.listInteractions(w.account.id), []);
+  assert.equal(transport.requests.length, 0);
+});
+
+test('the core decides that a non-public interaction produces no Webmention', async () => {
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        isPublic: false,
+        links: [link(`${OWN}/post/1`)],
+      }),
+    ],
+    transport,
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+
+  assert.equal(poll.suppressed, 1);
+  assert.deepEqual(await w.repo.listInteractions(w.account.id), []);
+  assert.equal(transport.requests.length, 0);
+});
+
+test('the user own action is not something to notify the user about', async () => {
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        author: '@alice@fake.example',
+        links: [link(`${OWN}/post/1`)],
+      }),
+    ],
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+
+  assert.equal(poll.suppressed, 1);
+  assert.deepEqual(await w.repo.listInteractions(w.account.id), []);
+});
+
+test('the cursor is persisted verbatim and handed back unread', async () => {
+  const w = await walkthrough({
+    items: [item({ id: 'like-1', classified: 'like-of', links: [link(`${OWN}/post/1`)] })],
+    nextCursor: 'min_id=114444444444444444',
+  });
+
+  await w.pipeline.recordPoll(w.account.id);
+  assert.equal((await w.repo.getSiloAccount(w.account.id))?.cursor, 'min_id=114444444444444444');
+
+  await w.pipeline.recordPoll(w.account.id);
+  const cursors = w.log.calls
+    .filter((call) => call.method === 'fetchItems')
+    .map((call) => call.values[0]);
+  assert.deepEqual(cursors, [null, 'min_id=114444444444444444']);
+});
+
+test('connecting an account derives its identity once and stores the credential', async () => {
+  const w = await walkthrough();
+  const account = await w.repo.getSiloAccount(w.account.id);
+
+  assert.equal(account?.identity.accountId, '@alice@fake.example');
+  assert.equal(account?.extensionId, 'fake');
+  assert.equal(account?.credential, 'a-credential');
+  assert.deepEqual(
+    w.log.methods().filter((method) => method === 'deriveIdentity'),
+    ['deriveIdentity'],
+  );
+});
+

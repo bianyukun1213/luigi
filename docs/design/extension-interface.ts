@@ -8,6 +8,23 @@
  * The extension never constructs a URL.
  *
  * See docs/adr/0002-extension-interface.md and docs/adr/0008-extension-contract.md.
+ *
+ * ---------------------------------------------------------------------------
+ * This file is the design input the spec was derived from. The live contract is
+ * src/extension/interface.ts, which has since:
+ *   - added `NormalizedInteraction.siloUrl`, the visible link back to the silo
+ *   - added the `siloItemId()` helper, so an extension brands its own id without
+ *     a cast at every call site
+ *   - moved `Classification` into the core's interaction-type table, and
+ *     re-exported it here, so the closed vocabulary has one spelling
+ *   - named the injected logger shape `ExtensionLogger`, and `LinkRef.role` as
+ *     `LinkRole`
+ *   - defined `FetchResult.nextCursor`'s absence as "leave the stored cursor
+ *     alone" rather than "no cursor", since the core hands the cursor back
+ *     unread; an extension that means "forget my mark" returns ''
+ *   - dropped constructor parameter properties, so the file runs under Node's
+ *     type stripping with no build step
+ * ---------------------------------------------------------------------------
  */
 
 // ---------------------------------------------------------------------------
