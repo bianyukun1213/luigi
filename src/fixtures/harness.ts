@@ -5,7 +5,12 @@ import type { OpaqueIdFactory } from '../core/opaque-id.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { InMemoryRepository } from '../repository/memory.ts';
-import type { SiloAccountRecord, SourcePageRecord, UserRecord } from '../repository/interface.ts';
+import type {
+  Repository,
+  SiloAccountRecord,
+  SourcePageRecord,
+  UserRecord,
+} from '../repository/interface.ts';
 import type { FakeExtension, FakeItem } from './fake-extension.ts';
 import { fakeExtension } from './fake-extension.ts';
 import type { RecordingLog } from './recording-log.ts';
@@ -38,7 +43,12 @@ export interface WalkthroughOptions {
 }
 
 export interface Walkthrough {
-  readonly repo: InMemoryRepository;
+  /**
+   * The storage the walkthrough built. Typed as the interface, because the core
+   * does not know which implementation it has (ADR-0004); the durability tests
+   * in `src/core/durability.test.ts` put the shipped one behind the same type.
+   */
+  readonly repo: Repository;
   readonly registry: ExtensionRegistry;
   readonly extension: FakeExtension;
   readonly log: RecordingLog;

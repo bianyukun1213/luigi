@@ -10,8 +10,9 @@ import type { InteractionKind } from '../core/interaction-types.ts';
  *
  * Uniqueness constraints are part of the contract, not an implementation
  * detail: the pipeline relies on `(silo account, silo item id)` and
- * `(source page, target url)` being unique, and silently accepting a second row
- * is how a duplicate mention starts.
+ * `(source page, target url)` being unique, on one source page per interaction,
+ * and on a source page's opaque identifier being unique. Silently accepting a
+ * second row is how a duplicate mention starts.
  */
 
 export interface UserRecord {
@@ -63,7 +64,14 @@ export interface InteractionRecord {
   readonly updatedAt: Date;
 }
 
-export type SourcePageState = 'live' | 'tombstone';
+/**
+ * The two states of a source page. Spelled as a list as well as a type so a
+ * value coming back out of storage can be checked against the vocabulary
+ * instead of cast to it.
+ */
+export const SOURCE_PAGE_STATES = ['live', 'tombstone'] as const;
+
+export type SourcePageState = (typeof SOURCE_PAGE_STATES)[number];
 
 export interface SourcePageRecord {
   readonly id: string;
@@ -76,7 +84,14 @@ export interface SourcePageRecord {
   readonly updatedAt: Date;
 }
 
-export type DeliveryState = 'unsent' | 'sent' | 'skipped' | 'failed' | 'error';
+/**
+ * The delivery vocabulary, spelled as a list as well as a type for the same
+ * reason as the source page's. What each state means for a retry is the
+ * delivery state machine's, in `src/delivery/delivery.ts`.
+ */
+export const DELIVERY_STATES = ['unsent', 'sent', 'skipped', 'failed', 'error'] as const;
+
+export type DeliveryState = (typeof DELIVERY_STATES)[number];
 
 export interface TargetRecord {
   readonly id: string;

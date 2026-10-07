@@ -1,7 +1,8 @@
-﻿import { randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
+import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import type {
   NewInteraction,
   NewSiloAccount,
@@ -70,7 +71,7 @@ export class InMemoryRepository implements Repository {
     this.#requireUser(userId);
     const key = userId + SEP + domain;
     if (this.#ownSites.has(key)) {
-      throw new Error(`own site already verified: ${domain} for ${userId}`);
+      throw new UniqueViolationError('own site', `${domain} for ${userId}`);
     }
     const record: OwnSiteRecord = { userId, domain, verifiedAt: copy(verifiedAt) };
     this.#ownSites.set(key, record);
@@ -97,8 +98,9 @@ export class InMemoryRepository implements Repository {
         existing.extensionId === account.extensionId &&
         existing.identity.accountId === account.identity.accountId
       ) {
-        throw new Error(
-          `silo account already connected: ${account.extensionId} ${account.identity.accountId}`,
+        throw new UniqueViolationError(
+          'silo account',
+          `${account.extensionId} ${account.identity.accountId}`,
         );
       }
     }
@@ -127,8 +129,9 @@ export class InMemoryRepository implements Repository {
   async createInteraction(interaction: NewInteraction): Promise<InteractionRecord> {
     const key = interaction.siloAccountId + SEP + interaction.siloItemId;
     if (this.#interactionBySiloItem.has(key)) {
-      throw new Error(
-        `interaction already recorded for silo item: ${interaction.siloAccountId} ${interaction.siloItemId}`,
+      throw new UniqueViolationError(
+        'interaction for silo item',
+        `${interaction.siloAccountId} ${interaction.siloItemId}`,
       );
     }
     const now = this.#clock.now();
@@ -171,10 +174,10 @@ export class InMemoryRepository implements Repository {
 
   async createSourcePage(page: NewSourcePage): Promise<SourcePageRecord> {
     if (this.#sourcePageByInteraction.has(page.interactionId)) {
-      throw new Error(`source page already minted for interaction: ${page.interactionId}`);
+      throw new UniqueViolationError('source page for interaction', page.interactionId);
     }
     if (this.#sourcePageByOpaqueId.has(page.opaqueId)) {
-      throw new Error(`source page already served at: ${page.opaqueId}`);
+      throw new UniqueViolationError('source page at', page.opaqueId);
     }
     const now = this.#clock.now();
     const record: SourcePageRecord = {
@@ -213,7 +216,7 @@ export class InMemoryRepository implements Repository {
   async createTarget(target: NewTarget): Promise<TargetRecord> {
     const key = target.sourcePageId + SEP + target.targetUrl;
     if (this.#targetByUrl.has(key)) {
-      throw new Error(`target already recorded: ${target.targetUrl}`);
+      throw new UniqueViolationError('target', target.targetUrl);
     }
     const now = this.#clock.now();
     const record: TargetRecord = {
@@ -267,7 +270,7 @@ export class InMemoryRepository implements Repository {
 
   #require<T>(store: Map<string, T>, id: string, what: string): void {
     if (!store.has(id)) {
-      throw new Error(`no such ${what}: ${id}`);
+      throw new NoSuchRecordError(what, id);
     }
   }
 

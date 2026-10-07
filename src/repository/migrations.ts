@@ -1,0 +1,221 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+import { inTransaction } from './sqlite-transaction.ts';
+
+/**
+ * Schema migrations, applied on startup so upgrading is not a manual step.
+ *
+ * The applied version is SQLite's own `user_version`, which is part of the
+ * database header and is written inside the same transaction as the migration's
+ * own statements: a migration either lands completely or not at all.
+ *
+ * A migration is append-only. Editing one that has shipped leaves databases in
+ * the wild that the marker says are up to date, and the edits land only on
+ * databases created afterwards. The closed vocabularies are therefore spelled
+ * out in full below: adding a value is a schema change, and a schema change is a
+ * new migration.
+ */
+
+export interface Migration {
+  /** Dense from 1, ascending. The value written to `user_version`. */
+  readonly version: number;
+  readonly name: string;
+  readonly statements: readonly string[];
+}
+
+/**
+ * Timestamps are epoch milliseconds, so ordering and range comparison happen in
+ * SQLite, with no ISO-8601 string arithmetic, and a `Date` round-trips exactly.
+ *
+ * Tables are `STRICT`, so a value of the wrong type is refused at the boundary:
+ * the storage's own version of the check the in-memory implementation does by
+ * being typed. The `CHECK` lists are the closed vocabularies of
+ * `src/core/interaction-types.ts` and `src/repository/interface.ts`, and
+ * `sqlite.test.ts` holds them to it.
+ */
+export const SCHEMA_MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    name: 'initial schema',
+    statements: [
+      `CREATE TABLE users (
+         id         TEXT PRIMARY KEY,
+         me_url     TEXT NOT NULL,
+         created_at INTEGER NOT NULL
+       ) STRICT`,
+
+      `CREATE TABLE own_sites (
+         user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+         domain      TEXT NOT NULL,
+         verified_at INTEGER NOT NULL,
+         PRIMARY KEY (user_id, domain)
+       ) STRICT`,
+
+      `CREATE TABLE silo_accounts (
+         id               TEXT PRIMARY KEY,
+         user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+         extension_id     TEXT NOT NULL,
+         identity_account TEXT NOT NULL,
+         identity_json    TEXT NOT NULL,
+         credential       TEXT NOT NULL,
+         cursor           TEXT,
+         last_polled_at   INTEGER,
+         disabled_at      INTEGER,
+         created_at       INTEGER NOT NULL
+       ) STRICT`,
+      `CREATE UNIQUE INDEX silo_accounts_identity
+         ON silo_accounts (user_id, extension_id, identity_account)`,
+      `CREATE INDEX silo_accounts_user ON silo_accounts (user_id)`,
+
+      `CREATE TABLE interactions (
+         id              TEXT PRIMARY KEY,
+         user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+         silo_account_id TEXT NOT NULL REFERENCES silo_accounts(id) ON DELETE CASCADE,
+         silo_item_id    TEXT NOT NULL,
+         kind            TEXT NOT NULL CHECK (kind IN (
+                           'in-reply-to', 'like-of', 'repost-of',
+                           'bookmark-of', 'mention-of', 'rsvp', 'own-post'
+                         )),
+         author_identity TEXT NOT NULL,
+         body            TEXT NOT NULL,
+         silo_url        TEXT,
+         published_at    INTEGER NOT NULL,
+         links_json      TEXT NOT NULL,
+         content_hash    TEXT NOT NULL,
+         created_at      INTEGER NOT NULL,
+         updated_at      INTEGER NOT NULL
+       ) STRICT`,
+      `CREATE UNIQUE INDEX interactions_silo_item
+         ON interactions (silo_account_id, silo_item_id)`,
+      `CREATE INDEX interactions_account ON interactions (silo_account_id)`,
+
+      `CREATE TABLE source_pages (
+         id             TEXT PRIMARY KEY,
+         user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+         interaction_id TEXT NOT NULL UNIQUE REFERENCES interactions(id) ON DELETE CASCADE,
+         opaque_id      TEXT NOT NULL UNIQUE,
+         state          TEXT NOT NULL CHECK (state IN ('live', 'tombstone')),
+         created_at     INTEGER NOT NULL,
+         updated_at     INTEGER NOT NULL
+       ) STRICT`,
+
+      `CREATE TABLE targets (
+         id              TEXT PRIMARY KEY,
+         user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+         source_page_id  TEXT NOT NULL REFERENCES source_pages(id) ON DELETE CASCADE,
+         target_url      TEXT NOT NULL,
+         state           TEXT NOT NULL CHECK (state IN (
+                           'unsent', 'sent', 'skipped', 'failed', 'error'
+                         )),
+         attempts        INTEGER NOT NULL,
+         last_attempt_at INTEGER,
+         endpoint        TEXT,
+         status_code     INTEGER,
+         status_url      TEXT,
+         last_reason     TEXT,
+         last_error      TEXT,
+         next_attempt_at INTEGER,
+         created_at      INTEGER NOT NULL,
+         updated_at      INTEGER NOT NULL
+       ) STRICT`,
+      `CREATE UNIQUE INDEX targets_pair ON targets (source_page_id, target_url)`,
+    ],
+  },
+  {
+    version: 2,
+    name: 'index the targets awaiting delivery',
+    statements: [
+      // The delivery loop asks this question on every tick, and the answer is a
+      // shrinking minority of a table that only grows.
+      `CREATE INDEX targets_due ON targets (state, next_attempt_at)`,
+    ],
+  },
+];
+
+/** The newest schema version this build knows how to produce. */
+export const LATEST_SCHEMA_VERSION: number = newestVersion(SCHEMA_MIGRATIONS);
+
+/** What a database currently holds. `0` on a database nothing has touched. */
+function readSchemaVersion(db: DatabaseSync): number {
+  const row = db.prepare('PRAGMA user_version').get();
+  const value = row?.['user_version'];
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`the database reports a nonsense schema version: ${String(value)}`);
+  }
+  return value;
+}
+
+function newestVersion(migrations: readonly Migration[]): number {
+  return migrations.reduce((highest, migration) => Math.max(highest, migration.version), 0);
+}
+
+export interface MigrateResult {
+  readonly from: number;
+  readonly to: number;
+  readonly applied: readonly Migration[];
+}
+
+/**
+ * Bring `db` up to the newest of `migrations`, or leave it alone if it is
+ * already there.
+ *
+ * A database newer than this build is refused: an older binary reading a newer
+ * schema is how data gets quietly mangled. The operator's fix is to run the
+ * newer build.
+ */
+export function migrate(
+  db: DatabaseSync,
+  migrations: readonly Migration[] = SCHEMA_MIGRATIONS,
+  onApplied?: (migration: Migration) => void,
+): MigrateResult {
+  assertWellFormed(migrations);
+
+  const from = readSchemaVersion(db);
+  const newest = newestVersion(migrations);
+  if (from > newest) {
+    throw new Error(
+      `the database schema is at version ${from}, and this build knows ${newest}; ` +
+        'upgrade luigi so it can read this database',
+    );
+  }
+
+  const pending = migrations
+    .filter((migration) => migration.version > from)
+    .sort((left, right) => left.version - right.version);
+
+  for (const migration of pending) {
+    try {
+      inTransaction(db, () => {
+        for (const statement of migration.statements) {
+          db.exec(statement);
+        }
+        // Not bindable: SQLite takes a literal here. The version is validated as
+        // an integer by assertWellFormed, so nothing untrusted reaches the SQL.
+        db.exec(`PRAGMA user_version = ${migration.version}`);
+      });
+    } catch (error) {
+      throw new Error(
+        `migration ${migration.version} (${migration.name}) failed: ${String(error)}`,
+        { cause: error },
+      );
+    }
+    onApplied?.(migration);
+  }
+
+  return { from, to: readSchemaVersion(db), applied: pending };
+}
+
+/** Versions dense from 1 and free of duplicates, so "applied" means something. */
+function assertWellFormed(migrations: readonly Migration[]): void {
+  const versions = migrations.map((migration) => migration.version).sort((a, b) => a - b);
+  versions.forEach((version, index) => {
+    if (!Number.isSafeInteger(version) || version < 1) {
+      throw new Error(`a migration declares an unusable version: ${String(version)}`);
+    }
+    if (version !== index + 1) {
+      throw new Error(
+        `migration versions must be dense from 1 and unique; found ${versions.join(', ')}`,
+      );
+    }
+  });
+}

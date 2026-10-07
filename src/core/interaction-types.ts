@@ -18,7 +18,9 @@ export const INTERACTION_TYPES = [
 export type InteractionType = (typeof INTERACTION_TYPES)[number];
 
 /** The two kinds of item the core keeps a record for. */
-export type InteractionKind = InteractionType | 'own-post';
+export const INTERACTION_KINDS = [...INTERACTION_TYPES, 'own-post'] as const;
+
+export type InteractionKind = (typeof INTERACTION_KINDS)[number];
 
 /** `null` for non-propagatable, `own-post` for one of the user's own posts. */
 export type Classification = InteractionKind | null;
