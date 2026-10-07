@@ -31,4 +31,5 @@ npm run typecheck
 | `src/repository/` | The asynchronous persistence interface, and the in-memory implementation |
 | `src/core/` | The pipeline: interaction types, own sites, targets, source pages, delivery policy |
 | `src/delivery/` | The transport contract, the delivery state machine, the no-op transport |
+| `src/scheduling/` | The poll cadence: the interval policy, and when each account is next asked |
 | `src/fixtures/` | The fake extension, the walkthrough harness, and test doubles |

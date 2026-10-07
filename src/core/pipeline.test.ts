@@ -431,3 +431,28 @@ test('connecting an account derives its identity once and stores the credential'
   );
 });
 
+test('reconnecting an account re-enables it and lets the next poll be prompt again', async () => {
+  const w = await walkthrough();
+  // As a scheduler would have left it: disabled by a rejected credential, and
+  // backed well off by the quiet polls before that.
+  await w.repo.updateSiloAccount({
+    ...w.account,
+    disabledAt: w.clock.now(),
+    nextPollAt: new Date(w.clock.now().getTime() + 3_600_000),
+    pollIntervalMs: 3_600_000,
+  });
+
+  const reconnected = await w.pipeline.connectAccount({
+    userId: w.user.id,
+    extensionId: w.account.extensionId,
+    credential: 'a-fresh-credential',
+  });
+
+  assert.equal(reconnected.id, w.account.id, 'the same connection, with a new grant');
+  assert.equal(reconnected.credential, 'a-fresh-credential');
+  assert.equal(reconnected.disabledAt, undefined);
+  assert.equal(reconnected.nextPollAt, undefined, 'which makes it due at once');
+  assert.equal(reconnected.pollIntervalMs, undefined);
+  assert.deepEqual(await w.repo.listSiloAccounts(w.user.id), [reconnected]);
+});
+

@@ -62,7 +62,12 @@ import { WriteChannel } from './write-channel.ts';
  * invisible.
  */
 
-const DEFAULT_DATABASE_FILE = 'luigi.db';
+/**
+ * The database file's name inside the data directory. Named rather than
+ * inlined because a test that has to produce the schema an older build left
+ * behind must write the file this repository will open.
+ */
+export const DEFAULT_DATABASE_FILE = 'luigi.db';
 
 export interface SqliteRepositoryOptions {
   /** Where the database lives. Created if it does not exist. */
@@ -190,8 +195,8 @@ export class SqliteRepository implements Repository {
           .prepare(
             `INSERT INTO silo_accounts
                (id, user_id, extension_id, identity_account, identity_json, credential,
-                cursor, last_polled_at, disabled_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                cursor, last_polled_at, next_poll_at, poll_interval_ms, disabled_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -202,6 +207,8 @@ export class SqliteRepository implements Repository {
             account.credential,
             bindText(account.cursor),
             bindInstant(account.lastPolledAt),
+            bindInstant(account.nextPollAt),
+            bindInteger(account.pollIntervalMs),
             bindInstant(account.disabledAt),
             toEpoch(this.#clock.now()),
           );
@@ -241,7 +248,8 @@ export class SqliteRepository implements Repository {
         .prepare(
           `UPDATE silo_accounts SET
              user_id = ?, extension_id = ?, identity_account = ?, identity_json = ?,
-             credential = ?, cursor = ?, last_polled_at = ?, disabled_at = ?
+             credential = ?, cursor = ?, last_polled_at = ?, next_poll_at = ?,
+             poll_interval_ms = ?, disabled_at = ?
            WHERE id = ?`,
         )
         .run(
@@ -252,6 +260,8 @@ export class SqliteRepository implements Repository {
           account.credential,
           bindText(account.cursor),
           bindInstant(account.lastPolledAt),
+          bindInstant(account.nextPollAt),
+          bindInteger(account.pollIntervalMs),
           bindInstant(account.disabledAt),
           account.id,
         );
@@ -629,6 +639,8 @@ function toSiloAccount(row: Row): SiloAccountRecord {
     credential: textAt(row, 'credential'),
     cursor: optionalTextAt(row, 'cursor'),
     lastPolledAt: optionalInstantAt(row, 'last_polled_at'),
+    nextPollAt: optionalInstantAt(row, 'next_poll_at'),
+    pollIntervalMs: optionalIntegerAt(row, 'poll_interval_ms'),
     disabledAt: optionalInstantAt(row, 'disabled_at'),
     createdAt: instantAt(row, 'created_at'),
   };

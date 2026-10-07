@@ -34,6 +34,7 @@ import type {
   UserRecord,
 } from '../repository/interface.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
+import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 
 /**
  * The pipeline of ticket 01, made durable.
@@ -90,6 +91,7 @@ interface BootOptions {
 
 interface Boot {
   readonly pipeline: Pipeline;
+  readonly registry: ExtensionRegistry;
   readonly extension: FakeExtension;
   readonly transport: ScriptedTransport;
   readonly user: UserRecord;
@@ -126,7 +128,7 @@ async function boot(repo: Repository, clock: Clock, options: BootOptions = {}): 
     const account = await repo.getSiloAccount(options.seed.account.id);
     assert.ok(account !== undefined, 'the silo account is still connected after a restart');
     assert.deepEqual(account.identity, options.seed.account.identity, 'its identity is unchanged');
-    return { pipeline, extension, transport, user: options.seed.user, account };
+    return { pipeline, registry, extension, transport, user: options.seed.user, account };
   }
 
   const user = await repo.createUser({ meUrl: `${OWN}/` });
@@ -136,7 +138,17 @@ async function boot(repo: Repository, clock: Clock, options: BootOptions = {}): 
     extensionId: 'fake',
     credential: 'a-credential',
   });
-  return { pipeline, extension, transport, user, account };
+  return { pipeline, registry, extension, transport, user, account };
+}
+
+/** A scheduler over one boot, polling through that boot's pipeline. */
+function schedulerFor(booted: Boot, repo: Repository, clock: Clock): PollScheduler {
+  return new PollScheduler({
+    repo,
+    registry: booted.registry,
+    clock,
+    poll: (siloAccountId) => booted.pipeline.recordPoll(siloAccountId),
+  });
 }
 
 /** Every source page this account has, in the order its interactions were recorded. */
@@ -408,6 +420,52 @@ test('the next poll after a restart resumes from the persisted cursor and record
     (await after.getSiloAccount(second.account.id))?.cursor,
     'cursor-2',
     'and the new cursor is persisted',
+  );
+});
+
+test('the poll cadence a restart resumes is the one the store already holds', async (t) => {
+  const storage = sqliteStorage(t);
+  const clock = new FakeClock(NOW);
+  const items = [
+    item({ id: 'reply-1', classified: 'in-reply-to', links: [link(`${OWN}/post/1`)] }),
+  ];
+
+  const before = storage.open(clock);
+  const first = await boot(before, clock, { items, nextCursor: 'cursor-1' });
+  await schedulerFor(first, before, clock).tick();
+
+  const scheduled = (await before.getSiloAccount(first.account.id))?.nextPollAt;
+  const interval = (await before.getSiloAccount(first.account.id))?.pollIntervalMs;
+  assert.ok(scheduled !== undefined && interval !== undefined, 'a next run was written down');
+  assert.ok(scheduled.getTime() > clock.now().getTime(), 'and it is in the future');
+  assert.equal(cursorsHandedTo(first.extension).length, 1, 'after one poll of the silo');
+  await before.close();
+
+  // The process comes back part way through the interval, over the same store.
+  clock.set(new Date(scheduled.getTime() - interval / 2));
+  const after = storage.open(clock);
+  const second = await boot(after, clock, {
+    items,
+    nextCursor: 'cursor-1',
+    seed: { user: first.user, account: first.account },
+  });
+  const restarted = schedulerFor(second, after, clock);
+
+  assert.deepEqual((await restarted.tick()).runs, [], 'a restart does not poll immediately');
+  assert.equal(cursorsHandedTo(second.extension).length, 0, 'and the silo was not asked');
+  assert.equal(
+    (await after.getSiloAccount(second.account.id))?.nextPollAt?.getTime(),
+    scheduled.getTime(),
+    'a pass that polls nothing leaves the schedule exactly as the last process left it',
+  );
+
+  clock.set(scheduled);
+  assert.equal((await restarted.tick()).runs.length, 1, 'the stored time is when it runs');
+  assert.equal(cursorsHandedTo(second.extension).length, 1, 'and the silo was asked again');
+  assert.equal(
+    (await after.getSiloAccount(second.account.id))?.cursor,
+    'cursor-1',
+    'with the cursor the poll wrote, which scheduling it did not undo',
   );
 });
 

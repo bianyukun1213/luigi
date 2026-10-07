@@ -141,6 +141,10 @@ export class Pipeline {
         identity,
         credential: input.credential,
         disabledAt: undefined,
+        // A fresh grant is polled promptly, like a new account: the quickest way
+        // to show the user that the connection works is to use it.
+        nextPollAt: undefined,
+        pollIntervalMs: undefined,
       };
       await this.#repo.updateSiloAccount(reconnected);
       return reconnected;

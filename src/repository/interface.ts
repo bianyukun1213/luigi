@@ -39,6 +39,21 @@ export interface SiloAccountRecord {
   /** The extension's native cursor, persisted verbatim and handed back unread. */
   readonly cursor?: string;
   readonly lastPolledAt?: Date;
+  /**
+   * When the next poll is due. Persisted rather than recomputed, so a restart
+   * resumes the cadence that was already decided instead of starting a fresh
+   * interval (ticket 04).
+   *
+   * Absent means "due now", which is what makes a newly connected account poll
+   * promptly without the scheduler special-casing it.
+   */
+  readonly nextPollAt?: Date;
+  /**
+   * The cadence the policy last settled on, inside the extension's declared
+   * bounds. Distinct from `nextPollAt`: this is the interval, that is the
+   * interval plus jitter, applied to the moment the last poll finished.
+   */
+  readonly pollIntervalMs?: number;
   readonly disabledAt?: Date;
   readonly createdAt: Date;
 }

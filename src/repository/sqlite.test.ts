@@ -1,19 +1,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { countingIds } from '../fixtures/harness.ts';
 import { INTERACTION_KINDS } from '../core/interaction-types.ts';
-import type { InteractionRecord, Repository } from './interface.ts';
+import type {
+  InteractionRecord,
+  Repository,
+  SiloAccountRecord,
+  UserRecord,
+} from './interface.ts';
 import { DELIVERY_STATES } from './interface.ts';
 import { InMemoryRepository } from './memory.ts';
-import { LATEST_SCHEMA_VERSION, SCHEMA_MIGRATIONS } from './migrations.ts';
+import type { Migration } from './migrations.ts';
+import { LATEST_SCHEMA_VERSION, SCHEMA_MIGRATIONS, migrate } from './migrations.ts';
 import type { SqliteRepositoryOptions } from './sqlite.ts';
-import { SqliteRepository } from './sqlite.ts';
+import { DEFAULT_DATABASE_FILE, SqliteRepository } from './sqlite.ts';
 
 /**
  * What the pipeline cannot express about the shipped storage: that a data
@@ -83,22 +89,41 @@ test('an empty data directory gets its schema, and is usable straight away', asy
 });
 
 test('a database at an older schema is migrated, and its rows stay readable', async (t) => {
-  const { open } = storage(t);
-  // A database from the build before the newest migration: the same repository,
-  // given the migrations that existed then.
-  const older = open({ migrations: SCHEMA_MIGRATIONS.slice(0, 1) });
+  const { dataDirectory, open } = storage(t);
+  const at = new Date('2026-01-01T00:00:00.000Z');
 
-  assert.equal(older.schemaVersion, 1);
-  const user = await older.createUser({ meUrl: `${OWN}/` });
-  await older.addOwnSite(user.id, 'own.example', new Date('2026-01-01T00:00:00.000Z'));
-  const account = await older.createSiloAccount({
+  // A database as the build before the newest migration left it. Its rows are
+  // written by hand rather than by this repository, because this repository
+  // writes columns that did not exist then — which is the situation being tested.
+  const user: UserRecord = { id: 'rec-1', meUrl: `${OWN}/`, createdAt: at };
+  const account: SiloAccountRecord = {
+    id: 'rec-2',
     userId: user.id,
     extensionId: 'fake',
     identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
     credential: 'a-credential',
     cursor: 'c-1',
-  });
-  const interaction = await older.createInteraction({
+    // Named although they are absent: the row mapper always produces every
+    // optional field, so this is the shape a record comes back in.
+    lastPolledAt: undefined,
+    nextPollAt: undefined,
+    pollIntervalMs: undefined,
+    disabledAt: undefined,
+    createdAt: at,
+  };
+  writeVersionOneDatabase(dataDirectory, user, account);
+
+  const upgraded = open();
+
+  assert.equal(upgraded.schemaVersion, LATEST_SCHEMA_VERSION, 'the marker moved forward');
+  assert.deepEqual(await upgraded.getUser(user.id), user);
+  assert.deepEqual(
+    await upgraded.getSiloAccount(account.id),
+    account,
+    'an account from before there was a scheduler has no schedule, which reads as due',
+  );
+
+  const interaction = await upgraded.createInteraction({
     userId: user.id,
     siloAccountId: account.id,
     siloItemId: 'like-1',
@@ -110,26 +135,20 @@ test('a database at an older schema is migrated, and its rows stay readable', as
     links: [{ url: `${OWN}/post/1`, role: 'reply-to' }],
     contentHash: 'hash-1',
   });
-  const page = await older.createSourcePage({
+  const page = await upgraded.createSourcePage({
     userId: user.id,
     interactionId: interaction.id,
     opaqueId: 'opaque-1',
     state: 'live',
   });
-  const target = await older.createTarget({
+  const target = await upgraded.createTarget({
     userId: user.id,
     sourcePageId: page.id,
     targetUrl: `${OWN}/post/1`,
     state: 'unsent',
     attempts: 0,
   });
-  await older.close();
 
-  const upgraded = open();
-
-  assert.equal(upgraded.schemaVersion, LATEST_SCHEMA_VERSION, 'the marker moved forward');
-  assert.deepEqual(await upgraded.getUser(user.id), user);
-  assert.deepEqual(await upgraded.getSiloAccount(account.id), account);
   assert.deepEqual(await upgraded.getInteraction(interaction.id), interaction);
   assert.deepEqual(await upgraded.getSourcePage(page.id), page);
   assert.deepEqual(await upgraded.getTarget(target.id), target);
@@ -140,6 +159,48 @@ test('a database at an older schema is migrated, and its rows stay readable', as
   );
   assert.deepEqual(await upgraded.listTargets(page.id), [target]);
 });
+
+/**
+ * Leave a data directory as version 1 left it: the schema from that migration's
+ * own statements, and the rows those statements allowed.
+ */
+function writeVersionOneDatabase(
+  dataDirectory: string,
+  user: UserRecord,
+  account: SiloAccountRecord,
+): void {
+  mkdirSync(dataDirectory, { recursive: true });
+  withRawDatabase(join(dataDirectory, DEFAULT_DATABASE_FILE), (db) => {
+    migrate(db, [SCHEMA_MIGRATIONS[0] as Migration]);
+    db.prepare('INSERT INTO users (id, me_url, created_at) VALUES (?, ?, ?)').run(
+      user.id,
+      user.meUrl,
+      user.createdAt.getTime(),
+    );
+    db.prepare('INSERT INTO own_sites (user_id, domain, verified_at) VALUES (?, ?, ?)').run(
+      user.id,
+      'own.example',
+      user.createdAt.getTime(),
+    );
+    db.prepare(
+      `INSERT INTO silo_accounts
+         (id, user_id, extension_id, identity_account, identity_json, credential,
+          cursor, last_polled_at, disabled_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      account.id,
+      account.userId,
+      account.extensionId,
+      account.identity.accountId,
+      JSON.stringify(account.identity),
+      account.credential,
+      account.cursor ?? null,
+      null,
+      null,
+      account.createdAt.getTime(),
+    );
+  });
+}
 
 test('opening a database that is already current changes nothing', async (t) => {
   const { open } = storage(t);

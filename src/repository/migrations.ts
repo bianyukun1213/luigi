@@ -130,6 +130,16 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX targets_due ON targets (state, next_attempt_at)`,
     ],
   },
+  {
+    version: 3,
+    name: 'persist the poll schedule on the silo account',
+    statements: [
+      // Added rather than backfilled: an account with no schedule is due, which
+      // is exactly right for one that existed before there was a scheduler.
+      `ALTER TABLE silo_accounts ADD COLUMN next_poll_at INTEGER`,
+      `ALTER TABLE silo_accounts ADD COLUMN poll_interval_ms INTEGER`,
+    ],
+  },
 ];
 
 /** The newest schema version this build knows how to produce. */
