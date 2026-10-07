@@ -1,0 +1,51 @@
+# ADR-0008: The extension contract is pure functions over declared capabilities
+
+## Status
+
+Accepted.
+
+## Context
+
+ADR-0002 fixed the split — the extension normalizes, the core interprets and delivers. This records the contract's actual shape, which was settled by five follow-on decisions about where individual judgements live.
+
+The recurring tension is the same one ADR-0002 names: a silo's vocabulary is its own, and every place the core learns that vocabulary is a leak. The contract had to place each judgement on the side that can answer it without knowing which silo it is.
+
+## Decision
+
+### Normalization is a pair of pure synchronous functions
+
+`classify(item, identity)` returns one of the six interaction types, `own-post`, or null. `normalize(item, identity)` returns the content, publication time, author identity, links, and a public flag. Neither may perform I/O.
+
+The cost is that everything a judgement needs must already be on the item. Thread expansion, quoted-post resolution, and reaction enumeration therefore belong to `fetchItems`, which makes the fetch heavier and the judgements testable without a network. The core also distinguishes `own-post` from null explicitly, because the two mean different things — one is a post fetched so interactions on it can be found, the other is fetched and discarded.
+
+### The extension answers "is this public"; the core decides what public implies
+
+`normalize` returns a boolean. The core does not know what `unlisted`, `private`, or a GitHub repository's visibility is called. Keeping the reading silo-side and the policy core-side means a new silo's visibility dialect is never a core change, and the "non-public produces no Webmention" rule is enforced in exactly one place.
+
+### Silent drop of non-propagatable items
+
+An item classified as null gets no record and no debug-level audit trail beyond a log line. Persisting every unclassifiable item would grow the store without bound, and nothing downstream reads them. The one question a user asks — why did this interaction not send — is answerable from the log.
+
+### Single-item fetch reports a three-way availability
+
+`fetchItem` returns `ok`, `deleted`, or `unavailable`. Deletion triggers a 410 and a re-send to every previously sent target; unavailability renders an error page and retries. Collapsing these into a nullable result would mean either a spurious re-send during a silo outage or a missing required re-send after a real deletion.
+
+### The cursor is opaque to the core
+
+The extension returns a `nextCursor` string the core persists verbatim and hands back on the next poll. It carries the silo's native cursor. Refetching recent items each poll instead would multiply quota consumption on every silo with a reaction-enumeration call, and a timestamp cursor would drop interactions that share a second. The same native cursor is what makes the Telegram loss window detectable.
+
+### Poll cadence is a core policy between extension-declared bounds
+
+The extension declares `minMs` and `maxMs`. The core owns the policy inside them: faster for a newly added account, slower after a long silence, backed off when the silo reports a rate limit. The prior art's cadence rules are silo-independent, so putting the whole policy in the extension would make each one rewrite it; putting no bounds in the extension would make the core unable to back off a silo whose limits differ by three orders of magnitude.
+
+### Services are injected, never constructed
+
+The extension receives `fetch`, an abort signal, and a logger. The instrumented `fetch` is where rate limiting, timeouts, and the safe-transport rules live — including the Webmention specification's requirement that a sender not be usable to reach internal addresses. An extension that held its own HTTP client would have a way around all of it.
+
+## Consequences
+
+An extension is a data object plus five async methods and three pure functions. It holds no state between calls; everything persistent is the core's. That makes an extension reloadable and testable in isolation, and it means the core can never be surprised by silo-specific state it did not know about.
+
+## Open at implementation
+
+Three Telegram behaviours could not be settled from documentation and are marked in that extension's implementation rather than assumed: whether the Bot API populates `message_thread_id` for a comment in a linked discussion group; whether the `403 BROADCAST_FORBIDDEN` on the reactor-list method is scoped to channel peers or to channel-originated messages through any peer; and whether a TDLib bot account may call the history methods that MTProto marks user-only.

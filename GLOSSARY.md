@@ -1,0 +1,72 @@
+# luigi
+
+Vocabulary for `luigi`, a service that converts interactions on other applications into outgoing Webmentions. Single context: this file covers the whole repo.
+
+A term appears here once its meaning is settled, not while it is still under discussion.
+
+## Webmention protocol terms
+
+**Webmention**: A notification that one URL links to another. The sender POSTs `source` and `target` to the receiver's endpoint as `application/x-www-form-urlencoded`; any 2xx response is success. Defined by [W3C Webmention](https://www.w3.org/TR/webmention/).
+_Avoid_: pingback, mention
+
+**source**: The URL a Webmention is sent *from*. A user's account on another application is a **silo account**.
+_Avoid_: origin, sender URL, account
+
+**source page**: The document served at a **source** URL. A receiver GETs it to verify the mention, so it must contain a link that exactly matches the **target**. `luigi` publishes these itself.
+_Avoid_: landing page, source document
+
+**target**: The URL a Webmention is sent *to*. Always a URL on a site the **user** has registered as their own.
+_Avoid_: destination, endpoint, recipient
+
+**endpoint**: The URL a receiver advertises for accepting Webmentions. Discovered from the target document in this precedence order: an HTTP `Link` header with `rel=webmention`, then the first `<link>` or `<a>` with that relation in document order. `luigi`'s own listening URL is an **inbound endpoint**.
+_Avoid_: webmention server, API base URL
+
+**interaction type**: Which of six microformats2 properties a source page uses to describe an interaction: `in-reply-to`, `like-of`, `repost-of`, `bookmark-of`, `mention-of`, `rsvp`. `mention-of` is the fallback for anything unclassified. The table belongs to the core; extensions map into it.
+_Avoid_: response type, verb, reaction type
+
+## Application terms
+
+**silo**: A third-party application whose interactions `luigi` converts. Mastodon is a silo.
+_Avoid_: platform, provider, network, service
+
+**extension**: The unit of per-silo support. One extension per silo, providing that silo's authentication, fetching, normalization, and write-back. Extensions live in this repo, registered in a table; the interface is designed so they can be split into separate packages later.
+_Avoid_: plugin, adapter, driver, connector
+
+**silo account**: One authenticated identity on one silo — a Mastodon account on one instance, a Telegram bot with access to one channel. A silo account is what `luigi` polls.
+_Avoid_: source, connection, profile
+
+**user**: The person who registers a **silo account** in `luigi`. A user may have several silo accounts across several silos. `luigi` is a multi-user service.
+_Avoid_: account, tenant, owner
+
+**interaction**: One thing someone did on a silo that concerns one of the user's own posts — a reply, a like, a boost, a quote. The unit that becomes at most one Webmention.
+_Avoid_: response, activity, reaction, event
+
+**normalization**: An extension's pure, network-free transformation of one silo-native item into an **interaction**. Pure means the same input always yields the same output, which is what makes it testable in isolation.
+_Avoid_: conversion, mapping, adaptation
+
+**classification**: The step that decides whether a fetched silo item is a propagatable **interaction**, one of the user's **own posts**, or neither. The outcome that is neither produces no record.
+_Avoid_: filtering, screening, type inference
+
+**silo item id**: An extension's stable identifier for one item on its silo. Stable means the same item yields the same value across polls, restarts, and edits. Never a URL, and never the internal id.
+_Avoid_: post id, native id, external id
+
+**cursor**: An extension's native marker for how far it has read — a Mastodon `min_id`, a Telegram `update_id`. Opaque to the core, which persists it verbatim and hands it back unread.
+_Avoid_: offset, checkpoint, watermark
+
+**own post**: One of the **user**'s own posts on a silo, fetched not because it becomes a Webmention but because **interactions** on it do. Distinct from an item classified as neither, which is discarded.
+_Avoid_: original, source post
+
+**boost**: Mastodon's and Bluesky's term for reshaping someone else's post into one's own timeline. Maps to the `repost-of` interaction type.
+_Avoid_: retweet, share, reblog
+
+## Terms pinned against prior-art overload
+
+Each of these was overloaded in the prior art this project draws on. The middle column is the only permitted meaning.
+
+| Term | Pinned meaning | Not |
+| --- | --- | --- |
+| source | The Webmention `source` URL | A silo account |
+| endpoint | A receiver's Webmention endpoint | `luigi`'s inbound endpoint; a silo API base URL |
+| domains | A user's registered own-site domains | Display URLs, or any origin list |
+| response | Unused — say **interaction** | A persisted record, or a reaction object |
+| original (post) | Unused — say **own post**, or **target** when a Webmention is sent to it | The prior art's word for both at once |
