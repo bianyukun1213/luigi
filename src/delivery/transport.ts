@@ -22,13 +22,26 @@ export interface DeliveryContext {
 
 /** Why an attempt did not deliver, in the vocabulary the delivery view speaks. */
 export type SkipReason = 'no-endpoint' | 'malformed-url' | 'delivery-disabled';
-export type FailureReason = 'client-error' | 'dns';
+/** A settled failure: it needs a human, because retrying it changes nothing. */
+export type FailureReason =
+  | 'client-error'
+  | 'dns'
+  /** The checked address is not one this service may reach. */
+  | 'ineligible-address'
+  /** The response exceeded the transport's byte ceiling. */
+  | 'oversized-response';
 export type ErrorReason = 'server-error' | 'timeout' | 'rate-limited';
 
 export type DeliveryOutcome =
   /** Any 2xx. */
-  | { readonly kind: 'sent'; readonly endpoint: string; readonly statusCode: number; readonly statusUrl?: string }
-  /** The destination advertises no endpoint, refused the target, or delivery is off. */
+  | {
+      readonly kind: 'sent';
+      readonly endpoint: string;
+      readonly statusCode: number;
+      /** The `Location` a receiver answers a 201 with. */
+      readonly statusUrl?: string;
+    }
+  /** The destination advertises no endpoint, or delivery is off. */
   | { readonly kind: 'skipped'; readonly reason: SkipReason }
   /** The destination answered with a client error, or the host does not resolve. */
   | {

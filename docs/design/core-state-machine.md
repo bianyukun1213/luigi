@@ -61,13 +61,19 @@ interaction observed ──► normalize ──► interaction_type?
                         ▼                                     left in place, state
               discover endpoint                                  unchanged (§3.1.4)
                         │
-        ┌───────────────┼───────────────┬──────────────┐
-        ▼               ▼               ▼              ▼
-    no endpoint      2xx           4xx/DNS        5xx/timeout/429
-    state=skipped  state=sent     state=failed    state=error
-                                                       │
-                                                       └─ retry with backoff
+        ┌───────────────┼───────────────┬──────────────┬─────────────┐
+        ▼               ▼               ▼              ▼             ▼
+    no endpoint      2xx           4xx/DNS       5xx/timeout/429   refused
+    state=skipped  state=sent     state=failed    state=error     address, or a
+                                                       │         body over the
+                                                       └─ retry   ceiling
+                                                          with     state=failed
+                                                          backoff
 ```
+
+A refused address and a body past the transport's byte ceiling are settled rather
+than transient, so they are `failed` alongside the 4xx and DNS cases: no retry
+would change either one, and both need the operator to look.
 
 Page content changes (`content_hash` differs or `deleted_at` set):
 
@@ -91,7 +97,7 @@ source_page(live) ──silo item deleted──► state=tombstone
 ## Settled after review
 
 - A source page **is** minted for an interaction whose target set is currently empty. Minting fixes the URL; waiting would mean that adding a mapping later changes a URL a receiver may already have seen.
-- Endpoints are cached **per target domain** with a TTL, not on the target row. A receiver advertises one endpoint for its site, so a domain-level cache is both cheaper and closer to the specification's instruction to respect the target's cache headers.
+- Endpoints are cached **per target domain** with a TTL, not on the target row. A receiver advertises one endpoint for its site, so a domain-level cache is both cheaper and closer to the specification's instruction to respect the target's cache headers. The key is the scheme and the host, plus a trailing `/` for a home page, so a site that advertises differently at `/` keeps its own answer. A miss — a page that advertises nothing — is cached as well, because silence is an answer too; a page that could not be read at all is not cached, so a receiver's bad minute does not become its answer for the next two hours.
 
 ## Still open
 
