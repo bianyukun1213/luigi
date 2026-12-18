@@ -280,6 +280,47 @@ test('Mastodon status HTML renders paragraphs, breaks, lists, blockquotes and he
   assert.equal(spaced.body, 'Above\n\nBelow\nHello  world again');
 });
 
+test('Mastodon plain-text fallback keeps literal newlines, repeated spaces and tidy rules', () => {
+  const normalized = extension.normalize(
+    {
+      kind: 'status',
+      status: status({
+        content: undefined,
+        text: '  line1  with  spaces\nline2\t\n\n\nline4  \n',
+      }),
+    },
+    ALICE,
+  );
+
+  assert.equal(normalized.body, 'line1  with  spaces\nline2\n\nline4');
+
+  const nonBreaking = extension.normalize(
+    {
+      kind: 'status',
+      status: status({ content: undefined, text: 'non\u00a0breaking\u00a0\u00a0spaces' }),
+    },
+    ALICE,
+  );
+  assert.equal(nonBreaking.body, 'non breaking  spaces');
+});
+
+test('Mastodon status HTML preserves text-node newlines and tidies surrounding whitespace', () => {
+  const normalized = normalizeContent(
+    '<p>Hello\nworld</p><p>First line  \n\t second line\n\n\nfourth line</p>',
+  );
+
+  assert.equal(normalized.body, 'Hello\nworld\nFirst line\nsecond line\n\nfourth line');
+});
+
+test('Mastodon status HTML treats standard block elements as block boundaries', () => {
+  const normalized = normalizeContent(
+    '<p>Before</p><article>Article text</article><section>Section text</section>' +
+      '<details><p>Details text</p></details><p>After</p>',
+  );
+
+  assert.equal(normalized.body, 'Before\nArticle text\nSection text\nDetails text\nAfter');
+});
+
 test('Mastodon status HTML decodes entities and cleans non-breaking spaces', () => {
   const normalized = normalizeContent(
     '<p>Fish &amp; chips&nbsp;cost &pound;5 &mdash; &#163;5 &#x1F355; ' +
