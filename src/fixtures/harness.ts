@@ -4,7 +4,7 @@ import {
   ENCRYPTION_KEY_ENV,
   encryptionKeyFromEnv,
 } from '../core/credential-cipher.ts';
-import type { LinkRef, LinkRole, SiloIdentity } from '../extension/interface.ts';
+import type { AuthorProfile, LinkRef, LinkRole, SiloIdentity } from '../extension/interface.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import type { OpaqueIdFactory } from '../core/opaque-id.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
@@ -115,6 +115,7 @@ export interface ItemSpec {
   readonly publishedAt?: Date | string;
   readonly links?: readonly LinkRef[];
   readonly isPublic?: boolean;
+  readonly profile?: AuthorProfile;
 }
 
 /** One silo item, as the fixture extension would hand it back. */
@@ -131,6 +132,7 @@ export function item(spec: ItemSpec = {}): FakeItem {
       publishedAt: new Date(spec.publishedAt ?? '2026-01-01T00:00:00.000Z'),
       links: spec.links ?? [],
       isPublic: spec.isPublic ?? true,
+      ...(spec.profile === undefined ? {} : { authorProfile: spec.profile }),
     },
   };
 }

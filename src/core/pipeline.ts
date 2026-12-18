@@ -2,6 +2,7 @@ import type { DeliveryRunSummary } from '../delivery/delivery.ts';
 import { DeliveryService, clearedAttemptFields } from '../delivery/delivery.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
 import type {
+  AuthorProfile,
   ExtensionContext,
   LossWindow,
   NormalizedInteraction,
@@ -780,6 +781,9 @@ export class Pipeline {
       kind: interaction.kind,
       body: interaction.body,
       authorIdentity: interaction.authorIdentity,
+      authorDisplayName: interaction.authorDisplayName,
+      authorHandle: interaction.authorHandle,
+      authorProfileUrl: interaction.authorProfileUrl,
       siloUrl: interaction.siloUrl,
       publishedAt: interaction.publishedAt,
       targetUrls: computeTargets(interaction.links, this.#ownDomains, {
@@ -819,13 +823,24 @@ export class Pipeline {
     });
 
     const existing = await this.#repo.findInteractionBySiloItem(account.id, siloItemId);
-    const unchanged = existing !== undefined && existing.contentHash === hash;
+    const profileFields = normalizedAuthorProfile(normalized.authorProfile);
+    // The re-send hash covers the semantic interaction only. A profile is a
+    // presentation snapshot: a new one refreshes the stored row and its page
+    // without turning into a redelivery.
+    const contentChanged = existing !== undefined && existing.contentHash !== hash;
+    const profileChanged =
+      existing !== undefined &&
+      (existing.authorDisplayName !== profileFields.authorDisplayName ||
+        existing.authorHandle !== profileFields.authorHandle ||
+        existing.authorProfileUrl !== profileFields.authorProfileUrl);
+    const unchanged = existing !== undefined && !contentChanged && !profileChanged;
 
     const fields = {
       siloAccountId: account.id,
       siloItemId,
       kind,
       authorIdentity: normalized.authorIdentity,
+      ...profileFields,
       body: normalized.body,
       siloUrl: normalized.siloUrl,
       publishedAt: normalized.publishedAt,
@@ -836,11 +851,12 @@ export class Pipeline {
     // A new interaction is persisted at once. An edit updates the stored
     // interaction only after its targets are staged and created: if the
     // process stops partway, the old hash still makes the next poll repeat the
-    // whole edit instead of skipping the re-notification.
+    // whole edit instead of skipping the re-notification. The previous
+    // profile keys are dropped from the base so an absent value clears them.
     const interaction: InteractionRecord =
       existing === undefined
         ? await this.#repo.createInteraction(fields)
-        : { ...existing, ...fields };
+        : { ...withoutAuthorProfile(existing), ...fields };
 
     if (kind === 'own-post') {
       if (existing !== undefined && !unchanged) {
@@ -886,7 +902,7 @@ export class Pipeline {
     });
     const targets = await this.#createMissingTargets(page.id, computed, existingTargets);
 
-    if (computed.length === 0 && (existing === undefined || !unchanged)) {
+    if (computed.length === 0 && (existing === undefined || contentChanged)) {
       this.#logger.info('interaction produced no targets', {
         interactionId: interaction.id,
         siloAccountId: account.id,
@@ -900,7 +916,7 @@ export class Pipeline {
       });
     }
 
-    if (existing !== undefined && !unchanged) {
+    if (existing !== undefined && contentChanged) {
       // An edit is a new notification to every target this page ever had:
       // ones still linked, ones removed by the edit, and ones whose previous
       // attempt was skipped or failed. The attempt history stays on the row.
@@ -908,6 +924,9 @@ export class Pipeline {
         await this.#stageForRedelivery(target, 'interaction edited');
         this.#delivery.markForRediscovery(target.id);
       }
+    }
+    if (existing !== undefined && !unchanged) {
+      // A profile-only change reaches this write without staging any target.
       await this.#repo.updateInteraction(interaction);
     }
 
@@ -1144,4 +1163,42 @@ function propagationRefusal(
     return "the user's own action";
   }
   return null;
+}
+
+/** The persisted author profile columns, with absent values omitted. */
+type AuthorProfileFields = Pick<
+  InteractionRecord,
+  'authorDisplayName' | 'authorHandle' | 'authorProfileUrl'
+>;
+
+function trimmedOrAbsent(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+/**
+ * Trim the optional profile values a silo supplied. An empty value is absent,
+ * so a later observation can fill it and the page falls through to the next
+ * fallback. The URL is stored as given; the renderer decides whether it is a
+ * usable absolute http(s) link.
+ */
+function normalizedAuthorProfile(profile: AuthorProfile | undefined): AuthorProfileFields {
+  const authorDisplayName = trimmedOrAbsent(profile?.displayName);
+  const authorHandle = trimmedOrAbsent(profile?.handle);
+  const authorProfileUrl = trimmedOrAbsent(profile?.profileUrl);
+  return {
+    ...(authorDisplayName === undefined ? {} : { authorDisplayName }),
+    ...(authorHandle === undefined ? {} : { authorHandle }),
+    ...(authorProfileUrl === undefined ? {} : { authorProfileUrl }),
+  };
+}
+
+/** Drop the previous snapshot's keys so an absent new value clears them. */
+function withoutAuthorProfile(record: InteractionRecord): InteractionRecord {
+  const { authorDisplayName, authorHandle, authorProfileUrl, ...rest } = record;
+  void authorDisplayName;
+  void authorHandle;
+  void authorProfileUrl;
+  return rest;
 }

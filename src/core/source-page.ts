@@ -26,6 +26,10 @@ export interface SourcePageView {
   /** Plain text. Escaped, never parsed. */
   readonly body: string;
   readonly authorIdentity: string;
+  /** Presentation data captured from the silo; absent or empty falls back to identity. */
+  readonly authorDisplayName?: string;
+  readonly authorHandle?: string;
+  readonly authorProfileUrl?: string;
   /** Where the interaction happened on the silo, when the silo has such a URL. */
   readonly siloUrl?: string;
   readonly publishedAt: Date;
@@ -43,16 +47,59 @@ function hostOf(url: string): string {
 }
 
 export function renderSourcePage(view: SourcePageView): string {
+  const visibleName = visibleAuthorName(view);
   const title =
     view.state === 'tombstone'
-      ? `Interaction from ${view.authorIdentity} (deleted)`
-      : `Interaction from ${view.authorIdentity}`;
+      ? `Interaction from ${visibleName} (deleted)`
+      : `Interaction from ${visibleName}`;
 
   return htmlDocument(title, view.sourceUrl, [
     '<article class="h-entry">',
     ...bodyLines(view),
     '</article>',
   ]);
+}
+
+function trimmed(value: string | undefined): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * The name a reader sees: the silo's display name, then its handle, then the
+ * internal author identity the page has always shown when no profile exists.
+ */
+function visibleAuthorName(view: SourcePageView): string {
+  const displayName = trimmed(view.authorDisplayName);
+  if (displayName !== '') return displayName;
+  const handle = trimmed(view.authorHandle);
+  if (handle !== '') return handle;
+  return view.authorIdentity;
+}
+
+/** A silo-supplied profile URL is used only when it is an absolute http(s) URL. */
+function absoluteHttpUrl(value: string): string | undefined {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function authorCardLine(view: SourcePageView): string {
+  const visibleName = visibleAuthorName(view);
+  const handle = trimmed(view.authorHandle);
+  const profileUrl = trimmed(view.authorProfileUrl);
+  const url = profileUrl === '' ? undefined : absoluteHttpUrl(profileUrl);
+  const name =
+    url === undefined
+      ? `<span class="p-name">${escapeHtml(visibleName)}</span>`
+      : `<a class="u-url p-name" href="${escapeHtml(url)}">${escapeHtml(visibleName)}</a>`;
+  const nickname =
+    handle !== '' && handle !== visibleName
+      ? ` <span class="p-nickname">${escapeHtml(handle)}</span>`
+      : '';
+  return `<p class="p-author h-card">${name}${nickname}</p>`;
 }
 
 function htmlDocument(title: string, sourceUrl: string, body: readonly string[]): string {
@@ -76,7 +123,7 @@ function htmlDocument(title: string, sourceUrl: string, body: readonly string[])
 function bodyLines(view: SourcePageView): string[] {
   const lines: string[] = [
     `<time class="dt-published" datetime="${view.publishedAt.toISOString()}">${view.publishedAt.toISOString()}</time>`,
-    `<p class="p-author h-card"><span class="p-name">${escapeHtml(view.authorIdentity)}</span></p>`,
+    authorCardLine(view),
     `<a class="u-url" href="${escapeHtml(view.sourceUrl)}">${escapeHtml(hostOf(view.sourceUrl))}</a>`,
   ];
 

@@ -247,9 +247,10 @@ export class SqliteRepository implements Repository {
         this.#db
           .prepare(
             `INSERT INTO interactions
-               (id, silo_account_id, silo_item_id, kind, author_identity, body,
+               (id, silo_account_id, silo_item_id, kind, author_identity,
+                author_display_name, author_handle, author_profile_url, body,
                 silo_url, published_at, links_json, content_hash, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -257,6 +258,9 @@ export class SqliteRepository implements Repository {
             interaction.siloItemId,
             interaction.kind,
             interaction.authorIdentity,
+            bindText(interaction.authorDisplayName),
+            bindText(interaction.authorHandle),
+            bindText(interaction.authorProfileUrl),
             interaction.body,
             bindText(interaction.siloUrl),
             toEpoch(interaction.publishedAt),
@@ -307,6 +311,7 @@ export class SqliteRepository implements Repository {
         .prepare(
           `UPDATE interactions SET
              silo_account_id = ?, silo_item_id = ?, kind = ?, author_identity = ?,
+             author_display_name = ?, author_handle = ?, author_profile_url = ?,
              body = ?, silo_url = ?, published_at = ?, links_json = ?, content_hash = ?,
              updated_at = ?
            WHERE id = ?`,
@@ -316,6 +321,9 @@ export class SqliteRepository implements Repository {
           interaction.siloItemId,
           interaction.kind,
           interaction.authorIdentity,
+          bindText(interaction.authorDisplayName),
+          bindText(interaction.authorHandle),
+          bindText(interaction.authorProfileUrl),
           interaction.body,
           bindText(interaction.siloUrl),
           toEpoch(interaction.publishedAt),
@@ -777,12 +785,18 @@ function lossWindowsAt(row: Row, column: string): readonly LossWindow[] | undefi
 }
 
 function toInteraction(row: Row): InteractionRecord {
+  const authorDisplayName = optionalTextAt(row, 'author_display_name');
+  const authorHandle = optionalTextAt(row, 'author_handle');
+  const authorProfileUrl = optionalTextAt(row, 'author_profile_url');
   return {
     id: textAt(row, 'id'),
     siloAccountId: textAt(row, 'silo_account_id'),
     siloItemId: textAt(row, 'silo_item_id'),
     kind: oneOfAt(row, 'kind', INTERACTION_KINDS),
     authorIdentity: textAt(row, 'author_identity'),
+    ...(authorDisplayName === undefined ? {} : { authorDisplayName }),
+    ...(authorHandle === undefined ? {} : { authorHandle }),
+    ...(authorProfileUrl === undefined ? {} : { authorProfileUrl }),
     body: textAt(row, 'body'),
     siloUrl: optionalTextAt(row, 'silo_url'),
     publishedAt: instantAt(row, 'published_at'),

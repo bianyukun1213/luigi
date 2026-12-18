@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { mf2 } from 'microformats-parser';
 
 import { SiloError, siloItemId } from '../extension/interface.ts';
 import type { ExtensionContext, SiloIdentity } from '../extension/interface.ts';
@@ -1365,4 +1366,186 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
     await delay(10);
   }
   assert.ok((await service.repository.getSiloAccount(account.id))?.lastPolledAt !== undefined);
+});
+
+test('Mastodon maps reply, favourite and boost accounts to display name, handle and profile URL', () => {
+  const replyItem: MastodonItem = { kind: 'status', status: reply(), subject: status() };
+  const replyNormalized = extension.normalize(replyItem, ALICE);
+  assert.equal(replyNormalized.authorIdentity, '@bob@elsewhere.example');
+  assert.deepEqual(replyNormalized.authorProfile, {
+    displayName: 'Bob',
+    handle: '@bob@elsewhere.example',
+    profileUrl: 'https://elsewhere.example/@bob',
+  });
+
+  const localActor: MastodonAccount = {
+    id: '7',
+    username: 'Carol',
+    acct: 'Carol',
+    display_name: '  Carol C.  ',
+    url: 'https://instance.example/@Carol',
+  };
+  const reactionItems: MastodonItem[] = [
+    { kind: 'favourite', status: status(), actor: localActor },
+    { kind: 'reblog', status: status(), actor: localActor },
+  ];
+  for (const reaction of reactionItems) {
+    const normalized = extension.normalize(reaction, ALICE);
+    assert.deepEqual(normalized.authorProfile, {
+      displayName: 'Carol C.',
+      handle: '@Carol@instance.example',
+      profileUrl: 'https://instance.example/@Carol',
+    });
+  }
+});
+
+test('Mastodon omits an empty display name, an empty acct and a non-http(s) profile URL', () => {
+  const quiet: MastodonAccount = {
+    id: '8',
+    username: 'quiet',
+    acct: ' Quiet@Remote.Example ',
+    display_name: '   ',
+    url: 'https://remote.example/@quiet',
+  };
+  const normalized = extension.normalize(
+    { kind: 'status', status: reply({ account: quiet }), subject: status() },
+    ALICE,
+  );
+  assert.equal(normalized.authorProfile?.displayName, undefined);
+  assert.equal(normalized.authorProfile?.handle, '@Quiet@Remote.Example', 'case is preserved');
+  assert.equal(normalized.authorProfile?.profileUrl, 'https://remote.example/@quiet');
+
+  for (const url of ['', '   ', '/@quiet', 'ftp://remote.example/@quiet', 'javascript:alert(1)']) {
+    const other = extension.normalize(
+      { kind: 'status', status: reply({ account: { ...quiet, url } }), subject: status() },
+      ALICE,
+    );
+    assert.equal(other.authorProfile?.profileUrl, undefined, `${url} is not absolute http(s)`);
+  }
+
+  const noAcct = extension.normalize(
+    { kind: 'status', status: reply({ account: { ...quiet, acct: '   ' } }), subject: status() },
+    ALICE,
+  );
+  assert.equal(noAcct.authorProfile?.handle, undefined);
+});
+
+test('a Mastodon poll stores and escapes reply, favourite and boost text profiles', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const host = new URL(fake.server.origin).host;
+  const htmlName = '<b>Bob</b> & "friends" <style>body{color:red}</style>';
+  const direct = reply({
+    id: '201',
+    in_reply_to_id: '100',
+    account: {
+      ...BOB_ACCOUNT,
+      acct: 'BoB@Elsewhere.Example',
+      display_name: `  ${htmlName}  `,
+      url: 'https://elsewhere.example/@bob',
+    },
+  });
+  fake.state.catalog.set('201', direct);
+  fake.state.contexts.set('100', [direct]);
+  fake.state.ownStatuses = [
+    { ...fake.state.ownStatuses[0]!, replies_count: 1, favourites_count: 1, reblogs_count: 1 },
+  ];
+  const favouriteActor: MastodonAccount = {
+    id: '5',
+    username: 'fan',
+    acct: 'fan',
+    display_name: '   ',
+    url: 'javascript:alert(1)',
+  };
+  const boostActor: MastodonAccount = {
+    id: '6',
+    username: 'booster',
+    acct: 'booster@remote.example',
+    display_name: 'Boost Person',
+    url: 'https://remote.example/@booster',
+  };
+  fake.state.favourites.set('100', [favouriteActor]);
+  fake.state.reblogs.set('100', [boostActor]);
+
+  const ext = localExtension(fake);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport: new ScriptedTransport(),
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+
+  const result = await pipeline.recordPoll(account.id);
+  assert.equal(result.created, 3);
+  const interactions = await repo.listInteractions(account.id);
+  const replyRecord = interactions.find((record) => record.siloItemId === '201');
+  const likeRecord = interactions.find((record) => record.kind === 'like-of');
+  const boostRecord = interactions.find((record) => record.kind === 'repost-of');
+  assert.ok(replyRecord !== undefined && likeRecord !== undefined && boostRecord !== undefined);
+
+  assert.equal(replyRecord.authorIdentity, '@bob@elsewhere.example');
+  assert.equal(replyRecord.authorDisplayName, htmlName, 'the silo HTML stays plain text');
+  assert.equal(replyRecord.authorHandle, '@BoB@Elsewhere.Example');
+  assert.equal(replyRecord.authorProfileUrl, 'https://elsewhere.example/@bob');
+  assert.equal(likeRecord.authorDisplayName, undefined);
+  assert.equal(likeRecord.authorHandle, `@fan@${host}`);
+  assert.equal(likeRecord.authorProfileUrl, undefined);
+  assert.equal(boostRecord.authorDisplayName, 'Boost Person');
+  assert.equal(boostRecord.authorHandle, '@booster@remote.example');
+  assert.equal(boostRecord.authorProfileUrl, 'https://remote.example/@booster');
+
+  const replyPage = await repo.findSourcePageByInteraction(replyRecord.id);
+  assert.ok(replyPage !== undefined);
+  const renderedReply = await pipeline.renderSourcePage(replyPage.opaqueId);
+  assert.ok(renderedReply !== undefined);
+  assert.equal(renderedReply.html.includes('<b>Bob</b>'), false);
+  assert.equal(renderedReply.html.includes('<style>body'), false);
+  assert.ok(
+    renderedReply.html.includes(
+      '&lt;b&gt;Bob&lt;/b&gt; &amp; &quot;friends&quot; &lt;style&gt;body{color:red}&lt;/style&gt;',
+    ),
+  );
+  assert.ok(
+    renderedReply.html.includes(
+      '<title>Interaction from &lt;b&gt;Bob&lt;/b&gt; &amp; &quot;friends&quot; &lt;style&gt;body{color:red}&lt;/style&gt;</title>',
+    ),
+  );
+  const parsed = mf2(renderedReply.html, { baseUrl: renderedReply.sourceUrl });
+  const author = parsed.items[0]?.properties.author?.[0] as
+    | { properties: Record<string, unknown[]> }
+    | undefined;
+  assert.ok(author !== undefined && author.properties !== undefined);
+  assert.deepEqual(author.properties.name, [htmlName]);
+  assert.deepEqual(author.properties.nickname, ['@BoB@Elsewhere.Example']);
+  assert.deepEqual(author.properties.url, ['https://elsewhere.example/@bob']);
+
+  const likePage = await repo.findSourcePageByInteraction(likeRecord.id);
+  assert.ok(likePage !== undefined);
+  const renderedLike = await pipeline.renderSourcePage(likePage.opaqueId);
+  assert.ok(renderedLike !== undefined);
+  assert.ok(renderedLike.html.includes(`<span class="p-name">@fan@${host}</span>`));
+  assert.equal(renderedLike.html.includes('p-nickname'), false);
+  assert.equal(renderedLike.html.includes('u-url p-name'), false);
+  assert.equal(renderedLike.html.includes('javascript:'), false);
+  assert.ok(renderedLike.html.includes(`<title>Interaction from @fan@${host}</title>`));
+
+  const boostPage = await repo.findSourcePageByInteraction(boostRecord.id);
+  assert.ok(boostPage !== undefined);
+  const renderedBoost = await pipeline.renderSourcePage(boostPage.opaqueId);
+  assert.ok(renderedBoost !== undefined);
+  assert.ok(renderedBoost.html.includes('>Boost Person</a>'));
+  assert.ok(renderedBoost.html.includes('href="https://remote.example/@booster"'));
+  assert.ok(renderedBoost.html.includes('<span class="p-nickname">@booster@remote.example</span>'));
 });

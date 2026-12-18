@@ -173,6 +173,15 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
     name: 'silo account loss windows',
     statements: [`ALTER TABLE silo_accounts ADD COLUMN loss_windows_json TEXT`],
   },
+  {
+    version: 7,
+    name: 'interaction author profile snapshot',
+    statements: [
+      `ALTER TABLE interactions ADD COLUMN author_display_name TEXT`,
+      `ALTER TABLE interactions ADD COLUMN author_handle TEXT`,
+      `ALTER TABLE interactions ADD COLUMN author_profile_url TEXT`,
+    ],
+  },
 ];
 
 /** The newest schema version this build knows how to produce. */

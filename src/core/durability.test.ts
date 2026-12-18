@@ -6,7 +6,9 @@ import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { mf2 } from 'microformats-parser';
 
 import type { Clock } from './clock.ts';
 import { Pipeline } from './pipeline.ts';
@@ -39,7 +41,9 @@ import type {
   SourcePageRecord,
   TargetRecord,
 } from '../repository/interface.ts';
-import { SqliteRepository } from '../repository/sqlite.ts';
+import { DEFAULT_DATABASE_FILE, SqliteRepository } from '../repository/sqlite.ts';
+import type { SqliteRepositoryOptions } from '../repository/sqlite.ts';
+import { SCHEMA_MIGRATIONS } from '../repository/migrations.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 
 /**
@@ -63,7 +67,7 @@ const NOW = '2026-01-01T00:00:00.000Z';
 interface Storage {
   readonly dataDirectory: string;
   /** Open the shipped storage here, sharing the process's clock. Closed at the end. */
-  open(clock: Clock): SqliteRepository;
+  open(clock: Clock, overrides?: Partial<SqliteRepositoryOptions>): SqliteRepository;
 }
 
 function sqliteStorage(t: TestContext): Storage {
@@ -79,8 +83,13 @@ function sqliteStorage(t: TestContext): Storage {
 
   return {
     dataDirectory,
-    open(clock: Clock): SqliteRepository {
-      const repo = new SqliteRepository({ dataDirectory, clock, newId: countingIds('rec') });
+    open(clock: Clock, overrides: Partial<SqliteRepositoryOptions> = {}): SqliteRepository {
+      const repo = new SqliteRepository({
+        dataDirectory,
+        clock,
+        newId: countingIds('rec'),
+        ...overrides,
+      });
       opened.push(repo);
       return repo;
     },
@@ -552,8 +561,18 @@ function checklist(): FakeItem[] {
       id: 'reply-1',
       classified: 'in-reply-to',
       links: [link(`${OWN}/post/1`), link(`${OWN}/post/2`)],
+      profile: {
+        displayName: 'Bob B.',
+        handle: '@bob@fake.example',
+        profileUrl: 'https://fake.example/@bob',
+      },
     }),
-    item({ id: 'like-1', classified: 'like-of', links: [link(`${OWN}/post/1`)] }),
+    item({
+      id: 'like-1',
+      classified: 'like-of',
+      links: [link(`${OWN}/post/1`)],
+      profile: { displayName: '   ', handle: '' },
+    }),
     item({ id: 'own-post-1', classified: 'own-post', author: '@alice@fake.example' }),
     item({ id: 'noise-1', classified: null }),
   ];
@@ -673,4 +692,191 @@ test('an edited page and a tombstone survive a restart at the same permanent URL
   assert.equal(goneAfterRestart.html, gone.html);
   assert.equal(goneAfterRestart.etag, gone.etag);
   assert.equal(third.transport.requests.length, 0, 'a persisted tombstone notifies nobody again');
+});
+
+test('an author profile snapshot survives a restart at the same URL, bytes and ETag', async (t) => {
+  const storage = sqliteStorage(t);
+  const clock = new FakeClock(NOW);
+  const items = [
+    item({
+      id: 'reply-1',
+      classified: 'in-reply-to',
+      links: [link(`${OWN}/post/1`)],
+      profile: {
+        displayName: 'Bob B.',
+        handle: '@bob@fake.example',
+        profileUrl: 'https://fake.example/@bob',
+      },
+    }),
+  ];
+
+  const before = storage.open(clock);
+  const first = await boot(before, clock, { items });
+  const poll = await first.pipeline.recordPoll(first.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const renderedBefore = await first.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(renderedBefore !== undefined);
+  assert.ok(renderedBefore.html.includes('Bob B.'));
+  const storedBefore = await before.findInteractionBySiloItem(first.account.id, 'reply-1');
+  assert.equal(storedBefore?.authorDisplayName, 'Bob B.');
+  assert.equal(storedBefore?.authorHandle, '@bob@fake.example');
+  assert.equal(storedBefore?.authorProfileUrl, 'https://fake.example/@bob');
+  await before.close();
+
+  const after = storage.open(clock);
+  const second = await boot(after, clock, { items, seed: { account: first.account } });
+  const storedAfter = await after.findInteractionBySiloItem(second.account.id, 'reply-1');
+  assert.deepEqual(storedAfter, storedBefore);
+  const renderedAfter = await second.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(renderedAfter !== undefined);
+  assert.equal(renderedAfter.html, renderedBefore.html);
+  assert.equal(renderedAfter.etag, renderedBefore.etag);
+  assert.equal(second.transport.requests.length, 0);
+});
+
+test('a profile-only refresh across a restart updates the page without re-sending the Webmention', async (t) => {
+  const storage = sqliteStorage(t);
+  const clock = new FakeClock(NOW);
+  const firstItems = [
+    item({
+      id: 'reply-1',
+      classified: 'in-reply-to',
+      links: [link(`${OWN}/post/1`)],
+      profile: { displayName: 'Bob', handle: '@bob@fake.example' },
+    }),
+  ];
+  const refreshedItems = [
+    item({
+      id: 'reply-1',
+      classified: 'in-reply-to',
+      links: [link(`${OWN}/post/1`)],
+      profile: {
+        displayName: 'Bob B.',
+        handle: '@bobby@fake.example',
+        profileUrl: 'https://fake.example/@bobby',
+      },
+    }),
+  ];
+
+  const before = storage.open(clock);
+  const first = await boot(before, clock, { items: firstItems, nextCursor: 'cursor-1' });
+  const firstPoll = await first.pipeline.recordPoll(first.account.id);
+  assert.equal(firstPoll.created, 1);
+  assert.equal(first.transport.requests.length, 1);
+  const page = firstPoll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const storedBefore = await before.findInteractionBySiloItem(first.account.id, 'reply-1');
+  assert.ok(storedBefore !== undefined);
+  const targetsBefore = await before.listTargets(page.id);
+  const renderedBefore = await first.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(renderedBefore !== undefined);
+  await before.close();
+
+  const after = storage.open(clock);
+  const second = await boot(after, clock, {
+    items: refreshedItems,
+    nextCursor: 'cursor-1',
+    seed: { account: first.account },
+  });
+  const secondPoll = await second.pipeline.recordPoll(second.account.id);
+
+  assert.equal(secondPoll.updated, 1);
+  assert.equal(secondPoll.unchanged, 0);
+  assert.deepEqual(secondPoll.targetsCreated, []);
+  assert.equal(second.transport.requests.length, 0, 'the refresh staged nothing for redelivery');
+  assert.deepEqual(await after.listTargets(page.id), targetsBefore, 'delivery history is unchanged');
+
+  const storedAfter = await after.getInteraction(storedBefore.id);
+  assert.ok(storedAfter !== undefined);
+  assert.equal(storedAfter.contentHash, storedBefore.contentHash);
+  assert.equal(storedAfter.authorDisplayName, 'Bob B.');
+  assert.equal(storedAfter.authorHandle, '@bobby@fake.example');
+  assert.equal(storedAfter.authorProfileUrl, 'https://fake.example/@bobby');
+
+  const renderedAfter = await second.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(renderedAfter !== undefined);
+  assert.notEqual(renderedAfter.html, renderedBefore.html);
+  assert.notEqual(renderedAfter.etag, renderedBefore.etag);
+  assert.ok(renderedAfter.html.includes('Bob B.'));
+  assert.ok(renderedAfter.html.includes('https://fake.example/@bobby'));
+});
+
+test('an interaction recorded before profile columns existed still renders its identity fallback', async (t) => {
+  const storage = sqliteStorage(t);
+  const clock = new FakeClock(NOW);
+  const legacy = storage.open(clock, {
+    migrations: SCHEMA_MIGRATIONS.filter((migration) => migration.version <= 6),
+  });
+  assert.equal(legacy.schemaVersion, 6);
+  await legacy.close();
+
+  // Rows exactly as a version-6 build left them: no profile columns exist yet.
+  const raw = new DatabaseSync(join(storage.dataDirectory, DEFAULT_DATABASE_FILE));
+  try {
+    raw
+      .prepare(
+        `INSERT INTO silo_accounts
+           (id, extension_id, identity_account, identity_json, credential, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'old-account',
+        'fake',
+        '@alice@fake.example',
+        JSON.stringify({ accountId: '@alice@fake.example', displayName: 'Alice' }),
+        '',
+        1767225600000,
+      );
+    raw
+      .prepare(
+        `INSERT INTO interactions
+           (id, silo_account_id, silo_item_id, kind, author_identity, body,
+            silo_url, published_at, links_json, content_hash, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'old-interaction',
+        'old-account',
+        'reply-1',
+        'in-reply-to',
+        '@bob@fake.example',
+        'An old reply.',
+        null,
+        1767225600000,
+        JSON.stringify([{ url: `${OWN}/post/1`, role: 'reply-to' }]),
+        'old-hash',
+        1767225600000,
+        1767225600000,
+      );
+    raw
+      .prepare(
+        `INSERT INTO source_pages (id, interaction_id, opaque_id, state, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run('old-page', 'old-interaction', 'opaque-old', 'live', 1767225600000, 1767225600000);
+  } finally {
+    raw.close();
+  }
+
+  const migrated = storage.open(clock);
+  const old = await migrated.getInteraction('old-interaction');
+  assert.equal(old?.authorDisplayName, undefined);
+  assert.equal(old?.authorHandle, undefined);
+  assert.equal(old?.authorProfileUrl, undefined);
+  const account = await migrated.getSiloAccount('old-account');
+  assert.ok(account !== undefined);
+  const booted = await boot(migrated, clock, { items: [], seed: { account } });
+  const rendered = await booted.pipeline.renderSourcePage('opaque-old');
+  assert.ok(rendered !== undefined);
+  assert.equal(rendered.state, 'live');
+  const parsed = mf2(rendered.html, { baseUrl: rendered.sourceUrl });
+  const author = parsed.items[0]?.properties.author?.[0] as
+    | { properties: Record<string, unknown[]> }
+    | undefined;
+  assert.ok(author !== undefined && author.properties !== undefined);
+  assert.deepEqual(author.properties.name, ['@bob@fake.example']);
+  assert.equal(author.properties.nickname, undefined);
+  assert.deepEqual(parsed.items[0]?.properties['in-reply-to'], [`${OWN}/post/1`]);
+  assert.equal(rendered.html.includes('u-url p-name'), false);
 });
