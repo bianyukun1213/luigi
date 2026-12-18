@@ -11,6 +11,13 @@ import {
   resolveChannelScope,
 } from './blocklist.ts';
 
+function key(extensionId: string, channelKey: string, authorIdentity: string) {
+  return {
+    scope: { extensionId, channelKey },
+    authorIdentity,
+  };
+}
+
 /**
  * Ticket 01: the channel scope is the pair of extension id and native channel
  * key. These are the canonical spellings operators write and the core derives.
@@ -30,11 +37,19 @@ test('the canonical channel scope is the extension id plus the native channel ke
     formatChannelScope(resolveChannelScope('social-work', '@alice@instance', undefined)),
     'social-work:@alice@instance',
   );
-  // A blank native key is absence, and absence means the account identity.
-  assert.equal(
-    formatChannelScope(resolveChannelScope('social', '@alice@instance', '   ')),
-    'social:@alice@instance',
-  );
+  // Only an omitted key falls back to the account identity; a supplied key must
+  // be a non-empty opaque string.
+  for (const blank of ['', '   ']) {
+    assert.throws(
+      () => resolveChannelScope('social', '@alice@instance', blank),
+      (error: unknown) => {
+        assert.ok(error instanceof BlocklistValidationError, JSON.stringify(blank));
+        assert.match(error.message, /channel key/i);
+        return true;
+      },
+      `${JSON.stringify(blank)} is a supplied blank native key`,
+    );
+  }
   assert.deepEqual(resolveChannelScope('chat', 'chat:900', 'channel:-1001111'), {
     extensionId: 'chat',
     channelKey: 'channel:-1001111',
@@ -100,9 +115,10 @@ test('the blocklist service adds a trimmed canonical identity, checks exact memb
     authorIdentity: '  chat:520334623  ',
   });
   assert.deepEqual(added, {
-    scope: 'chat:channel:-1001111',
-    extensionId: 'chat',
-    channelKey: 'channel:-1001111',
+    scope: {
+      extensionId: 'chat',
+      channelKey: 'channel:-1001111',
+    },
     authorIdentity: 'chat:520334623',
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
   });
@@ -115,24 +131,26 @@ test('the blocklist service adds a trimmed canonical identity, checks exact memb
     authorIdentity: '@bob@example.social',
   });
 
-  assert.equal(await service.isBlocked('chat', 'channel:-1001111', 'chat:520334623'), true);
+  assert.equal(await service.isBlocked(key('chat', 'channel:-1001111', 'chat:520334623')), true);
   assert.equal(
-    await service.isBlocked('chat', 'channel:-1001111', 'Chat:520334623'),
+    await service.isBlocked(key('chat', 'channel:-1001111', 'Chat:520334623')),
     false,
     'matching is exact and case-sensitive',
   );
   assert.equal(
-    await service.isBlocked('chat', 'channel:-1001111', 'chat:520334624'),
+    await service.isBlocked(key('chat', 'channel:-1001111', 'chat:520334624')),
     false,
   );
   assert.equal(
-    await service.isBlocked('chat', 'channel:-1002222', 'chat:520334623'),
+    await service.isBlocked(key('chat', 'channel:-1002222', 'chat:520334623')),
     true,
     'each channel scope has its own list',
   );
 
   assert.deepEqual(
-    (await service.list()).map((entry) => `${entry.scope} ${entry.authorIdentity}`),
+    (await service.list()).map(
+      (entry) => `${formatChannelScope(entry.scope)} ${entry.authorIdentity}`,
+    ),
     [
       'chat:channel:-1001111 chat:520334623',
       'chat:channel:-1002222 chat:520334623',
@@ -171,7 +189,10 @@ test('adding an existing entry is idempotent and removing reports whether the en
     false,
     'repeating the removal is harmless',
   );
-  assert.equal(await service.isBlocked('social', '@alice@instance', '@bob@example.social'), false);
+  assert.equal(
+    await service.isBlocked(key('social', '@alice@instance', '@bob@example.social')),
+    false,
+  );
   assert.deepEqual(await service.list(), []);
 });
 
@@ -218,6 +239,14 @@ test('add and remove write structured lifecycle logs with the channel scope and 
     authorIdentity: 'chat:520334623',
   });
 
+  // A duplicate add returns the existing entry without writing or logging.
+  await service.add({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:520334623' });
+  assert.equal(
+    logger.entries.filter((entry) => entry.message === 'account blocklist entry added').length,
+    1,
+    'a duplicate add emits no lifecycle event',
+  );
+
   await service.remove({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:520334623' });
   const removed = logger.entries.filter((entry) => entry.message === 'account blocklist entry removed');
   assert.equal(removed.length, 1);
@@ -230,9 +259,15 @@ test('add and remove write structured lifecycle logs with the channel scope and 
     removed: true,
   });
 
-  // A repeated removal is still logged, with the no-op made explicit.
+  // A repeated removal changes nothing and emits no lifecycle event.
   await service.remove({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:520334623' });
   const repeated = logger.entries.filter((entry) => entry.message === 'account blocklist entry removed');
-  assert.equal(repeated.length, 2);
-  assert.equal((repeated[1]?.data as Record<string, unknown>)['removed'], false);
+  assert.equal(repeated.length, 1, 'a no-op removal emits no lifecycle event');
+
+  // Adding again after removal actually writes a new row, so it is logged.
+  await service.add({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:520334623' });
+  assert.equal(
+    logger.entries.filter((entry) => entry.message === 'account blocklist entry added').length,
+    2,
+  );
 });

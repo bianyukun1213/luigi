@@ -175,24 +175,35 @@ export interface NewSyndicationMapping {
 }
 
 /**
- * One canonical author identity denied in one channel scope.
- *
- * A channel scope is the pair of the extension id and its stable native
- * channel key (the extension id keeps aliases distinct, and the native key may
- * itself contain colons). The row is independent of any silo account, so it
- * survives disconnecting or replacing the bot connection.
+ * The identity under which one channel's blocklist entries are stored: the
+ * extension id plus the extension's stable native channel key. The extension
+ * id keeps aliases distinct, and the native key may itself contain colons.
  */
-export interface AccountBlocklistEntryRecord {
+export interface ChannelScope {
   readonly extensionId: string;
   readonly channelKey: string;
+}
+
+/** One canonical author identity denied in one channel scope: a blocklist row's key. */
+export interface BlocklistEntryKey {
+  readonly scope: ChannelScope;
   readonly authorIdentity: string;
+}
+
+/**
+ * One stored account blocklist entry. It is independent of any silo account,
+ * so it survives disconnecting or replacing the bot connection. The canonical
+ * `<extensionId>:<channelKey>` spelling is a management-edge rendering of
+ * `scope`, never stored alongside it.
+ */
+export interface AccountBlocklistEntryRecord extends BlocklistEntryKey {
   readonly createdAt: Date;
 }
 
-export interface NewAccountBlocklistEntry {
-  readonly extensionId: string;
-  readonly channelKey: string;
-  readonly authorIdentity: string;
+/** The result of an idempotent add: the stored row and whether this call wrote it. */
+export interface AddBlocklistEntryResult {
+  readonly entry: AccountBlocklistEntryRecord;
+  readonly created: boolean;
 }
 
 export interface ListAccountBlocklistOptions {
@@ -207,12 +218,12 @@ export interface ListAccountBlocklistOptions {
  * channel key, then author identity, all ascending by code unit.
  */
 export function compareAccountBlocklistEntries(
-  left: Pick<AccountBlocklistEntryRecord, 'extensionId' | 'channelKey' | 'authorIdentity'>,
-  right: Pick<AccountBlocklistEntryRecord, 'extensionId' | 'channelKey' | 'authorIdentity'>,
+  left: Pick<AccountBlocklistEntryRecord, 'scope' | 'authorIdentity'>,
+  right: Pick<AccountBlocklistEntryRecord, 'scope' | 'authorIdentity'>,
 ): number {
   return (
-    compareText(left.extensionId, right.extensionId) ||
-    compareText(left.channelKey, right.channelKey) ||
+    compareText(left.scope.extensionId, right.scope.extensionId) ||
+    compareText(left.scope.channelKey, right.scope.channelKey) ||
     compareText(left.authorIdentity, right.authorIdentity)
   );
 }
@@ -407,15 +418,12 @@ export interface Repository {
   /**
    * Insert the entry, or return the existing row (with its original
    * createdAt) when the `(extensionId, channelKey, authorIdentity)` tuple is
-   * already present. Adding is idempotent.
+   * already present. Adding is idempotent; `created` reports whether this
+   * call inserted a new row.
    */
-  addBlocklistEntry(entry: NewAccountBlocklistEntry): Promise<AccountBlocklistEntryRecord>;
+  addBlocklistEntry(key: BlocklistEntryKey): Promise<AddBlocklistEntryResult>;
   /** Remove the entry; the result is whether a row existed. */
-  removeBlocklistEntry(
-    extensionId: string,
-    channelKey: string,
-    authorIdentity: string,
-  ): Promise<boolean>;
+  removeBlocklistEntry(key: BlocklistEntryKey): Promise<boolean>;
   /** Whether the exact `(extensionId, channelKey, authorIdentity)` tuple is present. */
-  isBlocklisted(extensionId: string, channelKey: string, authorIdentity: string): Promise<boolean>;
+  isBlocklisted(key: BlocklistEntryKey): Promise<boolean>;
 }

@@ -315,12 +315,10 @@ interface AdminAccount {
   readonly connected: boolean;
 }
 
+/** The subset of an admin API blocklist entry the CLI prints. */
 interface AdminBlocklistEntry {
   readonly scope: string;
-  readonly extensionId: string;
-  readonly channelKey: string;
   readonly authorIdentity: string;
-  readonly createdAt?: string;
 }
 
 interface AdminClientContext {

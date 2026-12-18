@@ -5,13 +5,14 @@ import { systemClock } from '../core/clock.ts';
 import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import type {
   AccountBlocklistEntryRecord,
+  AddBlocklistEntryResult,
   AvatarJobRecord,
+  BlocklistEntryKey,
   CrawledPageRecord,
   DiscoveredSyndicationUpdate,
   DiscoveryStateRecord,
   ListAccountBlocklistOptions,
   NewAvatarJob,
-  NewAccountBlocklistEntry,
   NewInteraction,
   NewSiloAccount,
   NewSourcePage,
@@ -470,51 +471,39 @@ export class InMemoryRepository implements Repository {
     return [...this.#blocklistEntries.values()]
       .filter(
         (entry) =>
-          (options.extensionId === undefined || entry.extensionId === options.extensionId) &&
-          (options.channelKey === undefined || entry.channelKey === options.channelKey),
+          (options.extensionId === undefined ||
+            entry.scope.extensionId === options.extensionId) &&
+          (options.channelKey === undefined || entry.scope.channelKey === options.channelKey),
       )
       .sort(compareAccountBlocklistEntries)
       .map((entry) => copy(entry));
   }
 
-  async addBlocklistEntry(entry: NewAccountBlocklistEntry): Promise<AccountBlocklistEntryRecord> {
-    const key = this.#blocklistKey(entry.extensionId, entry.channelKey, entry.authorIdentity);
-    const existing = this.#blocklistEntries.get(key);
+  async addBlocklistEntry(key: BlocklistEntryKey): Promise<AddBlocklistEntryResult> {
+    const mapKey = this.#blocklistKey(key);
+    const existing = this.#blocklistEntries.get(mapKey);
     if (existing !== undefined) {
-      return copy(existing);
+      return { entry: copy(existing), created: false };
     }
     const record: AccountBlocklistEntryRecord = {
-      extensionId: entry.extensionId,
-      channelKey: entry.channelKey,
-      authorIdentity: entry.authorIdentity,
+      scope: { ...key.scope },
+      authorIdentity: key.authorIdentity,
       createdAt: this.#clock.now(),
     };
-    this.#blocklistEntries.set(key, record);
-    return copy(record);
+    this.#blocklistEntries.set(mapKey, record);
+    return { entry: copy(record), created: true };
   }
 
-  async removeBlocklistEntry(
-    extensionId: string,
-    channelKey: string,
-    authorIdentity: string,
-  ): Promise<boolean> {
-    return this.#blocklistEntries.delete(
-      this.#blocklistKey(extensionId, channelKey, authorIdentity),
-    );
+  async removeBlocklistEntry(key: BlocklistEntryKey): Promise<boolean> {
+    return this.#blocklistEntries.delete(this.#blocklistKey(key));
   }
 
-  async isBlocklisted(
-    extensionId: string,
-    channelKey: string,
-    authorIdentity: string,
-  ): Promise<boolean> {
-    return this.#blocklistEntries.has(
-      this.#blocklistKey(extensionId, channelKey, authorIdentity),
-    );
+  async isBlocklisted(key: BlocklistEntryKey): Promise<boolean> {
+    return this.#blocklistEntries.has(this.#blocklistKey(key));
   }
 
-  #blocklistKey(extensionId: string, channelKey: string, authorIdentity: string): string {
-    return [extensionId, channelKey, authorIdentity].join(SEP);
+  #blocklistKey(key: BlocklistEntryKey): string {
+    return [key.scope.extensionId, key.scope.channelKey, key.authorIdentity].join(SEP);
   }
 
   // -- internals -------------------------------------------------------------

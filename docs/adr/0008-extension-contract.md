@@ -15,6 +15,9 @@ Amended by ADR-0019: normalized interactions may carry an optional author
 profile, and an extension may implement an optional deferred-avatar
 operation.
 
+Amended by the per-channel account blocklist feature: normalized interactions
+may carry an optional native channel key, and the core owns blocklist policy.
+
 ## Context
 
 ADR-0002 fixed the split — the extension normalizes, the core interprets and delivers. This records the contract's actual shape, which was settled by five follow-on decisions about where individual judgements live.
@@ -86,6 +89,23 @@ the bytes, uploads them, forms the public avatar URL and stores snapshots and
 durable jobs. An extension that supplies no profile, no avatar, or no
 deferred-avatar operation remains valid; the source page renders the author
 identity fallback.
+
+### Normalized interactions may carry an optional native channel key
+
+`normalize` may include an optional `channelKey`: an extension-owned, opaque,
+stable, non-empty native key for the channel the interaction belongs to. An
+extension whose silo has a channel structure supplies it and keeps it the same
+across polls, restarts and edits. An extension without channels omits it, and
+the core falls back to the authenticated silo account's stable
+`identity.accountId`. A supplied key is used verbatim; only an omitted key gets
+the account fallback, and a supplied blank key is rejected. The extension still
+supplies the canonical author identity and its public flag.
+
+The core owns blocklist policy. Extensions do not inspect blocklists, do not
+filter their own items, and receive no blocklist capability. The core refuses a
+blocked author's newly observed interaction after the existing non-public and
+own-action checks and before any record, source page or target exists; an
+already-recorded interaction stays untouched by a later block.
 
 ## Consequences
 

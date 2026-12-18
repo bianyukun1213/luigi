@@ -15,7 +15,9 @@ import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import { DELIVERY_STATES, SOURCE_PAGE_STATES } from './interface.ts';
 import type {
   AccountBlocklistEntryRecord,
+  AddBlocklistEntryResult,
   AvatarJobRecord,
+  BlocklistEntryKey,
   CrawledPageRecord,
   DiscoveredSyndicationUpdate,
   DiscoveryStateRecord,
@@ -23,7 +25,6 @@ import type {
   ListAccountBlocklistOptions,
   ListSyndicationMappingsOptions,
   NewAvatarJob,
-  NewAccountBlocklistEntry,
   NewInteraction,
   NewSiloAccount,
   NewSourcePage,
@@ -809,64 +810,56 @@ export class SqliteRepository implements Repository {
       .sort(compareAccountBlocklistEntries);
   }
 
-  async addBlocklistEntry(entry: NewAccountBlocklistEntry): Promise<AccountBlocklistEntryRecord> {
+  async addBlocklistEntry(key: BlocklistEntryKey): Promise<AddBlocklistEntryResult> {
+    const { extensionId, channelKey } = key.scope;
     return this.#write(() => {
-      this.#db
+      const result = this.#db
         .prepare(
           `INSERT OR IGNORE INTO account_blocklist
              (extension_id, channel_key, author_identity, created_at)
            VALUES (?, ?, ?, ?)`,
         )
-        .run(
-          entry.extensionId,
-          entry.channelKey,
-          entry.authorIdentity,
-          toEpoch(this.#clock.now()),
-        );
+        .run(extensionId, channelKey, key.authorIdentity, toEpoch(this.#clock.now()));
       const row = this.#one(
         `SELECT * FROM account_blocklist
           WHERE extension_id = ? AND channel_key = ? AND author_identity = ?`,
-        entry.extensionId,
-        entry.channelKey,
-        entry.authorIdentity,
+        extensionId,
+        channelKey,
+        key.authorIdentity,
       );
-      return this.#must(
+      const entry = this.#must(
         row === undefined ? undefined : toAccountBlocklistEntry(row),
         'account blocklist entry',
-        `${entry.extensionId}:${entry.channelKey} ${entry.authorIdentity}`,
+        `${extensionId}:${channelKey} ${key.authorIdentity}`,
       );
+      const created =
+        typeof result.changes === 'number' ? result.changes > 0 : Number(result.changes) > 0;
+      return { entry, created };
     });
   }
 
-  async removeBlocklistEntry(
-    extensionId: string,
-    channelKey: string,
-    authorIdentity: string,
-  ): Promise<boolean> {
+  async removeBlocklistEntry(key: BlocklistEntryKey): Promise<boolean> {
+    const { extensionId, channelKey } = key.scope;
     return this.#write(() => {
       const result = this.#db
         .prepare(
           `DELETE FROM account_blocklist
             WHERE extension_id = ? AND channel_key = ? AND author_identity = ?`,
         )
-        .run(extensionId, channelKey, authorIdentity);
+        .run(extensionId, channelKey, key.authorIdentity);
       return typeof result.changes === 'number'
         ? result.changes > 0
         : Number(result.changes) > 0;
     });
   }
 
-  async isBlocklisted(
-    extensionId: string,
-    channelKey: string,
-    authorIdentity: string,
-  ): Promise<boolean> {
+  async isBlocklisted(key: BlocklistEntryKey): Promise<boolean> {
     const row = this.#one(
       `SELECT 1 AS present FROM account_blocklist
         WHERE extension_id = ? AND channel_key = ? AND author_identity = ?`,
-      extensionId,
-      channelKey,
-      authorIdentity,
+      key.scope.extensionId,
+      key.scope.channelKey,
+      key.authorIdentity,
     );
     return row !== undefined;
   }
@@ -1088,8 +1081,10 @@ function toCrawledPage(row: Row): CrawledPageRecord {
 
 function toAccountBlocklistEntry(row: Row): AccountBlocklistEntryRecord {
   return {
-    extensionId: textAt(row, 'extension_id'),
-    channelKey: textAt(row, 'channel_key'),
+    scope: {
+      extensionId: textAt(row, 'extension_id'),
+      channelKey: textAt(row, 'channel_key'),
+    },
     authorIdentity: textAt(row, 'author_identity'),
     createdAt: instantAt(row, 'created_at'),
   };

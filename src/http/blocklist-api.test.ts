@@ -385,6 +385,14 @@ test('add and remove emit sanitized lifecycle logs and the admin HTML pages stay
   });
   assert.equal(JSON.stringify(logger.entries).includes(ADMIN_TOKEN), false);
 
+  // Duplicate adds and missing removals are no-ops that emit no lifecycle event.
+  await post(base, { scope: 'chat:channel:-1001111', authorIdentity: 'chat:520334623' });
+  assert.equal(
+    logger.entries.filter((entry) => entry.message === 'account blocklist entry added').length,
+    1,
+    'a duplicate API add emits no lifecycle event',
+  );
+
   await remove(base, 'chat:channel:-1001111', 'chat:520334623');
   const removed = logger.entries.filter((entry) => entry.message === 'account blocklist entry removed');
   assert.equal(removed.length, 1);
@@ -397,6 +405,13 @@ test('add and remove emit sanitized lifecycle logs and the admin HTML pages stay
     removed: true,
   });
   assert.equal(JSON.stringify(logger.entries).includes(ADMIN_TOKEN), false);
+
+  await remove(base, 'chat:channel:-1001111', 'chat:520334623');
+  assert.equal(
+    logger.entries.filter((entry) => entry.message === 'account blocklist entry removed').length,
+    1,
+    'a missing API removal emits no lifecycle event',
+  );
 
   // Each existing read-only admin page still renders, with and without entries,
   // and none gains a blocklist management section.

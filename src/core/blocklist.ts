@@ -2,9 +2,13 @@ import type { Logger } from './logger.ts';
 import { silentLogger } from './logger.ts';
 import type {
   AccountBlocklistEntryRecord,
+  BlocklistEntryKey,
+  ChannelScope,
   ListAccountBlocklistOptions,
   Repository,
 } from '../repository/interface.ts';
+
+export type { ChannelScope } from '../repository/interface.ts';
 
 /**
  * The per-channel account blocklist: channel scope identity and the core
@@ -17,12 +21,6 @@ import type {
  * extension that has no channels omits the native key, and the core falls back
  * to the authenticated silo account's stable `identity.accountId`.
  */
-
-/** The identity under which one channel's blocklist entries are stored. */
-export interface ChannelScope {
-  readonly extensionId: string;
-  readonly channelKey: string;
-}
 
 /**
  * A rejected management input: a malformed scope, a blank author identity, or
@@ -38,15 +36,23 @@ export class BlocklistValidationError extends Error {
 /**
  * Resolve the channel scope of one interaction: the extension id plus the
  * normalized interaction's native channel key, falling back to the account's
- * stable identity when the extension supplied no (or a blank) key.
+ * stable identity only when the extension omitted the key. A supplied key is
+ * an opaque non-empty string; a blank supplied key is rejected.
  */
 export function resolveChannelScope(
   extensionId: string,
   accountId: string,
   channelKey?: string,
 ): ChannelScope {
-  const nativeKey = channelKey !== undefined && channelKey.trim() !== '' ? channelKey : accountId;
-  return { extensionId, channelKey: nativeKey };
+  if (channelKey === undefined) {
+    return { extensionId, channelKey: accountId };
+  }
+  if (channelKey.trim() === '') {
+    throw new BlocklistValidationError(
+      'channel key must be a non-empty string when supplied; omit it to use the account identity',
+    );
+  }
+  return { extensionId, channelKey };
 }
 
 /** The canonical management spelling `<extensionId>:<channelKey>`. */
@@ -84,17 +90,13 @@ export function parseChannelScope(value: string): ChannelScope {
 /** The refusal reason recorded in the examined window and the operator log. */
 export const BLOCKLIST_REFUSAL_REASON = 'author is blocklisted for this channel';
 
-/** One stored entry as the management interfaces expose it. */
-export interface BlocklistEntry {
-  /** The canonical `<extensionId>:<channelKey>` spelling. */
-  readonly scope: string;
-  readonly extensionId: string;
-  readonly channelKey: string;
-  readonly authorIdentity: string;
-  readonly createdAt: Date;
-}
+/**
+ * One stored entry as the core exposes it. The canonical `<extensionId>:<channelKey>`
+ * spelling is derived from `scope` only at the JSON/CLI management edges.
+ */
+export type BlocklistEntry = AccountBlocklistEntryRecord;
 
-/** The canonical inputs of one add, remove, or membership check. */
+/** The management input of one add or remove: a canonical scope spelling and author identity. */
 export interface BlocklistEntryInput {
   readonly scope: string;
   readonly authorIdentity: string;
@@ -103,6 +105,15 @@ export interface BlocklistEntryInput {
 export interface BlocklistServiceOptions {
   readonly repo: Repository;
   readonly logger?: Logger;
+}
+
+export interface AddBlocklistEntryOptions {
+  /**
+   * Runs after input validation and before any write. Management policy (for
+   * example, requiring the extension id to be registered) rejects a scope by
+   * throwing {@link BlocklistValidationError}.
+   */
+  readonly validateScope?: (scope: ChannelScope) => void;
 }
 
 /**
@@ -125,8 +136,7 @@ export class BlocklistService {
   async list(scope?: string): Promise<BlocklistEntry[]> {
     const filter: ListAccountBlocklistOptions =
       scope === undefined ? {} : scopeFilter(parseChannelScope(scope));
-    const entries = await this.#repo.listBlocklistEntries(filter);
-    return entries.map(toBlocklistEntry);
+    return this.#repo.listBlocklistEntries(filter);
   }
 
   /**
@@ -134,37 +144,37 @@ export class BlocklistService {
    * identity is trimmed; adding an existing tuple returns the existing row and
    * leaves its creation time untouched.
    */
-  async add(input: BlocklistEntryInput): Promise<BlocklistEntry> {
-    const validated = validateEntryInput(input);
-    const record = await this.#repo.addBlocklistEntry({
-      extensionId: validated.scope.extensionId,
-      channelKey: validated.scope.channelKey,
-      authorIdentity: validated.authorIdentity,
-    });
-    this.#logger.info('account blocklist entry added', {
-      channelScope: formatChannelScope(validated.scope),
-      extensionId: validated.scope.extensionId,
-      channelKey: validated.scope.channelKey,
-      authorIdentity: validated.authorIdentity,
-    });
-    return toBlocklistEntry(record);
+  async add(
+    input: BlocklistEntryInput,
+    options: AddBlocklistEntryOptions = {},
+  ): Promise<BlocklistEntry> {
+    const key = validateEntryInput(input);
+    options.validateScope?.(key.scope);
+    const { entry, created } = await this.#repo.addBlocklistEntry(key);
+    if (created) {
+      this.#logger.info('account blocklist entry added', {
+        channelScope: formatChannelScope(key.scope),
+        extensionId: key.scope.extensionId,
+        channelKey: key.scope.channelKey,
+        authorIdentity: key.authorIdentity,
+      });
+    }
+    return entry;
   }
 
-  /** Remove one entry; the result is whether it existed. */
+  /** Remove one entry; the result is whether a row was actually removed. */
   async remove(input: BlocklistEntryInput): Promise<boolean> {
-    const validated = validateEntryInput(input);
-    const removed = await this.#repo.removeBlocklistEntry(
-      validated.scope.extensionId,
-      validated.scope.channelKey,
-      validated.authorIdentity,
-    );
-    this.#logger.info('account blocklist entry removed', {
-      channelScope: formatChannelScope(validated.scope),
-      extensionId: validated.scope.extensionId,
-      channelKey: validated.scope.channelKey,
-      authorIdentity: validated.authorIdentity,
-      removed,
-    });
+    const key = validateEntryInput(input);
+    const removed = await this.#repo.removeBlocklistEntry(key);
+    if (removed) {
+      this.#logger.info('account blocklist entry removed', {
+        channelScope: formatChannelScope(key.scope),
+        extensionId: key.scope.extensionId,
+        channelKey: key.scope.channelKey,
+        authorIdentity: key.authorIdentity,
+        removed: true,
+      });
+    }
     return removed;
   }
 
@@ -173,12 +183,8 @@ export class BlocklistService {
    * channel scope. The policy gate asks this for every newly observed,
    * otherwise propagatable interaction.
    */
-  async isBlocked(
-    extensionId: string,
-    channelKey: string,
-    authorIdentity: string,
-  ): Promise<boolean> {
-    return this.#repo.isBlocklisted(extensionId, channelKey, authorIdentity);
+  async isBlocked(key: BlocklistEntryKey): Promise<boolean> {
+    return this.#repo.isBlocklisted(key);
   }
 }
 
@@ -186,10 +192,7 @@ function scopeFilter(scope: ChannelScope): ListAccountBlocklistOptions {
   return { extensionId: scope.extensionId, channelKey: scope.channelKey };
 }
 
-function validateEntryInput(input: BlocklistEntryInput): {
-  readonly scope: ChannelScope;
-  readonly authorIdentity: string;
-} {
+function validateEntryInput(input: BlocklistEntryInput): BlocklistEntryKey {
   const scope = parseChannelScope(input?.scope);
   const authorIdentity = input?.authorIdentity;
   if (typeof authorIdentity !== 'string' || authorIdentity.trim() === '') {
@@ -198,14 +201,4 @@ function validateEntryInput(input: BlocklistEntryInput): {
     );
   }
   return { scope, authorIdentity: authorIdentity.trim() };
-}
-
-function toBlocklistEntry(record: AccountBlocklistEntryRecord): BlocklistEntry {
-  return {
-    scope: formatChannelScope(record),
-    extensionId: record.extensionId,
-    channelKey: record.channelKey,
-    authorIdentity: record.authorIdentity,
-    createdAt: record.createdAt,
-  };
 }
