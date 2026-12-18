@@ -1,4 +1,4 @@
-import type { LinkRef, SiloIdentity } from '../extension/interface.ts';
+import type { LinkRef, LossWindow, SiloIdentity } from '../extension/interface.ts';
 import type { InteractionKind } from '../core/interaction-types.ts';
 
 /**
@@ -54,6 +54,12 @@ export interface SiloAccountRecord {
    * stops being polled until a connect writes a fresh credential and clears it.
    */
   readonly credentialError?: string;
+  /**
+   * Periods of unrecoverable interaction loss reported by the extension and
+   * merged by the poll pipeline. Kept on the account so the admin view can show
+   * the gap after a restart as well as during the run that discovered it.
+   */
+  readonly lossWindows?: readonly LossWindow[];
   readonly createdAt: Date;
 }
 

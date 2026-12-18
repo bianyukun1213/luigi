@@ -1,0 +1,1068 @@
+import { SiloError, siloItemId } from '../extension/interface.ts';
+import type {
+  Capabilities,
+  Classification,
+  CredentialFlow,
+  ErrorDisposition,
+  ExtensionContext,
+  FetchResult,
+  Fetched,
+  ItemAvailability,
+  LinkRef,
+  LossWindow,
+  NormalizedInteraction,
+  PollBounds,
+  PollContext,
+  SiloExtension,
+  SiloIdentity,
+  SiloItemId,
+} from '../extension/interface.ts';
+
+/**
+ * The built-in Telegram extension.
+ *
+ * The Bot API has no history or per-message lookup for a bot and no way to
+ * enumerate reactions on a channel post. This extension therefore only reads
+ * updates delivered while the bot is running: channel posts and comments in
+ * the channel's linked discussion group. Its cursor carries the update offset,
+ * the recent channel-post snapshots needed to normalize a comment, and the
+ * links from discussion messages back to their channel post. All of that is
+ * persisted by the core, so this object holds no state between calls.
+ */
+
+export const TELEGRAM_EXTENSION_ID = 'telegram';
+export const TELEGRAM_DISPLAY_NAME = 'Telegram';
+export const TELEGRAM_DEFAULT_API_BASE_URL = 'https://api.telegram.org';
+export const TELEGRAM_REGISTRATION_URL = 'https://t.me/BotFather';
+export const TELEGRAM_UPDATE_RETENTION_MS = 24 * 60 * 60 * 1_000;
+export const TELEGRAM_LOSS_REASON =
+  'Telegram discarded updates from this period after its 24-hour retention window; ' +
+  'comments in the gap are unrecoverable.';
+export const TELEGRAM_POLL_BOUNDS: PollBounds = {
+  minMs: 2_000,
+  maxMs: 5 * 60_000,
+};
+export const TELEGRAM_CAPABILITIES: Capabilities = {
+  // Channel-post reactions are not enumerable through any bot credential.
+  canEnumerateReactions: false,
+  // The Bot API exposes no history or back-fill method to a bot account.
+  canBackfillHistory: false,
+  // There is no per-message lookup on the Bot API, so the core keeps the
+  // stored snapshot of a source-page interaction.
+  supportsSingleItemFetch: false,
+};
+
+export const DEFAULT_TELEGRAM_LONG_POLL_SECONDS = 10;
+const DEFAULT_PAGE_SIZE = 100;
+
+export interface TelegramUser {
+  readonly id: number;
+  readonly is_bot?: boolean;
+  readonly first_name?: string;
+  readonly last_name?: string;
+  readonly username?: string;
+}
+
+export interface TelegramChat {
+  readonly id: number;
+  readonly type: string;
+  readonly title?: string;
+  readonly username?: string;
+  readonly is_forum?: boolean;
+}
+
+export interface TelegramMessageEntity {
+  readonly type: string;
+  readonly offset: number;
+  readonly length: number;
+  readonly url?: string;
+}
+
+export interface TelegramMessageOrigin {
+  readonly type?: string;
+  readonly date?: number;
+  readonly chat?: TelegramChat;
+  readonly message_id?: number;
+  readonly sender_chat?: TelegramChat;
+  readonly sender_user?: TelegramUser;
+}
+
+export interface TelegramExternalReplyInfo {
+  readonly origin?: TelegramMessageOrigin;
+  readonly chat?: TelegramChat;
+  readonly message_id?: number;
+}
+
+export interface TelegramMessage {
+  readonly message_id: number;
+  readonly date: number;
+  readonly chat: TelegramChat;
+  readonly from?: TelegramUser;
+  readonly sender_chat?: TelegramChat;
+  readonly text?: string;
+  readonly caption?: string;
+  readonly entities?: readonly TelegramMessageEntity[];
+  readonly caption_entities?: readonly TelegramMessageEntity[];
+  readonly message_thread_id?: number;
+  readonly is_topic_message?: boolean;
+  readonly is_automatic_forward?: boolean;
+  readonly reply_to_message?: TelegramMessage;
+  readonly external_reply?: TelegramExternalReplyInfo;
+  readonly forward_origin?: TelegramMessageOrigin;
+}
+
+export interface TelegramUpdate {
+  readonly update_id: number;
+  readonly message?: TelegramMessage;
+  readonly edited_message?: TelegramMessage;
+  readonly channel_post?: TelegramMessage;
+  readonly edited_channel_post?: TelegramMessage;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * The part of a channel post needed later to normalize a comment. Storing it
+ * in the cursor is what lets a nested reply reach the own-site link in the post
+ * without fetching history.
+ */
+export interface TelegramPostSnapshot {
+  readonly channelChatId: number;
+  readonly channelMessageId: number;
+  readonly channelUsername?: string;
+  readonly date: number;
+  readonly text?: string;
+  readonly caption?: string;
+  readonly entities?: readonly TelegramMessageEntity[];
+  readonly captionEntities?: readonly TelegramMessageEntity[];
+}
+
+export type TelegramItem =
+  | { readonly kind: 'channel-post'; readonly post: TelegramPostSnapshot }
+  | {
+      readonly kind: 'comment';
+      readonly message: TelegramMessage;
+      readonly subject: TelegramPostSnapshot;
+    };
+
+export interface TelegramExtensionOptions {
+  /** The Bot API origin. Overridable for tests or a local Bot API server. */
+  readonly apiBaseUrl?: string;
+  /** Alias for `apiBaseUrl`. */
+  readonly baseUrl?: string;
+  /**
+   * Long-poll timeout in seconds. Capped at 10 so the request settles inside
+   * the injected HTTP client's default timeout.
+   */
+  readonly longPollTimeoutSeconds?: number;
+  /** Maximum updates requested per poll, between 1 and 100. */
+  readonly pageSize?: number;
+  /** The extension's clock, injectable for deterministic cursor timing in tests. */
+  readonly now?: () => Date;
+  readonly id?: string;
+  readonly displayName?: string;
+}
+
+interface TelegramCursorState {
+  readonly version: 1;
+  /** The first update identifier not yet consumed. */
+  nextOffset?: number;
+  /** When the previous successful poll started. */
+  polledAt?: string;
+  /** A poll gap that exceeded retention, retained until an identifier discontinuity confirms it. */
+  pendingOutage?: { readonly from: string; readonly to: string };
+  readonly posts: Record<string, TelegramPostSnapshot>;
+  /** Discussion-group message key -> channel-post key (auto-forwards and comments). */
+  readonly links: Record<string, string>;
+  /** Discussion-group thread key -> channel-post key. */
+  readonly threads: Record<string, string>;
+}
+
+/**
+ * The credential instructions shown before the token prompt. The Bot API
+ * delivers channel posts and linked-group comments only to a bot that is a
+ * member with administrator status in both places.
+ */
+export const TELEGRAM_CREDENTIAL_HINT =
+  'Create a bot with @BotFather, add it to your channel and to the linked discussion group ' +
+  'as a member, and make it an administrator in both. It needs channel administrator ' +
+  'status to receive channel posts and discussion-group administrator status to receive ' +
+  'comments. Then paste the bot token supplied by @BotFather.';
+
+export function telegramExtension(
+  options: TelegramExtensionOptions = {},
+): SiloExtension<TelegramItem> {
+  const apiBase = normalizedApiBase(options.apiBaseUrl ?? options.baseUrl);
+  const id = options.id ?? TELEGRAM_EXTENSION_ID;
+  const displayName = options.displayName ?? TELEGRAM_DISPLAY_NAME;
+  const longPollTimeoutSeconds = clampInteger(
+    options.longPollTimeoutSeconds,
+    DEFAULT_TELEGRAM_LONG_POLL_SECONDS,
+    0,
+    10,
+  );
+  const pageSize = clampInteger(options.pageSize, DEFAULT_PAGE_SIZE, 1, 100);
+  const now = options.now ?? (() => new Date());
+
+  const credentialFlow: CredentialFlow = {
+    kind: 'pasteBotToken',
+    label: 'Telegram bot token',
+    hint: TELEGRAM_CREDENTIAL_HINT,
+    registrationUrl: TELEGRAM_REGISTRATION_URL,
+  };
+
+  return {
+    id,
+    displayName,
+    credentialFlow,
+    capabilities: TELEGRAM_CAPABILITIES,
+    pollBounds: TELEGRAM_POLL_BOUNDS,
+
+    async deriveIdentity(ctx: ExtensionContext, credential: string): Promise<SiloIdentity> {
+      const result = await telegramCall(ctx, apiBase, credential, 'getMe');
+      if (!isRecord(result) || !isSafeInteger(result['id'])) {
+        throw new Error('Telegram getMe returned no bot identity');
+      }
+      const user = result as unknown as TelegramUser;
+      const username = nonEmptyString(user.username);
+      const fullName = [nonEmptyString(user.first_name), nonEmptyString(user.last_name)]
+        .filter((part): part is string => part !== undefined)
+        .join(' ');
+      const display = username === undefined ? fullName : `@${username}`;
+      return {
+        accountId: telegramAccountId(user.id),
+        displayName: display === '' ? `Telegram bot ${user.id}` : display,
+        ...(username === undefined ? {} : { profileUrl: `https://t.me/${username}` }),
+      };
+    },
+
+    async fetchItems(
+      ctx: PollContext,
+      identity: SiloIdentity,
+      credential: string,
+    ): Promise<FetchResult<TelegramItem>> {
+      void identity;
+      const pollStarted = now();
+      const state = parseCursor(ctx.cursor);
+      if (state.polledAt !== undefined && state.pendingOutage === undefined) {
+        const previous = Date.parse(state.polledAt);
+        if (
+          Number.isFinite(previous) &&
+          pollStarted.getTime() - previous > TELEGRAM_UPDATE_RETENTION_MS
+        ) {
+          state.pendingOutage = {
+            from: new Date(previous).toISOString(),
+            to: pollStarted.toISOString(),
+          };
+        }
+      }
+
+      const params: Record<string, string | number> = {
+        limit: pageSize,
+        timeout: longPollTimeoutSeconds,
+      };
+      if (state.nextOffset !== undefined) {
+        params['offset'] = state.nextOffset;
+      }
+      const rawUpdates = await telegramCall(ctx, apiBase, credential, 'getUpdates', params);
+      if (!Array.isArray(rawUpdates)) {
+        throw new SiloError('Telegram getUpdates returned a non-list result', 502);
+      }
+      const updates = uniqueUpdates(rawUpdates);
+      const expectedBefore = state.nextOffset;
+      const eligible =
+        expectedBefore === undefined
+          ? updates
+          : updates.filter((update) => update.update_id >= expectedBefore);
+
+      let discontinuity = false;
+      if (expectedBefore !== undefined) {
+        let expected = expectedBefore;
+        for (const update of eligible) {
+          if (update.update_id < expected) continue;
+          if (update.update_id > expected) {
+            discontinuity = true;
+            break;
+          }
+          expected = update.update_id + 1;
+        }
+      }
+
+      const items = new Map<string, Fetched<TelegramItem>>();
+      let latestUpdateId = expectedBefore === undefined ? undefined : expectedBefore - 1;
+      for (const update of eligible) {
+        latestUpdateId =
+          latestUpdateId === undefined
+            ? update.update_id
+            : Math.max(latestUpdateId, update.update_id);
+        if (update.channel_post !== undefined) {
+          recordChannelPost(state, update.channel_post, items);
+        }
+        if (update.edited_channel_post !== undefined) {
+          recordChannelPost(state, update.edited_channel_post, items);
+        }
+        if (update.message !== undefined) {
+          recordMessage(state, update.message, items);
+        }
+        if (update.edited_message !== undefined) {
+          recordMessage(state, update.edited_message, items);
+        }
+      }
+
+      const hasNewUpdate =
+        latestUpdateId !== undefined &&
+        (expectedBefore === undefined || latestUpdateId >= expectedBefore);
+      if (hasNewUpdate && latestUpdateId !== undefined) {
+        state.nextOffset = latestUpdateId + 1;
+      }
+
+      const lossWindows: LossWindow[] = [];
+      if (discontinuity && state.pendingOutage !== undefined) {
+        const from = new Date(state.pendingOutage.from);
+        const to = new Date(state.pendingOutage.to);
+        if (Number.isFinite(from.getTime()) && Number.isFinite(to.getTime())) {
+          lossWindows.push({ from, to, reason: TELEGRAM_LOSS_REASON });
+        }
+        delete state.pendingOutage;
+      } else if (hasNewUpdate && !discontinuity) {
+        delete state.pendingOutage;
+      }
+
+      state.polledAt = pollStarted.toISOString();
+      return {
+        items: [...items.values()],
+        nextCursor: JSON.stringify(state),
+        ...(lossWindows.length === 0 ? {} : { lossWindows }),
+      };
+    },
+
+    async fetchItem(
+      ctx: ExtensionContext,
+      identity: SiloIdentity,
+      itemId: SiloItemId,
+      credential: string,
+    ): Promise<ItemAvailability<TelegramItem>> {
+      void ctx;
+      void identity;
+      void itemId;
+      void credential;
+      /*
+       * INTENTIONALLY NO NETWORK CALL. The Bot API has no history or message
+       * lookup for a bot, and this extension declares no single-item fetch, so
+       * the core serves the stored source-page snapshot. This is also where the
+       * open TDLib question belongs: it is NOT LIVE-VERIFIED here whether a
+       * TDLib bot account may call the history methods that MTProto marks
+       * user-only. No TDLib client is used by this extension.
+       */
+      return { kind: 'unavailable' };
+    },
+
+    classify: telegramClassify,
+    normalize: telegramNormalize,
+
+    canonicalizeSiloUrl(url: string): SiloItemId | null {
+      const canonical = canonicalizeTelegramUrl(url);
+      return canonical === null ? null : siloItemId(canonical);
+    },
+
+    classifyError(error: unknown): ErrorDisposition {
+      if (!(error instanceof SiloError)) return 'transient';
+      switch (error.status) {
+        case 401:
+        case 403:
+          return 'disable';
+        case 420:
+        case 429:
+          return 'rateLimited';
+        case 408:
+        case 409:
+        case 425:
+          return 'transient';
+        default:
+          return error.status >= 500 ? 'transient' : 'permanent';
+      }
+    },
+  };
+}
+
+/** Pure classification: channel posts are the account's own posts, comments are replies. */
+export function telegramClassify(
+  item: TelegramItem,
+  identity: SiloIdentity,
+): Classification {
+  void identity;
+  if (item.kind === 'channel-post') return 'own-post';
+  if (item.kind === 'comment') return 'in-reply-to';
+  return null;
+}
+
+/**
+ * Pure normalization over the fetched shape. A comment's subject post and the
+ * comment itself were attached by the poll, so no network is available or needed
+ * here. The channel post link is the reply-to link so an imported mapping from
+ * that post can reach the own-site original; links in the subject post stay in
+ * the interaction as the same in-body links a receiver needs to verify.
+ */
+export function telegramNormalize(
+  item: TelegramItem,
+  identity: SiloIdentity,
+): NormalizedInteraction {
+  void identity;
+  if (item.kind === 'channel-post') {
+    const post = item.post;
+    return {
+      authorIdentity: `telegram:channel:${post.channelChatId}`,
+      body: postBody(post),
+      siloUrl: channelPostUrl(post),
+      publishedAt: new Date(post.date * 1_000),
+      links: postLinks(post),
+      isPublic: true,
+    };
+  }
+
+  const message = item.message;
+  const links = dedupeLinks([
+    { url: channelPostUrl(item.subject), role: 'reply-to' },
+    ...postLinks(item.subject),
+    ...messageLinks(message),
+  ]);
+  return {
+    authorIdentity: telegramAuthorIdentity(message),
+    body: messageBody(message),
+    siloUrl: messageUrl(message),
+    publishedAt: new Date(message.date * 1_000),
+    links,
+    isPublic: true,
+  };
+}
+
+export function telegramAccountId(userId: number): string {
+  return `telegram:${userId}`;
+}
+
+/**
+ * Canonical key for a t.me post/message URL. The Bot API gives every message a
+ * channel-global (username) or internal (private `t.me/c/...`) address; those
+ * two spellings are kept distinct so a mapping written either way resolves.
+ */
+export function canonicalizeTelegramUrl(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!['t.me', 'www.t.me', 'telegram.me', 'www.telegram.me', 'telegram.dog'].includes(host)) {
+    return null;
+  }
+  let segments: string[];
+  try {
+    segments = parsed.pathname
+      .split('/')
+      .filter((part) => part !== '')
+      .map((part) => decodeURIComponent(part));
+  } catch {
+    return null;
+  }
+  if (segments.length === 3 && segments[0] === 'c') {
+    const internal = segments[1];
+    const messageId = segments[2];
+    if (internal !== undefined && messageId !== undefined && /^\d+$/.test(internal) && /^\d+$/.test(messageId)) {
+      return `telegram:c:${internal}:${messageId}`;
+    }
+    return null;
+  }
+  if (segments.length === 2) {
+    const username = segments[0];
+    const messageId = segments[1];
+    if (
+      username !== undefined &&
+      messageId !== undefined &&
+      /^[A-Za-z][A-Za-z0-9_]{1,}$/.test(username) &&
+      /^\d+$/.test(messageId)
+    ) {
+      return `telegram:@${username.toLowerCase()}:${messageId}`;
+    }
+  }
+  return null;
+}
+
+// -- update processing --------------------------------------------------------
+
+type FetchedMap = Map<string, Fetched<TelegramItem>>;
+
+function recordChannelPost(
+  state: TelegramCursorState,
+  message: TelegramMessage,
+  items: FetchedMap,
+): void {
+  const snapshot = snapshotFromChannelMessage(message);
+  if (snapshot === undefined) return;
+  const key = postKey(snapshot.channelChatId, snapshot.channelMessageId);
+  state.posts[key] = snapshot;
+  items.set(`channel-post:${key}`, {
+    itemId: siloItemId(`channel-post:${key}`),
+    item: { kind: 'channel-post', post: snapshot },
+  });
+}
+
+function recordMessage(
+  state: TelegramCursorState,
+  message: TelegramMessage,
+  items: FetchedMap,
+): void {
+  if (message.is_automatic_forward === true) {
+    registerAutomaticForward(state, message);
+    return;
+  }
+  const subject = resolveCommentSubject(state, message);
+  if (subject === undefined) return;
+  const key = messageKey(message.chat.id, message.message_id);
+  state.links[key] = subject.key;
+  registerThread(state, message, subject.key);
+  items.set(`comment:${key}`, {
+    itemId: siloItemId(`comment:${key}`),
+    item: { kind: 'comment', message, subject: subject.snapshot },
+  });
+}
+
+interface ResolvedSubject {
+  readonly key: string;
+  readonly snapshot: TelegramPostSnapshot;
+}
+
+/**
+ * Find the channel post a discussion-group message belongs to.
+ *
+ * The Bot API documentation says `message_thread_id` is for supergroups and
+ * forum topics; it does not state whether a linked discussion group populates
+ * it for a comment. This has NOT been verified against a live channel in this
+ * environment. The code therefore never assumes it: it first follows an
+ * automatic forward / external reply / stored parent comment, and uses
+ * `message_thread_id` only as an additional lookup when Telegram supplied it.
+ * Both routes yield this same single message identifier, so a comment reachable
+ * both ways is still one item. A live-channel check must record the observed
+ * value at this use site.
+ */
+function resolveCommentSubject(
+  state: TelegramCursorState,
+  message: TelegramMessage,
+): ResolvedSubject | undefined {
+  const keys: string[] = [];
+  const external = message.external_reply;
+  if (external !== undefined) {
+    const origin = external.origin;
+    if (origin?.type === 'channel' && isRecord(origin.chat) && isSafeInteger(origin.message_id)) {
+      keys.push(postKey(origin.chat.id, origin.message_id));
+    } else {
+      const originChat = origin?.chat ?? external.chat;
+      const originMessageId = origin?.message_id ?? external.message_id;
+      if (isRecord(originChat) && isSafeInteger(originChat.id) && isSafeInteger(originMessageId)) {
+        const originKey =
+          originChat.type === 'channel'
+            ? postKey(originChat.id, originMessageId)
+            : messageKey(originChat.id, originMessageId);
+        keys.push(originKey);
+      }
+    }
+  }
+
+  const reply = message.reply_to_message;
+  if (reply !== undefined) {
+    if (reply.is_automatic_forward === true) {
+      const key = registerAutomaticForward(state, reply);
+      if (key !== undefined) keys.push(key);
+    } else {
+      const replySnapshot = snapshotFromChannelMessage(reply);
+      if (replySnapshot !== undefined) {
+        const key = postKey(replySnapshot.channelChatId, replySnapshot.channelMessageId);
+        if (state.posts[key] === undefined) state.posts[key] = replySnapshot;
+        keys.push(key);
+      } else {
+        const linked = state.links[messageKey(reply.chat.id, reply.message_id)];
+        if (linked !== undefined) keys.push(linked);
+      }
+    }
+  }
+
+  for (const key of keys) {
+    const snapshot = state.posts[key];
+    if (snapshot !== undefined) return { key, snapshot };
+  }
+
+  const threadId = message.message_thread_id;
+  if (isSafeInteger(threadId)) {
+    let fromThread =
+      state.threads[threadKey(message.chat.id, threadId)] ??
+      state.links[messageKey(message.chat.id, threadId)];
+    if (fromThread === undefined) {
+      // Another possible Bot API spelling: the thread identifier is the
+      // original channel-post id rather than the id of its automatic forward.
+      // Only accept it when it names exactly one post in the stored cursor.
+      const byChannelMessage = Object.entries(state.posts).filter(
+        ([, post]) => post.channelMessageId === threadId,
+      );
+      if (byChannelMessage.length === 1) fromThread = byChannelMessage[0]?.[0];
+    }
+    if (fromThread !== undefined) {
+      const snapshot = state.posts[fromThread];
+      if (snapshot !== undefined) return { key: fromThread, snapshot };
+    }
+  }
+  const known = state.links[messageKey(message.chat.id, message.message_id)];
+  if (known !== undefined) {
+    const snapshot = state.posts[known];
+    if (snapshot !== undefined) return { key: known, snapshot };
+  }
+  return undefined;
+}
+
+function registerAutomaticForward(
+  state: TelegramCursorState,
+  message: TelegramMessage,
+): string | undefined {
+  const origin = message.forward_origin;
+  if (origin?.type === 'channel' && isRecord(origin.chat) && isSafeInteger(origin.message_id)) {
+    const key = postKey(origin.chat.id, origin.message_id);
+    if (state.posts[key] === undefined && isRecord(origin.chat)) {
+      const snapshot = snapshotFromForwardedMessage(message, origin.chat, origin);
+      if (snapshot !== undefined) state.posts[key] = snapshot;
+    }
+    state.links[messageKey(message.chat.id, message.message_id)] = key;
+    registerThread(state, message, key);
+    return key;
+  }
+
+  // Some server builds may omit forward_origin on an automatic forward. Match
+  // its unchanged content to a channel post already in the cursor if possible.
+  const sender = message.sender_chat;
+  if (sender?.type === 'channel') {
+    const body = messageBody(message);
+    let best: { key: string; distance: number } | undefined;
+    for (const [key, post] of Object.entries(state.posts)) {
+      if (post.channelChatId !== sender.id || postBody(post) !== body) continue;
+      const distance = Math.abs(post.date - message.date);
+      if (best === undefined || distance < best.distance) best = { key, distance };
+    }
+    if (best !== undefined) {
+      state.links[messageKey(message.chat.id, message.message_id)] = best.key;
+      registerThread(state, message, best.key);
+      return best.key;
+    }
+  }
+  return undefined;
+}
+
+function registerThread(
+  state: TelegramCursorState,
+  message: TelegramMessage,
+  post: string,
+): void {
+  if (!isSafeInteger(message.message_thread_id)) return;
+  state.threads[threadKey(message.chat.id, message.message_thread_id)] = post;
+}
+
+function uniqueUpdates(raw: readonly unknown[]): TelegramUpdate[] {
+  const byId = new Map<number, TelegramUpdate>();
+  for (const value of raw) {
+    if (!isRecord(value) || !isSafeInteger(value['update_id'])) continue;
+    const update = value as unknown as TelegramUpdate;
+    byId.set(update.update_id, update);
+  }
+  return [...byId.values()].sort((left, right) => left.update_id - right.update_id);
+}
+
+// -- snapshots and links ------------------------------------------------------
+
+function snapshotFromChannelMessage(message: TelegramMessage): TelegramPostSnapshot | undefined {
+  if (!isRecord(message.chat)) return undefined;
+  if (message.chat.type !== 'channel') return undefined;
+  return snapshotFields(
+    message.chat.id,
+    message.message_id,
+    message.chat.username,
+    message.date,
+    message,
+  );
+}
+
+function snapshotFromForwardedMessage(
+  message: TelegramMessage,
+  channel: TelegramChat,
+  origin: TelegramMessageOrigin,
+): TelegramPostSnapshot | undefined {
+  const channelId = isSafeInteger(channel.id) ? channel.id : undefined;
+  const channelMessageId = isSafeInteger(origin.message_id) ? origin.message_id : undefined;
+  const date = isSafeInteger(origin.date)
+    ? origin.date
+    : isSafeInteger(message.date)
+      ? message.date
+      : undefined;
+  if (channelId === undefined || channelMessageId === undefined || date === undefined) {
+    return undefined;
+  }
+  const username = nonEmptyString(channel.username) ?? nonEmptyString(message.sender_chat?.username);
+  return snapshotFields(channelId, channelMessageId, username, date, message);
+}
+
+function snapshotFields(
+  channelChatId: number,
+  channelMessageId: number,
+  channelUsername: string | undefined,
+  date: number,
+  message: TelegramMessage,
+): TelegramPostSnapshot | undefined {
+  if (!isSafeInteger(channelChatId) || !isSafeInteger(channelMessageId) || !isSafeInteger(date)) {
+    return undefined;
+  }
+  const username = nonEmptyString(channelUsername);
+  const text = stringOrUndefined(message.text);
+  const caption = stringOrUndefined(message.caption);
+  const entities = cleanEntities(message.entities);
+  const captionEntities = cleanEntities(message.caption_entities);
+  return {
+    channelChatId,
+    channelMessageId,
+    ...(username === undefined ? {} : { channelUsername: username }),
+    date,
+    ...(text === undefined ? {} : { text }),
+    ...(caption === undefined ? {} : { caption }),
+    ...(entities === undefined ? {} : { entities }),
+    ...(captionEntities === undefined ? {} : { captionEntities }),
+  };
+}
+
+function cleanEntities(value: unknown): readonly TelegramMessageEntity[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const entities: TelegramMessageEntity[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw)) continue;
+    if (
+      typeof raw['type'] !== 'string' ||
+      !isSafeInteger(raw['offset']) ||
+      !isSafeInteger(raw['length']) ||
+      (raw['offset'] as number) < 0 ||
+      (raw['length'] as number) <= 0
+    ) {
+      continue;
+    }
+    const url = nonEmptyString(raw['url']);
+    entities.push({
+      type: raw['type'],
+      offset: raw['offset'] as number,
+      length: raw['length'] as number,
+      ...(url === undefined ? {} : { url }),
+    });
+  }
+  return entities.length === 0 ? undefined : entities;
+}
+
+function postKey(channelChatId: number, channelMessageId: number): string {
+  return `${channelChatId}:${channelMessageId}`;
+}
+
+function messageKey(chatId: number, messageId: number): string {
+  return `${chatId}:${messageId}`;
+}
+
+function threadKey(chatId: number, threadId: number): string {
+  return `${chatId}:${threadId}`;
+}
+
+// -- pure normalization helpers ----------------------------------------------
+
+function messageBody(message: TelegramMessage): string {
+  return message.text ?? message.caption ?? '';
+}
+
+function postBody(post: TelegramPostSnapshot): string {
+  return post.text ?? post.caption ?? '';
+}
+
+function messageLinks(message: TelegramMessage): LinkRef[] {
+  return extractLinks(
+    [
+      { text: message.text, entities: message.entities },
+      { text: message.caption, entities: message.caption_entities },
+    ],
+    'in-body',
+  );
+}
+
+function postLinks(post: TelegramPostSnapshot): LinkRef[] {
+  return extractLinks(
+    [
+      { text: post.text, entities: post.entities },
+      { text: post.caption, entities: post.captionEntities },
+    ],
+    'in-body',
+  );
+}
+
+function extractLinks(
+  parts: readonly { readonly text: string | undefined; readonly entities: readonly TelegramMessageEntity[] | undefined }[],
+  role: LinkRef['role'],
+): LinkRef[] {
+  const links: LinkRef[] = [];
+  for (const part of parts) {
+    if (part.text === undefined || part.entities === undefined) continue;
+    for (const entity of part.entities) {
+      let url: string | undefined;
+      if (entity.type === 'text_link') {
+        url = nonEmptyString(entity.url);
+      } else if (entity.type === 'url') {
+        url = nonEmptyString(part.text.slice(entity.offset, entity.offset + entity.length));
+      }
+      if (url !== undefined) links.push({ url, role });
+    }
+  }
+  return links;
+}
+
+function dedupeLinks(links: readonly LinkRef[]): LinkRef[] {
+  const byUrl = new Map<string, LinkRef>();
+  for (const link of links) {
+    if (link.url === '') continue;
+    if (!byUrl.has(link.url)) byUrl.set(link.url, link);
+  }
+  return [...byUrl.values()];
+}
+
+function channelPostUrl(post: TelegramPostSnapshot): string {
+  return `${chatBaseUrl(post.channelChatId, post.channelUsername)}/${post.channelMessageId}`;
+}
+
+function messageUrl(message: TelegramMessage): string {
+  return `${chatBaseUrl(message.chat.id, message.chat.username)}/${message.message_id}`;
+}
+
+function chatBaseUrl(chatId: number, username: string | undefined): string {
+  const name = nonEmptyString(username);
+  if (name !== undefined) return `https://t.me/${name}`;
+  const raw = String(chatId);
+  const internal = raw.startsWith('-100')
+    ? raw.slice('-100'.length)
+    : raw.startsWith('-')
+      ? raw.slice(1)
+      : raw;
+  return `https://t.me/c/${internal}`;
+}
+
+function telegramAuthorIdentity(message: TelegramMessage): string {
+  if (isRecord(message.from) && isSafeInteger(message.from.id)) {
+    return telegramAccountId(message.from.id);
+  }
+  if (isRecord(message.sender_chat) && isSafeInteger(message.sender_chat.id)) {
+    return message.sender_chat.type === 'channel'
+      ? `telegram:channel:${message.sender_chat.id}`
+      : `telegram:chat:${message.sender_chat.id}`;
+  }
+  return 'telegram:unknown';
+}
+
+// -- cursor serialization -----------------------------------------------------
+
+function emptyCursorState(): TelegramCursorState {
+  return { version: 1, posts: {}, links: {}, threads: {} };
+}
+
+function parseCursor(raw: string | undefined): TelegramCursorState {
+  if (raw === undefined || raw === '') return emptyCursorState();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return emptyCursorState();
+  }
+  if (!isRecord(parsed) || parsed['version'] !== 1) return emptyCursorState();
+  const state = emptyCursorState();
+  if (isSafeInteger(parsed['nextOffset']) && (parsed['nextOffset'] as number) >= 0) {
+    state.nextOffset = parsed['nextOffset'] as number;
+  }
+  if (typeof parsed['polledAt'] === 'string' && Number.isFinite(Date.parse(parsed['polledAt']))) {
+    state.polledAt = parsed['polledAt'];
+  }
+  const pending = parsed['pendingOutage'];
+  if (
+    isRecord(pending) &&
+    typeof pending['from'] === 'string' &&
+    typeof pending['to'] === 'string' &&
+    Number.isFinite(Date.parse(pending['from'])) &&
+    Number.isFinite(Date.parse(pending['to']))
+  ) {
+    state.pendingOutage = { from: pending['from'], to: pending['to'] };
+  }
+  if (isRecord(parsed['posts'])) {
+    for (const [key, value] of Object.entries(parsed['posts'])) {
+      const snapshot = parseSnapshot(value);
+      if (snapshot !== undefined) state.posts[key] = snapshot;
+    }
+  }
+  copyStringMap(parsed['links'], state.links);
+  copyStringMap(parsed['threads'], state.threads);
+  return state;
+}
+
+function parseSnapshot(raw: unknown): TelegramPostSnapshot | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (
+    !isSafeInteger(raw['channelChatId']) ||
+    !isSafeInteger(raw['channelMessageId']) ||
+    !isSafeInteger(raw['date'])
+  ) {
+    return undefined;
+  }
+  const username = nonEmptyString(raw['channelUsername']);
+  const text = stringOrUndefined(raw['text']);
+  const caption = stringOrUndefined(raw['caption']);
+  const entities = cleanEntities(raw['entities']);
+  const captionEntities = cleanEntities(raw['captionEntities']);
+  return {
+    channelChatId: raw['channelChatId'] as number,
+    channelMessageId: raw['channelMessageId'] as number,
+    ...(username === undefined ? {} : { channelUsername: username }),
+    date: raw['date'] as number,
+    ...(text === undefined ? {} : { text }),
+    ...(caption === undefined ? {} : { caption }),
+    ...(entities === undefined ? {} : { entities }),
+    ...(captionEntities === undefined ? {} : { captionEntities }),
+  };
+}
+
+function copyStringMap(raw: unknown, target: Record<string, string>): void {
+  if (!isRecord(raw)) return;
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === 'string') target[key] = value;
+  }
+}
+
+// -- HTTP ---------------------------------------------------------------------
+
+async function telegramCall(
+  ctx: ExtensionContext,
+  apiBase: string,
+  credential: string,
+  method: 'getMe' | 'getUpdates',
+  params: Readonly<Record<string, string | number>> = {},
+): Promise<unknown> {
+  if (!/^[A-Za-z0-9_.:-]+$/.test(credential)) {
+    throw new SiloError('Telegram bot token is malformed', 401);
+  }
+  const form = new URLSearchParams();
+  for (const [name, value] of Object.entries(params)) form.set(name, String(value));
+  let response: Response;
+  try {
+    response = await ctx.fetch(`${apiBase}/bot${credential}/${method}`, {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+      body: form,
+      signal: ctx.signal,
+    });
+  } catch (error) {
+    if (error instanceof SiloError) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    // The token is part of the Bot API URL, so a transport error could echo it.
+    // The account's disabled/error state is persisted and shown, so redact it.
+    throw new SiloError(
+      `Telegram ${method} request failed: ${redactSecret(detail, credential)}`,
+      503,
+    );
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new SiloError(
+      `Telegram ${method} returned a non-JSON response (HTTP ${response.status})`,
+      response.ok ? 502 : response.status,
+      retryAfterHeaderMs(response.headers.get('retry-after')),
+    );
+  }
+  if (!isRecord(payload)) {
+    throw new SiloError(
+      `Telegram ${method} returned a malformed response`,
+      response.ok ? 502 : response.status,
+    );
+  }
+  if (!response.ok || payload['ok'] !== true) {
+    const code =
+      isSafeInteger(payload['error_code']) && (payload['error_code'] as number) > 0
+        ? (payload['error_code'] as number)
+        : response.ok
+          ? 502
+          : response.status;
+    const description =
+      typeof payload['description'] === 'string' && payload['description'] !== ''
+        ? `: ${redactSecret(payload['description'], credential)}`
+        : '';
+    const parameters = isRecord(payload['parameters']) ? payload['parameters'] : undefined;
+    const retrySeconds = parameters?.['retry_after'];
+    const retryFromBody =
+      typeof retrySeconds === 'number' && Number.isFinite(retrySeconds) && retrySeconds >= 0
+        ? retrySeconds * 1_000
+        : undefined;
+    throw new SiloError(
+      `Telegram ${method} answered ${code}${description}`,
+      code,
+      retryFromBody ?? retryAfterHeaderMs(response.headers.get('retry-after')),
+    );
+  }
+  return payload['result'];
+}
+
+function retryAfterHeaderMs(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1_000;
+  const date = Date.parse(trimmed);
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+}
+
+function redactSecret(text: string, secret: string): string {
+  let redacted = text.split(secret).join('[redacted]');
+  const encoded = encodeURIComponent(secret);
+  if (encoded !== secret) redacted = redacted.split(encoded).join('[redacted]');
+  return redacted;
+}
+
+function normalizedApiBase(value: string | undefined): string {
+  const raw = value ?? TELEGRAM_DEFAULT_API_BASE_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`Telegram apiBaseUrl must be an absolute http(s) URL: ${raw}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Telegram apiBaseUrl must be an absolute http(s) URL: ${raw}`);
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
+function clampInteger(
+  value: number | undefined,
+  fallback: number,
+  minimum: number,
+  maximum: number,
+): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(maximum, Math.max(minimum, Math.trunc(value)));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value);
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+function stringOrUndefined(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}

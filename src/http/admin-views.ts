@@ -1,6 +1,6 @@
 import { escapeHtml } from '../core/html.ts';
 import type { ExaminedItem } from '../core/pipeline.ts';
-import type { SiloIdentity } from '../extension/interface.ts';
+import type { LossWindow, SiloIdentity } from '../extension/interface.ts';
 import type {
   DeliveryState,
   InteractionRecord,
@@ -32,6 +32,7 @@ export interface AdminAccountView {
   readonly disabledAt?: Date;
   readonly disabledReason?: string;
   readonly credentialError?: string;
+  readonly lossWindows?: readonly LossWindow[];
   readonly createdAt: Date;
   readonly connected: boolean;
 }
@@ -533,6 +534,13 @@ function accountState(account: AdminAccountView): string {
         ? '<p class="account-state state-connected"><strong>Connected</strong></p>'
         : '<p class="account-state state-disabled"><strong>Disabled</strong>: ' +
             'no reason was recorded</p>',
+    );
+  }
+  for (const window of account.lossWindows ?? []) {
+    parts.push(
+      '<p class="loss-window"><strong>Loss window</strong>: interactions were lost from ' +
+        `${timestamp(window.from, 'an unrecorded time')} to ` +
+        `${timestamp(window.to, 'an unrecorded time')} — ${escapeHtml(window.reason)}</p>`,
     );
   }
   return parts.join('');

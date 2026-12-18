@@ -3,6 +3,7 @@ import { DeliveryService, clearedAttemptFields } from '../delivery/delivery.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
 import type {
   ExtensionContext,
+  LossWindow,
   NormalizedInteraction,
   RedirectAuthorization,
 } from '../extension/interface.ts';
@@ -422,7 +423,7 @@ export class Pipeline {
       if (recorded.outcome === 'created') created += 1;
       else if (recorded.outcome === 'updated') updated += 1;
       else unchanged += 1;
-      if (recorded.page !== undefined) sourcePagesMinted.push(recorded.page);
+    if (recorded.page !== undefined) sourcePagesMinted.push(recorded.page);
       targetsCreated.push(...recorded.targets);
     }
 
@@ -430,12 +431,14 @@ export class Pipeline {
     // replaced the credential and cleared the fault while the silo call was in
     // flight, and this write must not restore the snapshot from before it.
     const latest = (await this.#repo.getSiloAccount(siloAccountId)) ?? account;
+    const lossWindows = mergeLossWindows(latest.lossWindows, fetched.lossWindows);
     await this.#repo.updateSiloAccount({
       ...latest,
       // The core hands the cursor back unread, so it cannot know that an absent
       // one means "forget my mark"; an extension that means that can return ''.
       cursor: fetched.nextCursor ?? latest.cursor,
       lastPolledAt: now,
+      ...(lossWindows === undefined ? {} : { lossWindows }),
     });
 
     const delivery = await this.deliverPending();
@@ -905,6 +908,44 @@ export class Pipeline {
 
 /** Bound on the in-memory explanation feed; it is a view aid, not a store. */
 const MAX_EXAMINED_ITEMS = 200;
+
+/**
+ * Add the losses an extension reported to those already on the account. A
+ * window is keyed by its bounds and explanation, so replaying the same report
+ * (for example after a crash before the cursor write) cannot duplicate it.
+ */
+function mergeLossWindows(
+  previous: readonly LossWindow[] | undefined,
+  reported: readonly LossWindow[] | undefined,
+): readonly LossWindow[] | undefined {
+  if (previous === undefined && reported === undefined) return undefined;
+  const byKey = new Map<string, LossWindow>();
+  for (const window of [...(previous ?? []), ...(reported ?? [])]) {
+    if (
+      !(window.from instanceof Date) ||
+      !(window.to instanceof Date) ||
+      !Number.isFinite(window.from.getTime()) ||
+      !Number.isFinite(window.to.getTime()) ||
+      window.from.getTime() > window.to.getTime() ||
+      typeof window.reason !== 'string'
+    ) {
+      throw new Error('the extension reported a malformed loss window');
+    }
+    const copy: LossWindow = {
+      from: new Date(window.from.getTime()),
+      to: new Date(window.to.getTime()),
+      reason: window.reason,
+    };
+    byKey.set(`${copy.from.getTime()}|${copy.to.getTime()}|${copy.reason}`, copy);
+  }
+  const merged = [...byKey.values()].sort((left, right) => {
+    const byFrom = left.from.getTime() - right.from.getTime();
+    if (byFrom !== 0) return byFrom;
+    const byTo = left.to.getTime() - right.to.getTime();
+    return byTo !== 0 ? byTo : left.reason.localeCompare(right.reason);
+  });
+  return merged.length === 0 ? undefined : merged;
+}
 
 /**
  * A target made due immediately with no stale outcome from its previous

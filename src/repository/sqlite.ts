@@ -9,7 +9,7 @@ import { systemClock } from '../core/clock.ts';
 import { INTERACTION_KINDS } from '../core/interaction-types.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
-import type { LinkRef, SiloIdentity } from '../extension/interface.ts';
+import type { LinkRef, LossWindow, SiloIdentity } from '../extension/interface.ts';
 import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import { DELIVERY_STATES, SOURCE_PAGE_STATES } from './interface.ts';
 import type {
@@ -161,8 +161,8 @@ export class SqliteRepository implements Repository {
             `INSERT INTO silo_accounts
                (id, extension_id, identity_account, identity_json, credential,
                 cursor, last_polled_at, next_poll_at, poll_interval_ms, disabled_at,
-                disabled_reason, credential_error, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                disabled_reason, credential_error, loss_windows_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -177,6 +177,7 @@ export class SqliteRepository implements Repository {
             bindInstant(account.disabledAt),
             bindText(account.disabledReason),
             bindText(account.credentialError),
+            bindOptionalJson(account.lossWindows),
             toEpoch(this.#clock.now()),
           );
       } catch (error) {
@@ -213,7 +214,7 @@ export class SqliteRepository implements Repository {
              extension_id = ?, identity_account = ?, identity_json = ?,
              credential = ?, cursor = ?, last_polled_at = ?, next_poll_at = ?,
              poll_interval_ms = ?, disabled_at = ?, disabled_reason = ?,
-             credential_error = ?
+             credential_error = ?, loss_windows_json = ?
            WHERE id = ?`,
         )
         .run(
@@ -228,6 +229,7 @@ export class SqliteRepository implements Repository {
           bindInstant(account.disabledAt),
           bindText(account.disabledReason),
           bindText(account.credentialError),
+          bindOptionalJson(account.lossWindows),
           account.id,
         );
       requireChanged(result, 'silo account', account.id);
@@ -734,6 +736,7 @@ export class SqliteRepository implements Repository {
  * database.
  */
 function toSiloAccount(row: Row): SiloAccountRecord {
+  const lossWindows = lossWindowsAt(row, 'loss_windows_json');
   return {
     id: textAt(row, 'id'),
     extensionId: textAt(row, 'extension_id'),
@@ -746,8 +749,40 @@ function toSiloAccount(row: Row): SiloAccountRecord {
     disabledAt: optionalInstantAt(row, 'disabled_at'),
     disabledReason: optionalTextAt(row, 'disabled_reason'),
     credentialError: optionalTextAt(row, 'credential_error'),
+    ...(lossWindows === undefined ? {} : { lossWindows }),
     createdAt: instantAt(row, 'created_at'),
   };
+}
+
+function bindOptionalJson(value: unknown): string | null {
+  return value === undefined ? null : JSON.stringify(value);
+}
+
+/** Decode the extension-reported loss windows, refusing a malformed persisted value. */
+function lossWindowsAt(row: Row, column: string): readonly LossWindow[] | undefined {
+  const raw = optionalTextAt(row, column);
+  if (raw === undefined) return undefined;
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) {
+    throw new Error(`column ${column} holds a loss-window list that is not an array`);
+  }
+  return parsed.map((entry: unknown): LossWindow => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new Error(`column ${column} holds a malformed loss window`);
+    }
+    const record = entry as Record<string, unknown>;
+    const from = new Date(record['from'] as string | number);
+    const to = new Date(record['to'] as string | number);
+    const reason = record['reason'];
+    if (
+      !Number.isFinite(from.getTime()) ||
+      !Number.isFinite(to.getTime()) ||
+      typeof reason !== 'string'
+    ) {
+      throw new Error(`column ${column} holds a malformed loss window`);
+    }
+    return { from, to, reason };
+  });
 }
 
 function toInteraction(row: Row): InteractionRecord {

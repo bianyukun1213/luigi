@@ -48,7 +48,7 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
 | `dataDir` | Required data directory. A relative path is resolved against the configuration file's directory. It is created if absent. |
 | `listen` | Required loopback `host:port` the HTTP listener binds (`127.0.0.1:8731`, `[::1]:8731`, or `localhost:8731`). A non-loopback address fails startup. |
 | `adminToken` | Required management token for the admin surface. |
-| `extensions` | Optional object keyed by extension id. The built-in `mastodon` extension reads its own `instanceUrl`, `clientId`, and `clientSecret` from this object. |
+| `extensions` | Optional object keyed by extension id. The built-in `mastodon` extension reads its own `instanceUrl`, `clientId`, and `clientSecret` from this object. The built-in `telegram` extension accepts an optional `apiBaseUrl` (default `https://api.telegram.org`), `longPollTimeoutSeconds`, and `pageSize`; a normal installation can omit them. |
 
 The configuration is read once at startup; a change takes effect on the next
 restart. Startup validates the configuration and key, takes an exclusive lock on
@@ -89,6 +89,43 @@ For accounts on additional instances, add entries whose ids begin with
 `clientId`, and `clientSecret`, then run `luigi connect mastodon-work`. Each
 alias is a separate registered extension and keeps its own credential and
 schedule.
+
+### Connecting Telegram
+
+`luigi` also ships a `telegram` extension that reads comments on a channel's
+posts. Create a bot with [@BotFather](https://t.me/BotFather), add the bot to
+your channel and to the channel's linked discussion group as a member, and make
+it an **administrator in both**. It needs channel administrator status to
+receive channel posts and discussion-group administrator status to receive the
+comments. Then run:
+
+```sh
+node src/cli.ts connect telegram --config ./luigi.config.json
+```
+
+The command prints the bot-token label, the membership and administrator
+instructions, and the BotFather registration link before reading the token
+from standard input. The derived identity is stored on the silo account; the
+token is encrypted like every other silo credential.
+
+The extension long-polls the Bot API and persists the update offset, so a
+restart resumes from the last confirmed offset. It only calls `getMe` and
+`getUpdates`: the Bot API has no history or back-fill call for a bot and no
+channel-post reaction list, so the extension declares both capabilities
+unsupported. Direct replies to a channel post and replies anywhere in its
+discussion thread become `in-reply-to` Webmentions. A comment authored by the
+bot itself is refused by the core own-action policy and produces no stored
+interaction. Channel post URLs are recognized in both `t.me/<channel>/<id>`
+and private `t.me/c/<channel>/<id>` form, so a syndication mapping can point
+either at the post's own-site link or at the channel post itself.
+
+The Bot API keeps undelivered updates for at most 24 hours and exposes no way
+to retrieve an expired update. When a successful poll sees an update-id
+discontinuity after a gap longer than that, the extension records a loss window
+from the previous successful poll to the recovery poll. The account page shows
+that period and its explanation, and the window survives restarts. A missing
+reply parent that expired before the bot started is not recoverable; there is
+no history or back-fill request to hide the gap.
 
 Source pages are served from the loopback listener at `/i/<opaqueId>` with no
 token, and the URL rendered in each page is built from `publicUrl`. The URL is

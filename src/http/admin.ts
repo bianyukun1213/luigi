@@ -728,6 +728,7 @@ function toAccountView(
     disabledAt: account.disabledAt,
     disabledReason: account.disabledReason,
     credentialError: account.credentialError,
+    ...(account.lossWindows === undefined ? {} : { lossWindows: account.lossWindows }),
     createdAt: account.createdAt,
     connected:
       account.credential !== '' &&

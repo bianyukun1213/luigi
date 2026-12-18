@@ -149,6 +149,25 @@ export interface FetchResult<Item> {
    * that absence means "forget my mark". Return `''` to clear it.
    */
   readonly nextCursor?: string;
+  /**
+   * Periods in which the silo is known to have discarded interactions before
+   * this extension could read them. The core persists these on the silo account
+   * and shows them in the admin account view; it only merges and displays them.
+   */
+  readonly lossWindows?: readonly LossWindow[];
+}
+
+/**
+ * One recorded period of unrecoverable loss reported by an extension.
+ *
+ * Both bounds are instants: `from` is the previous successful poll before the
+ * loss began, `to` is when the extension observed the gap. The reason is the
+ * extension's explanation in its own vocabulary and is shown verbatim.
+ */
+export interface LossWindow {
+  readonly from: Date;
+  readonly to: Date;
+  readonly reason: string;
 }
 
 /**

@@ -708,7 +708,7 @@ test('Mastodon reads every page of favourites and boosts on an own post', async 
 test('the shipped registry registers Mastodon and applies its optional configured instance', () => {
   const shipped = createExtensionRegistry();
   assert.ok(shipped.get('mastodon') !== undefined);
-  assert.deepEqual(shipped.ids(), ['mastodon']);
+  assert.deepEqual(shipped.ids(), ['mastodon', 'telegram']);
   const configured = createExtensionRegistry({
     mastodon: {
       instanceUrl: 'https://configured.example',
@@ -737,7 +737,7 @@ test('the shipped registry registers Mastodon and applies its optional configure
       clientSecret: 'work-secret',
     },
   });
-  assert.deepEqual(multiple.ids(), ['mastodon', 'mastodon-work']);
+  assert.deepEqual(multiple.ids(), ['mastodon', 'mastodon-work', 'telegram']);
   const work = multiple.get('mastodon-work');
   assert.ok(work !== undefined);
   assert.equal(work.displayName, 'Mastodon (work)');

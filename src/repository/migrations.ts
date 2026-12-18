@@ -168,6 +168,11 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
        ) STRICT`,
     ],
   },
+  {
+    version: 6,
+    name: 'silo account loss windows',
+    statements: [`ALTER TABLE silo_accounts ADD COLUMN loss_windows_json TEXT`],
+  },
 ];
 
 /** The newest schema version this build knows how to produce. */
