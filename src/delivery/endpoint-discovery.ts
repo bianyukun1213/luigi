@@ -1,5 +1,6 @@
 import { html as parse5Html, parse, type DefaultTreeAdapterTypes } from 'parse5';
 
+import { walkHtmlElements } from '../core/html-walk.ts';
 import { eligibleUrl, type GuardedFetch } from './guarded-fetch.ts';
 
 /**
@@ -76,12 +77,7 @@ export function findAdvertisedEndpoints(html: string): string[] {
   try {
     const document = parse(html);
     const found: string[] = [];
-    const pending: DefaultTreeAdapterTypes.ChildNode[] = [...document.childNodes].reverse();
-
-    while (pending.length > 0) {
-      const node = pending.pop();
-      if (node === undefined || !isElement(node)) continue;
-
+    walkHtmlElements(document, (node) => {
       if (isHtmlElement(node, 'link') || isHtmlElement(node, 'a')) {
         const href = getAttribute(node, 'href');
         if (hasWebmentionRelation(getAttribute(node, 'rel')) && href !== undefined && href !== '') {
@@ -91,13 +87,8 @@ export function findAdvertisedEndpoints(html: string): string[] {
 
       // The inert contents of an HTML template live in `node.content`, a separate
       // fragment that is never walked. Its own `childNodes` stay untouched.
-      if (isHtmlElement(node, 'template')) continue;
-
-      for (let index = node.childNodes.length - 1; index >= 0; index -= 1) {
-        const child = node.childNodes[index];
-        if (child !== undefined) pending.push(child);
-      }
-    }
+      if (isHtmlElement(node, 'template')) return false;
+    });
 
     return found;
   } catch {
@@ -229,10 +220,6 @@ export function cacheTtlMs(
 /** A URL that the transport can act on, or `undefined` for one it cannot. */
 export function resolve(reference: string, baseUrl: string): string | undefined {
   return eligibleUrl(reference, baseUrl);
-}
-
-function isElement(node: DefaultTreeAdapterTypes.ChildNode): node is DefaultTreeAdapterTypes.Element {
-  return 'tagName' in node;
 }
 
 function isHtmlElement(node: DefaultTreeAdapterTypes.Element, tagName: string): boolean {

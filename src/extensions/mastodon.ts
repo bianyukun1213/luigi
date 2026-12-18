@@ -3,6 +3,7 @@ import type { HtmlToTextOptions } from 'html-to-text';
 import { parseFragment } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 
+import { walkHtmlElements } from '../core/html-walk.ts';
 import { SiloError, siloItemId } from '../extension/interface.ts';
 import type {
   Capabilities,
@@ -534,10 +535,12 @@ export function statusUrl(status: MastodonStatus, instanceBase: string): string 
 }
 
 export function statusText(status: MastodonStatus): string {
-  const raw = status.content ?? status.text ?? '';
+  if (typeof status.content !== 'string') {
+    return trimDecodedText((status.text ?? '').replace(/\u00a0/g, ' '));
+  }
   let text: string;
   try {
-    text = convert(raw, STATUS_HTML_TO_TEXT_OPTIONS);
+    text = convert(status.content, STATUS_HTML_TO_TEXT_OPTIONS);
   } catch {
     text = '';
   }
@@ -633,15 +636,8 @@ function anchorHrefs(html: string): string[] {
   }
   const hrefs: string[] = [];
   const seen = new Set<string>();
-  const stack: DefaultTreeAdapterTypes.ChildNode[] = [];
-  for (let index = fragment.childNodes.length - 1; index >= 0; index -= 1) {
-    const child = fragment.childNodes[index];
-    if (child !== undefined) stack.push(child);
-  }
-  while (stack.length > 0) {
-    const node = stack.pop();
-    if (node === undefined || !('tagName' in node)) continue;
-    if (NON_VISIBLE_CONTAINERS.has(node.tagName)) continue;
+  walkHtmlElements(fragment, (node) => {
+    if (NON_VISIBLE_CONTAINERS.has(node.tagName)) return false;
     if (node.tagName === 'a') {
       const href = node.attrs.find((attribute) => attribute.name === 'href')?.value.trim();
       if (href !== undefined && href !== '' && !seen.has(href)) {
@@ -649,21 +645,22 @@ function anchorHrefs(html: string): string[] {
         hrefs.push(href);
       }
     }
-    for (let index = node.childNodes.length - 1; index >= 0; index -= 1) {
-      const child = node.childNodes[index];
-      if (child !== undefined) stack.push(child);
-    }
-  }
+  });
   return hrefs;
 }
 
 const ONE_LINE_BLOCK = { leadingLineBreaks: 1, trailingLineBreaks: 1 };
+const HEADING_SELECTORS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'].map((selector) => ({
+  selector,
+  format: 'heading',
+  options: { uppercase: false, ...ONE_LINE_BLOCK },
+}));
 
 /** Plain visible status text: no markdown, no appended URLs, and no line wrapping. */
 const STATUS_HTML_TO_TEXT_OPTIONS: HtmlToTextOptions = {
   wordwrap: false,
   decodeEntities: true,
-  preserveNewlines: false,
+  preserveNewlines: true,
   baseElements: {
     selectors: ['body'],
     orderBy: 'occurrence',
@@ -682,36 +679,7 @@ const STATUS_HTML_TO_TEXT_OPTIONS: HtmlToTextOptions = {
     { selector: 'ol', format: 'block', options: ONE_LINE_BLOCK },
     { selector: 'li', format: 'block', options: ONE_LINE_BLOCK },
     { selector: 'blockquote', format: 'block', options: ONE_LINE_BLOCK },
-    {
-      selector: 'h1',
-      format: 'heading',
-      options: { uppercase: false, ...ONE_LINE_BLOCK },
-    },
-    {
-      selector: 'h2',
-      format: 'heading',
-      options: { uppercase: false, ...ONE_LINE_BLOCK },
-    },
-    {
-      selector: 'h3',
-      format: 'heading',
-      options: { uppercase: false, ...ONE_LINE_BLOCK },
-    },
-    {
-      selector: 'h4',
-      format: 'heading',
-      options: { uppercase: false, ...ONE_LINE_BLOCK },
-    },
-    {
-      selector: 'h5',
-      format: 'heading',
-      options: { uppercase: false, ...ONE_LINE_BLOCK },
-    },
-    {
-      selector: 'h6',
-      format: 'heading',
-      options: { uppercase: false, ...ONE_LINE_BLOCK },
-    },
+    ...HEADING_SELECTORS,
     { selector: 'head', format: 'skip' },
     { selector: 'title', format: 'skip' },
     { selector: 'script', format: 'skip' },

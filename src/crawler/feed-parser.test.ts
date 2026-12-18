@@ -108,6 +108,72 @@ test('a namespace-prefixed Atom feed without an XML declaration is still recogni
   });
 });
 
+test('leading whitespace and a BOM before the XML declaration still produce entries', () => {
+  const atom = parseFeedDocument({
+    url: 'https://own.example/blog/feed.xml',
+    body:
+      '\uFEFF\r\n  <?xml version="1.0" encoding="utf-8"?>\n' +
+      '<atom:feed xmlns:atom="http://www.w3.org/2005/Atom">' +
+      '<atom:entry><atom:link rel="alternate" href="/blog/posts/after-whitespace"/>' +
+      '<atom:updated>2026-02-02T00:00:00Z</atom:updated></atom:entry>' +
+      '</atom:feed>',
+  });
+
+  assert.deepEqual(atom, {
+    feedUrls: [],
+    entries: [
+      {
+        permalink: 'https://own.example/blog/posts/after-whitespace',
+        syndicationUrls: [],
+        updatedAt: '2026-02-02T00:00:00Z',
+      },
+    ],
+    syndicationUrls: [],
+  });
+
+  const rss = parseFeedDocument({
+    url: 'https://own.example/feed.xml',
+    body:
+      '\r\n\t<?xml version="1.0"?>\r\n' +
+      '<rss version="2.0"><channel>' +
+      '<item><link>https://own.example/posts/after-leading-whitespace</link>' +
+      '<pubDate>2026-02-03T00:00:00Z</pubDate></item>' +
+      '</channel></rss>',
+  });
+
+  assert.deepEqual(rss, {
+    feedUrls: [],
+    entries: [
+      {
+        permalink: 'https://own.example/posts/after-leading-whitespace',
+        syndicationUrls: [],
+        publishedAt: '2026-02-03T00:00:00Z',
+      },
+    ],
+    syndicationUrls: [],
+  });
+
+  const bomAfterWhitespace = parseFeedDocument({
+    url: 'https://own.example/feed.xml',
+    body:
+      '\r\n\uFEFF<?xml version="1.0"?>' +
+      '<rss version="2.0"><channel>' +
+      '<item><link>https://own.example/posts/after-leading-space-bom</link></item>' +
+      '</channel></rss>',
+  });
+
+  assert.deepEqual(bomAfterWhitespace, {
+    feedUrls: [],
+    entries: [
+      {
+        permalink: 'https://own.example/posts/after-leading-space-bom',
+        syndicationUrls: [],
+      },
+    ],
+    syndicationUrls: [],
+  });
+});
+
 test('a single Atom entry is still a one-item list', () => {
   const result = parseFeedDocument({
     url: 'https://own.example/blog/feed.xml',
@@ -262,6 +328,29 @@ test('XML pagination prefers a feed/channel next link and otherwise uses the HTT
   });
 });
 
+test('a feed-level next link after entries still paginates while entry next links are ignored', () => {
+  const result = parseFeedDocument({
+    url: 'https://own.example/blog/feed.xml',
+    contentType: 'application/atom+xml',
+    body:
+      '<?xml version="1.0"?>' +
+      '<feed xmlns="http://www.w3.org/2005/Atom">' +
+      '<entry><link rel="alternate" href="/blog/posts/one"/>' +
+      '<link rel="next" href="https://own.example/posts/entry-next"/></entry>' +
+      '<link rel="next" href="/blog/feed.xml?page=2#older"/>' +
+      '</feed>',
+  });
+
+  assert.deepEqual(result, {
+    feedUrls: [],
+    entries: [
+      { permalink: 'https://own.example/blog/posts/one', syndicationUrls: [] },
+    ],
+    syndicationUrls: [],
+    nextPageUrl: 'https://own.example/blog/feed.xml?page=2',
+  });
+});
+
 test('XML entries merge by permalink, keep first occurrence order on timestamp ties, and sort newest first', () => {
   const body = [
     '<?xml version="1.0"?>',
@@ -345,6 +434,7 @@ test('malformed or empty XML never throws and yields no usable entries', () => {
   const malformedBodies = [
     '<?xml version="1.0"?><rss version="2.0"><channel><item><link>https://own.example/posts/unclosed</link></item></channel>',
     '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><link href="https://own.example/posts/two"></entry></feed>',
+    '\r\n<?xml version="1.0"?><rss version="2.0"><channel><item><link>https://own.example/posts/broken-leading</link></item></channel></wrong>',
     'this is not XML at all',
     '',
   ];

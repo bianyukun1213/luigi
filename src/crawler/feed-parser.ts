@@ -75,7 +75,6 @@ const feedXmlParser = new XMLParser({
 const XML_TEXT_NODE = '#text';
 const XML_ATTRIBUTES_NODE = ':@';
 const XML_ATTRIBUTE_PREFIX = '@_';
-type XmlRecord = Record<string, unknown>;
 
 interface Mf2Item {
   readonly type?: readonly string[];
@@ -109,7 +108,7 @@ interface MutableEntry {
 export function parseFeedDocument(input: FeedDocumentInput): ParsedFeedDocument {
   const body = stripBom(input.body);
   const contentType = normalizedContentType(input.contentType);
-  const trimmed = body.trimStart();
+  const trimmed = stripBom(body.trimStart());
 
   const isHtml =
     contentType.includes('html') || /^(?:<!doctype\s+html|<html\b)/i.test(trimmed);
@@ -124,7 +123,7 @@ export function parseFeedDocument(input: FeedDocumentInput): ParsedFeedDocument 
     /^<\?xml\b/i.test(trimmed) ||
     /^<(?:[\w.-]+:)?(?:rss|feed|rdf:RDF)\b/i.test(trimmed);
   if (isXml) {
-    return parseXmlDocument(body, input.url, input.linkHeader);
+    return parseXmlDocument(trimmed, input.url, input.linkHeader);
   }
 
   return parseHtmlDocument(body, input.url, input.linkHeader, input.permalink);
@@ -304,7 +303,7 @@ function emptyXmlDocument(
   };
 }
 
-function parseAtomEntry(entry: XmlRecord, base: string): ParsedFeedEntry {
+function parseAtomEntry(entry: JsonRecord, base: string): ParsedFeedEntry {
   const children = xmlChildrenOf(entry);
   const { permalink: linkedPermalink, syndication } = scanEntryLinks(children, base, false);
   let permalink = linkedPermalink;
@@ -324,7 +323,7 @@ function parseAtomEntry(entry: XmlRecord, base: string): ParsedFeedEntry {
   };
 }
 
-function parseRssEntry(item: XmlRecord, base: string): ParsedFeedEntry {
+function parseRssEntry(item: JsonRecord, base: string): ParsedFeedEntry {
   const children = xmlChildrenOf(item);
   const { permalink: linkedPermalink, syndication } = scanEntryLinks(children, base, true);
   let permalink = linkedPermalink;
@@ -538,21 +537,14 @@ function nextRelationValues(
 }
 
 function nextFromXml(nodes: readonly unknown[], base: string): string | undefined {
-  const links: XmlRecord[] = [];
-  const visit = (list: readonly unknown[]): void => {
-    for (const candidate of list) {
-      if (!isRecord(candidate)) continue;
-      const name = xmlElementName(candidate);
-      if (name === undefined) continue;
-      const localName = name.toLowerCase();
-      // Entry/item links describe a post. Feed pagination links live on the
-      // feed or channel itself, outside any entry or item subtree.
-      if (localName === 'entry' || localName === 'item') continue;
-      if (localName === 'link') links.push(candidate);
-      visit(xmlChildren(candidate, name));
-    }
-  };
-  visit(nodes);
+  const links: JsonRecord[] = [];
+  walkXmlNodes(nodes, (element) => {
+    const localName = element.name.toLowerCase();
+    // Entry/item links describe a post. Feed pagination links live on the
+    // feed or channel itself, outside any entry or item subtree.
+    if (localName === 'entry' || localName === 'item') return false;
+    if (localName === 'link') links.push(element.node);
+  });
 
   for (const link of links) {
     const attributes = xmlAttributes(link);
@@ -566,26 +558,19 @@ function nextFromXml(nodes: readonly unknown[], base: string): string | undefine
   return undefined;
 }
 
-function collectXmlElements(nodes: readonly unknown[], localName: string): XmlRecord[] {
+function collectXmlElements(nodes: readonly unknown[], localName: string): JsonRecord[] {
   const wanted = localName.toLowerCase();
-  const found: XmlRecord[] = [];
-  const visit = (list: readonly unknown[]): void => {
-    for (const candidate of list) {
-      if (!isRecord(candidate)) continue;
-      const name = xmlElementName(candidate);
-      if (name === undefined) continue;
-      if (name.toLowerCase() === wanted) found.push(candidate);
-      visit(xmlChildren(candidate, name));
-    }
-  };
-  visit(nodes);
+  const found: JsonRecord[] = [];
+  walkXmlNodes(nodes, (element) => {
+    if (element.name.toLowerCase() === wanted) found.push(element.node);
+  });
   return found;
 }
 
 function firstXmlElement(
   nodes: readonly unknown[],
   localName: string,
-): XmlRecord | undefined {
+): JsonRecord | undefined {
   return collectXmlElements(nodes, localName)[0];
 }
 
@@ -594,42 +579,66 @@ function xmlElementText(nodes: readonly unknown[], localName: string): string {
   return element === undefined ? '' : xmlTextOf(xmlChildrenOf(element));
 }
 
-function xmlElementName(node: XmlRecord): string | undefined {
+interface XmlElement {
+  readonly node: JsonRecord;
+  readonly name: string;
+  readonly children: readonly unknown[];
+}
+
+function xmlElementOf(node: JsonRecord): XmlElement | undefined {
   for (const key of Object.keys(node)) {
-    if (key !== XML_TEXT_NODE && key !== XML_ATTRIBUTES_NODE) return key;
+    if (key === XML_TEXT_NODE || key === XML_ATTRIBUTES_NODE) continue;
+    const children = node[key];
+    return { node, name: key, children: Array.isArray(children) ? children : [] };
   }
   return undefined;
 }
 
-function xmlChildren(node: XmlRecord, name: string): readonly unknown[] {
-  const children = node[name];
-  return Array.isArray(children) ? children : [];
+/**
+ * Walk fast-xml-parser's order-preserving node list depth-first.
+ *
+ * `visit` receives each element and may return `false` to skip that element's
+ * subtree. Text nodes are delivered to `onText` in document order.
+ */
+function walkXmlNodes(
+  nodes: readonly unknown[],
+  visit: (element: XmlElement) => boolean | void,
+  onText?: (text: string) => void,
+): void {
+  const pending: unknown[] = [];
+  for (let index = nodes.length - 1; index >= 0; index -= 1) {
+    const node = nodes[index];
+    if (node !== undefined) pending.push(node);
+  }
+  while (pending.length > 0) {
+    const candidate = pending.pop();
+    if (!isRecord(candidate)) continue;
+    const text = candidate[XML_TEXT_NODE];
+    if (typeof text === 'string') {
+      onText?.(text);
+      continue;
+    }
+    const element = xmlElementOf(candidate);
+    if (element === undefined) continue;
+    if (visit(element) === false) continue;
+    for (let index = element.children.length - 1; index >= 0; index -= 1) {
+      const child = element.children[index];
+      if (child !== undefined) pending.push(child);
+    }
+  }
 }
 
-function xmlChildrenOf(node: XmlRecord): readonly unknown[] {
-  const name = xmlElementName(node);
-  return name === undefined ? [] : xmlChildren(node, name);
+function xmlChildrenOf(node: JsonRecord): readonly unknown[] {
+  return xmlElementOf(node)?.children ?? [];
 }
 
 function xmlTextOf(nodes: readonly unknown[]): string {
   const pieces: string[] = [];
-  const visit = (list: readonly unknown[]): void => {
-    for (const candidate of list) {
-      if (!isRecord(candidate)) continue;
-      const text = candidate[XML_TEXT_NODE];
-      if (typeof text === 'string') {
-        pieces.push(text);
-        continue;
-      }
-      const name = xmlElementName(candidate);
-      if (name !== undefined) visit(xmlChildren(candidate, name));
-    }
-  };
-  visit(nodes);
+  walkXmlNodes(nodes, () => {}, (text) => pieces.push(text));
   return pieces.join('').replace(/\s+/g, ' ').trim();
 }
 
-function xmlAttributes(node: XmlRecord): ReadonlyMap<string, string> {
+function xmlAttributes(node: JsonRecord): ReadonlyMap<string, string> {
   const attributes = new Map<string, string>();
   const raw = node[XML_ATTRIBUTES_NODE];
   if (!isRecord(raw)) return attributes;
