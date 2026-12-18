@@ -4,14 +4,14 @@
 
 **Blocked by:** 01 (single-user-core), 02 (credential-encryption)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Starting with a valid configuration starts one process that listens only on the configured loopback address.
-- [ ] Invalid JSON, a missing required setting, an empty `ownSites`, and a non-loopback listen address each fail startup with a message naming the setting.
-- [ ] A missing, malformed, or wrong-length encryption key fails startup naming `LUIGI_ENCRYPTION_KEY`.
-- [ ] A second process on the same data directory exits non-zero with an "in use" message while the first keeps running; after the first is killed, a new process starts.
-- [ ] A GET of `/i/<opaqueId>` returns the source page over the loopback listener with no token, and its URL is built from `publicUrl`.
-- [ ] With an account in the store, the running service polls it, the new interaction's source page becomes fetchable over HTTP, and its target is delivered.
-- [ ] HTTP serving, polling, and delivery all run in that one process.
-- [ ] Editing the configuration file while the service runs changes nothing until the next restart.
-- [ ] Schema migration is applied at startup, so an empty data directory becomes a usable database.
+- [x] Starting with a valid configuration starts one process that listens only on the configured loopback address.
+- [x] Invalid JSON, a missing required setting, an empty `ownSites`, and a non-loopback listen address each fail startup with a message naming the setting.
+- [x] A missing, malformed, or wrong-length encryption key fails startup naming `LUIGI_ENCRYPTION_KEY`.
+- [x] A second process on the same data directory exits non-zero with an "in use" message while the first keeps running; after the first is killed, a new process starts.
+- [x] A GET of `/i/<opaqueId>` returns the source page over the loopback listener with no token, and its URL is built from `publicUrl`.
+- [x] With an account in the store, the running service polls it, the new interaction's source page becomes fetchable over HTTP, and its target is delivered.
+- [x] HTTP serving, polling, and delivery all run in that one process.
+- [x] Editing the configuration file while the service runs changes nothing until the next restart.
+- [x] Schema migration is applied at startup, so an empty data directory becomes a usable database.

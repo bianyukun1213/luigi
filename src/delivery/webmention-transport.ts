@@ -1,6 +1,7 @@
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import { isPublicAddress } from '../core/address-guard.ts';
+import { errorMessage } from '../core/errors.ts';
 import type { EndpointCache } from './endpoint-cache.ts';
 import { InMemoryEndpointCache } from './endpoint-cache.ts';
 import {
@@ -362,7 +363,7 @@ function describeError(error: unknown, deadline: AbortSignal): DescribedError {
 
   const reason = reasonFromErrorCode(errorCodeOf(error), deadline);
   return {
-    outcome: { kind: 'error', reason, error: messageOf(error) },
+    outcome: { kind: 'error', reason, error: errorMessage(error) },
     forgetCachedEndpoint: false,
   };
 }
@@ -415,10 +416,6 @@ function errorCodeOf(error: unknown): string | undefined {
     if (name === 'AbortError') return 'ABORT_ERR';
   }
   return undefined;
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** `Retry-After` in either of its two forms, as a delay from now. */

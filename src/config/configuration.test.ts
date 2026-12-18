@@ -1,0 +1,178 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
+import { TEST_ENCRYPTION_KEY } from '../fixtures/harness.ts';
+import type { Configuration } from './configuration.ts';
+import {
+  DEFAULT_CONFIG_PATH,
+  ConfigurationError,
+  loadConfiguration,
+  loadServiceSettings,
+  parseConfiguration,
+} from './configuration.ts';
+
+/**
+ * Ticket 03's configuration seam. Everything here is pure: JSON text in, a
+ * validated value or an error naming the setting out.
+ */
+
+function valid(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    ownSites: ['own.example'],
+    publicUrl: 'https://luigi.example',
+    dataDir: 'data',
+    listen: '127.0.0.1:3000',
+    adminToken: 'management-secret',
+    ...overrides,
+  });
+}
+
+function parseError(text: string, options?: Parameters<typeof parseConfiguration>[1]): ConfigurationError {
+  try {
+    parseConfiguration(text, options);
+  } catch (error) {
+    assert.ok(error instanceof ConfigurationError, `expected ConfigurationError, got ${String(error)}`);
+    return error;
+  }
+  assert.fail('expected configuration parsing to fail');
+}
+
+function validConfig(overrides: Record<string, unknown> = {}): Configuration {
+  return parseConfiguration(valid(overrides), { baseDir: '/base' });
+}
+
+test('a complete configuration is validated and canonicalized', () => {
+  const config = validConfig({
+    ownSites: ['https://Own.Example/post/1', 'second.example.', 'own.example'],
+    publicUrl: 'https://Public.Example/luigi/',
+    dataDir: 'var/luigi',
+    listen: '127.0.0.1:4010',
+  });
+
+  assert.deepEqual(config.ownSites, ['own.example', 'second.example']);
+  assert.equal(config.publicUrl, 'https://public.example');
+  assert.equal(config.dataDir, resolve('/base', 'var', 'luigi'));
+  assert.deepEqual(config.listen, { host: '127.0.0.1', port: 4010 });
+  assert.equal(config.adminToken, 'management-secret');
+});
+
+test('IPv6 loopback and localhost are accepted listen addresses', () => {
+  assert.deepEqual(validConfig({ listen: '[::1]:4010' }).listen, { host: '::1', port: 4010 });
+  assert.deepEqual(validConfig({ listen: 'localhost:4010' }).listen, {
+    host: 'localhost',
+    port: 4010,
+  });
+  assert.equal(validConfig({ listen: '127.0.0.1:0' }).listen.port, 0);
+});
+
+test('invalid JSON is a startup error naming the configuration file', () => {
+  const error = parseError('{ not json', { configPath: '/tmp/luigi.json' });
+  assert.match(error.message, /invalid JSON/i);
+  assert.match(error.message, /luigi\.json/);
+});
+
+test('the document must be a JSON object', () => {
+  assert.match(parseError('[]').message, /JSON object/i);
+  assert.match(parseError('null').message, /JSON object/i);
+});
+
+test('each missing required setting is named in the error', () => {
+  for (const setting of ['ownSites', 'publicUrl', 'dataDir', 'listen', 'adminToken']) {
+    const without = JSON.parse(valid()) as Record<string, unknown>;
+    delete without[setting];
+    const error = parseError(JSON.stringify(without));
+    assert.equal(error.setting, setting);
+    assert.match(error.message, new RegExp(setting));
+  }
+});
+
+test('an empty or unusable ownSites names ownSites', () => {
+  const empty = parseError(valid({ ownSites: [] }));
+  assert.equal(empty.setting, 'ownSites');
+  assert.match(empty.message, /ownSites/);
+
+  const notArray = parseError(valid({ ownSites: 'own.example' }));
+  assert.match(notArray.message, /ownSites/);
+
+  const invalidDomain = parseError(valid({ ownSites: ['own.example', ''] }));
+  assert.match(invalidDomain.message, /ownSites/);
+});
+
+test('a non-loopback listen address fails naming listen', () => {
+  for (const listen of ['0.0.0.0:3000', '192.168.1.5:3000', '[::]:3000', 'example.com:3000']) {
+    const error = parseError(valid({ listen }));
+    assert.equal(error.setting, 'listen');
+    assert.match(error.message, /listen/);
+    assert.match(error.message, /loopback/);
+  }
+});
+
+test('a malformed listen address fails naming listen', () => {
+  for (const listen of ['3000', '127.0.0.1', '127.0.0.1:notaport', '127.0.0.1:70000', '']) {
+    const error = parseError(valid({ listen }));
+    assert.equal(error.setting, 'listen');
+  }
+});
+
+test('an invalid publicUrl, dataDir, or adminToken names that setting', () => {
+  assert.match(parseError(valid({ publicUrl: 'not a url' })).message, /publicUrl/);
+  assert.match(parseError(valid({ publicUrl: 'ftp://own.example' })).message, /publicUrl/);
+  assert.match(parseError(valid({ dataDir: '  ' })).message, /dataDir/);
+  assert.match(parseError(valid({ adminToken: '' })).message, /adminToken/);
+});
+
+test('the file is read once, and a missing file is a startup error', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-config-'));
+  try {
+    const path = join(directory, 'custom.json');
+    writeFileSync(path, valid({ dataDir: 'inside' }), 'utf8');
+    const config = loadConfiguration(path);
+    assert.equal(config.dataDir, join(directory, 'inside'));
+    assert.equal(config.listen.port, 3000);
+
+    const missing = join(directory, 'absent.json');
+    assert.throws(
+      () => loadConfiguration(missing),
+      (error: unknown) =>
+        error instanceof ConfigurationError && /cannot read configuration file/.test(error.message),
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('the documented default configuration path is a relative file name', () => {
+  assert.equal(DEFAULT_CONFIG_PATH, 'luigi.config.json');
+});
+
+test('service startup settings validate the key after the configuration', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-settings-'));
+  try {
+    const path = join(directory, 'luigi.config.json');
+    writeFileSync(path, valid(), 'utf8');
+
+    const settings = loadServiceSettings(path, { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY });
+    assert.equal(settings.config.adminToken, 'management-secret');
+    assert.equal(settings.credentialCipher.decrypt(settings.credentialCipher.encrypt('x')), 'x');
+
+    for (const env of [
+      {},
+      { [ENCRYPTION_KEY_ENV]: 'not-hex' },
+      { [ENCRYPTION_KEY_ENV]: 'abcd' },
+    ]) {
+      assert.throws(
+        () => loadServiceSettings(path, env),
+        (error: unknown) =>
+          error instanceof Error &&
+          error.name === 'EncryptionKeyError' &&
+          error.message.includes(ENCRYPTION_KEY_ENV),
+      );
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

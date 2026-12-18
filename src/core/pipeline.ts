@@ -109,6 +109,13 @@ export class Pipeline {
   readonly #signal: AbortSignal;
   readonly #baseUrl: string;
   readonly #ownDomains: OwnDomains;
+  /**
+   * Delivery runs are queued behind one another. A poll and the service's
+   * delivery loop can both ask for due targets; serializing here means the
+   * second run reads the states the first one wrote instead of attempting the
+   * same target twice.
+   */
+  #deliveryChain: Promise<void> = Promise.resolve();
 
   constructor(options: PipelineOptions) {
     this.#repo = options.repo;
@@ -277,9 +284,14 @@ export class Pipeline {
     };
   }
 
-  /** Attempt every target whose delivery is due. */
-  async deliverPending(): Promise<DeliveryRunSummary> {
-    return this.#delivery.run();
+  /** Attempt every target whose delivery is due, one run at a time. */
+  deliverPending(): Promise<DeliveryRunSummary> {
+    const run = this.#deliveryChain.then(() => this.#delivery.run());
+    this.#deliveryChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   /** Serve one source page. `undefined` means no such page. */

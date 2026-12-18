@@ -23,6 +23,45 @@ node --test src/core/pipeline.test.ts   # one file
 npm run typecheck
 ```
 
+## Running the service
+
+`luigi serve` starts one process that owns the HTTP listener, polling, and
+delivery. Non-secret settings live in one hand-written JSON file passed with
+`--config`; the default is `./luigi.config.json` in the working directory.
+
+```json
+{
+  "ownSites": ["example.com"],
+  "publicUrl": "https://luigi.example.com",
+  "dataDir": "./data",
+  "listen": "127.0.0.1:8731",
+  "adminToken": "replace-with-a-long-random-token"
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `ownSites` | Required, non-empty array of the user's own domains. A bare domain or a URL on it both name the domain; matching is exact, so subdomains do not inherit it. |
+| `publicUrl` | Required public origin source-page URLs are built from. It is normally the reverse proxy in front of the service. |
+| `dataDir` | Required data directory. A relative path is resolved against the configuration file's directory. It is created if absent. |
+| `listen` | Required loopback `host:port` the HTTP listener binds (`127.0.0.1:8731`, `[::1]:8731`, or `localhost:8731`). A non-loopback address fails startup. |
+| `adminToken` | Required management token for the admin surface. |
+
+The configuration is read once at startup; a change takes effect on the next
+restart. Startup validates the configuration and key, takes an exclusive lock on
+the data directory, applies schema migrations, binds the listener, and starts
+polling and delivery. An empty data directory becomes a usable database without
+a separate migration step. A second process on the same `dataDir` exits
+non-zero with a message that the directory is already in use; the operating
+system releases the lock when the holding process exits or is killed.
+
+Source pages are served from the loopback listener at `/i/<opaqueId>` with no
+token, and the URL rendered in each page is built from `publicUrl`.
+
+```sh
+LUIGI_ENCRYPTION_KEY=<64 hex characters> node src/cli.ts serve --config ./luigi.config.json
+```
+
 ## Credentials
 
 `LUIGI_ENCRYPTION_KEY` is the single key silo credentials are encrypted with at
@@ -45,4 +84,8 @@ stores fresh ciphertext under the current key.
 | `src/core/` | The pipeline: interaction types, own sites, targets, source pages, delivery policy, credential encryption |
 | `src/delivery/` | The transport contract, the delivery state machine, the no-op transport |
 | `src/scheduling/` | The poll cadence: the interval policy, and when each account is next asked |
+| `src/config/` | The hand-written JSON configuration validator and loader |
+| `src/service/` | The single running process: lock, store, listener, poll loop, and delivery loop |
+| `src/http/` | The loopback HTTP listener and source-page routes |
+| `src/cli.ts` | The `luigi` command, starting with `serve` |
 | `src/fixtures/` | The fake extension, the walkthrough harness, and test doubles |

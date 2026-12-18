@@ -7,6 +7,11 @@
  * source page a receiver cannot interpret, and allowing it would reopen the seam
  * the interaction-type table exists to close.
  */
+/** The message of any thrown value, for startup and log lines. */
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export class InvalidClassificationError extends Error {
   readonly extensionId: string;
   readonly value: unknown;

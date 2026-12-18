@@ -5,12 +5,16 @@
   "description": "Convert interactions on other applications into outgoing Webmentions",
   "type": "module",
   "license": "MIT",
+  "bin": {
+    "luigi": "src/cli.ts"
+  },
   "engines": {
     "node": ">=24"
   },
   "scripts": {
     "test": "node --test \"src/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "serve": "node src/cli.ts serve"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
