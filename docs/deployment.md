@@ -24,10 +24,11 @@ temporary directory.
    cp luigi.config.example.json luigi.config.json
    ```
 
-   Edit `luigi.config.json` for the real public origin, own-site domains, data
-   directory, loopback listener, and a long random management token. The default
-   config path is `./luigi.config.json`; pass `--config <path>` (or `-c <path>`)
-   to `serve` and to every client command to use another file.
+   Edit `luigi.config.json` for the real public base (origin and optional
+   subdirectory), own-site domains, data directory, loopback listener, and a
+   long random management token. The default config path is
+   `./luigi.config.json`; pass `--config <path>` (or `-c <path>`) to `serve` and
+   to every client command to use another file.
 
 3. Generate the two secrets separately. This prints 32 random bytes as 64 hex
    characters for `LUIGI_ENCRYPTION_KEY`, and a 48-character token for
@@ -96,9 +97,11 @@ temporary directory.
    for those account-specific instructions.
 
 7. Put the reverse proxy in front of the loopback listener, using the sample for
-   Caddy or nginx below. `publicUrl` must be the proxy's public origin. The
-   output of `luigi link` and all `/admin` paths are for the machine running
-   `luigi`; on a headless host, reach them through an SSH local forward such as
+   Caddy or nginx below. `publicUrl` must be the proxy's public base: its origin,
+   optionally with a subdirectory such as `https://example.com/luigi`. The
+   output of `luigi link` and all `/admin` paths stay on the loopback root for
+   the machine running `luigi`, including when `publicUrl` has a subdirectory;
+   on a headless host, reach them through an SSH local forward such as
    `ssh -L 8731:127.0.0.1:8731 host` and open the printed loopback link on the
    workstation.
 
@@ -110,7 +113,7 @@ hand-written sample. All top-level settings are read once at startup.
 | Setting | Required | Purpose and accepted value |
 | --- | --- | --- |
 | `ownSites` | Yes | Non-empty array of the site owner's own domains. A bare domain or an `http(s)` URL on it both name the domain. Each entry is lowercased with a trailing dot removed. Matching is exact at the URL hostname, so a subdomain stays outside the own-site set. Own sites come from this list; no verification fetch or login exists. |
-| `publicUrl` | Yes | Absolute `http(s)` origin used to build permanent source-page URLs: `<publicUrl>/i/<opaqueId>`. Normally the public reverse-proxy origin, for example `https://luigi.example.com`. |
+| `publicUrl` | Yes | Absolute `http(s)` base used to build permanent source-page URLs: `<publicUrl>/i/<opaqueId>`. It may include a subdirectory, for example `https://example.com/luigi` or `https://luigi.example.com`; trailing slashes are removed. A query string, fragment, or credentials fail startup naming `publicUrl`. |
 | `dataDir` | Yes | Non-empty directory path holding the SQLite database. A relative path is resolved against the config file's directory. It is created if absent. One process at a time may hold this directory. |
 | `listen` | Yes | Loopback `host:port` for the single HTTP listener: `127.0.0.1:8731`, `[::1]:8731`, or `localhost:8731`. Port `0` asks the operating system for a free port and is useful in tests. A non-loopback host fails startup with a message naming `listen`. |
 | `adminToken` | Yes | Non-empty management token used verbatim. The CLI sends it in `Authorization: Bearer`; the browser enters with `/admin?token=…`, receives an `HttpOnly`, `SameSite=Strict` cookie, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
@@ -135,10 +138,11 @@ schedule so it polls promptly.
 
 The service always binds a loopback address and refuses a non-loopback `listen`.
 The reverse proxy is the only public face. It forwards **only** the source-page
-prefix `/i/` to the loopback listener. Source pages are public because a
-Webmention receiver fetches `<publicUrl>/i/<opaqueId>` to verify a mention. Every
-`/admin` route, including the browser UI and JSON API, stays reachable only on
-the loopback listener.
+prefix to the loopback listener: `/i/` for a root deployment and
+`<subdirectory>/i/` when `publicUrl` has a path. Source pages are public because
+a Webmention receiver fetches `<publicUrl>/i/<opaqueId>` to verify a mention.
+Every `/admin` route, including the browser UI and JSON API, stays reachable
+only on the loopback root.
 
 Samples live in [`docs/reverse-proxy/`](reverse-proxy/):
 
@@ -147,12 +151,40 @@ Samples live in [`docs/reverse-proxy/`](reverse-proxy/):
   `404`.
 - [`nginx.conf.example`](reverse-proxy/nginx.conf.example) proxies only
   `location ^~ /i/` and answers `location /` with `404`.
+- [`Caddyfile.subpath.example`](reverse-proxy/Caddyfile.subpath.example) serves
+  `publicUrl = https://example.com/luigi` by forwarding only `/luigi/i/*`.
+- [`nginx.conf.subpath.example`](reverse-proxy/nginx.conf.subpath.example) is
+  the matching nginx layout for `/luigi/i/`.
 
-Neither sample has an `/admin` location. Keep it that way when adapting the
-proxy: forwarding `/admin` would expose the admin surface beyond the loopback
-boundary. The automated check reads both sample files and asserts that each has
-exactly one proxy destination, inside the `/i/` matcher, and that the fallback
-answers `404`.
+None of the samples has an `/admin` location. Keep it that way when adapting
+the proxy: forwarding `/admin` would expose the admin surface beyond the
+loopback boundary. When the public host already serves a site, keep its existing
+routes and add only the source-page location for `luigi`. The automated check
+reads all four sample files and asserts that each has exactly one proxy
+destination, inside the source-page matcher, and that the fallback answers
+`404`.
+
+### Hosting under a subdirectory
+
+Set `publicUrl` to the subdirectory's public URL, with the same scheme, host,
+port, and path the reverse proxy serves:
+
+```json
+{
+  "publicUrl": "https://example.com/luigi",
+  "listen": "127.0.0.1:8731"
+}
+```
+
+Source pages are then generated and delivered as
+`https://example.com/luigi/i/<opaqueId>`. The service accepts source requests
+at `/luigi/i/<opaqueId>` and at the internal `/i/<opaqueId>` route, so a proxy
+configuration may preserve the prefix (as the subpath samples do) or strip it
+before forwarding. Both reach the same permanent page. The public proxy matches
+only the `/luigi/i/` prefix; `/luigi/admin` and every other path are outside
+the public surface. The admin UI, CLI management link, and OAuth callback stay
+at the loopback root, `http://127.0.0.1:8731/admin...`, and the Mastodon
+redirect URI remains `http://<listen>/admin/oauth/callback`.
 
 ## Logs and diagnosis
 
@@ -244,12 +276,14 @@ permits only loopback addresses, so it needs no external network.
 
 The automated checks exercise this same path in
 `src/demo/local-demo.test.ts`; the deployment and double-start check lives
-in `src/service/deployment.test.ts`. Worker-thread feed parsing while a source
-page is served is covered by `src/crawler/discovery-crawler.test.ts`.
+in `src/service/deployment.test.ts`, and subdirectory URL generation, delivery,
+routing, and admin display are covered in `src/service/subdirectory.test.ts`.
+Worker-thread feed parsing while a source page is served is covered by
+`src/crawler/discovery-crawler.test.ts`.
 Run the focused checks with:
 
 ```sh
-node --test src/demo/local-demo.test.ts src/service/deployment.test.ts
+node --test src/demo/local-demo.test.ts src/service/deployment.test.ts src/service/subdirectory.test.ts
 ```
 
 ## Data lifetime and upgrades

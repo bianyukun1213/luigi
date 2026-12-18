@@ -8,6 +8,7 @@ import type { CredentialCipher } from '../core/credential-cipher.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import type { OpaqueIdFactory } from '../core/opaque-id.ts';
+import { publicBasePath } from '../core/opaque-id.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { DiscoveryCrawler } from '../crawler/discovery-crawler.ts';
 import type { AddressLookup } from '../delivery/guarded-fetch.ts';
@@ -255,6 +256,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       port: config.listen.port,
       logger,
       admin,
+      basePath: publicBasePath(config.publicUrl),
     });
 
     // Bound before polling starts, so the source page a delivery advertises is

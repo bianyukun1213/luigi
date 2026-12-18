@@ -1,0 +1,13 @@
+# publicUrl: https://example.com/luigi -> only /luigi/i/* is public.
+# The prefix is preserved on the way to luigi's loopback listener.
+example.com {
+	@source_pages path /luigi/i/*
+	handle @source_pages {
+		reverse_proxy 127.0.0.1:8731
+	}
+
+	# Admin routes, credentials, and everything else are never forwarded.
+	handle {
+		respond "Not Found" 404
+	}
+}

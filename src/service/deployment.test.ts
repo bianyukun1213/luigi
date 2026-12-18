@@ -223,6 +223,31 @@ test('the reverse-proxy samples expose only the source-page prefix and keep admi
   assert.doesNotMatch(nginx, /proxy_pass[^\n]*\/admin/);
 });
 
+test('the subdirectory proxy samples preserve the configured source prefix and keep admin outside the proxy', () => {
+  const caddy = readFileSync(
+    join(REPO, 'docs', 'reverse-proxy', 'Caddyfile.subpath.example'),
+    'utf8',
+  );
+  assert.match(caddy, /@source_pages path \/luigi\/i\/\*/);
+  assert.equal((caddy.match(/\breverse_proxy\b/g) ?? []).length, 1);
+  assert.match(caddy, /@source_pages path \/luigi\/i\/\*[\s\S]*?reverse_proxy 127\.0\.0\.1:8731/);
+  assert.match(caddy, /handle \{\s*respond "Not Found" 404\s*\}/);
+  assert.doesNotMatch(caddy, /(?:path|handle|reverse_proxy)[^\n]*\/admin/);
+
+  const nginx = readFileSync(
+    join(REPO, 'docs', 'reverse-proxy', 'nginx.conf.subpath.example'),
+    'utf8',
+  );
+  assert.match(
+    nginx,
+    /location \^~ \/luigi\/i\/ \{[\s\S]*?proxy_pass http:\/\/127\.0\.0\.1:8731;/,
+  );
+  assert.equal((nginx.match(/\bproxy_pass\b/g) ?? []).length, 1);
+  assert.match(nginx, /location \/ \{[\s\S]*?return 404;/);
+  assert.doesNotMatch(nginx, /location[^\n]*\/admin/);
+  assert.doesNotMatch(nginx, /proxy_pass[^\n]*\/admin/);
+});
+
 async function seedDemoAccount(dataDirectory: string): Promise<void> {
   const repository = new SqliteRepository({ dataDirectory });
   try {

@@ -54,10 +54,30 @@ test('a complete configuration is validated and canonicalized', () => {
   });
 
   assert.deepEqual(config.ownSites, ['own.example', 'second.example']);
-  assert.equal(config.publicUrl, 'https://public.example');
+  assert.equal(config.publicUrl, 'https://public.example/luigi');
   assert.equal(config.dataDir, resolve('/base', 'var', 'luigi'));
   assert.deepEqual(config.listen, { host: '127.0.0.1', port: 4010 });
   assert.equal(config.adminToken, 'management-secret');
+});
+
+test('publicUrl keeps a subdirectory, drops trailing slashes, and rejects query, fragment, or credentials', () => {
+  assert.equal(validConfig({ publicUrl: 'https://example.com/luigi/' }).publicUrl, 'https://example.com/luigi');
+  assert.equal(
+    validConfig({ publicUrl: 'https://example.com/apps/luigi///' }).publicUrl,
+    'https://example.com/apps/luigi',
+  );
+  assert.equal(validConfig({ publicUrl: 'https://example.com/' }).publicUrl, 'https://example.com');
+
+  for (const publicUrl of [
+    'https://example.com/luigi?preview=1',
+    'https://example.com/luigi#section',
+    'https://user:secret@example.com/luigi',
+  ]) {
+    const error = parseError(valid({ publicUrl }));
+    assert.equal(error.setting, 'publicUrl');
+    assert.match(error.message, /publicUrl/);
+    assert.match(error.message, /query|fragment|credentials/i);
+  }
 });
 
 test('IPv6 loopback and localhost are accepted listen addresses', () => {

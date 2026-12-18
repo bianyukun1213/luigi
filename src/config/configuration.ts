@@ -6,6 +6,7 @@ import { isLoopbackAddress } from '../core/address-guard.ts';
 import { errorMessage } from '../core/errors.ts';
 import type { CredentialCipher } from '../core/credential-cipher.ts';
 import { CredentialCipher as Cipher } from '../core/credential-cipher.ts';
+import { normalizeBasePath } from '../core/opaque-id.ts';
 import { canonicalDomain } from '../core/own-sites.ts';
 
 /**
@@ -28,7 +29,7 @@ export interface ListenAddress {
 export interface Configuration {
   /** Canonical own-site domains, deduplicated, in configured order. */
   readonly ownSites: readonly string[];
-  /** The public origin source-page URLs are built from, without a trailing slash. */
+  /** The public origin and optional subdirectory source-page URLs are built from. */
   readonly publicUrl: string;
   /** Absolute path of the data directory. */
   readonly dataDir: string;
@@ -194,7 +195,7 @@ function parsePublicUrl(value: unknown): string {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new ConfigurationError(
       'publicUrl',
-      'publicUrl must be an absolute http(s) URL, for example https://luigi.example',
+      'publicUrl must be an absolute http(s) URL, for example https://example.com/luigi',
     );
   }
   let parsed: URL;
@@ -212,9 +213,22 @@ function parsePublicUrl(value: unknown): string {
       `publicUrl must be an absolute http(s) URL: ${JSON.stringify(value)}`,
     );
   }
-  // Source pages are served at /i/<opaqueId> from this origin. Keeping only the
-  // origin makes a path or trailing slash in the hand-written value harmless.
-  return parsed.origin;
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new ConfigurationError(
+      'publicUrl',
+      `publicUrl must name a public origin and optional path without credentials: ${JSON.stringify(value)}`,
+    );
+  }
+  if (parsed.search !== '' || parsed.hash !== '') {
+    throw new ConfigurationError(
+      'publicUrl',
+      `publicUrl must not contain a query string or fragment: ${JSON.stringify(value)}`,
+    );
+  }
+  // Source pages are served at <path>/i/<opaqueId>. A trailing slash is
+  // normalized so joining the source-page path never doubles a separator; a
+  // root deployment keeps the historical origin-only value.
+  return `${parsed.origin}${normalizeBasePath(parsed.pathname)}`;
 }
 
 function parseAdminToken(value: unknown): string {

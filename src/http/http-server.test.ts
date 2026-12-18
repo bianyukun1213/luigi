@@ -56,6 +56,48 @@ test('GET /i/<opaqueId> serves the microformats2 page without a token, and its U
   assert.equal(missing.status, 404);
 });
 
+test('source pages are also served under a configured public base path, while internal /i/ remains available', async (t) => {
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        links: [link('https://own.example/post/1')],
+      }),
+    ],
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+
+  const server = new LuigiHttpServer({
+    pipeline: w.pipeline,
+    host: '127.0.0.1',
+    port: 0,
+    basePath: '/luigi/',
+  });
+  t.after(() => server.close());
+  const bound = await server.start();
+
+  const prefixed = await fetch(`http://127.0.0.1:${bound.port}/luigi/i/${page.opaqueId}`);
+  assert.equal(prefixed.status, 200);
+  const html = await prefixed.text();
+  assert.ok(html.includes(`https://luigi.example/i/${page.opaqueId}`));
+
+  const internal = await fetch(`http://127.0.0.1:${bound.port}/i/${page.opaqueId}`);
+  assert.equal(internal.status, 200);
+  assert.equal(await internal.text(), html);
+
+  assert.equal(
+    (await fetch(`http://127.0.0.1:${bound.port}/luigi/i/not-a-page`)).status,
+    404,
+  );
+  assert.equal(
+    (await fetch(`http://127.0.0.1:${bound.port}/luigi/i/${page.opaqueId}/extra`)).status,
+    404,
+  );
+});
+
 test('a tombstoned source page reports gone with 410', async (t) => {
   const w = await walkthrough({
     items: [item({ id: 'like-1', links: [link('https://own.example/post/1')] })],

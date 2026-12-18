@@ -48,7 +48,7 @@ used by the deployment procedure in [`docs/deployment.md`](docs/deployment.md).
 | Setting | Meaning |
 | --- | --- |
 | `ownSites` | Required, non-empty array of the user's own domains. A bare domain or a URL on it both name the domain; matching is exact, so subdomains do not inherit it. |
-| `publicUrl` | Required public origin source-page URLs are built from. It is normally the reverse proxy in front of the service. |
+| `publicUrl` | Required public `http(s)` base source-page URLs are built from: an origin, optionally with a subdirectory such as `https://example.com/luigi`. Trailing slashes are removed; query strings, fragments, and credentials fail startup naming `publicUrl`. Source pages live at `<publicUrl>/i/<opaqueId>`. |
 | `dataDir` | Required data directory. A relative path is resolved against the configuration file's directory. It is created if absent. |
 | `listen` | Required loopback `host:port` the HTTP listener binds (`127.0.0.1:8731`, `[::1]:8731`, or `localhost:8731`). A non-loopback address fails startup. |
 | `adminToken` | Required management token for the admin surface. |
@@ -64,9 +64,13 @@ system releases the lock when the holding process exits or is killed.
 
 The service binds a loopback address only; a non-loopback `listen` fails startup.
 The public face is a deployment-provided reverse proxy that forwards only the
-source-page prefix `/i/` to the loopback listener. Every `/admin` route stays
-reachable on loopback alone. [`docs/deployment.md`](docs/deployment.md) gives the
-full fresh-machine procedure and samples for Caddy and nginx in
+source-page prefix (`/i/`, or `<subdirectory>/i/` when `publicUrl` has a path) to
+the loopback listener. Every `/admin` route stays reachable on loopback alone.
+For example, `"publicUrl": "https://example.com/luigi"` makes the public source
+URL `https://example.com/luigi/i/<opaqueId>`; the listener accepts that prefixed
+route and the internal `/i/<opaqueId>` route, so the proxy may preserve or strip
+the prefix. [`docs/deployment.md`](docs/deployment.md) gives the full
+fresh-machine procedure and samples for Caddy and nginx in
 [`docs/reverse-proxy/`](docs/reverse-proxy/).
 
 This is pre-release software with a fresh single-user schema. A database left
@@ -144,9 +148,10 @@ window survives restarts. A missing reply parent that expired before the bot
 started is not recoverable; there is no history or back-fill request to hide
 the gap.
 
-Source pages are served from the loopback listener at `/i/<opaqueId>` with no
-token, and the URL rendered in each page is built from `publicUrl`. The URL is
-minted even when an interaction has no targets and never changes or redirects.
+Source pages are served from the loopback listener at `/i/<opaqueId>` and, when
+`publicUrl` has a subdirectory, at `<subdirectory>/i/<opaqueId>` with no token.
+The URL rendered in each page is built from `publicUrl`. The URL is minted even
+when an interaction has no targets and never changes or redirects.
 A served page carries a strong `ETag`; a conditional request with a matching
 validator gets `304`. Editing an interaction updates the page and
 re-notifies every target row it ever had, including a target the edit stopped
@@ -309,5 +314,5 @@ stores fresh ciphertext under the current key.
 | `src/demo/local-demo.ts` | The repeatable offline journey behind `npm run demo` |
 | `luigi.config.example.json` | The complete hand-written configuration sample |
 | `docs/deployment.md` | Fresh-machine setup, proxy boundary, logs, demo, and upgrade notes |
-| `docs/reverse-proxy/` | Caddy and nginx samples that forward only `/i/` to loopback |
+| `docs/reverse-proxy/` | Caddy and nginx samples for root and subdirectory hosting that forward only the source-page prefix to loopback |
 | `docs/extension-author-guide.md` | How to add an application through the extension interface |

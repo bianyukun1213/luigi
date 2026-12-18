@@ -4,16 +4,17 @@ import type { AddressInfo } from 'node:net';
 
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
+import { normalizeBasePath } from '../core/opaque-id.ts';
 import type { RenderedSourcePage } from '../core/pipeline.ts';
 import type { AdminSurface } from './admin.ts';
 
 /**
  * The one loopback HTTP listener (ADR-0007, ADR-0012).
  *
- * Right now it serves the public face only: `/i/<opaqueId>` is fetchable with
- * no token because a Webmention receiver fetches it to verify a mention. Admin
- * routes arrive on this same listener with later tickets. The listener is bound
- * to the loopback address validated in the configuration.
+ * `/i/<opaqueId>` and, when a public base path is configured, its prefixed
+ * equivalent are fetchable with no token because a Webmention receiver fetches
+ * them to verify a mention. The token-guarded admin surface lives on this same
+ * listener under `/admin`. The listener binds the configured loopback address.
  */
 
 export interface SourcePageRenderer {
@@ -27,6 +28,12 @@ export interface HttpServerOptions {
   readonly logger?: Logger;
   /** The token-guarded admin surface served on the same listener. */
   readonly admin?: AdminSurface;
+  /**
+   * A public subdirectory such as `/luigi`. Source pages are served at both
+   * `<basePath>/i/<opaqueId>` and the internal `/i/<opaqueId>`, so a proxy may
+   * preserve the public prefix or strip it. Admin routes stay at `/admin`.
+   */
+  readonly basePath?: string;
 }
 
 export interface BoundAddress {
@@ -41,6 +48,7 @@ export class LuigiHttpServer {
   readonly #port: number;
   readonly #logger: Logger;
   readonly #admin: AdminSurface | undefined;
+  readonly #basePath: string;
   #server: Server | undefined;
   #bound: BoundAddress | undefined;
 
@@ -50,6 +58,7 @@ export class LuigiHttpServer {
     this.#port = options.port;
     this.#logger = options.logger ?? silentLogger;
     this.#admin = options.admin;
+    this.#basePath = normalizeBasePath(options.basePath);
   }
 
   /** Bind the configured loopback address and begin accepting requests. */
@@ -122,15 +131,19 @@ export class LuigiHttpServer {
   async #handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const method = request.method ?? 'GET';
     const pathname = requestPath(request.url);
-    if ((pathname === '/admin' || pathname.startsWith('/admin/')) && this.#admin !== undefined) {
+    const sourcePathname = this.#sourcePathname(pathname);
+    const match = /^\/i\/([^/]+)$/.exec(sourcePathname);
+    if (
+      match === null &&
+      (pathname === '/admin' || pathname.startsWith('/admin/')) &&
+      this.#admin !== undefined
+    ) {
       await this.#admin.handle(request, response);
       return;
     }
-    const match = /^\/i\/([^/]+)$/.exec(pathname);
 
     if (match === null) {
-      // Admin routes and the source-page lifecycle are later tickets. Anything
-      // this listener does not know is simply not found.
+      // Anything this listener does not know is simply not found.
       sendText(response, method, 404, 'not found');
       return;
     }
@@ -188,6 +201,13 @@ export class LuigiHttpServer {
       ...validators,
       'cache-control': 'no-cache',
     });
+  }
+
+  #sourcePathname(pathname: string): string {
+    if (this.#basePath !== '' && pathname.startsWith(`${this.#basePath}/`)) {
+      return pathname.slice(this.#basePath.length);
+    }
+    return pathname;
   }
 }
 

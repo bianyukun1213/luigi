@@ -17,7 +17,24 @@ export function sourcePagePath(opaqueId: string): string {
   return `/i/${opaqueId}`;
 }
 
+/**
+ * A public subdirectory in URL form: a leading slash, no trailing slash, and
+ * the empty string for a root deployment. This is the one owner of that shape.
+ */
+export function normalizeBasePath(basePath: string | undefined): string {
+  if (basePath === undefined) return '';
+  const trimmed = basePath.trim().replace(/\/+$/, '');
+  if (trimmed === '' || trimmed === '/') return '';
+  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+}
+
+/** The normalized subdirectory path of a configured public base URL. */
+export function publicBasePath(baseUrl: string): string {
+  return normalizeBasePath(new URL(baseUrl).pathname);
+}
+
 /** The absolute URL a source page is served at. */
 export function sourceUrlFor(baseUrl: string, opaqueId: string): string {
-  return new URL(sourcePagePath(opaqueId), baseUrl).href;
+  const base = new URL(baseUrl);
+  return `${base.origin}${normalizeBasePath(base.pathname)}${sourcePagePath(opaqueId)}`;
 }
