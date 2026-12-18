@@ -203,6 +203,19 @@ export interface LinkRef {
 }
 
 /**
+ * A silo-supplied avatar candidate: downloaded bytes (validated by the core
+ * before anything is stored or uploaded) or a small extension-owned retry
+ * descriptor that must never carry a credential.
+ */
+export type AuthorAvatar =
+  | {
+      readonly kind: 'bytes';
+      readonly bytes: Uint8Array;
+      readonly mediaType?: string;
+    }
+  | { readonly kind: 'descriptor'; readonly descriptor: string };
+
+/**
  * Presentation data a silo supplies for the author of one interaction.
  *
  * It is a snapshot, independent of the internal `authorIdentity` used for
@@ -216,6 +229,8 @@ export interface AuthorProfile {
   readonly handle?: string;
   /** Absolute http(s) URL from the silo. */
   readonly profileUrl?: string;
+  /** Optional avatar candidate. The core owns validation, storage, and retry. */
+  readonly avatar?: AuthorAvatar;
 }
 
 /**

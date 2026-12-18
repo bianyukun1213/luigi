@@ -2,6 +2,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Configuration } from '../config/configuration.ts';
 import { formatClientListenAddress, loadServiceSettings } from '../config/configuration.ts';
+import { S3AvatarStorage } from '../core/avatar-storage.ts';
+import { AvatarWorker } from '../core/avatar-worker.ts';
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import type { CredentialCipher } from '../core/credential-cipher.ts';
@@ -63,6 +65,10 @@ export interface ServiceOptions {
   readonly deliveryIntervalMs?: number;
   /** How often the crawler runs discovery. Defaults to {@link DEFAULT_DISCOVERY_INTERVAL_MS}. */
   readonly discoveryIntervalMs?: number;
+  /** Upper bound on the avatar loop's sleep between checks. Defaults to 30 seconds. */
+  readonly avatarIdleSleepMs?: number;
+  /** Sleep used by the avatar loop; defaults to the service `sleep` or a real timer. */
+  readonly avatarSleep?: Sleep;
 }
 
 export interface ConfiguredServiceOptions
@@ -80,6 +86,8 @@ export class ConfiguredService {
   readonly lock: DataDirectoryLock;
   /** The address the listener actually bound (port 0 resolves to its port). */
   readonly address: BoundAddress;
+  /** Present only when `avatarStorage` is configured. */
+  readonly avatarWorker?: AvatarWorker;
   readonly #controller: AbortController;
   readonly #deliveryLoop: RepeatingLoop;
   readonly #discoveryLoop: RepeatingLoop;
@@ -97,6 +105,7 @@ export class ConfiguredService {
     controller: AbortController;
     deliveryLoop: RepeatingLoop;
     discoveryLoop: RepeatingLoop;
+    avatarWorker?: AvatarWorker;
     logger: Logger;
   }) {
     this.config = fields.config;
@@ -109,6 +118,7 @@ export class ConfiguredService {
     this.#controller = fields.controller;
     this.#deliveryLoop = fields.deliveryLoop;
     this.#discoveryLoop = fields.discoveryLoop;
+    this.avatarWorker = fields.avatarWorker;
     this.#logger = fields.logger;
   }
 
@@ -132,6 +142,7 @@ export class ConfiguredService {
         scheduler: this.scheduler,
         deliveryLoop: this.#deliveryLoop,
         discoveryLoop: this.#discoveryLoop,
+        ...(this.avatarWorker === undefined ? {} : { avatarWorker: this.avatarWorker }),
         server: this.server,
         repository: this.repository,
         lock: this.lock,
@@ -147,6 +158,7 @@ interface OwnedResources {
   readonly scheduler?: PollScheduler;
   readonly deliveryLoop?: RepeatingLoop;
   readonly discoveryLoop?: RepeatingLoop;
+  readonly avatarWorker?: AvatarWorker;
   readonly server?: LuigiHttpServer;
   readonly repository?: SqliteRepository;
   readonly lock: DataDirectoryLock;
@@ -169,6 +181,7 @@ async function releaseOwned(
     resources.scheduler?.stop(),
     resources.deliveryLoop?.stop(),
     resources.discoveryLoop?.stop(),
+    resources.avatarWorker?.stop(),
   ]);
   if (report) {
     for (const result of results) {
@@ -208,6 +221,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
   let scheduler: PollScheduler | undefined;
   let deliveryLoop: RepeatingLoop | undefined;
   let discoveryLoop: RepeatingLoop | undefined;
+  let avatarWorker: AvatarWorker | undefined;
   const controller = new AbortController();
 
   try {
@@ -235,6 +249,23 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       options.fetch ?? createSafeFetch(siloGuarded, { timeoutMs: options.requestTimeoutMs });
     const crawlerFetch =
       options.fetch ?? createSafeFetch(guarded, { timeoutMs: options.requestTimeoutMs });
+    // Uploads go through the same proxy-aware guarded client as silo traffic
+    // when the operator configured an outbound proxy. Constructing the storage
+    // client performs no network I/O: there is no startup connectivity probe.
+    const avatarStorage =
+      config.avatarStorage === undefined
+        ? undefined
+        : new S3AvatarStorage({
+            endpoint: config.avatarStorage.endpoint,
+            region: config.avatarStorage.region,
+            bucket: config.avatarStorage.bucket,
+            publicBaseUrl: config.avatarStorage.publicBaseUrl,
+            keyPrefix: config.avatarStorage.keyPrefix,
+            forcePathStyle: config.avatarStorage.forcePathStyle,
+            credentials: config.avatarStorage.credentials,
+            guarded: siloGuarded,
+            timeoutMs: options.requestTimeoutMs,
+          });
 
     const pipeline = new Pipeline({
       repo: repository,
@@ -248,7 +279,21 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       signal: controller.signal,
       mintOpaqueId: options.mintOpaqueId,
       fetch: extensionFetch,
+      ...(avatarStorage === undefined ? {} : { avatarStorage }),
+      onAvatarWork: () => avatarWorker?.wake(),
     });
+
+    if (avatarStorage !== undefined) {
+      avatarWorker = new AvatarWorker({
+        repo: repository,
+        uploader: avatarStorage,
+        clock,
+        logger,
+        signal: controller.signal,
+        idleSleepMs: options.avatarIdleSleepMs,
+        sleep: options.avatarSleep ?? options.sleep,
+      });
+    }
 
     let localUrl = `http://${formatClientListenAddress(config.listen)}`;
     const basePath = publicBasePath(config.publicUrl);
@@ -322,6 +367,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
     scheduler.start();
     deliveryLoop.start();
     discoveryLoop.start();
+    avatarWorker?.start();
 
     return new ConfiguredService({
       config,
@@ -334,11 +380,12 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       controller,
       deliveryLoop,
       discoveryLoop,
+      ...(avatarWorker === undefined ? {} : { avatarWorker }),
       logger,
     });
   } catch (error) {
     await releaseOwned(
-      { scheduler, deliveryLoop, discoveryLoop, server, repository, lock },
+      { scheduler, deliveryLoop, discoveryLoop, avatarWorker, server, repository, lock },
       controller,
       logger,
       false,

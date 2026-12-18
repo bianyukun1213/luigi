@@ -1,4 +1,5 @@
 import type { LinkRef, LossWindow, SiloIdentity } from '../extension/interface.ts';
+import type { AvatarMediaType } from '../core/avatar.ts';
 import type { InteractionKind } from '../core/interaction-types.ts';
 
 /**
@@ -76,6 +77,13 @@ export interface InteractionRecord {
   readonly authorDisplayName?: string;
   readonly authorHandle?: string;
   readonly authorProfileUrl?: string;
+  /** Final public URL of the uploaded avatar; absent until an upload succeeds. */
+  readonly authorAvatarUrl?: string;
+  /**
+   * Monotonic snapshot counter for avatar intent. A pending job records the
+   * version it was created for; a completion for an older version is ignored.
+   */
+  readonly avatarVersion: number;
   readonly body: string;
   readonly siloUrl?: string;
   readonly publishedAt: Date;
@@ -205,6 +213,39 @@ export interface DiscoveryStateRecord {
   readonly lastRunAt?: Date;
 }
 
+export const AVATAR_JOB_MODES = ['download', 'upload'] as const;
+
+export type AvatarJobMode = (typeof AVATAR_JOB_MODES)[number];
+
+/**
+ * One durable unit of pending avatar work for an interaction: either a
+ * descriptor still to download, or validated bytes waiting to be uploaded.
+ * There is at most one job per interaction.
+ */
+export interface AvatarJobRecord {
+  readonly id: string;
+  readonly interactionId: string;
+  readonly mode: AvatarJobMode;
+  /** Download mode: an extension-owned, credential-free retry descriptor. */
+  readonly descriptor?: string;
+  /** Upload mode: the validated image bytes. */
+  readonly bytes?: Uint8Array;
+  readonly mediaType?: AvatarMediaType;
+  /** Upload mode: SHA-256 hex digest of the pending bytes. */
+  readonly contentHash?: string;
+  readonly snapshotVersion: number;
+  readonly attempts: number;
+  readonly lastError?: string;
+  readonly nextAttemptAt: Date;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+export type NewAvatarJob = Omit<
+  AvatarJobRecord,
+  'id' | 'createdAt' | 'updatedAt' | 'attempts' | 'lastError'
+> & { readonly attempts?: number; readonly lastError?: string };
+
 /** Whether a mapping is currently used by target computation. */
 export function isActiveSyndicationMapping(mapping: SyndicationMappingRecord): boolean {
   return mapping.manual || mapping.discovered;
@@ -216,7 +257,10 @@ export function isActiveSyndicationMapping(mapping: SyndicationMappingRecord): b
  * identifier the core does own is the source page's public `opaqueId`.
  */
 export type NewSiloAccount = Omit<SiloAccountRecord, 'id' | 'createdAt'>;
-export type NewInteraction = Omit<InteractionRecord, 'id' | 'createdAt' | 'updatedAt'>;
+export type NewInteraction = Omit<
+  InteractionRecord,
+  'id' | 'createdAt' | 'updatedAt' | 'avatarVersion'
+> & { readonly avatarVersion?: number };
 export type NewSourcePage = Omit<SourcePageRecord, 'id' | 'createdAt' | 'updatedAt'>;
 export type NewTarget = Omit<TargetRecord, 'id' | 'createdAt' | 'updatedAt'>;
 
@@ -236,6 +280,22 @@ export interface Repository {
   ): Promise<InteractionRecord | undefined>;
   listInteractions(siloAccountId: string): Promise<InteractionRecord[]>;
   updateInteraction(interaction: InteractionRecord): Promise<void>;
+
+  // Avatar jobs.
+  /** Remove any existing job for the interaction and insert this one with a new id. */
+  replaceAvatarJob(job: NewAvatarJob): Promise<AvatarJobRecord>;
+  getAvatarJob(interactionId: string): Promise<AvatarJobRecord | undefined>;
+  /** Jobs whose next attempt is due, ascending nextAttemptAt then createdAt and id. */
+  listDueAvatarJobs(now: Date): Promise<AvatarJobRecord[]>;
+  /** The earliest next attempt across all jobs, or undefined when there are none. */
+  nextAvatarJobAt(): Promise<Date | undefined>;
+  /**
+   * Update a job by id. Throws `NoSuchRecordError` when the id is gone, so a
+   * stale worker cannot recreate or overwrite a newer job.
+   */
+  updateAvatarJob(job: AvatarJobRecord): Promise<void>;
+  /** Delete by job id; deleting a job that is already gone is a no-op. */
+  deleteAvatarJob(id: string): Promise<void>;
 
   // Source pages.
   createSourcePage(page: NewSourcePage): Promise<SourcePageRecord>;

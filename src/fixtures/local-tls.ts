@@ -49,11 +49,13 @@ export async function startTlsServer(responder: Responder): Promise<TlsLocalServ
       const chunks: Buffer[] = [];
       request.on('data', (chunk: Buffer) => chunks.push(chunk));
       request.on('end', () => {
+        const bodyBytes = Buffer.concat(chunks);
         const recorded: RecordedRequest = {
           method: request.method ?? '',
           path: request.url ?? '',
           headers: request.headers,
-          body: Buffer.concat(chunks).toString('utf8'),
+          body: bodyBytes.toString('utf8'),
+          bodyBytes,
         };
         requests.push(recorded);
         responder(recorded, response);

@@ -92,6 +92,7 @@ test('a fresh database holds only the single-user tables, with no user or owner 
 
   const tables = schemaObjectNames(repo.databaseFile, 'table');
   assert.deepEqual(tables, [
+    'avatar_jobs',
     'crawled_pages',
     'discovery_state',
     'interactions',
@@ -118,6 +119,7 @@ test('a fresh database holds only the single-user tables, with no user or owner 
 
   const indexes = schemaObjectNames(repo.databaseFile, 'index');
   assert.deepEqual(indexes, [
+    'avatar_jobs_due',
     'interactions_account',
     'interactions_silo_item',
     'silo_accounts_identity',
@@ -554,7 +556,7 @@ test('migration 7 adds nullable profile columns and leaves old rows without a pr
 
   const migrated = open();
   assert.equal(migrated.schemaVersion, LATEST_SCHEMA_VERSION);
-  assert.equal(migrated.schemaVersion, 7);
+  assert.equal(migrated.schemaVersion, 8);
 
   const old = await migrated.getInteraction('old-interaction');
   assert.equal(old?.authorIdentity, '@bob@fake.example');
@@ -562,6 +564,8 @@ test('migration 7 adds nullable profile columns and leaves old rows without a pr
   assert.equal(old?.authorDisplayName, undefined);
   assert.equal(old?.authorHandle, undefined);
   assert.equal(old?.authorProfileUrl, undefined);
+  assert.equal(old?.authorAvatarUrl, undefined);
+  assert.equal(old?.avatarVersion, 0);
 
   // The columns are nullable and the new row shape round-trips after the upgrade.
   const account = await migrated.createSiloAccount({
