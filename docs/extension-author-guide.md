@@ -92,7 +92,7 @@ The core, not the extension, owns the final rules: it accepts only JPEG, PNG, We
 
 ### Channel keys and blocklist policy
 
-A normalized interaction may carry an optional `channelKey`: the extension's stable, opaque, non-empty native key for the channel the interaction belongs to. Supply it when the silo has a channel structure; omit it when the silo has none, and the core falls back to the authenticated silo account's stable `identity.accountId` as the native key. The same channel must yield the same key across polls, restarts, and edits; a mutable display name, username, or URL is never a substitute.
+A normalized interaction may carry an optional `channelKey`: the extension's stable, opaque, non-empty native key for the channel the interaction belongs to. Supply it when the silo has a channel structure; omit it when the silo has none, and the core falls back to the authenticated silo account's stable `identity.accountId` as the native key. Only omission triggers that fallback: a supplied key is used verbatim, and a supplied blank key is rejected. The same channel must yield the same key across polls, restarts, and edits; a mutable display name, username, or URL is never a substitute.
 
 Telegram supplies `channel:<channelChatId>` from the subject channel post's channel chat id. Every comment in that channel's linked discussion group, including nested replies, carries the same key as the channel post, so all of them share the scope `telegram:channel:-1001111`. A bot serving several channels gives each channel its own key. Mastodon omits the key, so its scope is the account identity such as `mastodon:@alice@instance`; an aliased extension such as `mastodon-work` gives the distinct scope `mastodon-work:@alice@instance`.
 

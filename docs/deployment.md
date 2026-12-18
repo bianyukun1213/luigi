@@ -268,6 +268,8 @@ channel post's channel chat id, so comments in a linked discussion group and
 nested replies share `telegram:channel:-1001111`. Mastodon has no channels and
 omits the key, so the core falls back to the silo account's stable identity:
 `mastodon:@alice@instance`, or `mastodon-work:@alice@instance` for an alias.
+Only an omitted key falls back to the account identity; a supplied key must be
+a non-empty string, and a supplied blank key is rejected.
 Scopes are independent of the current bot connection; disconnecting,
 reconnecting or replacing the account preserves every entry.
 
@@ -337,7 +339,8 @@ source page, target or Webmention: it is counted in the poll's `suppressed`
 total, appears in the process-local `Examined` window with the blocklist
 reason, and logs `interaction produces no Webmention` with `reason`,
 `channelScope` and `authorIdentity`. Non-public and own-action refusals keep
-their existing reasons and precedence.
+their existing reasons, precedence and log/examined fields; only blocklist
+refusals carry `channelScope`.
 
 Blocking is prospective. Adding an entry does not delete or alter existing
 interactions, source pages, targets or delivery states and triggers no resend;
@@ -345,9 +348,12 @@ existing interactions keep updating, refetching, tombstoning and delivering
 normally. Removing an entry does not resurrect anything that was refused, but
 a later observation of the same item can be recorded (a Mastodon poll may see
 the same item again; Telegram's update stream is one-shot in the ordinary
-case). Add and remove write the structured lifecycle logs
-`account blocklist entry added` and `account blocklist entry removed` with the
-channel scope and author identity, and never log the admin token.
+case). A write that actually inserts a row logs the structured lifecycle event
+`account blocklist entry added`, and a removal that actually deletes a row logs
+`account blocklist entry removed`, both with the channel scope and author
+identity, and neither ever logs the admin token. Repeating an add for an
+existing entry or a remove for a missing entry changes nothing and emits no
+lifecycle event.
 
 ## Bind, proxy, and admin boundary
 
@@ -477,7 +483,9 @@ The operational events are:
   own post. `interaction produces no Webmention` names a refused item and its
   `reason` (for example, non-public on the silo, the user's own action, or
   `author is blocklisted for this channel`), along with `kind`, `authorIdentity`,
-  `channelScope`, and silo URL. `interaction produced no targets` records a
+  and silo URL. A blocklist refusal additionally carries `channelScope`; the
+  existing non-public and own-action refusals carry no `channelScope`.
+  `interaction produced no targets` records a
   propagatable interaction whose links and active mappings reach no configured
   own site, with `siloAccountId`, `extensionId`, `siloItemId`, `siloUrl`, and
   counts of remaining and previously notified targets. The admin UI's
@@ -492,10 +500,11 @@ The operational events are:
   target logs `target created`; a target made due again logs `target queued for
   redelivery` with `previousState`, `state: "unsent"`, target id, source page,
   and `cause` (`interaction edited`, `subject deleted`, or `manual resend`).
-  Blocklist management logs `account blocklist entry added` and
-  `account blocklist entry removed` with the canonical `channelScope`,
-  `extensionId`, `channelKey`, and `authorIdentity`; a removal also carries
-  `removed` (whether a row existed).
+  Blocklist management logs `account blocklist entry added` only when a row is
+  inserted, and `account blocklist entry removed` only when a row is deleted,
+  with the canonical `channelScope`, `extensionId`, `channelKey`, and
+  `authorIdentity`; a removal carries `removed: true`. Duplicate adds and
+  missing removals are no-ops that emit no lifecycle event.
 - **Delivery attempts.** Every attempt ends with an `info` event named
   `delivery attempt`. It carries `targetId`, source-page id/opaque id/source
   URL, `targetUrl`, `previousState`, `state`, `attempts`, `endpoint`,

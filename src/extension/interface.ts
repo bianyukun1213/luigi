@@ -309,7 +309,8 @@ export interface NormalizedInteraction {
    * same for every observation of the same channel across polls and restarts.
    * Absence is valid and means the interaction is account-scoped; the core then
    * uses the authenticated silo account's stable `identity.accountId` as the
-   * native key. Extensions never inspect blocklists or filter their own items;
+   * native key. Only absence triggers that fallback; a supplied blank key is
+   * rejected. Extensions never inspect blocklists or filter their own items;
    * the core owns the policy decision.
    */
   readonly channelKey?: string;

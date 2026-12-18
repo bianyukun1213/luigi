@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {
   erroredOutcome,
   failedOutcome,
+  fields,
+  one,
   ScriptedTransport,
   skippedOutcome,
   sentOutcome,
@@ -21,20 +23,6 @@ import type { LogEntry } from '../fixtures/test-doubles.ts';
 
 function entriesFor(entries: readonly LogEntry[], message: string): LogEntry[] {
   return entries.filter((entry) => entry.message === message);
-}
-
-function one(entries: readonly LogEntry[], message: string): LogEntry {
-  const found = entriesFor(entries, message);
-  assert.equal(found.length, 1, `expected one "${message}" log, got ${found.length}`);
-  return found[0] as LogEntry;
-}
-
-function fields(entry: LogEntry): Record<string, unknown> {
-  assert.ok(
-    typeof entry.data === 'object' && entry.data !== null && !Array.isArray(entry.data),
-    `log "${entry.message}" carries structured fields`,
-  );
-  return entry.data as Record<string, unknown>;
 }
 
 test('a poll logs its totals and explains every item that produced no Webmention', async () => {

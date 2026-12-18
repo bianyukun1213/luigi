@@ -20,6 +20,8 @@ import {
 import {
   CollectingLogger,
   FakeClock,
+  fields,
+  one,
   ScriptedTransport,
   stubFetch,
 } from '../fixtures/test-doubles.ts';
@@ -39,20 +41,6 @@ import { Pipeline } from './pipeline.ts';
 const OWN = 'https://own.example';
 const BOB = '@bob@fake.example';
 const ALICE = '@alice@fake.example';
-
-function one(entries: readonly LogEntry[], message: string): LogEntry {
-  const found = entries.filter((entry) => entry.message === message);
-  assert.equal(found.length, 1, `expected one "${message}" log, got ${found.length}`);
-  return found[0] as LogEntry;
-}
-
-function fields(entry: LogEntry): Record<string, unknown> {
-  assert.ok(
-    typeof entry.data === 'object' && entry.data !== null && !Array.isArray(entry.data),
-    `log "${entry.message}" carries structured fields`,
-  );
-  return entry.data as Record<string, unknown>;
-}
 
 test('the default empty blocklist leaves an eligible interaction propagating as before', async () => {
   const transport = new ScriptedTransport();
@@ -337,21 +325,37 @@ test('non-public and own-action refusals keep their reasons and precedence over 
   assert.equal(transport.requests.length, 0);
 
   const examined = w.pipeline.examinedWithoutWebmention();
-  const reasonFor = (id: string): string | undefined =>
-    examined.find((entry) => entry.siloItemId === id)?.reason;
+  const examinedFor = (id: string) => examined.find((entry) => entry.siloItemId === id);
+  const reasonFor = (id: string): string | undefined => examinedFor(id)?.reason;
   assert.equal(reasonFor('private-like'), 'not public on the silo');
   assert.equal(reasonFor('own-like'), "the user's own action");
+  for (const id of ['private-like', 'own-like']) {
+    const entry = examinedFor(id);
+    assert.ok(entry !== undefined, `an examined explanation for ${id}`);
+    assert.equal(
+      'channelScope' in entry,
+      false,
+      `the existing refusal explanation for ${id} carries no channelScope`,
+    );
+  }
 
   const refusalLogs = w.logger.entries.filter(
     (entry) => entry.message === 'interaction produces no Webmention',
   );
-  const loggedReason = (id: string): unknown => {
+  const logFor = (id: string): LogEntry => {
     const found = refusalLogs.find((entry) => fields(entry)['siloItemId'] === id);
     assert.ok(found !== undefined, `a refusal log for ${id}`);
-    return fields(found)['reason'];
+    return found;
   };
-  assert.equal(loggedReason('private-like'), 'not public on the silo');
-  assert.equal(loggedReason('own-like'), "the user's own action");
+  assert.equal(fields(logFor('private-like'))['reason'], 'not public on the silo');
+  assert.equal(fields(logFor('own-like'))['reason'], "the user's own action");
+  for (const id of ['private-like', 'own-like']) {
+    assert.equal(
+      'channelScope' in fields(logFor(id)),
+      false,
+      `the existing refusal log for ${id} carries no channelScope`,
+    );
+  }
 });
 
 test('an interaction without a native channel key is blocked by its account-scoped entry', async () => {
@@ -471,12 +475,12 @@ test('the in-memory and SQLite repositories reach the same blocked state for the
     storage.open(clock, []).repo,
   ];
   for (const repo of repos) {
-    await repo.addBlocklistEntry({
-      extensionId: 'fake',
-      channelKey: 'channel:ops',
+    const key = {
+      scope: { extensionId: 'fake', channelKey: 'channel:ops' },
       authorIdentity: BOB,
-    });
-    assert.equal(await repo.isBlocklisted('fake', 'channel:ops', BOB), true);
+    };
+    await repo.addBlocklistEntry(key);
+    assert.equal(await repo.isBlocklisted(key), true);
     assert.deepEqual(
       (await repo.listBlocklistEntries({ extensionId: 'fake', channelKey: 'channel:ops' })).map(
         (entry) => entry.authorIdentity,

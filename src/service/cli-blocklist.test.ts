@@ -542,6 +542,18 @@ test('CLI add and remove write structured lifecycle logs naming the scope and au
     authorIdentity: 'chat:520334623',
   });
 
+  // A duplicate add is a no-op and leaves no extra lifecycle event.
+  const duplicate = await cli(
+    ['blocklist', 'add', 'chat:channel:-1001111', 'chat:520334623', '--config', configPath],
+    { cwd: running.directory },
+  );
+  assert.equal(duplicate.code, 0, duplicate.stderr);
+  assert.equal(
+    logger.entries.filter((entry) => entry.message === 'account blocklist entry added').length,
+    1,
+    'a duplicate CLI add emits no lifecycle event',
+  );
+
   const removed = await cli(
     ['blocklist', 'remove', 'chat:channel:-1001111', 'chat:520334623', '--config', configPath],
     { cwd: running.directory },
@@ -560,8 +572,7 @@ test('CLI add and remove write structured lifecycle logs naming the scope and au
     removed: true,
   });
 
-  // Repeating the remove is harmless and still leaves a trace stating that
-  // nothing was removed.
+  // Repeating the remove is harmless and changes nothing, so nothing is logged.
   const missing = await cli(
     ['blocklist', 'remove', 'chat:channel:-1001111', 'chat:520334623', '--config', configPath],
     { cwd: running.directory },
@@ -574,8 +585,7 @@ test('CLI add and remove write structured lifecycle logs naming the scope and au
   const repeatLogs = logger.entries.filter(
     (entry) => entry.message === 'account blocklist entry removed',
   );
-  assert.equal(repeatLogs.length, 2);
-  assert.equal((repeatLogs[1]?.data as Record<string, unknown>)['removed'], false);
+  assert.equal(repeatLogs.length, 1, 'a no-op CLI removal emits no lifecycle event');
 
   assert.equal(JSON.stringify(logger.entries).includes(ADMIN_TOKEN), false);
 });

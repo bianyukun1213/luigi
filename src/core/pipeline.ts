@@ -38,6 +38,7 @@ import {
   formatChannelScope,
   resolveChannelScope,
 } from './blocklist.ts';
+import type { ChannelScope } from './blocklist.ts';
 import { contentHash } from './content-hash.ts';
 import type { CredentialCipher } from './credential-cipher.ts';
 import { CredentialDecryptionError } from './credential-cipher.ts';
@@ -148,12 +149,6 @@ export interface PipelineOptions extends CoreServices {
   readonly avatarStorage?: AvatarUploader;
   /** Wakes the background avatar loop after work is enqueued or replaced. */
   readonly onAvatarWork?: () => void;
-  /**
-   * The one core blocklist service. The service builds it once and hands the
-   * same instance to the admin API, so a write is immediately visible to the
-   * policy gate. Absent builds one over the same repository.
-   */
-  readonly blocklist?: BlocklistService;
 }
 
 const uninstrumentedFetch: typeof globalThis.fetch = () => {
@@ -220,9 +215,7 @@ export class Pipeline {
     this.#ownDomains = ownDomainsFrom(options.ownSites);
     this.#avatarStorage = options.avatarStorage;
     this.#onAvatarWork = options.onAvatarWork;
-    this.blocklist =
-      options.blocklist ??
-      new BlocklistService({ repo: options.repo, logger: this.#logger });
+    this.blocklist = new BlocklistService({ repo: options.repo, logger: this.#logger });
     this.#delivery = new DeliveryService({
       repo: options.repo,
       transport: options.transport,
@@ -486,40 +479,44 @@ export class Pipeline {
         continue;
       }
 
-      const channelScope = resolveChannelScope(
-        account.extensionId,
-        account.identity.accountId,
-        normalized.channelKey,
-      );
       let refusal = propagationRefusal(normalized, account.identity.accountId);
+      let blocklistScope: ChannelScope | undefined;
       if (refusal === null) {
         // Already-recorded interactions keep updating, refetching and delivering
         // normally; the blocklist only gates a new observation that would create
-        // a record. Non-public and own-action refusals already returned above.
+        // a record. Non-public and own-action refusals keep their previous
+        // reasons and payloads, with no channel scope.
         const existing = await this.#repo.findInteractionBySiloItem(
           account.id,
           fetchedItem.itemId,
         );
-        if (
-          existing === undefined &&
-          (await this.blocklist.isBlocked(
-            channelScope.extensionId,
-            channelScope.channelKey,
-            normalized.authorIdentity,
-          ))
-        ) {
-          refusal = BLOCKLIST_REFUSAL_REASON;
+        if (existing === undefined) {
+          const channelScope = resolveChannelScope(
+            account.extensionId,
+            account.identity.accountId,
+            normalized.channelKey,
+          );
+          if (
+            await this.blocklist.isBlocked({
+              scope: channelScope,
+              authorIdentity: normalized.authorIdentity,
+            })
+          ) {
+            refusal = BLOCKLIST_REFUSAL_REASON;
+            blocklistScope = channelScope;
+          }
         }
       }
       if (refusal !== null) {
         suppressed += 1;
-        const channelScopeText = formatChannelScope(channelScope);
+        const scopeField =
+          blocklistScope === undefined ? {} : { channelScope: formatChannelScope(blocklistScope) };
         this.#noteExamined({
           siloAccountId: account.id,
           siloItemId: fetchedItem.itemId,
           kind: classification,
           authorIdentity: normalized.authorIdentity,
-          channelScope: channelScopeText,
+          ...scopeField,
           body: normalized.body,
           reason: refusal,
           examinedAt: now,
@@ -530,7 +527,7 @@ export class Pipeline {
           siloItemId: fetchedItem.itemId,
           kind: classification,
           authorIdentity: normalized.authorIdentity,
-          channelScope: channelScopeText,
+          ...scopeField,
           siloUrl: normalized.siloUrl,
           reason: refusal,
           examinedAt: now.toISOString(),

@@ -46,55 +46,48 @@ function backends(t: TestContext): { name: string; repo: Repository; clock: Fake
   ];
 }
 
-const chat_CHANNEL = {
-  extensionId: 'chat',
-  channelKey: 'channel:-1001111',
-};
-const OTHER_CHANNEL = {
-  extensionId: 'chat',
-  channelKey: 'channel:-1002222',
-};
+function keyFor(extensionId: string, channelKey: string, authorIdentity: string) {
+  return { scope: { extensionId, channelKey }, authorIdentity };
+}
 
 test('adding an entry stores the scope and author with a creation timestamp, and membership is exact', async (t) => {
   for (const backend of backends(t)) {
     const { repo, clock, name } = backend;
+    const chatKey = keyFor('chat', 'channel:-1001111', 'chat:520334623');
     assert.equal(
-      await repo.isBlocklisted('chat', 'channel:-1001111', 'chat:520334623'),
+      await repo.isBlocklisted(chatKey),
       false,
       `${name}: the blocklist starts empty`,
     );
 
     clock.set('2026-02-03T04:05:06.000Z');
-    const saved = await repo.addBlocklistEntry({
-      ...chat_CHANNEL,
-      authorIdentity: 'chat:520334623',
-    });
+    const added = await repo.addBlocklistEntry(chatKey);
+    assert.equal(added.created, true, name);
+    const saved = added.entry;
     assert.deepEqual(saved, {
-      extensionId: 'chat',
-      channelKey: 'channel:-1001111',
+      scope: {
+        extensionId: 'chat',
+        channelKey: 'channel:-1001111',
+      },
       authorIdentity: 'chat:520334623',
       createdAt: new Date('2026-02-03T04:05:06.000Z'),
     }, name);
 
-    assert.equal(
-      await repo.isBlocklisted('chat', 'channel:-1001111', 'chat:520334623'),
-      true,
-      name,
-    );
+    assert.equal(await repo.isBlocklisted(chatKey), true, name);
     // Exact, case-sensitive matching on the canonical identity; another channel
     // and another extension are different scopes.
     assert.equal(
-      await repo.isBlocklisted('chat', 'channel:-1001111', 'Chat:520334623'),
+      await repo.isBlocklisted(keyFor('chat', 'channel:-1001111', 'Chat:520334623')),
       false,
       `${name}: matching is case-sensitive`,
     );
     assert.equal(
-      await repo.isBlocklisted('chat', 'channel:-1002222', 'chat:520334623'),
+      await repo.isBlocklisted(keyFor('chat', 'channel:-1002222', 'chat:520334623')),
       false,
       `${name}: another channel is another scope`,
     );
     assert.equal(
-      await repo.isBlocklisted('chat-work', 'channel:-1001111', 'chat:520334623'),
+      await repo.isBlocklisted(keyFor('chat-work', 'channel:-1001111', 'chat:520334623')),
       false,
       `${name}: another extension id is another scope`,
     );
@@ -105,20 +98,15 @@ test('adding an entry stores the scope and author with a creation timestamp, and
 test('adding the same tuple twice is idempotent and returns the existing row with its original timestamp', async (t) => {
   for (const backend of backends(t)) {
     const { repo, clock, name } = backend;
+    const key = keyFor('social', '@alice@instance', '@bob@example.social');
     clock.set('2026-01-01T00:00:00.000Z');
-    const first = await repo.addBlocklistEntry({
-      extensionId: 'social',
-      channelKey: '@alice@instance',
-      authorIdentity: '@bob@example.social',
-    });
+    const first = await repo.addBlocklistEntry(key);
+    assert.equal(first.created, true, name);
     clock.set('2026-01-02T00:00:00.000Z');
-    const second = await repo.addBlocklistEntry({
-      extensionId: 'social',
-      channelKey: '@alice@instance',
-      authorIdentity: '@bob@example.social',
-    });
-    assert.deepEqual(second, first, name);
-    assert.deepEqual(await repo.listBlocklistEntries(), [first], name);
+    const second = await repo.addBlocklistEntry(key);
+    assert.equal(second.created, false, name);
+    assert.deepEqual(second.entry, first.entry, name);
+    assert.deepEqual(await repo.listBlocklistEntries(), [first.entry], name);
   }
 });
 
@@ -126,17 +114,20 @@ test('listing is ordered by extension id, channel key, then author identity and 
   for (const backend of backends(t)) {
     const { repo, name } = backend;
     const entries = [
-      { extensionId: 'chat', channelKey: 'channel:-1002222', authorIdentity: 'chat:1' },
-      { extensionId: 'chat', channelKey: 'channel:-1001111', authorIdentity: 'chat:9' },
-      { extensionId: 'chat', channelKey: 'channel:-1001111', authorIdentity: 'chat:2' },
-      { extensionId: 'social', channelKey: '@alice@instance', authorIdentity: '@bob@example.social' },
-      { extensionId: 'social-work', channelKey: '@alice@instance', authorIdentity: '@bob@example.social' },
+      keyFor('chat', 'channel:-1002222', 'chat:1'),
+      keyFor('chat', 'channel:-1001111', 'chat:9'),
+      keyFor('chat', 'channel:-1001111', 'chat:2'),
+      keyFor('social', '@alice@instance', '@bob@example.social'),
+      keyFor('social-work', '@alice@instance', '@bob@example.social'),
     ];
     for (const entry of entries) await repo.addBlocklistEntry(entry);
 
     const listed = await repo.listBlocklistEntries();
     assert.deepEqual(
-      listed.map((entry) => `${entry.extensionId}:${entry.channelKey}#${entry.authorIdentity}`),
+      listed.map(
+        (entry) =>
+          `${entry.scope.extensionId}:${entry.scope.channelKey}#${entry.authorIdentity}`,
+      ),
       [
         'chat:channel:-1001111#chat:2',
         'chat:channel:-1001111#chat:9',
@@ -156,7 +147,7 @@ test('listing is ordered by extension id, channel key, then author identity and 
     );
     assert.deepEqual(
       (await repo.listBlocklistEntries({ channelKey: '@alice@instance' })).map(
-        (entry) => entry.extensionId,
+        (entry) => entry.scope.extensionId,
       ),
       ['social', 'social-work'],
       `${name}: filter by channel key`,
@@ -180,34 +171,28 @@ test('listing is ordered by extension id, channel key, then author identity and 
 test('removing an entry reports whether it existed and repeating the removal is a no-op', async (t) => {
   for (const backend of backends(t)) {
     const { repo, name } = backend;
-    await repo.addBlocklistEntry({
-      extensionId: 'chat',
-      channelKey: 'channel:-1001111',
-      authorIdentity: 'chat:520334623',
-    });
-    await repo.addBlocklistEntry({
-      ...OTHER_CHANNEL,
-      authorIdentity: 'chat:520334623',
-    });
+    const key = keyFor('chat', 'channel:-1001111', 'chat:520334623');
+    await repo.addBlocklistEntry(key);
+    await repo.addBlocklistEntry(keyFor('chat', 'channel:-1002222', 'chat:520334623'));
 
     assert.equal(
-      await repo.removeBlocklistEntry('chat', 'channel:-1001111', 'chat:520334623'),
+      await repo.removeBlocklistEntry(key),
       true,
       name,
     );
     assert.equal(
-      await repo.removeBlocklistEntry('chat', 'channel:-1001111', 'chat:520334623'),
+      await repo.removeBlocklistEntry(key),
       false,
       `${name}: a repeated removal reports that no row existed`,
     );
     assert.equal(
-      await repo.isBlocklisted('chat', 'channel:-1001111', 'chat:520334623'),
+      await repo.isBlocklisted(key),
       false,
       name,
     );
     // The other channel's entry is untouched.
     assert.deepEqual(
-      (await repo.listBlocklistEntries()).map((entry) => entry.channelKey),
+      (await repo.listBlocklistEntries()).map((entry) => entry.scope.channelKey),
       ['channel:-1002222'],
       name,
     );
@@ -218,24 +203,15 @@ test('blocklist entries persist across closing and reopening SQLite', async (t) 
   const storage = sqliteStorage(t);
   const clock = new FakeClock('2026-03-04T05:06:07.000Z');
   const first = storage.open(clock);
-  const saved = await first.addBlocklistEntry({
-    extensionId: 'chat',
-    channelKey: 'channel:-1001111',
-    authorIdentity: 'chat:520334623',
-  });
+  const key = keyFor('chat', 'channel:-1001111', 'chat:520334623');
+  const saved = (await first.addBlocklistEntry(key)).entry;
   await first.close();
 
   const reopened = storage.open(clock);
   assert.deepEqual(await reopened.listBlocklistEntries(), [saved]);
-  assert.equal(
-    await reopened.isBlocklisted('chat', 'channel:-1001111', 'chat:520334623'),
-    true,
-  );
+  assert.equal(await reopened.isBlocklisted(key), true);
   // A removal after the reopen is durable too.
-  assert.equal(
-    await reopened.removeBlocklistEntry('chat', 'channel:-1001111', 'chat:520334623'),
-    true,
-  );
+  assert.equal(await reopened.removeBlocklistEntry(key), true);
   await reopened.close();
 
   const again = storage.open(clock);
@@ -246,11 +222,8 @@ test('an entry needs no silo account to exist and survives changes to the accoun
   const storage = sqliteStorage(t);
   const clock = new FakeClock('2026-01-01T00:00:00.000Z');
   const repo = storage.open(clock);
-  const entry = await repo.addBlocklistEntry({
-    extensionId: 'chat',
-    channelKey: 'channel:-1001111',
-    authorIdentity: 'chat:520334623',
-  });
+  const key = keyFor('chat', 'channel:-1001111', 'chat:520334623');
+  const { entry } = await repo.addBlocklistEntry(key);
   const account = await repo.createSiloAccount({
     extensionId: 'chat',
     identity: { accountId: 'chat:900', displayName: 'Bot' },

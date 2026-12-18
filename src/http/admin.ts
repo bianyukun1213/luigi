@@ -3,11 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { errorMessage } from '../core/errors.ts';
 import type { BlocklistEntry } from '../core/blocklist.ts';
-import {
-  BlocklistService,
-  BlocklistValidationError,
-  parseChannelScope,
-} from '../core/blocklist.ts';
+import { BlocklistValidationError, formatChannelScope } from '../core/blocklist.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import { adminRootPath } from '../core/opaque-id.ts';
@@ -79,11 +75,6 @@ export interface AdminSurfaceOptions {
   readonly logger?: Logger;
   /** Called after an account is connected or disconnected, to wake polling. */
   readonly onAccountsChanged?: () => void;
-  /**
-   * The shared core blocklist service. Defaults to the pipeline's instance, so
-   * management writes and the policy gate never see two stores or two caches.
-   */
-  readonly blocklist?: BlocklistService;
 }
 
 type RedirectFlowStatus = 'pending' | 'completed' | 'failed';
@@ -132,7 +123,6 @@ export class AdminSurface {
   readonly #adminRoot: string;
   readonly #logger: Logger;
   readonly #onAccountsChanged: (() => void) | undefined;
-  readonly #blocklist: BlocklistService;
   readonly #flowsById = new Map<string, RedirectFlow>();
   readonly #flowsByState = new Map<string, RedirectFlow>();
 
@@ -146,7 +136,6 @@ export class AdminSurface {
     this.#adminRoot = adminRootPath(options.basePath);
     this.#logger = options.logger ?? silentLogger;
     this.#onAccountsChanged = options.onAccountsChanged;
-    this.#blocklist = options.blocklist ?? options.pipeline.blocklist;
   }
 
   /** Handle an admin request. Returns true when the request was consumed. */
@@ -374,15 +363,7 @@ export class AdminSurface {
         const scope = url.searchParams.has('scope')
           ? (url.searchParams.get('scope') ?? '')
           : undefined;
-        let entries: BlocklistEntry[];
-        try {
-          entries = await this.#blocklist.list(scope);
-        } catch (error) {
-          if (error instanceof BlocklistValidationError) {
-            throw new HttpRequestError(400, error.message);
-          }
-          throw error;
-        }
+        const entries = await mapBlocklistValidation(() => this.#pipeline.blocklist.list(scope));
         sendJson(response, method, 200, {
           count: entries.length,
           entries: entries.map(blocklistEntryJson),
@@ -393,42 +374,29 @@ export class AdminSurface {
         const body = await readJsonBody(request);
         const scope = requireString(body, 'scope');
         const authorIdentity = requireString(body, 'authorIdentity');
-        let parsed;
-        try {
-          parsed = parseChannelScope(scope);
-        } catch (error) {
-          if (error instanceof BlocklistValidationError) {
-            throw new HttpRequestError(400, error.message);
-          }
-          throw error;
-        }
-        if (this.#registry.get(parsed.extensionId) === undefined) {
-          throw new HttpRequestError(400, `no extension registered: ${parsed.extensionId}`);
-        }
-        let entry: BlocklistEntry;
-        try {
-          entry = await this.#blocklist.add({ scope, authorIdentity });
-        } catch (error) {
-          if (error instanceof BlocklistValidationError) {
-            throw new HttpRequestError(400, error.message);
-          }
-          throw error;
-        }
+        const entry = await mapBlocklistValidation(() =>
+          this.#pipeline.blocklist.add(
+            { scope, authorIdentity },
+            {
+              validateScope: (parsed) => {
+                if (this.#registry.get(parsed.extensionId) === undefined) {
+                  throw new BlocklistValidationError(
+                    `no extension registered: ${parsed.extensionId}`,
+                  );
+                }
+              },
+            },
+          ),
+        );
         sendJson(response, method, 200, { entry: blocklistEntryJson(entry) });
         return;
       }
       if (method === 'DELETE') {
         const scope = requireQueryString(url, 'scope');
         const authorIdentity = requireQueryString(url, 'authorIdentity');
-        let removed: boolean;
-        try {
-          removed = await this.#blocklist.remove({ scope, authorIdentity });
-        } catch (error) {
-          if (error instanceof BlocklistValidationError) {
-            throw new HttpRequestError(400, error.message);
-          }
-          throw error;
-        }
+        const removed = await mapBlocklistValidation(() =>
+          this.#pipeline.blocklist.remove({ scope, authorIdentity }),
+        );
         sendJson(response, method, 200, { removed });
         return;
       }
@@ -904,6 +872,18 @@ function requireQueryString(url: URL, name: string): string {
   return value;
 }
 
+/** Map the core blocklist's invalid-input error to the admin API's 400 response. */
+async function mapBlocklistValidation<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof BlocklistValidationError) {
+      throw new HttpRequestError(400, error.message);
+    }
+    throw error;
+  }
+}
+
 function blocklistEntryJson(entry: BlocklistEntry): {
   scope: string;
   extensionId: string;
@@ -912,9 +892,9 @@ function blocklistEntryJson(entry: BlocklistEntry): {
   createdAt: string;
 } {
   return {
-    scope: entry.scope,
-    extensionId: entry.extensionId,
-    channelKey: entry.channelKey,
+    scope: formatChannelScope(entry.scope),
+    extensionId: entry.scope.extensionId,
+    channelKey: entry.scope.channelKey,
     authorIdentity: entry.authorIdentity,
     createdAt: entry.createdAt.toISOString(),
   };
