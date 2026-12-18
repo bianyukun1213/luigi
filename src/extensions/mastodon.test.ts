@@ -100,6 +100,16 @@ const extension = mastodonExtension({
   clientSecret: 'luigi-client-secret',
 });
 
+function normalizeContent(
+  content: string,
+  overrides: Partial<MastodonStatus> = {},
+): ReturnType<typeof extension.normalize> {
+  return extension.normalize(
+    { kind: 'status', status: status({ content, ...overrides }) },
+    ALICE,
+  );
+}
+
 test('the Mastodon extension declares a read-only redirect flow, its capabilities, bounds, and error mapping', () => {
   assert.equal(extension.id, 'mastodon');
   assert.equal(extension.displayName, 'Mastodon');
@@ -229,6 +239,199 @@ test('Mastodon turns HTML content into plain text and carries status URLs and li
   assert.equal(normalized.siloUrl, 'https://elsewhere.example/@bob/200');
   assert.equal(normalized.publishedAt.toISOString(), '2026-01-02T03:04:05.000Z');
   assert.ok(normalized.links.some((link) => link.url === 'https://own.example/posts/1'));
+});
+
+test('Mastodon status HTML renders paragraphs, breaks, lists, blockquotes and headings as plain text', () => {
+  const paragraphs = normalizeContent(
+    '<p>First paragraph.</p><p>Second line<br>third line</p><p>Fourth &amp; last.</p>',
+  );
+  assert.equal(paragraphs.body, 'First paragraph.\nSecond line\nthird line\nFourth & last.');
+
+  const structured = normalizeContent(
+    '<h2>Mixed Case Heading</h2><p>Intro:</p>' +
+      '<ul><li>First item</li><li>Second item with <strong>bold</strong></li></ul>' +
+      '<ol><li>Step one</li><li>Step two</li></ol>' +
+      '<blockquote><p>Quoted line</p><p>Another quoted line</p></blockquote>' +
+      '<h3>Closing Heading</h3>',
+  );
+  assert.equal(
+    structured.body,
+    [
+      'Mixed Case Heading',
+      'Intro:',
+      'First item',
+      'Second item with bold',
+      'Step one',
+      'Step two',
+      'Quoted line',
+      'Another quoted line',
+      'Closing Heading',
+    ].join('\n'),
+  );
+
+  const nestedList = normalizeContent(
+    '<ul><li>Outer one<ul><li>Inner one</li><li>Inner two</li></ul></li><li>Outer two</li></ul>',
+  );
+  assert.equal(nestedList.body, 'Outer one\nInner one\nInner two\nOuter two');
+
+  const spaced = normalizeContent(
+    '<p>Above</p><p></p><p><br></p><p>Below</p><p>Hello&nbsp; world&nbsp;again</p>',
+  );
+  assert.equal(spaced.body, 'Above\n\nBelow\nHello  world again');
+});
+
+test('Mastodon status HTML decodes entities and cleans non-breaking spaces', () => {
+  const normalized = normalizeContent(
+    '<p>Fish &amp; chips&nbsp;cost &pound;5 &mdash; &#163;5 &#x1F355; ' +
+      '&lt;b&gt;not bold&lt;/b&gt; &quot;quoted&quot; &#39;single&#39;</p>' +
+      '<p>Spaced&nbsp;words&nbsp;&nbsp;here.</p>',
+  );
+  assert.equal(
+    normalized.body,
+    'Fish & chips cost £5 — £5 🍕 <b>not bold</b> "quoted" \'single\'\nSpaced words  here.',
+  );
+});
+
+test('Mastodon status HTML hides non-visible content and keeps only anchor text for links', () => {
+  const normalized = normalizeContent(
+    '<p>Visible start</p>' +
+      "<script>var markup = '<p>script words</p>';</script>" +
+      '<style>.secret { color: red; }</style>' +
+      '<!-- hidden comment words <a href="https://hidden.example/comment">hidden</a> -->' +
+      '<p>Visible <a href="https://linked.example/post"><span class="x">linked <em>words</em></span></a> end</p>' +
+      '<title>Hidden title</title><template><p>Template words</p></template>' +
+      '<noscript>Noscript words</noscript><head><title>Head title</title></head>' +
+      '<img src="https://image.example/a.png" alt="Image words"><svg><title>Icon title</title></svg>' +
+      '<p>Visible end</p>',
+  );
+  assert.equal(normalized.body, 'Visible start\nVisible linked words end\nVisible end');
+});
+
+test('Mastodon status HTML tolerates malformed markup without throwing', () => {
+  const unclosed =
+    '<p>Unclosed <strong>bold <a href="https://example.com/a?x=1&amp;y=2">link text<p>Next paragraph without closing';
+  const malformed = [
+    unclosed,
+    '<<< <p <a href= >broken &bogus; &#xZZ; &#0; <!-- unterminated',
+    '<p>Dangling <b><i><a href="https://broken.example/x">text</p></div></span>',
+    '<!-- only a comment',
+    '<',
+    '&',
+  ];
+  for (const content of malformed) {
+    assert.doesNotThrow(() => normalizeContent(content), content);
+  }
+  const normalized = normalizeContent(unclosed);
+  assert.equal(normalized.body, 'Unclosed bold link text\nNext paragraph without closing');
+  assert.deepEqual(normalized.links, [{ url: 'https://example.com/a?x=1&y=2', role: 'in-body' }]);
+});
+
+test('Mastodon extracts decoded anchor hrefs in document order, skipping blanks and repeats', () => {
+  const normalized = normalizeContent(
+    '<p>' +
+      '<a href="https://first.example/a?x=1&amp;y=2">First</a> ' +
+      '<a href="https://first.example/a?x=1&amp;y=2">Duplicate</a> ' +
+      '<a href=" https://second.example/&copy; ">Spaced entity</a> ' +
+      '<a href="   ">Blank</a> ' +
+      '<a href="">Empty</a> ' +
+      '<a>No href</a> ' +
+      '<a href=https://third.example/plain>Unquoted</a> ' +
+      "<a href='https://fourth.example/single'>Single quoted</a> " +
+      '<A HREF="https://fifth.example/upper">Upper case</A>' +
+      '</p>',
+  );
+  assert.equal(
+    normalized.body,
+    'First Duplicate Spaced entity Blank Empty No href Unquoted Single quoted Upper case',
+  );
+  assert.deepEqual(normalized.links, [
+    { url: 'https://first.example/a?x=1&y=2', role: 'in-body' },
+    { url: 'https://second.example/©', role: 'in-body' },
+    { url: 'https://third.example/plain', role: 'in-body' },
+    { url: 'https://fourth.example/single', role: 'in-body' },
+    { url: 'https://fifth.example/upper', role: 'in-body' },
+  ]);
+});
+
+test('Mastodon links nested tags and nested anchors in parsed document order', () => {
+  const nestedTags = normalizeContent(
+    '<p><a href="https://nested.example/post"><span>Nested <strong>markup</strong></span> text</a> and <em>emphasis</em>.</p>',
+  );
+  assert.equal(nestedTags.body, 'Nested markup text and emphasis.');
+  assert.deepEqual(nestedTags.links, [{ url: 'https://nested.example/post', role: 'in-body' }]);
+
+  const nestedAnchors = normalizeContent(
+    '<p><a href="https://outer.example/one">Outer <a href="https://inner.example/two">Inner</a> text</a> after</p>',
+  );
+  assert.equal(nestedAnchors.body, 'Outer Inner text after');
+  assert.deepEqual(nestedAnchors.links, [
+    { url: 'https://outer.example/one', role: 'in-body' },
+    { url: 'https://inner.example/two', role: 'in-body' },
+  ]);
+});
+
+test('Mastodon ignores anchors inside comments, scripts, styles, templates and noscript', () => {
+  const normalized = normalizeContent(
+    '<p>Visible <a href="https://visible.example/a">visible link</a></p>' +
+      "<script>var fake = '<a href=\"https://script.example/hidden\">script</a>';</script>" +
+      '<style>.x::before { content: "<a href=\'https://style.example/hidden\'>style</a>"; }</style>' +
+      '<!-- <a href="https://comment.example/hidden">comment</a> -->' +
+      '<template><a href="https://template.example/hidden">template</a></template>' +
+      '<noscript><a href="https://noscript.example/hidden">noscript</a></noscript>' +
+      '<p><a href="https://visible.example/b">second</a></p>',
+  );
+  assert.equal(normalized.body, 'Visible visible link\nsecond');
+  assert.deepEqual(normalized.links, [
+    { url: 'https://visible.example/a', role: 'in-body' },
+    { url: 'https://visible.example/b', role: 'in-body' },
+  ]);
+});
+
+test('Mastodon keeps first-seen link roles and order across body, card and quoted post links', () => {
+  const subject = status({
+    id: '100',
+    content: '<p><a href="https://own.example/subject">own subject</a></p>',
+  });
+  const quoted = status({
+    id: '300',
+    content:
+      '<p><a href="https://quote.example/post">quote</a> ' +
+      '<a href="https://reply.example/first">already linked</a></p>',
+  });
+  const replyStatus = reply({
+    id: '301',
+    content:
+      '<p><a href="https://reply.example/first">first</a> ' +
+      '<a href="https://own.example/subject">subject duplicate</a> ' +
+      '<a href="https://reply.example/second">second</a></p>',
+    card: { url: 'https://card.example/story' },
+    quote: quoted,
+  });
+  const normalized = extension.normalize(
+    { kind: 'status', status: replyStatus, subject },
+    ALICE,
+  );
+  assert.equal(normalized.body, 'first subject duplicate second');
+  assert.deepEqual(normalized.links, [
+    { url: 'https://own.example/subject', role: 'in-body' },
+    { url: 'https://reply.example/first', role: 'in-body' },
+    { url: 'https://reply.example/second', role: 'in-body' },
+    { url: 'https://card.example/story', role: 'card' },
+    { url: 'https://quote.example/post', role: 'quoted-post' },
+  ]);
+});
+
+test('Mastodon extracts anchors from malformed HTML in document order without duplicating adopted anchors', () => {
+  const normalized = normalizeContent(
+    '<p>Before <a href="https://first.example/?a=1&amp;b=2">first <b>bold</p>' +
+      '<p>After <a href="https://second.example/x">second</a> and ' +
+      '<a href=" https://second.example/x ">again</a>',
+  );
+  assert.equal(normalized.body, 'Before first bold\nAfter second and again');
+  assert.deepEqual(normalized.links, [
+    { url: 'https://first.example/?a=1&b=2', role: 'in-body' },
+    { url: 'https://second.example/x', role: 'in-body' },
+  ]);
 });
 
 test('Mastodon canonicalizes status URLs for the authenticated instance only', () => {
@@ -581,6 +784,58 @@ test('a Mastodon poll reads own posts before reactions, expands nested replies, 
   const allReplies = third.items.filter((entry) => ext.classify(entry.item, identity) === 'in-reply-to');
   assert.deepEqual(allReplies.map((entry) => entry.itemId).sort(), ['201', '202', '203']);
   assert.equal(JSON.parse(third.nextCursor ?? '{}').highWaterMark, '203');
+});
+
+test('a malformed Mastodon status HTML fragment still polls, normalizes and delivers', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const malformed = reply({
+    id: '206',
+    in_reply_to_id: '100',
+    content:
+      '<p>Broken <b>markup <a href="https://own.example/posts/1">own link</p>' +
+      "<script>var x = '<a href=\"https://hidden.example/x\">hidden</a>';</script>" +
+      '<!-- <a href="https://comment.example/hidden">comment</a> -->' +
+      '<p>tail &amp; <a href=" https://second.example/a?x=1&amp;y=2 ">more',
+  });
+  fake.state.catalog.set(malformed.id, malformed);
+  fake.state.contexts.get('100')?.push(malformed);
+
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+
+  const result = await pipeline.recordPoll(account.id);
+  assert.equal(result.dropped, 0);
+  const stored = (await repo.listInteractions(account.id)).find(
+    (interaction) => interaction.siloItemId === '206',
+  );
+  assert.ok(stored !== undefined, 'the malformed reply was recorded');
+  assert.equal(stored.kind, 'in-reply-to');
+  assert.equal(stored.body, 'Broken markup own link\ntail & more');
+  assert.deepEqual(stored.links, [
+    { url: 'https://own.example/posts/1', role: 'in-body' },
+    { url: 'https://second.example/a?x=1&y=2', role: 'in-body' },
+  ]);
+  assert.equal(transport.requests.length, 5);
+  assert.ok(transport.requests.every((request) => request.target === 'https://own.example/posts/1'));
 });
 
 test('Mastodon maps API failures into SiloError with the status and retry hint', async (t) => {

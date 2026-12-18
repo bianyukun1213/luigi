@@ -1,3 +1,8 @@
+import { convert } from 'html-to-text';
+import type { HtmlToTextOptions } from 'html-to-text';
+import { parseFragment } from 'parse5';
+import type { DefaultTreeAdapterTypes } from 'parse5';
+
 import { SiloError, siloItemId } from '../extension/interface.ts';
 import type {
   Capabilities,
@@ -530,7 +535,13 @@ export function statusUrl(status: MastodonStatus, instanceBase: string): string 
 
 export function statusText(status: MastodonStatus): string {
   const raw = status.content ?? status.text ?? '';
-  return trimDecodedText(htmlToText(raw));
+  let text: string;
+  try {
+    text = convert(raw, STATUS_HTML_TO_TEXT_OPTIONS);
+  } catch {
+    text = '';
+  }
+  return trimDecodedText(text.replace(/\u00a0/g, ' '));
 }
 
 export function statusLinks(
@@ -547,14 +558,14 @@ export function statusLinks(
     links.push({ url: trimmed, role });
   };
 
-  for (const url of hrefValues(status.content ?? '')) {
+  for (const url of anchorHrefs(status.content ?? '')) {
     add(url, contentRole);
   }
   if (status.card !== null && status.card !== undefined) {
     add(status.card.url, 'card');
   }
   if (status.quote !== null && status.quote !== undefined) {
-    for (const url of hrefValues(status.quote.content ?? '')) {
+    for (const url of anchorHrefs(status.quote.content ?? '')) {
       add(url, 'quoted-post');
     }
   }
@@ -611,48 +622,110 @@ function baseFromIdentity(identity: SiloIdentity, host: string): string {
   return `https://${host}`;
 }
 
-function hrefValues(html: string): string[] {
-  const values: string[] = [];
-  const pattern = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
-  for (const match of html.matchAll(pattern)) {
-    const raw = match[1] ?? match[2] ?? match[3] ?? '';
-    const decoded = decodeHtmlEntities(raw).trim();
-    if (decoded !== '') values.push(decoded);
+const NON_VISIBLE_CONTAINERS = new Set(['script', 'style', 'noscript', 'template']);
+
+function anchorHrefs(html: string): string[] {
+  let fragment: DefaultTreeAdapterTypes.DocumentFragment;
+  try {
+    fragment = parseFragment(html);
+  } catch {
+    return [];
   }
-  return values;
+  const hrefs: string[] = [];
+  const seen = new Set<string>();
+  const stack: DefaultTreeAdapterTypes.ChildNode[] = [];
+  for (let index = fragment.childNodes.length - 1; index >= 0; index -= 1) {
+    const child = fragment.childNodes[index];
+    if (child !== undefined) stack.push(child);
+  }
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node === undefined || !('tagName' in node)) continue;
+    if (NON_VISIBLE_CONTAINERS.has(node.tagName)) continue;
+    if (node.tagName === 'a') {
+      const href = node.attrs.find((attribute) => attribute.name === 'href')?.value.trim();
+      if (href !== undefined && href !== '' && !seen.has(href)) {
+        seen.add(href);
+        hrefs.push(href);
+      }
+    }
+    for (let index = node.childNodes.length - 1; index >= 0; index -= 1) {
+      const child = node.childNodes[index];
+      if (child !== undefined) stack.push(child);
+    }
+  }
+  return hrefs;
 }
 
-function htmlToText(html: string): string {
-  const withBreaks = html
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|li|blockquote|h[1-6])>/gi, '\n')
-    .replace(/<[^>]*>/g, '');
-  return decodeHtmlEntities(withBreaks).replace(/\u00a0/g, ' ');
-}
+const ONE_LINE_BLOCK = { leadingLineBreaks: 1, trailingLineBreaks: 1 };
+
+/** Plain visible status text: no markdown, no appended URLs, and no line wrapping. */
+const STATUS_HTML_TO_TEXT_OPTIONS: HtmlToTextOptions = {
+  wordwrap: false,
+  decodeEntities: true,
+  preserveNewlines: false,
+  baseElements: {
+    selectors: ['body'],
+    orderBy: 'occurrence',
+    returnDomByDefault: true,
+  },
+  selectors: [
+    {
+      selector: 'a',
+      format: 'anchor',
+      options: { ignoreHref: true, linkBrackets: false },
+    },
+    { selector: 'p', format: 'paragraph', options: ONE_LINE_BLOCK },
+    { selector: 'div', format: 'block', options: ONE_LINE_BLOCK },
+    { selector: 'br', format: 'lineBreak' },
+    { selector: 'ul', format: 'block', options: ONE_LINE_BLOCK },
+    { selector: 'ol', format: 'block', options: ONE_LINE_BLOCK },
+    { selector: 'li', format: 'block', options: ONE_LINE_BLOCK },
+    { selector: 'blockquote', format: 'block', options: ONE_LINE_BLOCK },
+    {
+      selector: 'h1',
+      format: 'heading',
+      options: { uppercase: false, ...ONE_LINE_BLOCK },
+    },
+    {
+      selector: 'h2',
+      format: 'heading',
+      options: { uppercase: false, ...ONE_LINE_BLOCK },
+    },
+    {
+      selector: 'h3',
+      format: 'heading',
+      options: { uppercase: false, ...ONE_LINE_BLOCK },
+    },
+    {
+      selector: 'h4',
+      format: 'heading',
+      options: { uppercase: false, ...ONE_LINE_BLOCK },
+    },
+    {
+      selector: 'h5',
+      format: 'heading',
+      options: { uppercase: false, ...ONE_LINE_BLOCK },
+    },
+    {
+      selector: 'h6',
+      format: 'heading',
+      options: { uppercase: false, ...ONE_LINE_BLOCK },
+    },
+    { selector: 'head', format: 'skip' },
+    { selector: 'title', format: 'skip' },
+    { selector: 'script', format: 'skip' },
+    { selector: 'style', format: 'skip' },
+    { selector: 'noscript', format: 'skip' },
+    { selector: 'template', format: 'skip' },
+    { selector: 'img', format: 'skip' },
+    { selector: 'svg', format: 'skip' },
+    { selector: 'hr', format: 'skip' },
+  ],
+};
 
 function trimDecodedText(text: string): string {
   return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-}
-
-function decodeHtmlEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (entity, code: string) => {
-    const lower = code.toLowerCase();
-    if (lower === 'amp') return '&';
-    if (lower === 'lt') return '<';
-    if (lower === 'gt') return '>';
-    if (lower === 'quot') return '"';
-    if (lower === 'apos') return "'";
-    if (lower === 'nbsp') return '\u00a0';
-    const number = lower.startsWith('#x')
-      ? Number.parseInt(lower.slice(2), 16)
-      : Number.parseInt(lower.slice(1), 10);
-    if (!Number.isFinite(number) || number <= 0 || number > 0x10ffff) return entity;
-    try {
-      return String.fromCodePoint(number);
-    } catch {
-      return entity;
-    }
-  });
 }
 
 async function mastodonJson<T>(
