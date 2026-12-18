@@ -1,0 +1,86 @@
+# Writing a luigi extension
+
+A new application is a new `SiloExtension<Item>` implementation. The core owns classification policy, visibility, edit detection, target computation, source pages, and delivery; an extension supplies authentication, fetching, and pure normalization. Implement the contract in [`src/extension/interface.ts`](../src/extension/interface.ts) and register the object. No core module needs to learn the application's name.
+
+The worked example is [`reference-extension.ts`](../src/fixtures/reference-extension.ts). It talks to a recorded reference API over the injected HTTP client. [`hostile-extension.ts`](../src/fixtures/hostile-extension.ts) is the counter-example: it tries the prior art's shortcuts and must be refused. Every section below is exercised by [`invariant-fixtures.test.ts`](../src/fixtures/invariant-fixtures.test.ts).
+
+## 1. Model raw items and write pure rules
+
+Choose an `Item` type that holds only data an API response already contains. `classify(item, identity)` returns one of the six interaction types, `own-post`, or `null`. `normalize(item, identity)` returns the author identity, body, publication time, silo URL, links, and public flag. Both functions are synchronous and network-free; put thread expansion, quoted-post resolution, and reaction enumeration in `fetchItems`.
+
+In the reference fixture, the application's relation words map into the core table in `referenceClassify`, and `referenceNormalize` turns one recorded response into a `NormalizedInteraction`:
+
+```ts
+export function referenceClassify(item: ReferenceItem, identity: SiloIdentity): Classification {
+  switch (item.kind) {
+    case 'post': return item.actor === identity.accountId ? 'own-post' : null;
+    case 'reply': return 'in-reply-to';
+    case 'like': return 'like-of';
+    // ...
+    default: return null;
+  }
+}
+```
+
+The core rejects any value outside the closed table with `InvalidClassificationError` and renders nothing. The hostile fixture declares `quote-of`; the test shows that the rejection leaves no record and sends nothing. Return `null` for items with nothing to propagate, and let the core decide what `isPublic` implies.
+
+Exercised by: “the reference fixture maps recorded API items with pure classify and normalize” and “the hostile fixture type outside the closed vocabulary is rejected before rendering”.
+
+## 2. Declare the credential flow, capabilities, bounds, and error mapping
+
+The extension object declares:
+
+- **`credentialFlow`** — one of the three closed shapes: `redirect` (`startUrl`, `scopes`), `pasteToken` (`label`, optional `hint`), or `pasteBotToken` (`label`, optional `hint`, `registrationUrl`). The CLI and admin callback render whatever is declared. The reference fixture chooses a redirect flow with read-only scopes; its test starts the flow through the admin API, follows the authorization URL to its redirect, and checks that the account's identity came from the declared identity route.
+- **`capabilities`** — declared, never probed by the core. `supportsSingleItemFetch` makes a live source-page render call `fetchItem`; `canEnumerateReactions` tells the core whether reaction enumeration is possible; `canBackfillHistory` records whether the application can reach past items. The reference fixture declares reaction enumeration and single-item fetch with no history backfill, a profile unlike the shipped applications. A test compares the declaration against every shipped extension in `createExtensionRegistry()`, so the distinction is checked as those land. Its single-item capability is observed when rendering a source page picks up an edit and a deletion.
+- **`pollBounds`** — positive finite `minMs < maxMs`. The core owns the cadence policy inside them. The reference fixture declares 1 second to 30 days, outside the shipped applications' ranges; the same registry comparison checks that each shipped extension's bounds sit strictly inside the reference range. Its test lands a successful poll on the floor, backs off through the declared transient and rate-limited mappings, and reaches the ceiling on a permanently refused poll.
+- **`classifyError(error)`** — maps an error onto `disable`, `rateLimited`, `transient`, or `permanent`. The reference fixture returns `disable` for 401/403, `rateLimited` for 425/429, `transient` for 408, 409, 5xx, and non-`SiloError` failures, and `permanent` otherwise. Throw `SiloError` with the HTTP status (and an optional retry hint) from fetch methods so this mapping has a status to read.
+
+Exercised by: “the reference fixture declares a redirect flow, a distinct capability profile, wide bounds, and its own error mapping”, “the reference fixture declaration differs from every shipped extension that is registered”, “the reference fixture connects through the redirect flow it declares and uses the injected client”, and “the reference fixture poll bounds and error mapping shape the cadence from its floor to its ceiling”.
+
+## 3. Authenticate and fetch with the injected services
+
+Every method receives `ctx` (`fetch`, `signal`, `logger`). Use `ctx.fetch` for all HTTP; the core's client already carries timeouts, rate limiting, response ceilings, and the network-safety rules. Hold no state between calls: the core stores the cursor and the encrypted credential.
+
+- **`deriveIdentity(ctx, credential)`** returns the account's `SiloIdentity`. The reference fixture sends the credential as a bearer header to its identity route. The core calls this once when connecting.
+- **`fetchItems(ctx, identity, credential)`** returns `{ items: [{ itemId: siloItemId(item.id), item }], nextCursor? }`. `ctx.cursor` is opaque; pass it to the application's API verbatim. Return `nextCursor` to persist the next mark, omit it to leave the stored cursor untouched, or return `''` to clear it. The reference fixture sends the cursor as a query parameter and the decrypted credential as a bearer header; its test checks both and sees the next poll resume from the stored cursor.
+- **`fetchItem(ctx, identity, id, credential)`** returns `{ kind: 'ok', item }`, `{ kind: 'deleted' }`, or `{ kind: 'unavailable' }`. `deleted` tombstones the permanent page with 410 and re-notifies its targets; `unavailable` renders an error and retries without notifying. The reference fixture treats 404/410 as deleted and other failures as unavailable; its test observes the source page following an edit and a deletion.
+- **`canonicalizeSiloUrl(url, identity)`** returns a stable `SiloItemId` only for URLs belonging to this account's application, and `null` for any other origin. A silo identifier may contain any characters because the core builds the source URL from its own opaque identifier. The reference fixture's item permalink round-trips to its silo item id; foreign origins and non-item paths return `null`.
+
+Exercised by: “the reference fixture canonicalizes only URLs on its own application origin”, “the reference fixture poll runs through the shared pipeline with the decrypted credential and its cursor”, “the reference fixture single-item capability is honoured when a source page is rendered”, and “the hostile fixture cannot influence a permanent source-page URL through its identifier encoding”.
+
+## 4. Register it
+
+Add the extension to `createExtensionRegistry()` in [`src/extensions/index.ts`](../src/extensions/index.ts) when it ships with `luigi`. Tests register fixtures directly:
+
+```ts
+const registry = new ExtensionRegistry();
+registry.register(extension);
+```
+
+The pipeline, scheduler, admin surface, and CLI discover everything through `SiloExtension`. Keep application names and application-specific conditionals under `src/extensions/`; the boundary test walks the rest of `src/` and fails on any application name. It also checks that no production module imports a fixture and that the fixtures import only the extension seam.
+
+Swapping in either fixture means registering it as the chosen extension. The reference fixture's tests drive the ordinary `Pipeline`, `PollScheduler`, `AdminSurface`, and `LuigiHttpServer`; the hostile fixture uses the same `ExtensionRegistry.register` and the same pipeline. Neither needs a core branch.
+
+Exercised by: “no application name appears in the source tree outside the extensions area” and “the fixtures depend only on the extension seam, and no production module imports a fixture”.
+
+## 5. Check the whole path
+
+After registration, exercise the application through the core's public seams:
+
+1. Connect an account and confirm `deriveIdentity` stored the declared identity and that the credential is encrypted at rest.
+2. Poll once and observe interactions of every supported type, an own post stored without a source page, and unclassifiable items dropped.
+3. Fetch a source page and confirm the microformats2 property matches the interaction type, the target comes from the configured own sites, and delivery records its outcome. The poll test covers all six supported types end to end.
+4. Rendering a live page calls `fetchItem` when `supportsSingleItemFetch` is true; an edit updates the same permanent URL and a deletion reports 410.
+5. Advance the scheduler across its floor and ceiling and confirm `classifyError` changes the cadence as declared: a conflict grows the interval, a rate-limit status honours `Retry-After`, and a permanent refusal reaches the ceiling.
+6. Run the hostile fixture tests as the negative checklist: identifier text cannot steer the URL, a fetch result claiming to be pre-processed still goes through `classify` and `normalize`, and an unknown type is rejected before any page or delivery exists.
+
+Run the focused tests while iterating, then the whole suite and type checking:
+
+```sh
+node --test src/fixtures/invariant-fixtures.test.ts
+node --test src/extension/boundary.test.ts
+npm run typecheck
+npm test
+```
+
+Exercised by: every test in [`invariant-fixtures.test.ts`](../src/fixtures/invariant-fixtures.test.ts), including the reference fixture's pure rules, declared flow, poll delivery, cursor, single-item refetch, and cadence, plus the hostile fixture's URL, bypass, and invalid-type attempts.

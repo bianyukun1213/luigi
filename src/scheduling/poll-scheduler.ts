@@ -138,8 +138,8 @@ export class PollScheduler {
       this.#inFlight.add(account.id);
     }
 
-    // Started together rather than one after another: a silo that long-polls, as
-    // Telegram does, would otherwise hold up every other account's turn.
+    // Started together rather than one after another: a silo that long-polls
+    // would otherwise hold up every other account's turn.
     const runs = await Promise.all(
       ready.map((account) =>
         this.#attempt(account, now).finally(() => this.#inFlight.delete(account.id)),

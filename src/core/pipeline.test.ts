@@ -316,7 +316,7 @@ test('a target row survives an edit that stops linking it', async () => {
 });
 
 test('a silo whose native identifiers contain slashes needs no core change', async () => {
-  const atUri = 'at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.post/3k2abc';
+  const atUri = 'at://did:plc:z72i7hdynmk6r22z27h6tvur/app.example.feed.post/3k2abc';
   const repoPath = 'owner/repo#issuecomment-1234';
   const transport = new ScriptedTransport();
   const w = await walkthrough({

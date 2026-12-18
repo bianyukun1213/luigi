@@ -6,6 +6,8 @@ site — where any Webmention-capable setup already knows how to display them.
 
 Support for each application lives in an extension behind a declared interface,
 so a new application is a new extension rather than a change to the core.
+[`docs/extension-author-guide.md`](docs/extension-author-guide.md) walks through
+writing one; the `reference` and `hostile` fixtures exercise every step.
 
 Start with [`.scratch/luigi-single-user/spec.md`](.scratch/luigi-single-user/spec.md)
 and [`GLOSSARY.md`](GLOSSARY.md). Architectural decisions are in
@@ -134,4 +136,5 @@ stores fresh ciphertext under the current key.
 | `src/service/` | The single running process: lock, store, listener, poll loop, and delivery loop |
 | `src/http/` | The loopback HTTP listener and source-page routes |
 | `src/cli.ts` | The `luigi` command, starting with `serve` |
-| `src/fixtures/` | The fake extension, the walkthrough harness, and test doubles |
+| `src/fixtures/` | The fake, reference, and hostile extensions, the walkthrough harness, and test doubles |
+| `docs/extension-author-guide.md` | How to add an application through the extension interface |

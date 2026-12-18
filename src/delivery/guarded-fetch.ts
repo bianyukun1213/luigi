@@ -84,7 +84,7 @@ export interface GuardedFetchOptions {
   readonly maxRedirects?: number;
 }
 
-export const defaultUserAgent = 'luigi/0.1 (+https://github.com/luigi)';
+export const defaultUserAgent = 'luigi/0.1';
 
 /** One DNS lookup, all answers, in the resolver's own order. */
 export const systemLookup: AddressLookup = (hostname) =>

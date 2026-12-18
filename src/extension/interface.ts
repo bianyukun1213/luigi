@@ -77,9 +77,9 @@ export type CredentialFlow =
 
 /** What this silo can and cannot do. Declared, not probed. */
 export interface Capabilities {
-  /** False where the silo exposes only aggregate counts. Telegram channel posts. */
+  /** False where the silo exposes only aggregate counts, e.g. channel posts. */
   readonly canEnumerateReactions: boolean;
-  /** False where no history method exists. The Telegram Bot API. */
+  /** False where no history method exists, e.g. a bot API without message history. */
   readonly canBackfillHistory: boolean;
   /** True where the core can refetch one item cheaply for a source-page render. */
   readonly supportsSingleItemFetch: boolean;
@@ -111,7 +111,7 @@ export interface ExtensionContext {
 export interface PollContext extends ExtensionContext {
   /**
    * Opaque to the core, interpreted by the extension. Carries this silo's native
-   * cursor — a Mastodon `min_id`, a Telegram `update_id`. Persisted verbatim.
+   * cursor — e.g. a minimum id or an update id. Persisted verbatim.
    */
   readonly cursor?: string;
 }
