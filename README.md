@@ -256,6 +256,9 @@ node src/cli.ts link --config ./luigi.config.json
 node src/cli.ts connect <extension> --config ./luigi.config.json
 node src/cli.ts disconnect <account-id-or-identity> --config ./luigi.config.json
 node src/cli.ts import-mappings ./mappings.json --config ./luigi.config.json
+node src/cli.ts blocklist add <scope> <authorIdentity> --config ./luigi.config.json
+node src/cli.ts blocklist list [<scope>] --config ./luigi.config.json
+node src/cli.ts blocklist remove <scope> <authorIdentity> --config ./luigi.config.json
 ```
 
 `connect` follows the extension's declared credential flow. A redirect flow
@@ -265,6 +268,17 @@ label, hint, and registration URL before reading the token from standard
 input. `disconnect` deletes the stored credential and stops polling that
 account. With the service stopped, these commands exit non-zero and say the
 service is not running.
+
+`blocklist add`, `blocklist remove` and `blocklist list` manage the
+per-channel account blocklist through the running service's authenticated admin
+API. A scope is `<extensionId>:<channelKey>` (for example
+`telegram:channel:-1001111` or `mastodon:@alice@instance`) and an author
+identity is the extension's canonical value (for example `telegram:520334623`).
+`list` prints one `<scope> <authorIdentity>` line per entry in deterministic
+order and says so when empty; add and remove print confirmations. Invalid input
+or an API error exits non-zero with the problem named. Writes take effect for
+the next poll without a restart and survive a service restart; see
+[`docs/deployment.md`](docs/deployment.md#account-blocklist).
 
 ### Local demonstration and logs
 
