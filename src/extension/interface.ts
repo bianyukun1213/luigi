@@ -203,6 +203,22 @@ export interface LinkRef {
 }
 
 /**
+ * Presentation data a silo supplies for the author of one interaction.
+ *
+ * It is a snapshot, independent of the internal `authorIdentity` used for
+ * matching. Every value is untrusted silo text: the core escapes it when it
+ * renders, and an omitted or empty value means the next fallback applies.
+ */
+export interface AuthorProfile {
+  /** Trimmed; empty is absent. */
+  readonly displayName?: string;
+  /** e.g. "@user@instance" or "@username"; empty is absent. */
+  readonly handle?: string;
+  /** Absolute http(s) URL from the silo. */
+  readonly profileUrl?: string;
+}
+
+/**
  * The normalized interaction.
  *
  * Everything here must already be present on the item: `normalize` may not
@@ -212,6 +228,8 @@ export interface LinkRef {
 export interface NormalizedInteraction {
   /** Comparable to `SiloIdentity.accountId`, to drop the user's own actions. */
   readonly authorIdentity: string;
+  /** Optional presentation data; an extension that omits it stays valid. */
+  readonly authorProfile?: AuthorProfile;
   /** Rendered into the source page. */
   readonly body: string;
   /** Where this interaction happened on the silo, linked from the source page. */

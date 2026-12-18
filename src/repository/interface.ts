@@ -72,6 +72,10 @@ export interface InteractionRecord {
    * classified as nothing gets no record at all (ADR-0008). */
   readonly kind: InteractionKind;
   readonly authorIdentity: string;
+  /** Presentation data captured with the interaction; undefined when absent or empty. */
+  readonly authorDisplayName?: string;
+  readonly authorHandle?: string;
+  readonly authorProfileUrl?: string;
   readonly body: string;
   readonly siloUrl?: string;
   readonly publishedAt: Date;

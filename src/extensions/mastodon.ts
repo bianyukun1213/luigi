@@ -6,6 +6,7 @@ import type { DefaultTreeAdapterTypes } from 'parse5';
 import { walkHtmlElements } from '../core/html-walk.ts';
 import { SiloError, siloItemId } from '../extension/interface.ts';
 import type {
+  AuthorProfile,
   Capabilities,
   Classification,
   CredentialFlow,
@@ -483,6 +484,7 @@ export function mastodonNormalize(
   if (item.kind === 'favourite' || item.kind === 'reblog') {
     return {
       authorIdentity: mastodonAccountId(item.actor, accountHost),
+      authorProfile: mastodonAuthorProfile(item.actor, accountHost),
       body: '',
       siloUrl: statusUrl(item.status, instanceBase),
       publishedAt: new Date(item.status.created_at),
@@ -509,12 +511,54 @@ export function mastodonNormalize(
   }
   return {
     authorIdentity: mastodonAccountId(item.status.account, accountHost),
+    authorProfile: mastodonAuthorProfile(item.status.account, accountHost),
     body: statusText(item.status),
     siloUrl: statusUrl(item.status, instanceBase),
     publishedAt: new Date(item.status.created_at),
     links,
     isPublic: isPublicStatus(item.status),
   };
+}
+
+/**
+ * The account's presentation snapshot. Every value is plain silo text: an
+ * empty display name is left absent so the renderer can fall through to the
+ * handle and then the author identity. `acct` carries a remote domain already;
+ * a local account gets the authenticated instance's host appended.
+ */
+export function mastodonAuthorProfile(
+  account: MastodonAccount,
+  instanceHost: string,
+): AuthorProfile {
+  const displayName = trimmedSiloText(account.display_name);
+  const acct = trimmedSiloText(account.acct)?.replace(/^@+/, '');
+  const handle =
+    acct === undefined || acct === ''
+      ? undefined
+      : `@${acct.includes('@') ? acct : `${acct}@${instanceHost}`}`;
+  const profileUrl = absoluteSiloHttpUrl(account.url);
+  return {
+    ...(displayName === undefined ? {} : { displayName }),
+    ...(handle === undefined ? {} : { handle }),
+    ...(profileUrl === undefined ? {} : { profileUrl }),
+  };
+}
+
+function trimmedSiloText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function absoluteSiloHttpUrl(value: unknown): string | undefined {
+  const trimmed = trimmedSiloText(value);
+  if (trimmed === undefined) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The comparable account identity: `@user@instance`, case-insensitively. */
