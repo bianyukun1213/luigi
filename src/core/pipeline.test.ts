@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mf2 } from 'microformats-parser';
 
 import { siloItemId } from '../extension/interface.ts';
+import { CREDENTIAL_REENTRY_REASON } from './credential-cipher.ts';
 import { InvalidClassificationError } from './errors.ts';
 import { INTERACTION_TYPES } from './interaction-types.ts';
 import { BASE_URL, item, link, sourcePages, walkthrough } from '../fixtures/harness.ts';
@@ -476,7 +477,7 @@ test('reconnecting an account re-enables it and lets the next poll be prompt aga
   await w.repo.updateSiloAccount({
     ...w.account,
     disabledAt: w.clock.now(),
-    credentialError: 'the stored credential could not be decrypted; the credential must be entered again',
+    credentialError: CREDENTIAL_REENTRY_REASON,
     nextPollAt: new Date(w.clock.now().getTime() + 3_600_000),
     pollIntervalMs: 3_600_000,
   });

@@ -48,7 +48,8 @@ export type PollAccount = (siloAccountId: string) => Promise<PollOutcome>;
 
 /**
  * What one attempt turned out to be: the signal it acted on, in the same words,
- * or `disabled` when the silo refused the credential.
+ * `disabled` when the silo refused the credential, or `credential-error` when
+ * the stored credential could not be decrypted and must be entered again.
  */
 export type PollRunOutcome = PollSignal['kind'] | 'disabled' | 'credential-error';
 
@@ -212,12 +213,17 @@ export class PollScheduler {
         // The stored credential cannot be decrypted under the current key. It
         // is this account's fault alone: record the reason on the account, stop
         // polling it, and leave every other account's schedule alone.
-        await this.#update(account, { credentialError: error.message });
-        this.#logger.warn('silo account needs its credential entered again', {
-          siloAccountId: account.id,
-          extensionId: extension.id,
-          reason: error.message,
-        });
+        const current = await this.#repo.getSiloAccount(account.id);
+        if (current !== undefined && current.credentialError === undefined) {
+          // The shipped poll pipeline already records its own decryption
+          // faults; this covers a poll adapter that only throws the typed error.
+          await this.#repo.updateSiloAccount({ ...current, credentialError: error.message });
+          this.#logger.warn('silo account needs its credential entered again', {
+            siloAccountId: account.id,
+            extensionId: extension.id,
+            reason: error.message,
+          });
+        }
         return { siloAccountId: account.id, outcome: 'credential-error' };
       }
       const disposition = extension.classifyError(error);

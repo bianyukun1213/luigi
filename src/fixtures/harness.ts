@@ -1,5 +1,9 @@
 import type { Classification } from '../core/interaction-types.ts';
-import { CredentialCipher, encryptionKeyFromEnv } from '../core/credential-cipher.ts';
+import {
+  CredentialCipher,
+  ENCRYPTION_KEY_ENV,
+  encryptionKeyFromEnv,
+} from '../core/credential-cipher.ts';
 import type { LinkRef, LinkRole, SiloIdentity } from '../extension/interface.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import type { OpaqueIdFactory } from '../core/opaque-id.ts';
@@ -30,7 +34,7 @@ export const TEST_ENCRYPTION_KEY =
 
 /** The one cipher a test pipeline uses unless it is testing a key change. */
 export function testCredentialCipher(keyHex: string = TEST_ENCRYPTION_KEY): CredentialCipher {
-  return new CredentialCipher(encryptionKeyFromEnv({ LUIGI_ENCRYPTION_KEY: keyHex }));
+  return new CredentialCipher(encryptionKeyFromEnv({ [ENCRYPTION_KEY_ENV]: keyHex }));
 }
 
 export interface WalkthroughOptions {

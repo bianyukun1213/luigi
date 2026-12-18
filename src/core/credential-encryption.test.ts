@@ -16,6 +16,7 @@ import {
 } from './credential-cipher.ts';
 import { Pipeline } from './pipeline.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import type { FakeExtension } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import {
   BASE_URL,
@@ -427,4 +428,73 @@ test('connecting the same account again with a replaced credential writes fresh 
   assert.equal(fetch?.values[2], 'second-token');
   assert.equal((await repo.getSiloAccount(again.id))?.credentialError, undefined);
   assert.ok(transport.requests.length > 0, 'the reconnected account works end to end');
+});
+
+test('a reconnect while a poll is in flight keeps the fresh ciphertext and cleared state', async () => {
+  const clock = new FakeClock();
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  const base = fakeExtension({
+    id: 'fake',
+    items: [item({ id: 'like-1', classified: 'like-of', links: [link(`${OWN}/post/1`)] })],
+  });
+  let markStarted: () => void = () => {};
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const extension: FakeExtension = {
+    ...base,
+    async fetchItems(ctx, identity, credential) {
+      markStarted();
+      await gate;
+      return base.fetchItems(ctx, identity, credential);
+    },
+  };
+  registry.register(extension);
+  const pipeline = pipelineFor(
+    repo,
+    registry,
+    new ScriptedTransport(),
+    testCredentialCipher(),
+    clock,
+  );
+
+  const first = await pipeline.connectAccount({
+    extensionId: 'fake',
+    credential: 'old-token',
+  });
+  const oldCiphertext = first.credential;
+
+  const poll = pipeline.recordPoll(first.id);
+  await started;
+  const reconnected = await pipeline.connectAccount({
+    extensionId: 'fake',
+    credential: 'new-token',
+  });
+  release();
+  await poll;
+
+  const after = await repo.getSiloAccount(first.id);
+  assert.ok(after !== undefined);
+  assert.equal(
+    after.credential,
+    reconnected.credential,
+    'the poll’s pre-fetch snapshot does not restore the old ciphertext',
+  );
+  assert.notEqual(after.credential, oldCiphertext);
+  assert.equal(testCredentialCipher().decrypt(after.credential), 'new-token');
+  assert.equal(after.credentialError, undefined);
+  assert.equal(after.disabledAt, undefined);
+  assert.equal(after.nextPollAt, undefined, 'the reconnect still leaves the account due at once');
+  assert.ok(after.lastPolledAt instanceof Date);
+
+  await pipeline.recordPoll(first.id);
+  const handedCredentials = extension.log.calls
+    .filter((call) => call.method === 'fetchItems')
+    .map((call) => call.values[2]);
+  assert.deepEqual(handedCredentials, ['old-token', 'new-token']);
 });

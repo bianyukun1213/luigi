@@ -183,7 +183,7 @@ export class Pipeline {
     }
     const extension = this.#extension(account.extensionId);
     const now = this.#clock.now();
-    const credential = await this.#decryptCredential(account);
+    const credential = await this.#credentialForExtensionCall(account);
 
     const fetched = await extension.fetchItems(
       { ...this.#extensionContext(), cursor: account.cursor },
@@ -249,11 +249,15 @@ export class Pipeline {
       targetsCreated.push(...recorded.targets);
     }
 
+    // Read back the row before writing the poll's fields: a reconnect may have
+    // replaced the credential and cleared the fault while the silo call was in
+    // flight, and this write must not restore the snapshot from before it.
+    const latest = (await this.#repo.getSiloAccount(siloAccountId)) ?? account;
     await this.#repo.updateSiloAccount({
-      ...account,
+      ...latest,
       // The core hands the cursor back unread, so it cannot know that an absent
       // one means "forget my mark"; an extension that means that can return ''.
-      cursor: fetched.nextCursor ?? account.cursor,
+      cursor: fetched.nextCursor ?? latest.cursor,
       lastPolledAt: now,
     });
 
@@ -317,25 +321,37 @@ export class Pipeline {
   /**
    * Decrypt the stored credential only for the extension call that talks to
    * the silo. A value that cannot be decrypted is this account's fault alone:
-   * record that its credential must be entered again and let the caller see a
-   * typed failure the scheduler treats as terminal.
+   * record that its credential must be entered again and throw a typed failure
+   * the scheduler treats as terminal.
+   *
+   * If a reconnect replaced the credential while this poll was starting, try
+   * the fresh one instead of marking the new connection as faulted.
    */
-  async #decryptCredential(account: SiloAccountRecord): Promise<string> {
-    try {
-      return this.#cipher.decrypt(account.credential);
-    } catch (error) {
-      if (error instanceof CredentialDecryptionError) {
+  async #credentialForExtensionCall(account: SiloAccountRecord): Promise<string> {
+    let current = account;
+    for (;;) {
+      try {
+        return this.#cipher.decrypt(current.credential);
+      } catch (error) {
+        if (!(error instanceof CredentialDecryptionError)) {
+          throw error;
+        }
+        const latest = (await this.#repo.getSiloAccount(current.id)) ?? current;
+        if (latest.credential !== current.credential) {
+          current = latest;
+          continue;
+        }
         await this.#repo.updateSiloAccount({
-          ...account,
+          ...latest,
           credentialError: error.message,
         });
         this.#logger.warn('stored credential cannot be decrypted', {
-          siloAccountId: account.id,
-          extensionId: account.extensionId,
+          siloAccountId: current.id,
+          extensionId: current.extensionId,
           reason: error.message,
         });
+        throw error;
       }
-      throw error;
     }
   }
 
