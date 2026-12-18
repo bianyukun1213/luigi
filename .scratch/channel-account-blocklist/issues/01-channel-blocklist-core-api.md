@@ -4,13 +4,13 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Migration/repository support creates the per-scope blocklist table with uniqueness and timestamps, both repositories match, and entries survive restart and account disconnect/reconnect.
-- [ ] Extension contract plus Telegram/Mastodon normalization provide the documented channel scope, and a missing key falls back to the account identity.
-- [ ] Default empty blocklist allows all existing interactions; a blocked new interaction produces no interaction/source page/target/Webmention, increments `suppressed`, appears in examined explanations and logs with reason/scope/author.
-- [ ] Exact canonical author identity matching is used; non-public and own-action refusal precedence stays unchanged; existing interactions still update/refetch/deliver after a later block and no resends are triggered by blocklist changes.
-- [ ] Admin API list/add/remove is idempotent, supports scope filtering, validates registered extension/non-blank scope/author, returns the stored canonical fields and enforces existing admin authentication.
-- [ ] Add/remove writes take effect immediately without restart and emit sanitized lifecycle logs; admin HTML pages are unchanged.
-- [ ] Glossary/docs and pipeline, repository, durability, extension and service/API tests cover the behavior.
+- [x] Migration/repository support creates the per-scope blocklist table with uniqueness and timestamps, both repositories match, and entries survive restart and account disconnect/reconnect.
+- [x] Extension contract plus Telegram/Mastodon normalization provide the documented channel scope, and a missing key falls back to the account identity.
+- [x] Default empty blocklist allows all existing interactions; a blocked new interaction produces no interaction/source page/target/Webmention, increments `suppressed`, appears in examined explanations and logs with reason/scope/author.
+- [x] Exact canonical author identity matching is used; non-public and own-action refusal precedence stays unchanged; existing interactions still update/refetch/deliver after a later block and no resends are triggered by blocklist changes.
+- [x] Admin API list/add/remove is idempotent, supports scope filtering, validates registered extension/non-blank scope/author, returns the stored canonical fields and enforces existing admin authentication.
+- [x] Add/remove writes take effect immediately without restart and emit sanitized lifecycle logs; admin HTML pages are unchanged.
+- [x] Glossary/docs and pipeline, repository, durability, extension and service/API tests cover the behavior.
 
