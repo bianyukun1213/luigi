@@ -1,6 +1,6 @@
 # Spec: `luigi` v1 — interactions on other applications become Webmentions
 
-Status: ready-for-agent
+Status: superseded by [luigi-single-user/spec.md](../luigi-single-user/spec.md)
 
 Design input for this spec: [GLOSSARY.md](../../GLOSSARY.md), [ADR-0001 through ADR-0008](../../docs/adr/), [core-state-machine.md](../../docs/design/core-state-machine.md), [extension-interface.ts](../../docs/design/extension-interface.ts).
 

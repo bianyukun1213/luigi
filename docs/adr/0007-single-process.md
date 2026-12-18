@@ -16,7 +16,7 @@ One `luigi` process runs all three roles. CPU-bound work — microformats2 parsi
 
 ## Consequences
 
-The single-writer property of the repository (ADR-0004) holds without an inter-process lock, because there is one process to hold it. The Telegram poller is the sole `getUpdates` consumer by construction. Neither invariant needs a lease table, a lock file, or a designated-writer rule.
+The single-writer property of the repository (ADR-0004) holds because there is one process to hold it. The Telegram poller is the sole `getUpdates` consumer by construction. Neither invariant needs a lease table or a designated-writer rule. ADR-0012 adds an exclusive lock on the data directory so a second service process cannot start.
 
 Node's non-blocking I/O is what makes this workable rather than merely simple: a long poll and an HTTP server coexist on one event loop, because the poll is a suspended promise rather than a blocked thread. The thing that would not coexist is CPU-bound parsing, which is why that goes to worker threads — a synchronous parse on the main thread stalls source page responses for its duration.
 

@@ -35,8 +35,11 @@ _Avoid_: plugin, adapter, driver, connector
 **silo account**: One authenticated identity on one silo — a Mastodon account on one instance, a Telegram bot with access to one channel. A silo account is what `luigi` polls.
 _Avoid_: source, connection, profile
 
-**user**: The person who registers a **silo account** in `luigi`. A user may have several silo accounts across several silos. `luigi` is a multi-user service.
+**user**: The one person a `luigi` instance serves: the person who runs it and who connects its **silo accounts**. A user may have several silo accounts across several silos.
 _Avoid_: account, tenant, owner
+
+**own sites**: The domains the user lists in `luigi`'s configuration as theirs. A **target** is accepted only when its domain is an own site.
+_Avoid_: verified domains, registered domains, owned domains
 
 **interaction**: One thing someone did on a silo that concerns one of the user's own posts — a reply, a like, a boost, a quote. The unit that becomes at most one Webmention.
 _Avoid_: response, activity, reaction, event
@@ -67,6 +70,6 @@ Each of these was overloaded in the prior art this project draws on. The middle 
 | --- | --- | --- |
 | source | The Webmention `source` URL | A silo account |
 | endpoint | A receiver's Webmention endpoint | `luigi`'s inbound endpoint; a silo API base URL |
-| domains | A user's registered own-site domains | Display URLs, or any origin list |
+| domains | A user's configured own-site domains | Display URLs, or any origin list |
 | response | Unused — say **interaction** | A persisted record, or a reaction object |
 | original (post) | Unused — say **own post**, or **target** when a Webmention is sent to it | The prior art's word for both at once |

@@ -7,8 +7,8 @@ site — where any Webmention-capable setup already knows how to display them.
 Support for each application lives in an extension behind a declared interface,
 so a new application is a new extension rather than a change to the core.
 
-Start with [`.scratch/luigi-v1/spec.md`](.scratch/luigi-v1/spec.md) and
-[`GLOSSARY.md`](GLOSSARY.md). Architectural decisions are in
+Start with [`.scratch/luigi-single-user/spec.md`](.scratch/luigi-single-user/spec.md)
+and [`GLOSSARY.md`](GLOSSARY.md). Architectural decisions are in
 [`docs/adr/`](docs/adr/).
 
 ## Working on it

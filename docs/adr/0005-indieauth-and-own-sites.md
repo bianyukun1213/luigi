@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Superseded by ADR-0009 (login) and ADR-0010 (own sites).
 
 ## Context
 
