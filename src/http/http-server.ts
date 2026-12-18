@@ -159,11 +159,57 @@ export class LuigiHttpServer {
       return;
     }
 
+    // A subject the silo reports temporarily unavailable is an error response
+    // and leaves the stored page live; it must never read as a gone report.
+    if (page.state === 'unavailable') {
+      sendBody(response, method, page.statusCode, page.contentType, page.html);
+      return;
+    }
+
     // A tombstone still has a permanent URL; it reports the subject is gone
-    // rather than becoming a 404 (ticket 07).
-    const status = page.state === 'tombstone' ? 410 : 200;
-    sendBody(response, method, status, page.contentType, page.html);
+    // rather than becoming a 404 (ticket 07). A live page and a tombstone both
+    // carry a validator over their exact bytes, and a matching If-None-Match
+    // answers 304 without a body.
+    const validators: Record<string, string> = {};
+    if (page.etag !== undefined) validators['etag'] = page.etag;
+    if (
+      page.etag !== undefined &&
+      ifNoneMatchMatches(request.headers['if-none-match'], page.etag)
+    ) {
+      response.writeHead(304, {
+        ...validators,
+        'cache-control': 'no-cache',
+      });
+      response.end();
+      return;
+    }
+
+    sendBody(response, method, page.statusCode, page.contentType, page.html, {
+      ...validators,
+      'cache-control': 'no-cache',
+    });
   }
+}
+
+function ifNoneMatchMatches(
+  header: string | string[] | undefined,
+  etag: string,
+): boolean {
+  if (header === undefined) return false;
+  const value = Array.isArray(header) ? header.join(',') : header;
+  const ours = opaqueTag(etag);
+  for (const candidate of value.split(',')) {
+    const tag = candidate.trim();
+    if (tag === '*') return true;
+    if (opaqueTag(tag) === ours) return true;
+  }
+  return false;
+}
+
+/** Weak comparison: a W/ prefix is ignored for If-None-Match on GET and HEAD. */
+function opaqueTag(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith('W/') ? trimmed.slice(2) : trimmed;
 }
 
 function requestPath(url: string | undefined): string {
@@ -189,11 +235,13 @@ function sendBody(
   status: number,
   contentType: string,
   text: string,
+  extraHeaders: Readonly<Record<string, string>> = {},
 ): void {
   const body = Buffer.from(text, 'utf8');
   response.writeHead(status, {
     'content-type': contentType,
     'content-length': String(body.length),
+    ...extraHeaders,
   });
   response.end(method === 'HEAD' ? undefined : body);
 }

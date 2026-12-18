@@ -4,15 +4,15 @@
 
 **Blocked by:** 01 (single-user-core), 03 (configured-service)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A source page fetched twice returns identical content at the identical URL, across edits, deletions, and restarts, and never receives a redirect for any request headers.
-- [ ] A conditional request with a matching validator returns not-modified rather than the body.
-- [ ] Editing the interaction's body to remove one of two links re-notifies both targets, and the page no longer renders the removed one.
-- [ ] The removed target's row survives the edit with its previous state recorded.
-- [ ] A target added by an edit is notified and appears on the page.
-- [ ] Deleting the subject makes the page report gone (410).
-- [ ] Deleting the subject re-notifies every target that was ever notified, including ones already skipped or failed.
-- [ ] Re-notifying rediscovers the endpoint rather than reusing the cached one.
-- [ ] An interaction whose target set is empty still has a source page minted at its permanent URL.
-- [ ] Fetching a source page whose subject the silo reports as temporarily unavailable returns an error rather than a gone report, and notifies nothing.
+- [x] A source page fetched twice returns identical content at the identical URL, across edits, deletions, and restarts, and never receives a redirect for any request headers.
+- [x] A conditional request with a matching validator returns not-modified rather than the body.
+- [x] Editing the interaction's body to remove one of two links re-notifies both targets, and the page no longer renders the removed one.
+- [x] The removed target's row survives the edit with its previous state recorded.
+- [x] A target added by an edit is notified and appears on the page.
+- [x] Deleting the subject makes the page report gone (410).
+- [x] Deleting the subject re-notifies every target that was ever notified, including ones already skipped or failed.
+- [x] Re-notifying rediscovers the endpoint rather than reusing the cached one.
+- [x] An interaction whose target set is empty still has a source page minted at its permanent URL.
+- [x] Fetching a source page whose subject the silo reports as temporarily unavailable returns an error rather than a gone report, and notifies nothing.

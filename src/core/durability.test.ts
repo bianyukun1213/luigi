@@ -601,3 +601,76 @@ async function observe(repo: Repository, clock: Clock, items: readonly FakeItem[
     account: { cursor: account?.cursor, identity: account?.identity },
   };
 }
+
+test('an edited page and a tombstone survive a restart at the same permanent URL', async (t) => {
+  const storage = sqliteStorage(t);
+  const clock = new FakeClock(NOW);
+  const original = item({
+    id: 'reply-1',
+    classified: 'in-reply-to',
+    body: 'original body',
+    links: [link(`${OWN}/post/1`), link(`${OWN}/post/2`)],
+  });
+  const edited = item({
+    id: 'reply-1',
+    classified: 'in-reply-to',
+    body: 'edited body',
+    links: [link(`${OWN}/post/1`)],
+  });
+
+  const before = storage.open(clock);
+  const first = await boot(before, clock, { items: [original] });
+  const poll = await first.pipeline.recordPoll(first.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const url = first.pipeline.sourceUrl(page.opaqueId);
+  const originalRender = await first.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(originalRender !== undefined);
+
+  first.extension.setItems([edited]);
+  const editedRender = await first.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(editedRender !== undefined);
+  assert.equal(editedRender.sourceUrl, url);
+  assert.notEqual(editedRender.state, 'tombstone');
+  assert.notEqual(editedRender.html, originalRender.html);
+  assert.ok(editedRender.html.includes('edited body'));
+  assert.equal(editedRender.html.includes(`${OWN}/post/2`), false);
+  await before.close();
+
+  const middle = storage.open(clock);
+  const second = await boot(middle, clock, {
+    items: [edited],
+    seed: { account: first.account },
+  });
+  const afterRestart = await second.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(afterRestart !== undefined);
+  assert.equal(afterRestart.sourceUrl, url, 'the URL is unchanged across the restart');
+  assert.equal(afterRestart.html, editedRender.html, 'the edited content is served identically');
+  assert.equal(afterRestart.etag, editedRender.etag, 'the validator is deterministic across a restart');
+
+  second.extension.setItems([]);
+  const gone = await second.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(gone !== undefined);
+  assert.equal(gone.state, 'tombstone');
+  assert.equal(gone.sourceUrl, url, 'the tombstone keeps the permanent URL');
+  const targetsGone = await middle.listTargets(page.id);
+  assert.equal(targetsGone.length, 2);
+  assert.ok(
+    targetsGone.every((target) => target.attempts === 3),
+    'the edit and then the deletion each re-notified every target',
+  );
+  await middle.close();
+
+  const after = storage.open(clock);
+  const third = await boot(after, clock, {
+    items: [],
+    seed: { account: first.account },
+  });
+  const goneAfterRestart = await third.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(goneAfterRestart !== undefined);
+  assert.equal(goneAfterRestart.state, 'tombstone');
+  assert.equal(goneAfterRestart.sourceUrl, url);
+  assert.equal(goneAfterRestart.html, gone.html);
+  assert.equal(goneAfterRestart.etag, gone.etag);
+  assert.equal(third.transport.requests.length, 0, 'a persisted tombstone notifies nobody again');
+});

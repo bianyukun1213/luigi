@@ -55,6 +55,8 @@ export class DeliveryService {
   readonly #backoff: DeliveryBackoff;
   readonly #baseUrl: string;
   readonly #signal: AbortSignal;
+  /** Targets whose next attempt is a re-notification and must rediscover. */
+  readonly #rediscovering = new Set<string>();
 
   constructor(options: DeliveryServiceOptions) {
     this.#repo = options.repo;
@@ -64,6 +66,15 @@ export class DeliveryService {
     this.#backoff = options.backoff ?? defaultDeliveryBackoff;
     this.#baseUrl = options.baseUrl;
     this.#signal = options.signal ?? new AbortController().signal;
+  }
+
+  /**
+   * Mark a target whose next attempt is a re-notification (an edit or a
+   * deletion), so it asks the receiver again instead of reusing its cached
+   * endpoint. Ordinary retries keep honouring the cache's time to live.
+   */
+  markForRediscovery(targetId: string): void {
+    this.#rediscovering.add(targetId);
   }
 
   /** Attempt every target that is due, in the order the repository returns them. */
@@ -91,9 +102,14 @@ export class DeliveryService {
 
     const source = sourceUrlFor(this.#baseUrl, page.opaqueId);
     const now = this.#clock.now();
+    const rediscover = this.#rediscovering.delete(target.id);
     const outcome = await this.#transport.deliver(
       { source, target: target.targetUrl },
-      { signal: this.#signal, logger: this.#logger },
+      {
+        signal: this.#signal,
+        logger: this.#logger,
+        rediscover,
+      },
     );
 
     const attempts = target.attempts + 1;
@@ -120,6 +136,22 @@ type AttemptFields = Pick<
 >;
 
 /**
+ * The fields of a target with no leftover outcome from a previous attempt.
+ * Shared by a fresh attempt's outcome and by a target staged for redelivery.
+ */
+export function clearedAttemptFields(): AttemptFields {
+  return {
+    state: 'unsent',
+    endpoint: undefined,
+    statusCode: undefined,
+    statusUrl: undefined,
+    lastReason: undefined,
+    lastError: undefined,
+    nextAttemptAt: undefined,
+  };
+}
+
+/**
  * What one attempt records, describing that attempt alone: a later attempt that
  * found no endpoint does not inherit the previous attempt's status code.
  *
@@ -132,15 +164,7 @@ export function attemptOutcome(
   now: Date,
   backoff: DeliveryBackoff,
 ): AttemptFields {
-  const bare: AttemptFields = {
-    state: 'unsent',
-    endpoint: undefined,
-    statusCode: undefined,
-    statusUrl: undefined,
-    lastReason: undefined,
-    lastError: undefined,
-    nextAttemptAt: undefined,
-  };
+  const bare = clearedAttemptFields();
 
   switch (outcome.kind) {
     case 'sent':

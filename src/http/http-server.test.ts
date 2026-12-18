@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { link, item, walkthrough } from '../fixtures/harness.ts';
+import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { LuigiHttpServer } from './http-server.ts';
 
 /**
@@ -70,4 +72,184 @@ test('a tombstoned source page reports gone with 410', async (t) => {
   const response = await fetch(`http://127.0.0.1:${bound.port}/i/${page.opaqueId}`);
   assert.equal(response.status, 410);
   assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
+});
+
+test('a source page returns identical bytes at the same URL and never redirects for any request headers', async (t) => {
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        links: [link('https://own.example/post/1')],
+      }),
+    ],
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+
+  const server = new LuigiHttpServer({ pipeline: w.pipeline, host: '127.0.0.1', port: 0 });
+  t.after(() => server.close());
+  const bound = await server.start();
+  const url = `http://127.0.0.1:${bound.port}/i/${page.opaqueId}`;
+
+  const first = await fetch(url, { redirect: 'manual' });
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('location'), null);
+  const html = await first.text();
+
+  const second = await fetch(url, { redirect: 'manual' });
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get('location'), null);
+  assert.equal(await second.text(), html);
+  assert.equal(second.url, first.url, 'the URL never changes between fetches');
+
+  const headerVariants: Record<string, string>[] = [
+    { accept: 'text/html' },
+    { accept: 'application/json' },
+    { accept: 'text/plain' },
+    { 'accept-language': 'fr-CA' },
+    { 'user-agent': 'receiver/1.0' },
+    { 'x-forwarded-proto': 'https' },
+    { cookie: 'browser=visitor' },
+    { authorization: 'Bearer not-a-management-token' },
+    { 'if-none-match': '"a-validator-that-does-not-match"' },
+  ];
+  for (const headers of headerVariants) {
+    const response = await fetch(url, { headers, redirect: 'manual' });
+    assert.equal(response.status, 200, `expected 200 for ${JSON.stringify(headers)}`);
+    assert.equal(response.headers.get('location'), null);
+    assert.equal(await response.text(), html);
+  }
+
+  const head = await fetch(url, { method: 'HEAD', redirect: 'manual' });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('location'), null);
+  assert.equal(await head.text(), '');
+});
+
+test('a conditional request with a matching validator returns 304, and an edit or deletion changes the validator', async (t) => {
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'reply-1',
+        classified: 'in-reply-to',
+        body: 'original body',
+        links: [link('https://own.example/post/1'), link('https://own.example/post/2')],
+      }),
+    ],
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+
+  const server = new LuigiHttpServer({ pipeline: w.pipeline, host: '127.0.0.1', port: 0 });
+  t.after(() => server.close());
+  const bound = await server.start();
+  const url = `http://127.0.0.1:${bound.port}/i/${page.opaqueId}`;
+
+  const first = await fetch(url);
+  assert.equal(first.status, 200);
+  const etag = first.headers.get('etag') ?? '';
+  assert.ok(etag.length > 0, 'the page offers a validator');
+  const originalHtml = await first.text();
+
+  const matching = await fetch(url, { headers: { 'if-none-match': etag } });
+  assert.equal(matching.status, 304);
+  assert.equal(await matching.text(), '', 'not-modified carries no body');
+  assert.equal(matching.headers.get('etag'), etag);
+
+  const weak = await fetch(url, { headers: { 'if-none-match': `W/${etag}` } });
+  assert.equal(weak.status, 304, 'If-None-Match uses weak comparison');
+
+  const mismatched = await fetch(url, { headers: { 'if-none-match': '"not-the-validator"' } });
+  assert.equal(mismatched.status, 200);
+  assert.equal(await mismatched.text(), originalHtml);
+
+  const headMatching = await fetch(url, {
+    method: 'HEAD',
+    headers: { 'if-none-match': etag },
+  });
+  assert.equal(headMatching.status, 304);
+  assert.equal(await headMatching.text(), '');
+
+  w.extension.setItems([
+    item({
+      id: 'reply-1',
+      classified: 'in-reply-to',
+      body: 'edited body',
+      links: [link('https://own.example/post/1')],
+    }),
+  ]);
+  await w.pipeline.recordPoll(w.account.id);
+
+  const afterEdit = await fetch(url, { headers: { 'if-none-match': etag } });
+  assert.equal(afterEdit.status, 200, 'the old validator no longer matches');
+  const editedEtag = afterEdit.headers.get('etag') ?? '';
+  assert.ok(editedEtag.length > 0);
+  assert.notEqual(editedEtag, etag);
+  const editedHtml = await afterEdit.text();
+  assert.ok(editedHtml.includes('edited body'));
+  assert.equal(editedHtml.includes('post/2'), false);
+
+  w.extension.setItems([]);
+  const gone = await fetch(url, { redirect: 'manual' });
+  assert.equal(gone.status, 410);
+  assert.equal(gone.headers.get('location'), null);
+  assert.equal(gone.url, first.url, 'the tombstone stays at the permanent URL');
+  const goneHtml = await gone.text();
+  const goneEtag = gone.headers.get('etag') ?? '';
+  assert.ok(goneEtag.length > 0);
+  assert.notEqual(goneEtag, editedEtag);
+
+  const goneConditional = await fetch(url, { headers: { 'if-none-match': goneEtag } });
+  assert.equal(goneConditional.status, 304);
+  assert.equal(await goneConditional.text(), '');
+
+  const goneAgain = await fetch(url, { redirect: 'manual' });
+  assert.equal(goneAgain.status, 410);
+  assert.equal(await goneAgain.text(), goneHtml);
+});
+
+test('a source page whose subject is temporarily unavailable returns an error, not gone, and notifies nothing', async (t) => {
+  const original = item({
+    id: 'like-1',
+    classified: 'like-of',
+    links: [link('https://own.example/post/1')],
+  });
+  let unavailable = false;
+  const extension = fakeExtension({
+    items: [original],
+    availability: () =>
+      unavailable ? { kind: 'unavailable' } : { kind: 'ok', item: original },
+  });
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({ extension, transport });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const targetBefore = await w.repo.listTargets(page.id);
+  const requestsBefore = transport.requests.length;
+
+  const server = new LuigiHttpServer({ pipeline: w.pipeline, host: '127.0.0.1', port: 0 });
+  t.after(() => server.close());
+  const bound = await server.start();
+  const url = `http://127.0.0.1:${bound.port}/i/${page.opaqueId}`;
+
+  unavailable = true;
+  const response = await fetch(url, { redirect: 'manual' });
+  assert.equal(response.status, 503);
+  assert.notEqual(response.status, 410);
+  assert.equal(response.headers.get('location'), null);
+  const body = await response.text();
+  assert.doesNotMatch(body, /deleted on the application/);
+  assert.match(body, /temporarily unavailable/i);
+  assert.equal(transport.requests.length, requestsBefore, 'nothing was notified');
+  assert.equal((await w.repo.getSourcePage(page.id))?.state, 'live');
+  assert.deepEqual(await w.repo.listTargets(page.id), targetBefore);
+
+  unavailable = false;
+  const healed = await fetch(url);
+  assert.equal(healed.status, 200);
+  assert.equal(transport.requests.length, requestsBefore);
 });

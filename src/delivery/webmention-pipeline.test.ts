@@ -147,3 +147,162 @@ test('a target on an address this service may not reach is refused, and nothing 
   assert.equal(target.lastReason, 'ineligible-address');
   assert.equal(server.seen('POST').length, 0);
 });
+
+/**
+ * A receiver whose advertised endpoint can change after the first delivery.
+ * The cache-control header asks for the endpoint answer to be reused, which is
+ * what makes a re-notification's fresh discovery observable.
+ */
+async function receiverWithChangeableEndpoint(initial: string): Promise<{
+  readonly server: LocalServer;
+  advertise(endpoint: string): void;
+}> {
+  let advertised = initial;
+  const server = await receiver(
+    byPath({
+      '/post/1': (_request, response) => {
+        response.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'max-age=600',
+        });
+        response.end(htmlWithLink(advertised));
+      },
+      '/wm-old': always(200),
+      '/wm-new': always(200),
+    }),
+  );
+  return {
+    server,
+    advertise(endpoint: string): void {
+      advertised = endpoint;
+    },
+  };
+}
+
+test('deleting the subject rediscovers the endpoint instead of reusing the cached one', async () => {
+  const { server, advertise } = await receiverWithChangeableEndpoint('/wm-old');
+  const w = await walkthrough({
+    items: [item({ id: 'like-1', classified: 'like-of', links: [link(`${server.origin}/post/1`)] })],
+    transport: transport(),
+    ownSites: [new URL(server.origin).host],
+  });
+  const poll = await withDeadline(w.pipeline.recordPoll(w.account.id));
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const [target] = await w.repo.listTargets(page.id);
+  assert.ok(target !== undefined);
+  assert.equal(target.state, 'sent');
+  assert.equal(target.endpoint, `${server.origin}/wm-old`);
+  assert.equal(server.seen('GET', '/post/1').length, 1);
+  assert.equal(server.seen('POST', '/wm-old').length, 1);
+
+  advertise('/wm-new');
+  w.extension.setItems([]); // the silo now reports the item deleted
+  const rendered = await withDeadline(w.pipeline.renderSourcePage(page.opaqueId));
+  assert.ok(rendered !== undefined);
+  assert.equal(rendered.state, 'tombstone');
+
+  const after = await w.repo.getTarget(target.id);
+  assert.equal(after?.state, 'sent');
+  assert.equal(after?.attempts, 2);
+  assert.equal(after?.endpoint, `${server.origin}/wm-new`);
+  assert.equal(server.seen('GET', '/post/1').length, 2, 'the endpoint was discovered again');
+  assert.equal(server.seen('POST', '/wm-old').length, 1, 'the cached endpoint was not reused');
+  assert.equal(server.seen('POST', '/wm-new').length, 1);
+});
+
+test('editing the interaction rediscovers the endpoint for every previously notified target', async () => {
+  const { server, advertise } = await receiverWithChangeableEndpoint('/wm-old');
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        body: 'before',
+        links: [link(`${server.origin}/post/1`)],
+      }),
+    ],
+    transport: transport(),
+    ownSites: [new URL(server.origin).host],
+  });
+  const poll = await withDeadline(w.pipeline.recordPoll(w.account.id));
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const [target] = await w.repo.listTargets(page.id);
+  assert.ok(target !== undefined);
+  assert.equal(target.endpoint, `${server.origin}/wm-old`);
+
+  advertise('/wm-new');
+  w.extension.setItems([
+    item({
+      id: 'like-1',
+      classified: 'like-of',
+      body: 'after',
+      links: [link(`${server.origin}/post/1`)],
+    }),
+  ]);
+  const second = await withDeadline(w.pipeline.recordPoll(w.account.id));
+  assert.equal(second.updated, 1);
+
+  const after = await w.repo.getTarget(target.id);
+  assert.equal(after?.state, 'sent');
+  assert.equal(after?.attempts, 2);
+  assert.equal(after?.endpoint, `${server.origin}/wm-new`);
+  assert.equal(server.seen('GET', '/post/1').length, 2, 'the endpoint was discovered again');
+  assert.equal(server.seen('POST', '/wm-old').length, 1, 'the cached endpoint was not reused');
+  assert.equal(server.seen('POST', '/wm-new').length, 1);
+});
+
+test('an ordinary retry after a server error keeps using the cached endpoint', async () => {
+  let advertised = '/wm-old';
+  let oldPosts = 0;
+  const server = await receiver(
+    byPath({
+      '/post/1': (_request, response) => {
+        response.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'max-age=600',
+        });
+        response.end(htmlWithLink(advertised));
+      },
+      '/wm-old': (_request, response) => {
+        oldPosts += 1;
+        if (oldPosts === 1) {
+          response.writeHead(503, { 'content-type': 'text/plain' });
+          response.end('broken');
+          return;
+        }
+        response.writeHead(200);
+        response.end();
+      },
+      '/wm-new': always(200),
+    }),
+  );
+  const w = await walkthrough({
+    items: [item({ id: 'like-1', classified: 'like-of', links: [link(`${server.origin}/post/1`)] })],
+    transport: transport(),
+    ownSites: [new URL(server.origin).host],
+  });
+  const poll = await withDeadline(w.pipeline.recordPoll(w.account.id));
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const [target] = await w.repo.listTargets(page.id);
+  assert.ok(target !== undefined);
+  assert.equal(target.state, 'error');
+  assert.equal(target.endpoint, `${server.origin}/wm-old`);
+  assert.equal(server.seen('GET', '/post/1').length, 1);
+  assert.equal(oldPosts, 1);
+
+  advertised = '/wm-new';
+  w.clock.advance(defaultDeliveryBackoff.baseMs + 1);
+  const retried = await withDeadline(w.pipeline.deliverPending());
+  assert.equal(retried.sent, 1);
+
+  const after = await w.repo.getTarget(target.id);
+  assert.equal(after?.state, 'sent');
+  assert.equal(after?.attempts, 2);
+  assert.equal(after?.endpoint, `${server.origin}/wm-old`, 'the cached endpoint was reused');
+  assert.equal(server.seen('GET', '/post/1').length, 1, 'no fresh discovery happened');
+  assert.equal(server.seen('POST', '/wm-old').length, 2);
+  assert.equal(server.seen('POST', '/wm-new').length, 0);
+});

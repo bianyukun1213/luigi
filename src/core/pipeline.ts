@@ -1,7 +1,8 @@
 import type { DeliveryRunSummary } from '../delivery/delivery.ts';
-import { DeliveryService } from '../delivery/delivery.ts';
+import { DeliveryService, clearedAttemptFields } from '../delivery/delivery.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
 import type { ExtensionContext, NormalizedInteraction } from '../extension/interface.ts';
+import { siloItemId } from '../extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from '../extension/registry.ts';
 import type {
   DeliveryState,
@@ -27,7 +28,7 @@ import type { OwnDomains } from './own-sites.ts';
 import { ownDomainsFrom } from './own-sites.ts';
 import type { CoreServices } from './services.ts';
 import type { SourcePageView } from './source-page.ts';
-import { renderSourcePage } from './source-page.ts';
+import { renderSourcePage, renderUnavailableSourcePage, sourcePageEtag } from './source-page.ts';
 import { computeTargets } from './targets.ts';
 
 export const HTML_CONTENT_TYPE = 'text/html; charset=utf-8';
@@ -51,9 +52,12 @@ export interface PollResult {
 export interface RenderedSourcePage {
   readonly opaqueId: string;
   readonly sourceUrl: string;
-  readonly state: SourcePageRecord['state'];
+  readonly state: SourcePageRecord['state'] | 'unavailable';
+  readonly statusCode: 200 | 410 | 503;
   readonly contentType: typeof HTML_CONTENT_TYPE;
   readonly html: string;
+  /** Strong validator over the rendered bytes, absent for an error page. */
+  readonly etag?: string;
 }
 
 export interface ConnectAccountInput {
@@ -376,16 +380,7 @@ export class Pipeline {
       // Staging the target as due clears the previous attempt's outcome, so a
       // view or an interrupted attempt never shows a fresh state beside a
       // stale reason, status code, or endpoint.
-      const due: TargetRecord = {
-        ...target,
-        state: 'unsent',
-        endpoint: undefined,
-        statusCode: undefined,
-        statusUrl: undefined,
-        lastReason: undefined,
-        lastError: undefined,
-        nextAttemptAt: undefined,
-      };
+      const due = stagedForRedelivery(target);
       await this.#repo.updateTarget(due);
       return this.#delivery.attempt(due);
     });
@@ -410,24 +405,98 @@ export class Pipeline {
       throw new Error(`source page ${page.id} serves an own post, which is never propagatable`);
     }
 
-    const view: SourcePageView = {
-      sourceUrl: this.sourceUrl(page.opaqueId),
-      kind: interaction.kind,
-      body: interaction.body,
-      authorIdentity: interaction.authorIdentity,
-      siloUrl: interaction.siloUrl,
-      publishedAt: interaction.publishedAt,
-      targetUrls: computeTargets(interaction.links, this.#ownDomains).map((target) => target.url),
-      state: page.state,
-    };
-
-    return {
+    const sourceUrl = this.sourceUrl(page.opaqueId);
+    const unavailable = (): RenderedSourcePage => ({
       opaqueId: page.opaqueId,
-      sourceUrl: view.sourceUrl,
-      state: page.state,
+      sourceUrl,
+      state: 'unavailable',
+      statusCode: 503,
       contentType: HTML_CONTENT_TYPE,
-      html: renderSourcePage(view),
-    };
+      html: renderUnavailableSourcePage(sourceUrl),
+    });
+
+    if (page.state === 'live') {
+      const account = await this.#repo.getSiloAccount(interaction.siloAccountId);
+      const extension =
+        account === undefined ? undefined : this.#registry.get(account.extensionId);
+      // A disconnected, disabled, or unreadable account cannot be asked about
+      // the subject. Its permanent page still serves the last stored snapshot,
+      // which is the promise the URL makes for the interaction's lifetime.
+      if (
+        account !== undefined &&
+        extension !== undefined &&
+        extension.capabilities.supportsSingleItemFetch &&
+        account.credential !== '' &&
+        account.disabledAt === undefined &&
+        account.credentialError === undefined
+      ) {
+        let credential: string | undefined;
+        try {
+          credential = await this.#credentialForExtensionCall(account);
+        } catch (error) {
+          if (!(error instanceof CredentialDecryptionError)) throw error;
+          // The account fault is recorded by the credential helper. The page
+          // itself still serves its stored snapshot.
+          credential = undefined;
+        }
+        if (credential !== undefined) {
+          let availability;
+          try {
+            availability = await extension.fetchItem(
+              this.#extensionContext(),
+              account.identity,
+              siloItemId(interaction.siloItemId),
+              credential,
+            );
+          } catch (error) {
+            // A fetch the silo did not answer is an error page, never a gone
+            // report: conflating them would re-notify every target during an
+            // outage and tombstone a page that is still live.
+            this.#logger.warn('refetching the subject of a source page failed', {
+              opaqueId: page.opaqueId,
+              siloItemId: interaction.siloItemId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return unavailable();
+          }
+
+          if (availability.kind === 'unavailable') {
+            this.#logger.warn('the subject of a source page is temporarily unavailable', {
+              opaqueId: page.opaqueId,
+              siloItemId: interaction.siloItemId,
+            });
+            return unavailable();
+          }
+
+          if (availability.kind === 'deleted') {
+            const becameTombstone = await this.#tombstoneSourcePage(page);
+            if (becameTombstone) await this.deliverPending();
+          } else {
+            const classification = extension.classify(availability.item, account.identity);
+            if (!isClassification(classification)) {
+              throw new InvalidClassificationError(extension.id, classification);
+            }
+            if (classification !== null && classification !== 'own-post') {
+              const normalized = extension.normalize(availability.item, account.identity);
+              if (propagationRefusal(normalized, account.identity.accountId) === null) {
+                const recorded = await this.#recordItem(
+                  account,
+                  interaction.siloItemId,
+                  classification,
+                  normalized,
+                );
+                if (recorded.outcome === 'updated') await this.deliverPending();
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const currentPage = (await this.#repo.getSourcePage(page.id)) ?? page;
+    const currentInteraction =
+      (await this.#repo.getInteraction(page.interactionId)) ?? interaction;
+    return this.#renderStoredSourcePage(currentPage, currentInteraction);
   }
 
   // -- internals -------------------------------------------------------------
@@ -469,6 +538,59 @@ export class Pipeline {
     }
   }
 
+  /**
+   * Mark the page gone and make every target row it ever accumulated due
+   * again. Returns whether this call performed the transition, so a repeated
+   * fetch of an already-tombstoned page notifies nobody.
+   */
+  async #tombstoneSourcePage(page: SourcePageRecord): Promise<boolean> {
+    const latest = await this.#repo.getSourcePage(page.id);
+    if (latest === undefined || latest.state !== 'live') {
+      return false;
+    }
+    // Stage the rows before committing the tombstone: if the process stops
+    // partway, the page is still live so the next fetch repeats the staging,
+    // and the due rows are already durable for the delivery loop.
+    const targets = await this.#repo.listTargets(page.id);
+    for (const target of targets) {
+      await this.#repo.updateTarget(stagedForRedelivery(target));
+      this.#delivery.markForRediscovery(target.id);
+    }
+    await this.#repo.updateSourcePage({ ...latest, state: 'tombstone' });
+    return true;
+  }
+
+  #renderStoredSourcePage(
+    page: SourcePageRecord,
+    interaction: InteractionRecord,
+  ): RenderedSourcePage {
+    if (interaction.kind === 'own-post') {
+      throw new Error(`source page ${page.id} serves an own post, which is never propagatable`);
+    }
+    const sourceUrl = this.sourceUrl(page.opaqueId);
+    const view: SourcePageView = {
+      sourceUrl,
+      kind: interaction.kind,
+      body: interaction.body,
+      authorIdentity: interaction.authorIdentity,
+      siloUrl: interaction.siloUrl,
+      publishedAt: interaction.publishedAt,
+      targetUrls: computeTargets(interaction.links, this.#ownDomains).map((target) => target.url),
+      state: page.state,
+    };
+    const html = renderSourcePage(view);
+
+    return {
+      opaqueId: page.opaqueId,
+      sourceUrl,
+      state: page.state,
+      statusCode: page.state === 'tombstone' ? 410 : 200,
+      contentType: HTML_CONTENT_TYPE,
+      html,
+      etag: sourcePageEtag(html),
+    };
+  }
+
   async #recordItem(
     account: SiloAccountRecord,
     siloItemId: string,
@@ -501,16 +623,19 @@ export class Pipeline {
       contentHash: hash,
     };
 
-    let interaction: InteractionRecord;
-    if (existing === undefined) {
-      interaction = await this.#repo.createInteraction(fields);
-    } else {
-      // 05 adds re-notification of every previously notified target on edit.
-      interaction = { ...existing, ...fields };
-      await this.#repo.updateInteraction(interaction);
-    }
+    // A new interaction is persisted at once. An edit updates the stored
+    // interaction only after its targets are staged and created: if the
+    // process stops partway, the old hash still makes the next poll repeat the
+    // whole edit instead of skipping the re-notification.
+    const interaction: InteractionRecord =
+      existing === undefined
+        ? await this.#repo.createInteraction(fields)
+        : { ...existing, ...fields };
 
     if (kind === 'own-post') {
+      if (existing !== undefined) {
+        await this.#repo.updateInteraction(interaction);
+      }
       return { outcome: existing === undefined ? 'created' : 'updated', targets: [] };
     }
 
@@ -527,21 +652,33 @@ export class Pipeline {
       minted = page;
     }
 
+    const existingTargets = await this.#repo.listTargets(page.id);
+    const knownUrls = new Set(existingTargets.map((target) => target.targetUrl));
     const targets: TargetRecord[] = [];
     for (const target of computeTargets(normalized.links, this.#ownDomains)) {
-      const already = await this.#repo.findTarget(page.id, target.url);
-      if (already === undefined) {
+      if (!knownUrls.has(target.url)) {
         // A target row is never removed while its source page lives: it is the
         // record of what was previously notified.
-        targets.push(
-          await this.#repo.createTarget({
-            sourcePageId: page.id,
-            targetUrl: target.url,
-            state: 'unsent',
-            attempts: 0,
-          }),
-        );
+        const created = await this.#repo.createTarget({
+          sourcePageId: page.id,
+          targetUrl: target.url,
+          state: 'unsent',
+          attempts: 0,
+        });
+        targets.push(created);
+        knownUrls.add(target.url);
       }
+    }
+
+    if (existing !== undefined) {
+      // An edit is a new notification to every target this page ever had:
+      // ones still linked, ones removed by the edit, and ones whose previous
+      // attempt was skipped or failed. The attempt history stays on the row.
+      for (const target of existingTargets) {
+        await this.#repo.updateTarget(stagedForRedelivery(target));
+        this.#delivery.markForRediscovery(target.id);
+      }
+      await this.#repo.updateInteraction(interaction);
     }
 
     return {
@@ -599,6 +736,16 @@ export class Pipeline {
 
 /** Bound on the in-memory explanation feed; it is a view aid, not a store. */
 const MAX_EXAMINED_ITEMS = 200;
+
+/**
+ * A target made due immediately with no stale outcome from its previous
+ * attempt. Its attempt count and last-attempt time stay as the record of that
+ * attempt; callers staging a re-notification also tell the delivery service to
+ * rediscover the endpoint on the next attempt.
+ */
+function stagedForRedelivery(target: TargetRecord): TargetRecord {
+  return { ...target, ...clearedAttemptFields() };
+}
 
 /**
  * Why the core declines to propagate an interaction, or null to propagate it.

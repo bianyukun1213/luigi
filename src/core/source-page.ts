@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { InteractionType } from './interaction-types.ts';
 import { MF2_MENTION_PROPERTY, MF2_PROPERTY } from './interaction-types.ts';
 import { escapeHtml } from './html.ts';
@@ -46,22 +48,29 @@ export function renderSourcePage(view: SourcePageView): string {
       ? `Interaction from ${view.authorIdentity} (deleted)`
       : `Interaction from ${view.authorIdentity}`;
 
-  const head = [
+  return htmlDocument(title, view.sourceUrl, [
+    '<article class="h-entry">',
+    ...bodyLines(view),
+    '</article>',
+  ]);
+}
+
+function htmlDocument(title: string, sourceUrl: string, body: readonly string[]): string {
+  return [
     '<!DOCTYPE html>',
     '<html lang="en">',
     '<head>',
     '<meta charset="utf-8">',
     `<title>${escapeHtml(title)}</title>`,
-    `<link rel="canonical" href="${escapeHtml(view.sourceUrl)}">`,
+    `<link rel="canonical" href="${escapeHtml(sourceUrl)}">`,
     '<meta name="robots" content="noindex">',
     '</head>',
     '<body>',
-    '<article class="h-entry">',
-  ];
-
-  const foot = ['</article>', '</body>', '</html>', ''];
-
-  return [...head, ...bodyLines(view), ...foot].join('\n');
+    ...body,
+    '</body>',
+    '</html>',
+    '',
+  ].join('\n');
 }
 
 function bodyLines(view: SourcePageView): string[] {
@@ -110,4 +119,27 @@ function targetLines(view: SourcePageView): string[] {
     const className = index === 0 ? property : MF2_MENTION_PROPERTY;
     return `<p><a class="${className}" href="${escapeHtml(url)}">${escapeHtml(hostOf(url))}</a></p>`;
   });
+}
+
+/**
+ * A strong validator over the exact bytes of the served page. The page has no
+ * render-time input, so the same stored interaction always produces the same
+ * entity tag, including across a restart.
+ */
+export function sourcePageEtag(html: string): string {
+  const digest = createHash('sha256').update(html, 'utf8').digest('base64url');
+  return `"${digest}"`;
+}
+
+/**
+ * The page served while the silo reports the subject temporarily unavailable.
+ *
+ * It is an error page, not a tombstone: it deliberately carries no h-entry and
+ * no target links, and the source page stays live so a later fetch can serve
+ * the interaction again.
+ */
+export function renderUnavailableSourcePage(sourceUrl: string): string {
+  return htmlDocument('Source temporarily unavailable', sourceUrl, [
+    '<p>This interaction is temporarily unavailable on the application it came from. Try again later.</p>',
+  ]);
 }

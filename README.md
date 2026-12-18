@@ -56,7 +56,14 @@ non-zero with a message that the directory is already in use; the operating
 system releases the lock when the holding process exits or is killed.
 
 Source pages are served from the loopback listener at `/i/<opaqueId>` with no
-token, and the URL rendered in each page is built from `publicUrl`.
+token, and the URL rendered in each page is built from `publicUrl`. The URL is
+minted even when an interaction has no targets and never changes or redirects.
+A served page carries a strong `ETag`; a conditional request with a matching
+validator gets `304`. Editing an interaction updates the page and
+re-notifies every target row it ever had, including a target the edit stopped
+linking. Deleting the subject tombstones the page at the same URL (`410`) and
+re-notifies those rows with freshly discovered endpoints. A subject the silo
+reports temporarily unavailable renders a `503` error page and notifies nobody.
 
 The management link printed by `luigi link` opens the read-only admin web UI on
 the loopback listener. The first visit to `/admin?token=…` sets an `HttpOnly`,

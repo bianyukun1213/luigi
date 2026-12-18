@@ -303,7 +303,7 @@ test('a target row survives an edit that stops linking it', async () => {
   assert.equal(after.length, 2, 'the row is what was previously notified; it is never removed');
   const survivor = after.find((target) => target.targetUrl === `${OWN}/post/2`);
   assert.equal(survivor?.state, 'sent');
-  assert.equal(survivor?.attempts, 1);
+  assert.equal(survivor?.attempts, 2, 'the edit re-notified the target it stopped linking');
   assert.equal(survivor?.id, removed?.id);
 
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);

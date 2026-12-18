@@ -18,6 +18,12 @@ export interface DeliveryRequest {
 export interface DeliveryContext {
   readonly signal: AbortSignal;
   readonly logger: Logger;
+  /**
+   * True when this attempt is a re-notification. A transport must then
+   * rediscover the endpoint rather than reuse an endpoint cached for the
+   * receiver.
+   */
+  readonly rediscover?: boolean;
 }
 
 /** Why an attempt did not deliver, in the vocabulary the delivery view speaks. */

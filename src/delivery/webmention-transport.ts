@@ -107,7 +107,13 @@ export class WebmentionTransport implements DeliveryTransport {
     const deadline = this.#requestSignal(ctx.signal);
     let found: DiscoveredEndpoint | undefined;
     try {
-      const cached = this.#cache.get(cacheKey);
+      if (ctx.rediscover === true) {
+        // A re-notification asks the receiver again. Dropping the entry
+        // first also keeps a failed fresh discovery from leaving the old answer
+        // cached for a later ordinary attempt.
+        this.#cache.forget(cacheKey);
+      }
+      const cached = ctx.rediscover === true ? undefined : this.#cache.get(cacheKey);
       if (cached !== undefined) {
         // The entry remembers an endpoint, not where it was advertised, so the
         // provenance of a cached answer is simply that it is cached.
