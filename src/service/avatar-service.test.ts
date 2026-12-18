@@ -841,3 +841,173 @@ test('without avatarStorage the service renders profile text, omits avatars, and
   await service.stop();
   removeOnExit(t, directory);
 });
+
+test('the service gives the download worker the registry, cipher, injected fetch and logger, so a descriptor downloads, uploads through S3 and renders without redelivery', async (t) => {
+  const directory = tempDir(t);
+  const dataDirectory = join(directory, 'data');
+  await seedAccount(dataDirectory);
+
+  const s3 = await startFakeS3((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/xml' });
+    response.end('');
+  });
+  t.after(() => s3.close());
+  const bytes = jpegBytes(71);
+  const inspection = inspectAvatarImage(bytes);
+  assert.equal(inspection.ok, true);
+  if (!inspection.ok) return;
+  const expectedUrl = `${PANEL}/avatars/${inspection.avatar.contentHash}.jpg`;
+  const descriptor = 'https://silo.example/avatars/bob.png';
+  const injectedFetch = (async () => new Response('', { status: 500 })) as typeof globalThis.fetch;
+  const calls: {
+    readonly ctxFetch: typeof globalThis.fetch;
+    readonly identity: string;
+    readonly authorIdentity: string;
+    readonly descriptor: string;
+    readonly credential: string;
+    readonly signal: AbortSignal;
+    readonly logger: unknown;
+  }[] = [];
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [
+      item({
+        id: 'descriptor-comment-1',
+        classified: 'in-reply-to',
+        body: 'A reply whose avatar downloads later.',
+        links: [link('https://own.example/post/1')],
+        profile: {
+          displayName: 'Bob B.',
+          handle: '@bob@fake.example',
+          profileUrl: 'https://fake.example/@bob',
+          avatar: { kind: 'descriptor', descriptor },
+        },
+      }),
+    ],
+    fetchAvatar: async (ctx, identity, authorIdentity, storedDescriptor, credential) => {
+      calls.push({
+        ctxFetch: ctx.fetch,
+        identity: identity.accountId,
+        authorIdentity,
+        descriptor: storedDescriptor,
+        credential,
+        signal: ctx.signal,
+        logger: ctx.logger,
+      });
+      return { kind: 'bytes', bytes, mediaType: 'image/jpeg' };
+    },
+  });
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const config = configuration(dataDirectory, {
+    avatarStorage: {
+      endpoint: s3.origin,
+      bucket: 'bucket-name',
+      publicBaseUrl: `${PANEL}/`,
+      forcePathStyle: true,
+    },
+  });
+  const service = await startService({
+    config,
+    credentialCipher: testCredentialCipher(),
+    registry: fakeRegistry(extension),
+    transport,
+    logger,
+    fetch: injectedFetch,
+    isAddressAllowed: isLoopbackAddress,
+    lookup: async () => ['127.0.0.1'],
+    requestTimeoutMs: 2_000,
+    deliveryIntervalMs: 20,
+    avatarIdleSleepMs: 20,
+  });
+  t.after(() => service.stop());
+  assert.ok(service.avatarWorker !== undefined);
+
+  const storedUrl = await waitForStoredAvatar(service, 'descriptor-comment-1');
+  assert.equal(storedUrl, expectedUrl);
+  const account = (await service.repository.listSiloAccounts())[0]!;
+  const interaction = await service.repository.findInteractionBySiloItem(
+    account.id,
+    'descriptor-comment-1',
+  );
+  assert.ok(interaction !== undefined);
+  const finished = waitFor(
+    async () => (await service.repository.getAvatarJob(interaction.id)) === undefined,
+    'the completed download and upload job to be deleted',
+  );
+  await finished.promise;
+
+  assert.equal(transport.requests.length, 1, 'one Webmention delivery, none for avatar work');
+  assert.equal(transport.requests[0]?.target, 'https://own.example/post/1');
+  const targets = await (async () => {
+    const page = await service.repository.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    return service.repository.listTargets(page.id);
+  })();
+  assert.equal(targets[0]?.state, 'sent');
+  assert.equal(targets[0]?.attempts, 1);
+
+  assert.equal(calls.length, 1);
+  const call = calls[0]!;
+  assert.equal(call.ctxFetch, injectedFetch, 'the worker passed the injected HTTP client');
+  assert.equal(call.identity, '@alice@fake.example');
+  assert.equal(call.authorIdentity, '@bob@fake.example');
+  assert.equal(call.descriptor, descriptor);
+  assert.equal(call.credential, 'a-credential', 'the account credential was decrypted for the attempt');
+  assert.ok(call.signal instanceof AbortSignal);
+  assert.ok(call.logger !== undefined);
+
+  const put = s3.requests.find((request) => request.method === 'PUT');
+  assert.ok(put !== undefined, 'the downloaded bytes reached the S3 endpoint');
+  assert.deepEqual(put.bodyBytes, Buffer.from(bytes));
+  assert.equal(put.headers['content-type'], 'image/jpeg');
+  assert.equal(put.headers['cache-control'], IMMUTABLE_AVATAR_CACHE_CONTROL);
+  assert.match(String(put.headers['authorization'] ?? ''), /^AWS4-HMAC-SHA256 /);
+
+  // A later observation no longer needs deferred work, so rendering the page
+  // does not enqueue a fresh download for the avatar already uploaded.
+  extension.setItems([
+    item({
+      id: 'descriptor-comment-1',
+      classified: 'in-reply-to',
+      body: 'A reply whose avatar downloads later.',
+      links: [link('https://own.example/post/1')],
+      profile: {
+        displayName: 'Bob B.',
+        handle: '@bob@fake.example',
+        profileUrl: 'https://fake.example/@bob',
+      },
+    }),
+  ]);
+  const page = await service.repository.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(rendered.html.includes(`<img class="u-photo" src="${expectedUrl}" alt="">`));
+  assert.ok(rendered.html.includes('Bob B.'));
+  assert.equal(await service.repository.getAvatarJob(interaction.id), undefined);
+  assert.equal((await service.repository.getInteraction(interaction.id))?.avatarVersion, 1);
+
+  const messages = logger.messages();
+  for (const message of [
+    'avatar job enqueued',
+    'avatar download attempted',
+    'avatar download recovered',
+    'avatar upload attempted',
+    'avatar upload recovered',
+  ]) {
+    assert.ok(messages.includes(message), `logged ${message}`);
+  }
+  const allLogs = JSON.stringify(logger.entries);
+  for (const secret of [
+    'a-credential',
+    AWS_ENV.AWS_ACCESS_KEY_ID,
+    AWS_ENV.AWS_SECRET_ACCESS_KEY,
+    AWS_ENV.AWS_SESSION_TOKEN,
+  ]) {
+    assert.equal(allLogs.includes(secret), false, 'no credential appears in logs');
+  }
+  assert.equal(allLogs.includes('authorization'), false, 'no authorization header appears in logs');
+  await service.stop();
+  removeOnExit(t, directory);
+});

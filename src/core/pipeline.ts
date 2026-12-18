@@ -577,6 +577,9 @@ export class Pipeline {
     return runAvatarJobs({
       repo: this.#repo,
       ...(this.#avatarStorage === undefined ? {} : { uploader: this.#avatarStorage }),
+      registry: this.#registry,
+      credentialCipher: this.#cipher,
+      fetch: this.#fetch,
       clock: this.#clock,
       logger: this.#logger,
       signal: this.#signal,
@@ -1029,8 +1032,50 @@ export class Pipeline {
       }
       return;
     }
-    if (avatar.kind !== 'bytes') {
-      // Deferred downloads are owned by a later build; leave their jobs alone.
+    if (avatar.kind === 'descriptor') {
+      const descriptor =
+        typeof avatar.descriptor === 'string' ? avatar.descriptor : '';
+      if (descriptor.trim() === '') {
+        await this.#discardInvalidAvatar(account, current, pending, {
+          mode: 'download',
+          reason: 'invalid-descriptor',
+          detail: 'an avatar download descriptor must be a non-empty string',
+        });
+        return;
+      }
+      const samePendingDownload =
+        pending !== undefined &&
+        pending.mode === 'download' &&
+        pending.descriptor === descriptor &&
+        pending.snapshotVersion === current.avatarVersion;
+      if (samePendingDownload) {
+        // Re-observing the same descriptor keeps the job id, attempts and
+        // backoff. If it is already due, nudge the loop in case it is asleep.
+        if (pending.nextAttemptAt.getTime() <= this.#clock.now().getTime()) {
+          this.#onAvatarWork?.();
+        }
+        return;
+      }
+      const nextVersion = current.avatarVersion + 1;
+      await this.#repo.updateInteraction({ ...current, avatarVersion: nextVersion });
+      const job = await this.#repo.replaceAvatarJob({
+        interactionId: current.id,
+        mode: 'download',
+        descriptor,
+        snapshotVersion: nextVersion,
+        nextAttemptAt: this.#clock.now(),
+      });
+      this.#logger.info('avatar job enqueued', {
+        jobId: job.id,
+        interactionId: current.id,
+        siloAccountId: account.id,
+        mode: 'download',
+        attempt: 0,
+        snapshotVersion: nextVersion,
+        nextAttemptAt: job.nextAttemptAt.toISOString(),
+        replacedJobId: pending?.id ?? null,
+      });
+      this.#onAvatarWork?.();
       return;
     }
 
@@ -1137,6 +1182,7 @@ export class Pipeline {
       readonly detail: string;
       readonly byteLength?: number;
       readonly declaredMediaType?: string;
+      readonly mode?: AvatarJobRecord['mode'];
     },
   ): Promise<void> {
     if (pending !== undefined) {
@@ -1145,7 +1191,7 @@ export class Pipeline {
     this.#logger.warn('avatar permanently discarded', {
       interactionId: current.id,
       siloAccountId: account.id,
-      mode: 'upload',
+      mode: details.mode ?? pending?.mode ?? 'upload',
       reason: details.reason,
       detail: details.detail,
       ...(details.byteLength === undefined ? {} : { byteLength: details.byteLength }),
