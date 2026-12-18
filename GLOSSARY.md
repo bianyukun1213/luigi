@@ -35,6 +35,9 @@ _Avoid_: plugin, adapter, driver, connector
 **silo account**: One authenticated identity on one silo — a Mastodon account on one instance, a Telegram bot with access to one channel. A silo account is what `luigi` polls.
 _Avoid_: source, connection, profile
 
+**channel scope**: The identity under which one channel's **account blocklist** is stored: the extension id plus a stable native channel key supplied by the extension. The canonical spelling is `<extensionId>:<channelKey>`, split at the first colon; the native key may contain further colons. Telegram's key is `channel:<channelChatId>`, so a channel's scope is `telegram:channel:-1001111`. An extension without a channel structure falls back to the authenticated silo account's stable `identity.accountId` as the native key: a Mastodon account on the default extension is `mastodon:@alice@instance`, and an extension alias such as `mastodon-work` is a distinct scope. The scope is independent of the current bot connection, so reconnecting or replacing an account preserves its list.
+_Avoid_: channel, chat scope, bot account
+
 **user**: The one person a `luigi` instance serves: the person who runs it and who connects its **silo accounts**. A user may have several silo accounts across several silos.
 _Avoid_: account, tenant, owner
 
@@ -55,6 +58,9 @@ _Avoid_: conversion, mapping, adaptation
 
 **author identity**: An extension's stable comparable key for the author of one **interaction**, used for own-action detection, deduplication and matching. It stays internal; it is never the preferred visible author name.
 _Avoid_: username, display name, author profile
+
+**account blocklist**: The set of canonical **author identity** values denied in one **channel scope**. It is empty by default, so every non-private, non-own interaction is allowed. Matching is exact and case-sensitive against the extension's canonical author identity; entries are literal data, never patterns. Entries are managed through the core service, the admin API and CLI, stored in SQLite with creation timestamps, and take effect for newly observed interactions without a restart. Existing interactions, source pages, targets and deliveries are untouched.
+_Avoid_: ban list, denylist, mute list, filter
 
 **author profile**: The presentation snapshot an extension supplies for one **interaction**'s author: optional display name, handle, profile URL and avatar, stored per interaction. Missing values fall back in the source page from display name to handle to **author identity**.
 _Avoid_: silo account, account identity

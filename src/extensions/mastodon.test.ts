@@ -14,6 +14,7 @@ import { runCli } from '../cli.ts';
 import { parseConfiguration } from '../config/configuration.ts';
 import { AVATAR_MAX_BYTES, inspectAvatarImage } from '../core/avatar.ts';
 import type { AvatarUploader, AvatarUploadInput } from '../core/avatar-storage.ts';
+import { formatChannelScope, resolveChannelScope } from '../core/blocklist.ts';
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { RESPONSE_TRUNCATED_HEADER } from '../delivery/extension-fetch.ts';
@@ -198,6 +199,31 @@ test('a favourite is a like and a boost is a reshare, with the subject post link
     assert.equal(normalized.authorIdentity, '@bob@elsewhere.example');
     assert.ok(normalized.links.some((link) => link.url === 'https://own.example/posts/1'));
     assert.equal(normalized.isPublic, true);
+  }
+});
+
+test('Mastodon normalized interactions omit the channel key, leaving scope to the account identity', () => {
+  const own = status();
+  const items: MastodonItem[] = [
+    { kind: 'status', status: reply(), subject: own },
+    { kind: 'favourite', status: own, actor: BOB_ACCOUNT },
+    { kind: 'reblog', status: own, actor: BOB_ACCOUNT },
+  ];
+  for (const item of items) {
+    const normalized = extension.normalize(item, ALICE);
+    assert.equal('channelKey' in normalized, false, 'a Mastodon silo has no channel structure');
+    assert.equal(normalized.channelKey, undefined);
+    assert.equal(
+      formatChannelScope(resolveChannelScope('mastodon', ALICE.accountId, normalized.channelKey)),
+      'mastodon:@alice@instance.example',
+    );
+    // An extension alias is a distinct scope over the same account identity.
+    assert.equal(
+      formatChannelScope(
+        resolveChannelScope('mastodon-work', ALICE.accountId, normalized.channelKey),
+      ),
+      'mastodon-work:@alice@instance.example',
+    );
   }
 });
 

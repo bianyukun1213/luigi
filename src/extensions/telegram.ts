@@ -522,6 +522,7 @@ export function telegramNormalize(
     const post = item.post;
     return {
       authorIdentity: `telegram:channel:${post.channelChatId}`,
+      channelKey: `channel:${post.channelChatId}`,
       body: contentText(post),
       siloUrl: channelPostUrl(post),
       publishedAt: new Date(post.date * 1_000),
@@ -545,6 +546,10 @@ export function telegramNormalize(
     avatar !== undefined;
   return {
     authorIdentity: telegramAuthorIdentity(message),
+    // Every comment in a channel's linked discussion group, and every nested
+    // reply under it, shares the subject channel post's channel chat id. The
+    // discussion group's own chat id is not the channel scope.
+    channelKey: `channel:${item.subject.channelChatId}`,
     ...(hasProfile
       ? {
           authorProfile: {

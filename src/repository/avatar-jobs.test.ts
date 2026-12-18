@@ -367,7 +367,6 @@ test('migration 8 adds avatar fields with old rows at version 0 and creates the 
   const migrated = new SqliteRepository({ dataDirectory: directory });
   opened.push(migrated);
   assert.equal(migrated.schemaVersion, LATEST_SCHEMA_VERSION);
-  assert.equal(migrated.schemaVersion, 8);
   const old = await migrated.getInteraction('old-interaction');
   assert.equal(old?.authorDisplayName, 'Bob B.');
   assert.equal(old?.authorAvatarUrl, undefined);

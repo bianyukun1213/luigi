@@ -92,6 +92,7 @@ test('a fresh database holds only the single-user tables, with no user or owner 
 
   const tables = schemaObjectNames(repo.databaseFile, 'table');
   assert.deepEqual(tables, [
+    'account_blocklist',
     'avatar_jobs',
     'crawled_pages',
     'discovery_state',
@@ -556,7 +557,6 @@ test('migration 7 adds nullable profile columns and leaves old rows without a pr
 
   const migrated = open();
   assert.equal(migrated.schemaVersion, LATEST_SCHEMA_VERSION);
-  assert.equal(migrated.schemaVersion, 8);
 
   const old = await migrated.getInteraction('old-interaction');
   assert.equal(old?.authorIdentity, '@bob@fake.example');

@@ -119,6 +119,8 @@ export interface ItemSpec {
   readonly links?: readonly LinkRef[];
   readonly isPublic?: boolean;
   readonly profile?: AuthorProfile;
+  /** Extension-supplied native channel key; absent means account-scoped. */
+  readonly channelKey?: string;
 }
 
 /** One silo item, as the fixture extension would hand it back. */
@@ -135,6 +137,7 @@ export function item(spec: ItemSpec = {}): FakeItem {
       publishedAt: new Date(spec.publishedAt ?? '2026-01-01T00:00:00.000Z'),
       links: spec.links ?? [],
       isPublic: spec.isPublic ?? true,
+      ...(spec.channelKey === undefined ? {} : { channelKey: spec.channelKey }),
       ...(spec.profile === undefined ? {} : { authorProfile: spec.profile }),
     },
   };
