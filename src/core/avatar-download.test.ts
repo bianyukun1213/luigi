@@ -177,6 +177,7 @@ test('a descriptor observation records a download job, retries through the exten
   assert.equal(call.ctx.fetch, injectedFetch, 'the extension got the injected HTTP client');
   assert.ok(call.ctx.signal instanceof AbortSignal);
   assert.ok(call.ctx.logger !== undefined);
+  assert.equal(call.ctx.avatarsEnabled, true, 'the deferred avatar context is flagged enabled');
   assert.equal(call.identity, w.account.identity.accountId);
   assert.equal(call.authorIdentity, '@bob@fake.example');
   assert.equal(call.descriptor, descriptor);

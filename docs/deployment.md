@@ -130,7 +130,7 @@ top-level settings are read once at startup.
 | `dataDir` | Yes | Non-empty directory path holding the SQLite database. A relative path is resolved against the config file's directory. It is created if absent. One process at a time may hold this directory. |
 | `listen` | Yes | `host:port` for the single HTTP listener. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the unspecified wildcard `0.0.0.0` / `::`. Only the `host:port` syntax and port range are validated. Port `0` asks the operating system for a free port and is useful in tests. A wildcard bind accepts loopback connections; local management links and the OAuth callback use `127.0.0.1` or `::1`. The deployment's firewall, security group, or container network controls which networks can reach the listener. |
 | `adminToken` | Yes | Non-empty management token used verbatim. The CLI sends it in `Authorization: Bearer`; the browser enters with `<admin root>?token=…` (`/admin` or `/luigi/admin`), receives an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
-| `extensions` | No | JSON object keyed by registered extension id. `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`. `telegram` reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint), `longPollTimeoutSeconds` (0–10) and `pageSize` (1–100). Omit the object when there are no per-extension settings. |
+| `extensions` | No | JSON object keyed by registered extension id. `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`. `telegram` reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint). Omit the object when there are no per-extension settings. |
 | `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`; omit it or set it to `null` to keep direct connections, as the starter sample does. Port defaults to `80`. Credentials, a path, query, fragment, any other scheme, and port `0` fail startup naming `outboundProxy`. It carries extension traffic and configured avatar uploads; see [Outbound proxy for silo traffic](#outbound-proxy-for-silo-traffic). |
 | `avatarStorage` | No | Optional S3-compatible store for immutable, content-addressed avatars. Requires `endpoint`, `bucket`, and `publicBaseUrl`; `region` defaults to `auto`, `keyPrefix` to `avatars/`, and `forcePathStyle` to `false`. Credentials come only from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with optional `AWS_SESSION_TOKEN`. Omit the block to disable avatar work while profile text still renders. See [Avatar storage](#avatar-storage-optional). |
 
@@ -191,8 +191,10 @@ configured proxy.
 
 Author profiles carry display names, handles, profile links and, when
 `avatarStorage` is configured, avatars. The block is optional: when it is
-omitted or `null`, no avatar download or upload is attempted and source pages
-show profile text without an image.
+omitted or `null`, no avatar download, photo lookup, or upload is attempted, and
+source pages show profile text without an image. Extensions receive only an
+`avatarsEnabled` flag in their call context and perform no avatar network work
+while it is absent or false.
 
 The motivating deployment uploads to Cloudflare R2's S3 endpoint and publishes
 through an EdgeOne cache in front of the bucket:
@@ -238,9 +240,9 @@ through an EdgeOne cache in front of the bucket:
   from the magic bytes. Identical avatars share one object; a changed image is a
   new immutable URL. Old objects stay in place, and content-addressed URLs need
   no cache purge.
-- Only JPEG, PNG, WebP and GIF bytes under 1 MiB are accepted; HTML, SVG,
-  mislabeled content and oversized images are discarded permanently for that
-  observation.
+- Only JPEG, PNG, WebP and GIF bytes of at most 1 MiB are accepted (exactly
+  1,048,576 bytes is allowed); HTML, SVG, mislabeled content and larger images
+  are discarded permanently for that observation.
 
 Telegram uses the Bot API to list a commenter's profile photos, resolves the
 file path with `getFile`, and downloads the bytes from the configured

@@ -42,19 +42,22 @@ improves its live pages on the next refetch.
 The source page keeps `p-author h-card` inside the `h-entry` and renders
 standard microformats2 properties: `u-photo` when an avatar URL exists,
 `p-name`, a `p-nickname` for the handle when it differs from the visible name,
-and a `u-url` link on the name when the profile URL is an absolute HTTP(S) URL.
-The visible name falls back from display name to handle to author identity, and
+and a `u-url` link around both the avatar and the name when the profile URL is
+an absolute HTTP(S) URL. Without a valid profile URL the avatar and name stay
+unlinked. The visible name falls back from display name to handle to author identity, and
 the page title and tombstone wording use the same fallback. Silo strings are
 escaped as text or attribute values.
 
 ### Avatars are validated by the core and stored content-addressed
 
 Extensions may return candidate image bytes downloaded during their fetch
-phase, or a small credential-free retry descriptor. The core, never the
-extension, accepts only JPEG, PNG, WebP or GIF verified by magic bytes, rejects
-anything above 1 MiB or of an unsupported format, computes SHA-256 over the
-exact bytes, and owns hashing, storage, public URL formation and snapshot
-writes.
+phase, or a small credential-free retry descriptor. Extensions perform no
+avatar network work unless the injected context's `avatarsEnabled` flag is true,
+which the core sets only when avatar storage is configured; the text profile is
+supplied either way. The core, never the extension, accepts only JPEG, PNG, WebP
+or GIF verified by magic bytes and at most 1 MiB in size, rejects larger or
+unsupported images, computes SHA-256 over the exact bytes, and owns hashing,
+storage, public URL formation and snapshot writes.
 
 Uploads use the official `@aws-sdk/client-s3` client's single-object
 `PutObject` command through a guarded transport adapter. That keeps signing,
@@ -77,7 +80,8 @@ and no cache purge is ever needed; the old URL keeps serving the old bytes.
 Credentials come only from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and an
 optional `AWS_SESSION_TOKEN`, never from the JSON configuration file. Startup
 validates the settings and never probes storage connectivity. Omitting
-`avatarStorage` disables avatars while profile text still renders.
+`avatarStorage` disables avatars, including every avatar download or photo
+lookup in an extension, while profile text still renders.
 
 ### Avatar work is a durable asynchronous job
 

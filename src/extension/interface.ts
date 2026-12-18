@@ -14,6 +14,30 @@
 
 import type { Classification } from '../core/interaction-types.ts';
 
+/**
+ * Pure avatar helpers an extension may use to choose a candidate. The core
+ * re-validates every candidate at its own boundary, so an extension declaring
+ * or sniffing a media type never decides what is stored.
+ */
+export {
+  AVATAR_MAX_BYTES,
+  RESPONSE_TRUNCATED_HEADER,
+  avatarExtensionFor,
+  inspectAvatarImage,
+} from './avatar.ts';
+export type {
+  AvatarExtension,
+  AvatarInspection,
+  AvatarMediaType,
+  InspectedAvatar,
+} from './avatar.ts';
+
+/**
+ * A pure HTML element walker for reading a silo response. Re-exported here so
+ * an extension needs only this file for the seam and its pure helpers.
+ */
+export { walkHtmlElements } from '../core/html-walk.ts';
+
 // ---------------------------------------------------------------------------
 // Identifiers
 // ---------------------------------------------------------------------------
@@ -106,6 +130,14 @@ export interface ExtensionContext {
   readonly fetch: typeof globalThis.fetch;
   readonly signal: AbortSignal;
   readonly logger: ExtensionLogger;
+  /**
+   * True only when the core has avatar storage configured. Extensions must
+   * perform no avatar network work — no candidate download, photo or chat
+   * lookup, file-path lookup or deferred avatar fetch — while this is absent or
+   * false, and still return their text author profile. The flag carries no
+   * storage settings and the core never exposes those to an extension.
+   */
+  readonly avatarsEnabled?: boolean;
 }
 
 export interface PollContext extends ExtensionContext {

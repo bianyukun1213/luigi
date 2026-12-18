@@ -6,7 +6,10 @@ import { isUnspecifiedAddress } from '../core/address-guard.ts';
 import { errorMessage } from '../core/errors.ts';
 import type { CredentialCipher } from '../core/credential-cipher.ts';
 import { CredentialCipher as Cipher } from '../core/credential-cipher.ts';
+import type { AvatarStorageCredentials } from '../core/avatar-storage.ts';
 import { normalizeBasePath } from '../core/opaque-id.ts';
+
+export type { AvatarStorageCredentials } from '../core/avatar-storage.ts';
 import { canonicalDomain } from '../core/own-sites.ts';
 import type { OutboundProxy } from '../delivery/guarded-fetch.ts';
 
@@ -25,13 +28,6 @@ export const DEFAULT_CONFIG_PATH = 'luigi.config.json';
 export interface ListenAddress {
   readonly host: string;
   readonly port: number;
-}
-
-export interface AvatarStorageCredentials {
-  readonly accessKeyId: string;
-  readonly secretAccessKey: string;
-  /** Optional; sent as `x-amz-security-token` when present. */
-  readonly sessionToken?: string;
 }
 
 /**

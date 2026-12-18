@@ -311,10 +311,73 @@ test('a stored avatar URL renders as img.u-photo inside the author h-card alongs
   assert.deepEqual(author['url'], ['https://fake.example/@bob']);
   assert.ok(
     html.includes(
-      '<p class="p-author h-card"><img class="u-photo" src="https://avatars.example.com/avatars/abc123.jpg" alt=""> <a class="u-url p-name" href="https://fake.example/@bob">Bob B.</a>',
+      '<p class="p-author h-card"><a class="u-url p-name" href="https://fake.example/@bob"><img class="u-photo" src="https://avatars.example.com/avatars/abc123.jpg" alt=""> Bob B.</a>',
     ),
+    'both the avatar and the name are inside the profile link',
   );
   assert.equal(propertiesOf(html)['photo'], undefined, 'u-photo belongs to the nested h-card');
+});
+
+test('an avatar without a valid profile URL stays unlinked beside the plain p-name', () => {
+  const html = renderSourcePage(
+    view({
+      authorDisplayName: 'Bob',
+      authorHandle: '@bob@fake.example',
+      authorAvatarUrl: 'https://avatars.example.com/a.jpg',
+    }),
+  );
+  const author = authorPropertiesOf(html);
+  assert.deepEqual(author.photo, ['https://avatars.example.com/a.jpg']);
+  assert.deepEqual(author.name, ['Bob']);
+  assert.deepEqual(author.nickname, ['@bob@fake.example']);
+  assert.equal(author.url, undefined);
+  assert.ok(
+    html.includes(
+      '<p class="p-author h-card"><img class="u-photo" src="https://avatars.example.com/a.jpg" alt=""> <span class="p-name">Bob</span>',
+    ),
+  );
+  assert.equal(html.includes('<a class="u-url p-name"'), false);
+
+  for (const authorProfileUrl of ['javascript:alert(1)', '/@bob', 'not a url']) {
+    const unlinked = renderSourcePage(
+      view({
+        authorDisplayName: 'Bob',
+        authorProfileUrl,
+        authorAvatarUrl: 'https://avatars.example.com/a.jpg',
+      }),
+    );
+    const parsed = authorPropertiesOf(unlinked);
+    assert.deepEqual(parsed.photo, ['https://avatars.example.com/a.jpg']);
+    assert.deepEqual(parsed.name, ['Bob']);
+    assert.equal(parsed.url, undefined);
+  }
+});
+
+test('a linked avatar and name are escaped as text and attributes and still parse as the exact values', () => {
+  const name = 'Bob "quote" <img src=x onerror=alert(1)> & friends';
+  const profileUrl = 'https://fake.example/@bob?x=1&y=2';
+  const avatarUrl = 'https://avatars.example.com/a.jpg?x=1&y="quoted"';
+  const html = renderSourcePage(
+    view({
+      authorDisplayName: name,
+      authorProfileUrl: profileUrl,
+      authorAvatarUrl: avatarUrl,
+    }),
+  );
+
+  assert.equal(html.includes('<img src=x'), false);
+  assert.equal(html.includes('onerror=alert(1)>'), false);
+  assert.ok(html.includes('href="https://fake.example/@bob?x=1&amp;y=2"'));
+  assert.ok(html.includes('src="https://avatars.example.com/a.jpg?x=1&amp;y=&quot;quoted&quot;"'));
+  assert.match(
+    html,
+    /<a class="u-url p-name" href="https:\/\/fake\.example\/@bob\?x=1&amp;y=2"><img class="u-photo" src="https:\/\/avatars\.example\.com\/a\.jpg\?x=1&amp;y=&quot;quoted&quot;" alt=""> /,
+  );
+
+  const author = authorPropertiesOf(html);
+  assert.deepEqual(author.name, [name]);
+  assert.deepEqual(author.url, [profileUrl]);
+  assert.deepEqual(author.photo, [avatarUrl]);
 });
 
 test('an absent, empty, or non-http(s) avatar URL renders no image element', () => {

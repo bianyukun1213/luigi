@@ -2,7 +2,6 @@ import type { DeliveryRunSummary } from '../delivery/delivery.ts';
 import { DeliveryService, clearedAttemptFields } from '../delivery/delivery.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
 import type {
-  AuthorProfile,
   AuthorAvatar,
   ExtensionContext,
   LossWindow,
@@ -26,6 +25,11 @@ import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import { inspectAvatarImage } from './avatar.ts';
 import type { AvatarUploader } from './avatar-storage.ts';
+import {
+  normalizedAuthorProfile,
+  sameAuthorProfileText,
+  withoutAuthorProfile,
+} from './author-profile.ts';
 import type { AvatarJobRunSummary } from './avatar-worker.ts';
 import { runAvatarJobs } from './avatar-worker.ts';
 import { contentHash } from './content-hash.ts';
@@ -178,8 +182,6 @@ export class Pipeline {
   readonly #ownDomains: OwnDomains;
   readonly #avatarStorage: AvatarUploader | undefined;
   readonly #onAvatarWork: (() => void) | undefined;
-  /** Public URLs returned by uploads whose uploader offers no URL prediction. */
-  readonly #uploadedAvatarUrls = new Map<string, string>();
   /**
    * Delivery runs are queued behind one another. A poll and the service's
    * delivery loop can both ask for due targets; serializing here means the
@@ -583,9 +585,6 @@ export class Pipeline {
       clock: this.#clock,
       logger: this.#logger,
       signal: this.#signal,
-      onUploaded: (contentHash, url) => {
-        this.#uploadedAvatarUrls.set(contentHash, url);
-      },
     });
   }
 
@@ -869,10 +868,7 @@ export class Pipeline {
     // without turning into a redelivery.
     const contentChanged = existing !== undefined && existing.contentHash !== hash;
     const profileChanged =
-      existing !== undefined &&
-      (existing.authorDisplayName !== profileFields.authorDisplayName ||
-        existing.authorHandle !== profileFields.authorHandle ||
-        existing.authorProfileUrl !== profileFields.authorProfileUrl);
+      existing !== undefined && !sameAuthorProfileText(existing, profileFields);
     const unchanged = existing !== undefined && !contentChanged && !profileChanged;
 
     const fields = {
@@ -1098,9 +1094,9 @@ export class Pipeline {
       return;
     }
     const inspected = inspection.avatar;
-    const publicUrl = uploader.publicUrl?.(inspected.key) ?? this.#uploadedAvatarUrls.get(inspected.contentHash);
+    const publicUrl = uploader.publicUrl(inspected.key);
 
-    if (publicUrl !== undefined && current.authorAvatarUrl === publicUrl) {
+    if (current.authorAvatarUrl === publicUrl) {
       // The bytes are already the published avatar. Any pending job for this
       // interaction is older or duplicate work and is stopped; the attempts of
       // a job are never reset.
@@ -1281,7 +1277,12 @@ export class Pipeline {
   }
 
   #extensionContext(): ExtensionContext {
-    return { fetch: this.#fetch, signal: this.#signal, logger: this.#logger };
+    return {
+      fetch: this.#fetch,
+      signal: this.#signal,
+      logger: this.#logger,
+      avatarsEnabled: this.#avatarStorage !== undefined,
+    };
   }
 
   /**
@@ -1400,42 +1401,4 @@ function propagationRefusal(
     return "the user's own action";
   }
   return null;
-}
-
-/** The persisted author profile columns, with absent values omitted. */
-type AuthorProfileFields = Pick<
-  InteractionRecord,
-  'authorDisplayName' | 'authorHandle' | 'authorProfileUrl'
->;
-
-function trimmedOrAbsent(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed === '' ? undefined : trimmed;
-}
-
-/**
- * Trim the optional profile values a silo supplied. An empty value is absent,
- * so a later observation can fill it and the page falls through to the next
- * fallback. The URL is stored as given; the renderer decides whether it is a
- * usable absolute http(s) link.
- */
-function normalizedAuthorProfile(profile: AuthorProfile | undefined): AuthorProfileFields {
-  const authorDisplayName = trimmedOrAbsent(profile?.displayName);
-  const authorHandle = trimmedOrAbsent(profile?.handle);
-  const authorProfileUrl = trimmedOrAbsent(profile?.profileUrl);
-  return {
-    ...(authorDisplayName === undefined ? {} : { authorDisplayName }),
-    ...(authorHandle === undefined ? {} : { authorHandle }),
-    ...(authorProfileUrl === undefined ? {} : { authorProfileUrl }),
-  };
-}
-
-/** Drop the previous snapshot's keys so an absent new value clears them. */
-function withoutAuthorProfile(record: InteractionRecord): InteractionRecord {
-  const { authorDisplayName, authorHandle, authorProfileUrl, ...rest } = record;
-  void authorDisplayName;
-  void authorHandle;
-  void authorProfileUrl;
-  return rest;
 }
