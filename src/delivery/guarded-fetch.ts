@@ -1,7 +1,13 @@
-import { request as httpRequest, type IncomingMessage, type RequestOptions } from 'node:http';
+import {
+  request as httpRequest,
+  type ClientRequest,
+  type IncomingMessage,
+  type RequestOptions,
+} from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { lookup as dnsLookup } from 'node:dns';
-import { isIP } from 'node:net';
+import { connect as tcpConnect, isIP, type Socket } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
 
 import { isPublicAddress } from '../core/address-guard.ts';
 
@@ -19,6 +25,11 @@ import { isPublicAddress } from '../core/address-guard.ts';
  * same resolution a hostile DNS answer would win a second time. So the request is
  * made through `node:http` with the address already decided, and the client
  * presents a small result type rather than a stream.
+ *
+ * When an operator configures an `OutboundProxy`, every request opens an HTTP
+ * CONNECT tunnel through it. The proxy resolves the target hostname, so the
+ * local address check and pin apply to direct requests only. The scheme check
+ * and per-hop redirect check still run before each tunnel is opened.
  */
 
 export type AddressLookup = (hostname: string) => Promise<readonly string[]>;
@@ -31,6 +42,26 @@ export class RequestRefusedError extends Error {
     super(message);
     this.name = 'RequestRefusedError';
     this.reason = reason;
+  }
+}
+
+/** An operator-configured HTTP proxy; its host is reached without the address guard. */
+export interface OutboundProxy {
+  /** Host name or IP literal, without IPv6 brackets. */
+  readonly host: string;
+  /** TCP port of the proxy's CONNECT listener. */
+  readonly port: number;
+}
+
+/** A proxy could not open or refused the CONNECT tunnel. */
+export class ProxyError extends Error {
+  /** The HTTP status the proxy answered with, when it sent one. */
+  readonly status: number | undefined;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = 'ProxyError';
+    this.status = status;
   }
 }
 
@@ -82,6 +113,13 @@ export interface GuardedFetchOptions {
   /** Identifies the service, as the specification requires. */
   readonly userAgent?: string;
   readonly maxRedirects?: number;
+  /**
+   * Tunnel every request through this HTTP proxy. With a proxy configured the
+   * target hostname is resolved by the proxy and `isAddressAllowed`/`lookup`
+   * are not consulted; the proxy endpoint itself is operator configuration and
+   * is reached directly.
+   */
+  readonly proxy?: OutboundProxy;
 }
 
 export const defaultUserAgent = 'luigi/0.1';
@@ -100,11 +138,13 @@ export function createGuardedFetch(options: GuardedFetchOptions = {}): GuardedFe
   const lookup = options.lookup ?? systemLookup;
   const userAgent = options.userAgent ?? defaultUserAgent;
   const maxRedirects = options.maxRedirects ?? 5;
+  const proxy = options.proxy;
 
   async function send(request: GuardedRequest, url: URL): Promise<GuardedResponse> {
     assertEligibleUrl(url);
+    if (proxy !== undefined) return exchangeThroughProxy(request, url, proxy, userAgent);
     const address = await decideAddress(url, isAllowed, lookup);
-    return exchange(request, url, address, userAgent);
+    return exchangeDirect(request, url, address, userAgent);
   }
 
   async function followRedirects(request: GuardedRequest, start: URL): Promise<GuardedResponse> {
@@ -252,16 +292,16 @@ export class DnsError extends Error {
   }
 }
 
-async function exchange(
+function exchangeDirect(
   request: GuardedRequest,
   url: URL,
   address: string,
   userAgent: string,
 ): Promise<GuardedResponse> {
-  const port = url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port);
   const secure = url.protocol === 'https:';
 
   const requestOptions: RequestOptions = {
+    ...commonRequestOptions(request, url, userAgent),
     // `lookup` is supplied by the pinned address below rather than by the
     // resolver, so the connection goes where the check went.
     lookup: (_hostname, options, callback) => {
@@ -272,57 +312,111 @@ async function exchange(
       else callback(null, address, family);
     },
     protocol: url.protocol,
-    hostname: url.hostname.replace(/^\[|\]$/g, ''),
-    port,
-    path: `${url.pathname}${url.search}`,
-    method: request.method,
-    headers: { 'user-agent': userAgent, ...request.headers },
-    signal: request.signal,
     agent: false,
   };
 
+  return performRequest(secure ? httpsRequest : httpRequest, requestOptions, url, request);
+}
+
+type RequestSender = (
+  options: RequestOptions,
+  callback: (response: IncomingMessage) => void,
+) => ClientRequest;
+
+async function exchangeThroughProxy(
+  request: GuardedRequest,
+  url: URL,
+  proxy: OutboundProxy,
+  userAgent: string,
+): Promise<GuardedResponse> {
+  const port = targetPort(url);
+  const hostname = bareHostname(url);
+  // `url.hostname` keeps the brackets an IPv6 authority needs.
+  const authority = `${url.hostname}:${port}`;
+  const socket = await openProxyTunnel(proxy, authority, request.signal);
+  let requestSocket: Socket = socket;
+  if (url.protocol === 'https:') {
+    try {
+      requestSocket = tlsConnect({
+        socket,
+        host: hostname,
+        ...(isIP(hostname) === 0 ? { servername: hostname } : {}),
+      });
+    } catch (error) {
+      socket.destroy();
+      throw error;
+    }
+  }
+
+  const requestOptions: RequestOptions = {
+    ...commonRequestOptions(request, url, userAgent),
+    createConnection: () => requestSocket,
+  };
+  const pending = performRequest(httpRequest, requestOptions, url, request);
+  // A TLS socket resumes itself during its handshake. The plain socket handed
+  // to a CONNECT tunnel is still paused from the tunnel handshake, so reading
+  // starts after the client has installed its response parser on the socket.
+  if (url.protocol === 'http:') requestSocket.resume();
+  try {
+    return await pending;
+  } catch (error) {
+    requestSocket.destroy();
+    throw error;
+  }
+}
+
+function performRequest(
+  send: RequestSender,
+  requestOptions: RequestOptions,
+  url: URL,
+  request: GuardedRequest,
+): Promise<GuardedResponse> {
   return new Promise<GuardedResponse>((resolve, reject) => {
-    const send = secure ? httpsRequest : httpRequest;
     const settled = { done: false };
+    let outgoing: ClientRequest;
+    try {
+      outgoing = send(requestOptions, (incoming: IncomingMessage) => {
+        const chunks: Buffer[] = [];
+        let length = 0;
+        let complete = true;
 
-    const outgoing = send(requestOptions, (incoming: IncomingMessage) => {
-      const chunks: Buffer[] = [];
-      let length = 0;
-      let complete = true;
+        incoming.on('data', (chunk: Buffer) => {
+          length += chunk.length;
+          if (length > request.sizeLimitBytes) {
+            // Stop reading, and stop the destination writing: the caller decides
+            // whether a truncated body is useless to it or irrelevant.
+            complete = false;
+            incoming.destroy();
+          } else {
+            chunks.push(chunk);
+          }
+        });
+        incoming.on('error', (error) => {
+          // Destroying the stream to enforce the ceiling produces a socket error
+          // on some platforms; the ceiling is the reason, and it is recorded
+          // already.
+          if (!settled.done && complete) reject(error);
+        });
+        incoming.on('close', () => settleResponse());
+        incoming.on('end', () => settleResponse());
 
-      incoming.on('data', (chunk: Buffer) => {
-        length += chunk.length;
-        if (length > request.sizeLimitBytes) {
-          // Stop reading, and stop the destination writing: the caller decides
-          // whether a truncated body is useless to it or irrelevant.
-          complete = false;
-          incoming.destroy();
-        } else {
-          chunks.push(chunk);
+        function settleResponse(): void {
+          if (settled.done) return;
+          settled.done = true;
+          resolve({
+            status: incoming.statusCode ?? 0,
+            url: url.href,
+            headers: flattenHeaders(incoming),
+            body: Buffer.concat(chunks).toString('utf8'),
+            complete,
+            abandon: () => incoming.destroy(),
+          });
         }
       });
-      incoming.on('error', (error) => {
-        // Destroying the stream to enforce the ceiling produces a socket error
-        // on some platforms; the ceiling is the reason, and it is recorded
-        // already.
-        if (!settled.done && complete) reject(error);
-      });
-      incoming.on('close', () => settleResponse());
-      incoming.on('end', () => settleResponse());
-
-      function settleResponse(): void {
-        if (settled.done) return;
-        settled.done = true;
-        resolve({
-          status: incoming.statusCode ?? 0,
-          url: url.href,
-          headers: flattenHeaders(incoming),
-          body: Buffer.concat(chunks).toString('utf8'),
-          complete,
-          abandon: () => incoming.destroy(),
-        });
-      }
-    });
+    } catch (error) {
+      reject(error);
+      return;
+    }
 
     outgoing.on('error', (error) => {
       if (settled.done) return;
@@ -332,6 +426,117 @@ async function exchange(
     if (request.method === 'POST') outgoing.write(request.body ?? '');
     outgoing.end();
   });
+}
+
+const MAX_PROXY_RESPONSE_BYTES = 16_384;
+
+/**
+ * Open a CONNECT tunnel through the configured HTTP proxy.
+ *
+ * The socket is paused with any bytes that arrived after the response headers
+ * pushed back, ready for TLS or HTTP to take it over. A proxy socket keeps a
+ * no-op error listener so an error before its new owner attaches cannot become
+ * an uncaught event; the owner still receives the same error.
+ */
+function openProxyTunnel(
+  proxy: OutboundProxy,
+  authority: string,
+  signal: AbortSignal,
+): Promise<Socket> {
+  return new Promise<Socket>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason ?? new Error('the request was aborted'));
+      return;
+    }
+
+    const socket = tcpConnect({ host: proxy.host, port: proxy.port });
+    socket.on('error', () => {});
+    let received = Buffer.alloc(0);
+    let settled = false;
+
+    const cleanup = (): void => {
+      socket.off('connect', onConnect);
+      socket.off('data', onData);
+      socket.off('error', onError);
+      socket.off('close', onClose);
+      signal.removeEventListener('abort', onAbort);
+    };
+    const fail = (error: unknown): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      socket.destroy();
+      reject(error);
+    };
+    const onAbort = (): void => fail(signal.reason ?? new Error('the request was aborted'));
+    const onError = (error: Error): void => fail(error);
+    const onClose = (): void =>
+      fail(new ProxyError('the proxy closed the connection before accepting the tunnel'));
+    const onConnect = (): void => {
+      socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+    };
+    const onData = (chunk: Buffer): void => {
+      received = Buffer.concat([received, chunk]);
+      const end = received.indexOf('\r\n\r\n');
+      if (end === -1) {
+        if (received.length > MAX_PROXY_RESPONSE_BYTES) {
+          fail(new ProxyError('the proxy sent an oversized CONNECT response'));
+        }
+        return;
+      }
+      const statusLine = received.subarray(0, end).toString('latin1').split('\r\n')[0] ?? '';
+      const match = /^HTTP\/\d(?:\.\d)?\s+(\d{3})(?:\s|$)/.exec(statusLine);
+      if (match === null) {
+        fail(new ProxyError(`the proxy sent a malformed CONNECT response: ${JSON.stringify(statusLine)}`));
+        return;
+      }
+      const status = Number(match[1]);
+      if (status < 200 || status >= 300) {
+        fail(new ProxyError(`the proxy refused the tunnel to ${authority}: ${statusLine}`, status));
+        return;
+      }
+      settled = true;
+      cleanup();
+      socket.pause();
+      const rest = received.subarray(end + 4);
+      if (rest.length > 0) socket.unshift(rest);
+      resolve(socket);
+    };
+
+    socket.once('connect', onConnect);
+    socket.on('data', onData);
+    socket.on('error', onError);
+    socket.once('close', onClose);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function targetPort(url: URL): number {
+  return url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port);
+}
+
+function bareHostname(url: URL): string {
+  return url.hostname.replace(/^\[|\]$/g, '');
+}
+
+/**
+ * The request shape both routes share. Setting `host` explicitly from the URL
+ * keeps the default port out of the header; the proxy route sends through
+ * `node:http` even for TLS, whose own default-port inference would add `:443`.
+ */
+function commonRequestOptions(
+  request: GuardedRequest,
+  url: URL,
+  userAgent: string,
+): RequestOptions {
+  return {
+    hostname: bareHostname(url),
+    port: targetPort(url),
+    path: `${url.pathname}${url.search}`,
+    method: request.method,
+    headers: { host: url.host, 'user-agent': userAgent, ...request.headers },
+    signal: request.signal,
+  };
 }
 
 function flattenHeaders(incoming: IncomingMessage): Record<string, string | undefined> {

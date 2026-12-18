@@ -32,8 +32,9 @@ npm run typecheck
 `luigi serve` starts one process that owns the HTTP listener, polling, and
 delivery. Non-secret settings live in one hand-written JSON file passed with
 `--config`; the default is `./luigi.config.json` in the working directory.
-[`luigi.config.example.json`](luigi.config.example.json) is the complete sample
-used by the deployment procedure in [`docs/deployment.md`](docs/deployment.md).
+[`luigi.config.example.json`](luigi.config.example.json) is the starter sample
+used by the deployment procedure in [`docs/deployment.md`](docs/deployment.md);
+optional settings are described in the table below.
 
 ```json
 {
@@ -53,6 +54,7 @@ used by the deployment procedure in [`docs/deployment.md`](docs/deployment.md).
 | `listen` | Required `host:port` the HTTP listener binds. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the wildcard `0.0.0.0` or `::`. Only the `host:port` syntax is validated. With a wildcard bind, local management links and the OAuth callback use `127.0.0.1` or `::1`. Reachability of the listener is controlled by the deployment network or firewall. |
 | `adminToken` | Required management token for the admin surface. |
 | `extensions` | Optional object keyed by extension id. The built-in `mastodon` extension reads its own `instanceUrl`, `clientId`, and `clientSecret` from this object. |
+| `outboundProxy` | Optional `http://` proxy origin such as `http://proxy:7890`. When present, extension requests (Mastodon API and token exchange, Telegram Bot API) are tunnelled through it with HTTP CONNECT, and the proxy resolves the target hostname. Webmention delivery and own-site discovery keep using the direct guarded client. Only an unauthenticated HTTP proxy origin is accepted; credentials, paths, queries, fragments, HTTPS proxies, and SOCKS proxies fail startup naming `outboundProxy`. |
 
 The configuration is read once at startup; a change takes effect on the next
 restart. Startup validates the configuration and key, takes an exclusive lock on
@@ -61,6 +63,18 @@ polling and delivery. An empty data directory becomes a usable database without
 a separate migration step. A second process on the same `dataDir` exits
 non-zero with a message that the directory is already in use; the operating
 system releases the lock when the holding process exits or is killed.
+
+`outboundProxy` is for a deployment that reaches a silo through a proxy, for
+example a sidecar container on the same internal Docker network. Each extension
+request opens a CONNECT tunnel through the proxy; for HTTPS targets TLS still
+runs end to end to the target, which validates its certificate normally. The
+proxy resolves the silo hostname, so local DNS cannot block those requests, and
+the direct client's address pin does not apply on this path. The configured
+proxy endpoint is trusted deployment configuration and is reached directly, so
+keep its port on the internal network. Webmention discovery, delivery, and the
+own-site crawler remain on the direct client with the public-address guard.
+Mastodon's authorization page opens in the user's browser, which needs its own
+route to the instance.
 
 The service binds the configured listener. Loopback keeps the admin surface on
 the machine running `luigi`. A LAN address such as `192.168.1.10:8731`, a host

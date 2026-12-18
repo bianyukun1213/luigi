@@ -192,6 +192,48 @@ test('optional per-extension settings are carried verbatim under their registry 
   assert.match(error.message, /extensions/);
 });
 
+test('outboundProxy is an optional HTTP proxy origin', () => {
+  assert.equal(validConfig().outboundProxy, undefined);
+  assert.deepEqual(validConfig({ outboundProxy: 'http://proxy:7890' }).outboundProxy, {
+    host: 'proxy',
+    port: 7890,
+  });
+  assert.deepEqual(validConfig({ outboundProxy: ' http://Proxy.Internal:7890/ ' }).outboundProxy, {
+    host: 'proxy.internal',
+    port: 7890,
+  });
+  assert.deepEqual(validConfig({ outboundProxy: 'http://proxy' }).outboundProxy, {
+    host: 'proxy',
+    port: 80,
+  });
+  assert.deepEqual(validConfig({ outboundProxy: 'http://[::1]:7890' }).outboundProxy, {
+    host: '::1',
+    port: 7890,
+  });
+});
+
+test('an unusable outboundProxy names outboundProxy', () => {
+  for (const outboundProxy of [
+    null,
+    7890,
+    '',
+    '   ',
+    'proxy:7890',
+    'socks5://proxy:7890',
+    'https://proxy:7890',
+    'http://user:secret@proxy:7890',
+    'http://proxy:7890/path',
+    'http://proxy:7890?x=1',
+    'http://proxy:7890#x',
+    'http://proxy:0',
+    'http://:7890',
+  ]) {
+    const error = parseError(valid({ outboundProxy }));
+    assert.equal(error.setting, 'outboundProxy', `for ${JSON.stringify(outboundProxy)}`);
+    assert.match(error.message, /outboundProxy/);
+  }
+});
+
 test('the file is read once, and a missing file is a startup error', () => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-config-'));
   try {

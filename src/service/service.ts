@@ -213,10 +213,15 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
   try {
     repository = new SqliteRepository({ dataDirectory: config.dataDir, clock, logger });
 
-    const guarded = createGuardedFetch({
+    const guardedOptions = {
       isAddressAllowed: options.isAddressAllowed,
       lookup: options.lookup,
-    });
+    };
+    const guarded = createGuardedFetch(guardedOptions);
+    const siloGuarded =
+      config.outboundProxy === undefined
+        ? guarded
+        : createGuardedFetch({ ...guardedOptions, proxy: config.outboundProxy });
     const transport =
       options.transport ??
       new WebmentionTransport({
@@ -224,9 +229,12 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
         fetch: guarded,
         requestTimeoutMs: options.requestTimeoutMs,
       });
+    // The outbound proxy carries silo extension traffic only. Webmention
+    // delivery and own-site discovery stay on the direct guarded client.
     const extensionFetch =
-      options.fetch ??
-      createSafeFetch(guarded, { timeoutMs: options.requestTimeoutMs });
+      options.fetch ?? createSafeFetch(siloGuarded, { timeoutMs: options.requestTimeoutMs });
+    const crawlerFetch =
+      options.fetch ?? createSafeFetch(guarded, { timeoutMs: options.requestTimeoutMs });
 
     const pipeline = new Pipeline({
       repo: repository,
@@ -295,7 +303,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       pipeline,
       repository,
       ownSites: config.ownSites,
-      fetch: extensionFetch,
+      fetch: crawlerFetch,
       clock,
       logger,
       signal: controller.signal,

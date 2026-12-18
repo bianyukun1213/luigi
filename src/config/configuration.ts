@@ -8,6 +8,7 @@ import type { CredentialCipher } from '../core/credential-cipher.ts';
 import { CredentialCipher as Cipher } from '../core/credential-cipher.ts';
 import { normalizeBasePath } from '../core/opaque-id.ts';
 import { canonicalDomain } from '../core/own-sites.ts';
+import type { OutboundProxy } from '../delivery/guarded-fetch.ts';
 
 /**
  * The one hand-written JSON configuration file (ADR-0009).
@@ -40,6 +41,11 @@ export interface Configuration {
    * only that this is an object; an extension reads its own key.
    */
   readonly extensions?: Readonly<Record<string, unknown>>;
+  /**
+   * Optional HTTP proxy carrying silo extension requests. Webmention delivery
+   * and own-site discovery keep using the direct guarded client.
+   */
+  readonly outboundProxy?: OutboundProxy;
 }
 
 /** A configuration value that cannot be used, naming the setting to fix. */
@@ -92,6 +98,7 @@ export function parseConfiguration(
   const listen = parseListen(object['listen']);
   const adminToken = parseAdminToken(object['adminToken']);
   const extensions = parseExtensions(object['extensions']);
+  const outboundProxy = parseOutboundProxy(object['outboundProxy']);
 
   const baseDir =
     options.baseDir ??
@@ -107,6 +114,7 @@ export function parseConfiguration(
     listen,
     adminToken,
     ...(extensions === undefined ? {} : { extensions }),
+    ...(outboundProxy === undefined ? {} : { outboundProxy }),
   };
 }
 
@@ -272,6 +280,45 @@ function parseExtensions(value: unknown): Readonly<Record<string, unknown>> | un
     );
   }
   return value as Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The outbound proxy is an HTTP proxy origin the operator placed on a network
+ * the service can reach. CONNECT tunnels carry HTTPS, so the proxy sees the
+ * target hostname and encrypted bytes; it needs no path, query, or credentials.
+ */
+function parseOutboundProxy(value: unknown): OutboundProxy | undefined {
+  if (value === undefined) return undefined;
+  const bad = (detail: string): ConfigurationError =>
+    new ConfigurationError(
+      'outboundProxy',
+      `outboundProxy must be an http:// proxy origin such as http://proxy:7890: ${detail}`,
+    );
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw bad(`expected a non-empty string, got ${JSON.stringify(value)}`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(value.trim());
+  } catch {
+    throw bad(`${JSON.stringify(value)} is not an absolute URL`);
+  }
+  if (parsed.protocol !== 'http:') {
+    throw bad(`${JSON.stringify(value)} uses ${parsed.protocol}; only http:// proxies are supported`);
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw bad('proxy credentials are not supported; keep the proxy on a trusted network');
+  }
+  if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '') {
+    throw bad('a proxy origin takes no path, query string, or fragment');
+  }
+  const port = parsed.port === '' ? 80 : Number(parsed.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw bad('the proxy port must be between 1 and 65535');
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (host === '') throw bad('the proxy host is empty');
+  return { host, port };
 }
 
 function requireNonEmptyString(object: Record<string, unknown>, name: string): string {

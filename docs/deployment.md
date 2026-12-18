@@ -119,8 +119,9 @@ temporary directory.
 
 ## Configuration reference
 
-[`luigi.config.example.json`](../luigi.config.example.json) is a complete
-hand-written sample. All top-level settings are read once at startup.
+[`luigi.config.example.json`](../luigi.config.example.json) is the starter
+hand-written sample; the table below also covers optional settings. All
+top-level settings are read once at startup.
 
 | Setting | Required | Purpose and accepted value |
 | --- | --- | --- |
@@ -130,11 +131,12 @@ hand-written sample. All top-level settings are read once at startup.
 | `listen` | Yes | `host:port` for the single HTTP listener. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the unspecified wildcard `0.0.0.0` / `::`. Only the `host:port` syntax and port range are validated. Port `0` asks the operating system for a free port and is useful in tests. A wildcard bind accepts loopback connections; local management links and the OAuth callback use `127.0.0.1` or `::1`. The deployment's firewall, security group, or container network controls which networks can reach the listener. |
 | `adminToken` | Yes | Non-empty management token used verbatim. The CLI sends it in `Authorization: Bearer`; the browser enters with `<admin root>?token=…` (`/admin` or `/luigi/admin`), receives an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
 | `extensions` | No | JSON object keyed by registered extension id. `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`; the Telegram extension needs no config block. Omit the object when there are no per-extension settings. |
+| `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`. Port defaults to `80`. Credentials, a path, query, fragment, any other scheme, and port `0` fail startup naming `outboundProxy`. It carries extension traffic only; see [Outbound proxy for silo traffic](#outbound-proxy-for-silo-traffic). |
 
 Invalid JSON, a missing required setting, an empty `ownSites`, malformed
 `listen` syntax, and an invalid `publicUrl`, `dataDir`, or `adminToken` each
-fail startup with an error naming the config file or setting to fix. A config
-change affects the next start.
+fail startup with an error naming the config file or setting to fix; an invalid
+`outboundProxy` does the same. A config change affects the next start.
 
 The one required environment variable is `LUIGI_ENCRYPTION_KEY`. It holds the
 single AES-256-GCM key as exactly 64 hexadecimal characters (32 bytes). A
@@ -145,6 +147,42 @@ accounts report that their credential must be entered again and stop polling;
 re-running `connect` for each affected account stores fresh ciphertext under the
 current key. Reconnecting clears the credential fault and resets the account's
 schedule so it polls promptly.
+
+## Outbound proxy for silo traffic
+
+Set `outboundProxy` when the service must reach Mastodon or Telegram through an
+HTTP proxy, for example a proxy sidecar on the same internal Docker network:
+
+```json
+{
+  "outboundProxy": "http://proxy:7890"
+}
+```
+
+The value is the proxy's `http://` origin. The service opens one CONNECT tunnel
+per extension request, so the proxy must accept CONNECT to the silo host and
+port. Mastodon API calls and OAuth code exchange and Telegram Bot API calls use
+this path. The proxy resolves the silo hostname; for HTTPS targets, TLS runs end
+to end between `luigi` and the silo with the silo hostname as SNI, and the
+normal certificate check still applies. A plain-HTTP silo URL is tunnelled in
+the clear between the proxy and its target.
+
+This path changes where the network-safety boundary sits. Direct requests
+resolve the target locally, require every answer to pass `isAddressAllowed`, and
+pin the checked address for the connection. A proxied request skips that local
+resolution and pin because the proxy chooses the destination address. The
+configured proxy origin is trusted operator configuration and is reached
+directly, so it may be a container name or private address; restrict it to the
+internal network, especially since proxy credentials are not supported. Scheme
+validation and the per-hop redirect check still run before every tunnel is
+opened.
+
+Only extension traffic is proxied. Webmention endpoint discovery and delivery,
+and the own-site discovery crawler, keep using the direct guarded client. The
+proxy must be able to reach the Mastodon instance and `api.telegram.org`.
+Mastodon's authorization page is opened by the user's browser, so that browser
+also needs a route to the instance; the server-side token exchange uses the
+configured proxy.
 
 ## Bind, proxy, and admin boundary
 

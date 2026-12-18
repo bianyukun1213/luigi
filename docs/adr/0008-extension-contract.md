@@ -7,6 +7,10 @@ Accepted.
 Amended by ADR-0013: a refused interaction still gets no stored record, and a
 process-local explanation window may show it in the admin UI.
 
+Amended by ADR-0018: extension traffic may be tunnelled through an
+operator-configured outbound HTTP proxy, where the proxy resolves the target
+address.
+
 ## Context
 
 ADR-0002 fixed the split — the extension normalizes, the core interprets and delivers. This records the contract's actual shape, which was settled by five follow-on decisions about where individual judgements live.
