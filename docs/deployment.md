@@ -309,11 +309,29 @@ process owns every write:
 ```sh
 node src/cli.ts blocklist add 'telegram:channel:-1001111' 'telegram:520334623' --config ./luigi.config.json
 node src/cli.ts blocklist list 'telegram:channel:-1001111' --config ./luigi.config.json
+node src/cli.ts blocklist list --config ./luigi.config.json
 node src/cli.ts blocklist remove 'telegram:channel:-1001111' 'telegram:520334623' --config ./luigi.config.json
 ```
 
-`list` without a scope prints every entry in deterministic order. Writes take
-effect for subsequent observations immediately, with no restart. A new
+`blocklist list [<scope>]` prints one line per entry as
+`<scope> <authorIdentity>`, in deterministic
+`(extensionId, channelKey, authorIdentity)` order; without a scope it prints
+every entry, and with a scope it prints only that scope's entries. An empty
+list prints `no blocklist entries`, or `no blocklist entries for <scope>` when
+filtered. `blocklist add <scope> <authorIdentity>` confirms with
+`added blocklist entry <scope> <authorIdentity>` using the stored, trimmed
+identity; adding an existing entry prints the same confirmation. `blocklist
+remove <scope> <authorIdentity>` prints `removed blocklist entry <scope>
+<authorIdentity>`, or `no blocklist entry for <scope> <authorIdentity>` when
+nothing existed, and exits `0` either way because removal is idempotent.
+
+An invalid scope spelling, blank author identity, unknown extension id or
+other API error makes the CLI exit non-zero with the service's message naming
+the problem, and stores nothing. The commands share the existing admin client
+behavior for `--config` / `-c`, `adminToken`, the subdirectory base path from
+`publicUrl`, and the service-not-running error, and they never open SQLite
+directly. Writes take effect for subsequent observations immediately, with no
+restart. A new
 interaction from a blocked author in that scope produces no interaction record,
 source page, target or Webmention: it is counted in the poll's `suppressed`
 total, appears in the process-local `Examined` window with the blocklist
