@@ -37,7 +37,7 @@ import { DataDirectoryLock } from './data-directory-lock.ts';
 export interface ServiceOptions {
   readonly config: Configuration;
   readonly credentialCipher: CredentialCipher;
-  /** Defaults to the shipped extension registry (empty until extension tickets land). */
+  /** Defaults to the shipped extension registry configured from `config.extensions`. */
   readonly registry?: ExtensionRegistry;
   /** Defaults to the real Webmention transport with the network-safety rules. */
   readonly transport?: DeliveryTransport;
@@ -182,7 +182,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
   const config = options.config;
   const logger = options.logger ?? silentLogger;
   const clock = options.clock ?? systemClock;
-  const registry = options.registry ?? createExtensionRegistry();
+  const registry = options.registry ?? createExtensionRegistry(config.extensions);
 
   // Everything from here is owned by this attempt; a failure at any later step
   // releases it before the error reaches the operator.

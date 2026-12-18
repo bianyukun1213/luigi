@@ -125,6 +125,21 @@ test('an invalid publicUrl, dataDir, or adminToken names that setting', () => {
   assert.match(parseError(valid({ adminToken: '' })).message, /adminToken/);
 });
 
+test('optional per-extension settings are carried verbatim under their registry ids', () => {
+  const extensions = {
+    'some-extension': {
+      instanceUrl: 'https://instance.example',
+      clientId: 'client-id',
+      clientSecret: 'client-secret',
+    },
+  };
+  assert.deepEqual(validConfig({ extensions }).extensions, extensions);
+  assert.equal(validConfig().extensions, undefined);
+  const error = parseError(valid({ extensions: ['not', 'an', 'object'] }));
+  assert.equal(error.setting, 'extensions');
+  assert.match(error.message, /extensions/);
+});
+
 test('the file is read once, and a missing file is a startup error', () => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-config-'));
   try {

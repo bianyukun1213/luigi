@@ -489,9 +489,14 @@ export class AdminSurface {
     }
 
     try {
+      const credential = await this.#pipeline.credentialFromRedirect(flow.extensionId, {
+        code,
+        state: state ?? flow.state,
+        redirectUri: flow.redirectUri,
+      });
       const account = await this.#pipeline.connectAccount({
         extensionId: flow.extensionId,
-        credential: code,
+        credential,
       });
       flow.status = 'completed';
       flow.account = await this.#accountView(account);

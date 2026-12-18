@@ -34,6 +34,11 @@ export interface Configuration {
   readonly dataDir: string;
   readonly listen: ListenAddress;
   readonly adminToken: string;
+  /**
+   * Optional per-extension settings, keyed by registry id. The core validates
+   * only that this is an object; an extension reads its own key.
+   */
+  readonly extensions?: Readonly<Record<string, unknown>>;
 }
 
 /** A configuration value that cannot be used, naming the setting to fix. */
@@ -85,6 +90,7 @@ export function parseConfiguration(
   const dataDirValue = requireNonEmptyString(object, 'dataDir');
   const listen = parseListen(object['listen']);
   const adminToken = parseAdminToken(object['adminToken']);
+  const extensions = parseExtensions(object['extensions']);
 
   const baseDir =
     options.baseDir ??
@@ -93,7 +99,14 @@ export function parseConfiguration(
       : dirname(resolve(options.configPath)));
   const dataDir = resolve(baseDir, dataDirValue);
 
-  return { ownSites, publicUrl, dataDir, listen, adminToken };
+  return {
+    ownSites,
+    publicUrl,
+    dataDir,
+    listen,
+    adminToken,
+    ...(extensions === undefined ? {} : { extensions }),
+  };
 }
 
 /** Read the configuration file once. A missing or unreadable file is a startup error. */
@@ -212,6 +225,17 @@ function parseAdminToken(value: unknown): string {
     );
   }
   return value;
+}
+
+function parseExtensions(value: unknown): Readonly<Record<string, unknown>> | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new ConfigurationError(
+      'extensions',
+      'extensions must be a JSON object keyed by extension id',
+    );
+  }
+  return value as Readonly<Record<string, unknown>>;
 }
 
 function requireNonEmptyString(object: Record<string, unknown>, name: string): string {

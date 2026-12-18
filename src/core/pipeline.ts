@@ -1,7 +1,11 @@
 import type { DeliveryRunSummary } from '../delivery/delivery.ts';
 import { DeliveryService, clearedAttemptFields } from '../delivery/delivery.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
-import type { ExtensionContext, NormalizedInteraction } from '../extension/interface.ts';
+import type {
+  ExtensionContext,
+  NormalizedInteraction,
+  RedirectAuthorization,
+} from '../extension/interface.ts';
 import { siloItemId } from '../extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from '../extension/registry.ts';
 import type {
@@ -215,6 +219,22 @@ export class Pipeline {
       identity,
       credential,
     });
+  }
+
+  /**
+   * Complete a redirect credential flow. An extension whose silo requires
+   * an authorization-code exchange turns the callback's code into the
+   * credential worth storing; otherwise the code itself is the credential.
+   */
+  async credentialFromRedirect(
+    extensionId: string,
+    authorization: RedirectAuthorization,
+  ): Promise<string> {
+    const extension = this.#extension(extensionId);
+    if (extension.exchangeAuthorizationCode === undefined) {
+      return authorization.code;
+    }
+    return extension.exchangeAuthorizationCode(this.#extensionContext(), authorization);
   }
 
   /**

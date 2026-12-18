@@ -636,6 +636,85 @@ test('a redirect flow prints the authorization URL, completes at the loopback ca
   }, 'the newly connected redirect account to poll immediately').promise;
 });
 
+test('a redirect flow stores the credential its extension exchanges for the callback code', async (t) => {
+  let authorizationServerOrigin = '';
+  const authServer = await startServer((request, response) => {
+    const url = new URL(request.path, authorizationServerOrigin);
+    if (url.pathname === '/authorize') {
+      const target = new URL(url.searchParams.get('redirect_uri') ?? '');
+      target.searchParams.set('code', 'one-time-code');
+      const state = url.searchParams.get('state');
+      if (state !== null) target.searchParams.set('state', state);
+      response.writeHead(302, { location: target.toString() });
+      response.end();
+      return;
+    }
+    response.writeHead(404);
+    response.end('not found');
+  });
+  t.after(() => authServer.close());
+  authorizationServerOrigin = authServer.origin;
+
+  const base = identityExtension({
+    id: 'exchanging',
+    flow: {
+      kind: 'redirect',
+      startUrl: `${authServer.origin}/authorize`,
+      scopes: ['read:accounts'],
+    },
+    identityFor: (credential) => ({
+      accountId: `@${credential}@fake.example`,
+      displayName: credential,
+    }),
+  });
+  const exchanged: { code?: string; state?: string; redirectUri?: string } = {};
+  const extension: FakeExtension = {
+    ...base,
+    async exchangeAuthorizationCode(_ctx, authorization) {
+      exchanged.code = authorization.code;
+      exchanged.state = authorization.state;
+      exchanged.redirectUri = authorization.redirectUri;
+      return 'access-token-from-exchange';
+    },
+  };
+  const { service, clientConfigPath, directory } = await startConfigured(t, extension);
+  let stdout = '';
+  let stderr = '';
+  const codePromise = runCli(['connect', 'exchanging', '--config', clientConfigPath], {
+    cwd: directory,
+    env: KEY_ENV,
+    stdout: (text) => {
+      stdout += text;
+    },
+    stderr: (text) => {
+      stderr += text;
+    },
+  });
+
+  let authorizationUrl: string | undefined;
+  await waitFor(() => {
+    authorizationUrl = /https?:\/\/\S+/.exec(stdout)?.[0];
+    return authorizationUrl !== undefined;
+  }, 'the authorization URL to be printed').promise;
+  const parsed = new URL(authorizationUrl as string);
+  const authorizeResponse = await fetch(parsed, { redirect: 'manual' });
+  assert.equal(authorizeResponse.status, 302);
+  const callback = await fetch(authorizeResponse.headers.get('location') ?? '');
+  assert.equal(callback.status, 200);
+  assert.match(await callback.text(), /Account connected/);
+
+  assert.equal(await codePromise, 0, stderr);
+  assert.equal(exchanged.code, 'one-time-code');
+  assert.equal(exchanged.state, parsed.searchParams.get('state'));
+  assert.equal(exchanged.redirectUri, parsed.searchParams.get('redirect_uri'));
+  assert.match(stdout, /connected exchanging @access-token-from-exchange@fake\.example/);
+  const [account] = await service.repository.listSiloAccounts();
+  assert.equal(
+    testCredentialCipher().decrypt(account?.credential ?? ''),
+    'access-token-from-exchange',
+  );
+});
+
 test('an admin request without a management token cannot complete a redirect or disconnect an account', async (t) => {
   const extension = identityExtension();
   const { service, directory } = await startConfigured(t, extension);

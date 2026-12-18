@@ -1,0 +1,943 @@
+import { SiloError, siloItemId } from '../extension/interface.ts';
+import type {
+  Capabilities,
+  Classification,
+  CredentialFlow,
+  ErrorDisposition,
+  ExtensionContext,
+  FetchResult,
+  ItemAvailability,
+  LinkRef,
+  NormalizedInteraction,
+  PollBounds,
+  RedirectAuthorization,
+  SiloExtension,
+  SiloIdentity,
+  SiloItemId,
+} from '../extension/interface.ts';
+
+/**
+ * The built-in Mastodon extension.
+ *
+ * Mastodon's API uses local status ids, so the extension's cursor is a local
+ * high-water mark together with the reaction counts it last read for each own
+ * post. The API has no server-side cursor for the account's statuses endpoint.
+ * `classify` and `normalize` are pure: thread expansion, quote expansion, and
+ * reaction enumeration all happen in `fetchItems`, which attaches the own post
+ * each interaction belongs to.
+ */
+
+export const MASTODON_EXTENSION_ID = 'mastodon';
+export const MASTODON_DISPLAY_NAME = 'Mastodon';
+export const MASTODON_SCOPES = ['read:accounts', 'read:statuses'] as const;
+export const MASTODON_POLL_BOUNDS: PollBounds = {
+  minMs: 60_000,
+  maxMs: 60 * 60 * 1_000,
+};
+export const MASTODON_CAPABILITIES: Capabilities = {
+  canEnumerateReactions: true,
+  canBackfillHistory: true,
+  supportsSingleItemFetch: true,
+};
+
+export interface MastodonAccount {
+  readonly id: string;
+  readonly username: string;
+  /** The local username, or `username@remote-domain` for a remote account. */
+  readonly acct: string;
+  readonly display_name?: string;
+  readonly url?: string;
+  readonly avatar?: string;
+  readonly avatar_static?: string;
+}
+
+export interface MastodonCard {
+  readonly url?: string;
+  readonly title?: string;
+  readonly description?: string;
+}
+
+export interface MastodonStatus {
+  readonly id: string;
+  readonly account: MastodonAccount;
+  readonly content?: string;
+  /** Plain-text fallback the API uses for some deleted or remote statuses. */
+  readonly text?: string;
+  readonly created_at: string;
+  readonly visibility?: string;
+  readonly in_reply_to_id?: string | null;
+  readonly in_reply_to_account_id?: string | null;
+  readonly url?: string | null;
+  readonly uri?: string | null;
+  readonly reblog?: MastodonStatus | null;
+  readonly quote?: MastodonStatus | null;
+  readonly quote_id?: string | null;
+  readonly card?: MastodonCard | null;
+  readonly favourites_count?: number;
+  readonly reblogs_count?: number;
+  readonly replies_count?: number;
+}
+
+/**
+ * One fetched item. A status is either one of the account's own posts or a
+ * reply (at any depth) to one of them; a favourite or boost records the actor
+ * separately because Mastodon returns accounts, not status-shaped actions.
+ */
+export type MastodonItem =
+  | {
+      readonly kind: 'status';
+      readonly status: MastodonStatus;
+      /** The own post this reply belongs to. Present on replies. */
+      readonly subject?: MastodonStatus;
+    }
+  | {
+      readonly kind: 'favourite';
+      readonly status: MastodonStatus;
+      readonly actor: MastodonAccount;
+    }
+  | {
+      readonly kind: 'reblog';
+      readonly status: MastodonStatus;
+      readonly actor: MastodonAccount;
+    };
+
+export interface MastodonExtensionOptions {
+  /** The instance the account lives on, e.g. https://mastodon.social. */
+  readonly instanceUrl?: string;
+  /** The OAuth application registered on that instance by hand. */
+  readonly clientId?: string;
+  readonly clientSecret?: string;
+  readonly id?: string;
+  readonly displayName?: string;
+  /** Own statuses requested per page. Defaults to Mastodon's maximum of 40. */
+  readonly pageSize?: number;
+  /** Maximum pages of own statuses read in one poll. Defaults to 10. */
+  readonly maxStatusPages?: number;
+}
+
+export interface MastodonExtension extends SiloExtension<MastodonItem> {
+  exchangeAuthorizationCode(
+    ctx: ExtensionContext,
+    authorization: RedirectAuthorization,
+  ): Promise<string>;
+}
+
+interface FetchedMastodonItem {
+  readonly itemId: SiloItemId;
+  readonly item: MastodonItem;
+}
+
+interface MastodonCursorState {
+  readonly version: 1;
+  /** Highest status id observed before this poll; absent on the first poll. */
+  readonly highWaterMark?: string;
+  /** Last-read reaction counts per own status. */
+  readonly posts: Readonly<Record<string, PostCounts>>;
+}
+
+interface PostCounts {
+  readonly favourites: number;
+  readonly reblogs: number;
+  readonly replies: number;
+}
+
+const DEFAULT_INSTANCE_URL = 'https://mastodon.social';
+const DEFAULT_PAGE_SIZE = 40;
+const DEFAULT_MAX_STATUS_PAGES = 10;
+const MAX_REPLY_DEPTH = 40;
+const REACTION_PAGE_SIZE = 80;
+const MAX_REACTION_PAGES = 100;
+
+export function mastodonExtension(
+  options: MastodonExtensionOptions = {},
+): MastodonExtension {
+  const instance = normalizedInstance(options.instanceUrl ?? DEFAULT_INSTANCE_URL);
+  const base = instance.origin;
+  const clientId = options.clientId ?? '';
+  const clientSecret = options.clientSecret ?? '';
+  const pageSize = clampInteger(options.pageSize, DEFAULT_PAGE_SIZE, 1, 40);
+  const maxStatusPages = clampInteger(
+    options.maxStatusPages,
+    DEFAULT_MAX_STATUS_PAGES,
+    1,
+    100,
+  );
+  const id = options.id ?? MASTODON_EXTENSION_ID;
+  const displayName = options.displayName ?? MASTODON_DISPLAY_NAME;
+
+  const authorizationUrl = new URL(`${base}/oauth/authorize`);
+  if (clientId !== '') {
+    authorizationUrl.searchParams.set('client_id', clientId);
+  }
+  const credentialFlow: CredentialFlow = {
+    kind: 'redirect',
+    startUrl: authorizationUrl.toString(),
+    scopes: [...MASTODON_SCOPES],
+  };
+
+  const instanceHost = instance.host.toLowerCase();
+  return {
+    id,
+    displayName,
+    credentialFlow,
+    capabilities: MASTODON_CAPABILITIES,
+    pollBounds: MASTODON_POLL_BOUNDS,
+
+    async deriveIdentity(ctx: ExtensionContext, credential: string): Promise<SiloIdentity> {
+      const account = await mastodonJson<MastodonAccount>(
+        ctx,
+        credential,
+        `${base}/api/v1/accounts/verify_credentials`,
+        'identity lookup',
+      );
+      if (typeof account.id !== 'string' || typeof account.username !== 'string') {
+        throw new Error('Mastodon verify_credentials returned no account');
+      }
+      return {
+        accountId: mastodonAccountId(account, instanceHost),
+        displayName: account.display_name || account.username,
+        ...(account.avatar || account.avatar_static
+          ? { avatarUrl: account.avatar ?? account.avatar_static }
+          : {}),
+        ...(account.url === undefined ? {} : { profileUrl: account.url }),
+      };
+    },
+
+    async exchangeAuthorizationCode(
+      ctx: ExtensionContext,
+      authorization: RedirectAuthorization,
+    ): Promise<string> {
+      if (clientId === '' || clientSecret === '') {
+        throw new Error(
+          'Mastodon OAuth client is not configured; set clientId and clientSecret for this extension',
+        );
+      }
+      const form = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: authorization.code,
+        redirect_uri: authorization.redirectUri,
+        client_id: clientId,
+        client_secret: clientSecret,
+      });
+      const response = await ctx.fetch(`${base}/oauth/token`, {
+        method: 'POST',
+        headers: { accept: 'application/json' },
+        body: form,
+        signal: ctx.signal,
+      });
+      if (!response.ok) throw mastodonError(response, 'token exchange');
+      const payload = (await response.json()) as {
+        access_token?: unknown;
+        scope?: unknown;
+      };
+      if (typeof payload.access_token !== 'string' || payload.access_token === '') {
+        throw new Error('Mastodon token exchange returned no access token');
+      }
+      if (typeof payload.scope === 'string') {
+        const granted = payload.scope.split(/\s+/).filter((scope) => scope !== '');
+        if (granted.some((scope) => !/^read(?::|$)/.test(scope))) {
+          throw new Error(
+            `Mastodon granted a scope outside the read-only grant: ${payload.scope}`,
+          );
+        }
+      }
+      return payload.access_token;
+    },
+
+    async fetchItems(
+      ctx: Parameters<SiloExtension<MastodonItem>['fetchItems']>[0],
+      identity: SiloIdentity,
+      credential: string,
+    ): Promise<FetchResult<MastodonItem>> {
+      const cursor = parseCursor(ctx.cursor);
+      const owner = await mastodonJson<MastodonAccount>(
+        ctx,
+        credential,
+        `${base}/api/v1/accounts/verify_credentials`,
+        'identity lookup',
+      );
+      const accountHost = hostFromIdentity(identity, instanceHost);
+      const ownStatuses = await allOwnStatuses(
+        ctx,
+        credential,
+        base,
+        owner.id,
+        pageSize,
+        maxStatusPages,
+      );
+      const items = new Map<string, FetchedMastodonItem>();
+      const posts: Record<string, PostCounts> = {};
+      let highest = cursor.highWaterMark;
+
+      for (const ownStatus of ownStatuses) {
+        const counts = countsFor(ownStatus);
+        posts[ownStatus.id] = counts;
+        highest = higherStatusId(highest, ownStatus.id);
+        items.set(ownStatus.id, {
+          itemId: siloItemId(ownStatus.id),
+          item: { kind: 'status', status: ownStatus, subject: ownStatus },
+        });
+
+        const previous = cursor.posts[ownStatus.id];
+        const repliesChanged = previous === undefined || previous.replies !== counts.replies;
+        const favouritesChanged =
+          previous === undefined || previous.favourites !== counts.favourites;
+        const reblogsChanged = previous === undefined || previous.reblogs !== counts.reblogs;
+
+        if (repliesChanged && counts.replies > 0) {
+          const thread = await mastodonJson<{
+            descendants?: readonly MastodonStatus[];
+          }>(
+            ctx,
+            credential,
+            `${base}/api/v1/statuses/${encodeURIComponent(ownStatus.id)}/context`,
+            'reply expansion',
+          );
+          for (const descendant of Array.isArray(thread.descendants) ? thread.descendants : []) {
+            if (typeof descendant.id !== 'string' || descendant.id === '') continue;
+            highest = higherStatusId(highest, descendant.id);
+            if (!items.has(descendant.id)) {
+              items.set(descendant.id, {
+                itemId: siloItemId(descendant.id),
+                item: { kind: 'status', status: descendant, subject: ownStatus },
+              });
+            }
+          }
+        }
+
+        if (favouritesChanged && counts.favourites > 0) {
+          const actors = await reactionAccounts(
+            ctx,
+            credential,
+            base,
+            ownStatus.id,
+            'favourited_by',
+          );
+          appendReactionItems(items, 'favourite', ownStatus, actors, accountHost);
+        }
+
+        if (reblogsChanged && counts.reblogs > 0) {
+          const actors = await reactionAccounts(
+            ctx,
+            credential,
+            base,
+            ownStatus.id,
+            'reblogged_by',
+          );
+          appendReactionItems(items, 'reblog', ownStatus, actors, accountHost);
+        }
+      }
+
+      const next: MastodonCursorState = {
+        version: 1,
+        ...(highest === undefined ? {} : { highWaterMark: highest }),
+        posts,
+      };
+      return { items: [...items.values()], nextCursor: JSON.stringify(next) };
+    },
+
+    async fetchItem(
+      ctx: ExtensionContext,
+      identity: SiloIdentity,
+      itemId: SiloItemId,
+      credential: string,
+    ): Promise<ItemAvailability<MastodonItem>> {
+      const raw = String(itemId);
+      const parsedReaction = parseReactionItemId(raw);
+      if (parsedReaction !== undefined) {
+        const status = await fetchOneStatus(ctx, credential, base, parsedReaction.statusId);
+        if (status.kind === 'deleted') return { kind: 'deleted' };
+        if (status.kind === 'unavailable') return { kind: 'unavailable' };
+        let actors: readonly MastodonAccount[];
+        try {
+          actors = await reactionAccounts(
+            ctx,
+            credential,
+            base,
+            parsedReaction.statusId,
+            parsedReaction.kind === 'favourite' ? 'favourited_by' : 'reblogged_by',
+          );
+        } catch {
+          return { kind: 'unavailable' };
+        }
+        const actor = actors.find((entry) => {
+          const host = hostFromIdentity(identity, instanceHost);
+          return mastodonAccountId(entry, host) === parsedReaction.actorIdentity;
+        });
+        if (actor === undefined) return { kind: 'deleted' };
+        return {
+          kind: 'ok',
+          item: { kind: parsedReaction.kind, status: status.status, actor },
+        };
+      }
+
+      const fetched = await fetchOneStatus(ctx, credential, base, raw);
+      if (fetched.kind === 'deleted') return { kind: 'deleted' };
+      if (fetched.kind === 'unavailable') return { kind: 'unavailable' };
+      const status = fetched.status;
+      if (status.in_reply_to_id === undefined || status.in_reply_to_id === null) {
+        return { kind: 'ok', item: { kind: 'status', status, subject: status } };
+      }
+
+      const accountHost = hostFromIdentity(identity, instanceHost);
+      const ownId = identity.accountId.toLowerCase();
+      const subject = await resolveOwnSubject(
+        ctx,
+        credential,
+        base,
+        status,
+        accountHost,
+        ownId,
+      );
+      if (subject.kind === 'deleted') return { kind: 'deleted' };
+      if (subject.kind === 'unavailable') return { kind: 'unavailable' };
+      return { kind: 'ok', item: { kind: 'status', status, subject: subject.status } };
+    },
+
+    classify: mastodonClassify,
+    normalize: mastodonNormalize,
+
+    canonicalizeSiloUrl(url: string, identity: SiloIdentity): SiloItemId | null {
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        return null;
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      if (parsed.host.toLowerCase() !== hostFromIdentity(identity, instanceHost)) return null;
+      const path = parsed.pathname.replace(/\/+$/, '');
+      const patterns = [
+        /^\/@[^/]+\/([^/]+)$/,
+        /^\/users\/[^/]+\/statuses\/([^/]+)$/,
+        /^\/web\/statuses\/([^/]+)$/,
+      ];
+      for (const pattern of patterns) {
+        const match = pattern.exec(path);
+        if (match?.[1] === undefined || match[1] === '') continue;
+        try {
+          const decoded = decodeURIComponent(match[1]);
+          if (decoded !== '' && !decoded.includes('/')) return siloItemId(decoded);
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    },
+
+    classifyError(error: unknown): ErrorDisposition {
+      if (!(error instanceof SiloError)) return 'transient';
+      switch (error.status) {
+        case 401:
+        case 403:
+          return 'disable';
+        case 429:
+          return 'rateLimited';
+        case 408:
+        case 425:
+          return 'transient';
+        default:
+          return error.status >= 500 ? 'transient' : 'permanent';
+      }
+    },
+  };
+}
+
+/**
+ * Pure classification over one fetched Mastodon item. The account host comes
+ * from the identity, so the same item and identity always give the same answer.
+ */
+export function mastodonClassify(
+  item: MastodonItem,
+  identity: SiloIdentity,
+): Classification {
+  if (item.kind === 'favourite') return 'like-of';
+  if (item.kind === 'reblog') return 'repost-of';
+  if (item.status.in_reply_to_id !== undefined && item.status.in_reply_to_id !== null) {
+    return 'in-reply-to';
+  }
+  const host = hostFromIdentity(identity, 'localhost');
+  if (mastodonAccountId(item.status.account, host) === identity.accountId.toLowerCase()) {
+    return 'own-post';
+  }
+  return null;
+}
+
+/**
+ * Pure normalization over one fetched Mastodon item. Everything a reply or
+ * quote needs (its own post, parent chain, and quoted status) was attached by
+ * `fetchItems` or `fetchItem` before this runs.
+ */
+export function mastodonNormalize(
+  item: MastodonItem,
+  identity: SiloIdentity,
+): NormalizedInteraction {
+  const accountHost = hostFromIdentity(identity, 'localhost');
+  const instanceBase = baseFromIdentity(identity, accountHost);
+  if (item.kind === 'favourite' || item.kind === 'reblog') {
+    return {
+      authorIdentity: mastodonAccountId(item.actor, accountHost),
+      body: '',
+      siloUrl: statusUrl(item.status, instanceBase),
+      publishedAt: new Date(item.status.created_at),
+      links: statusLinks(item.status, 'in-body'),
+      isPublic: isPublicStatus(item.status),
+    };
+  }
+
+  const links: LinkRef[] = [];
+  const seen = new Set<string>();
+  const append = (next: readonly LinkRef[]): void => {
+    for (const link of next) {
+      if (seen.has(link.url)) continue;
+      seen.add(link.url);
+      links.push(link);
+    }
+  };
+  if (item.subject !== undefined) {
+    append(statusLinks(item.subject, 'in-body'));
+  }
+  append(statusLinks(item.status, 'in-body'));
+  if (item.status.quote !== undefined && item.status.quote !== null) {
+    append(statusLinks(item.status.quote, 'quoted-post'));
+  }
+  return {
+    authorIdentity: mastodonAccountId(item.status.account, accountHost),
+    body: statusText(item.status),
+    siloUrl: statusUrl(item.status, instanceBase),
+    publishedAt: new Date(item.status.created_at),
+    links,
+    isPublic: isPublicStatus(item.status),
+  };
+}
+
+/** The comparable account identity: `@user@instance`, case-insensitively. */
+export function mastodonAccountId(account: MastodonAccount, instanceHost: string): string {
+  const acct = account.acct.trim().replace(/^@+/, '');
+  const withDomain = acct.includes('@') ? acct : `${acct}@${instanceHost}`;
+  return `@${withDomain.toLowerCase()}`;
+}
+
+export function isPublicStatus(status: MastodonStatus): boolean {
+  return status.visibility === 'public';
+}
+
+export function statusUrl(status: MastodonStatus, instanceBase: string): string {
+  if (typeof status.url === 'string' && status.url !== '') return status.url;
+  if (typeof status.uri === 'string' && status.uri !== '') return status.uri;
+  return `${instanceBase}/web/statuses/${encodeURIComponent(status.id)}`;
+}
+
+export function statusText(status: MastodonStatus): string {
+  const raw = status.content ?? status.text ?? '';
+  return trimDecodedText(htmlToText(raw));
+}
+
+export function statusLinks(
+  status: MastodonStatus,
+  contentRole: LinkRef['role'],
+): LinkRef[] {
+  const links: LinkRef[] = [];
+  const seen = new Set<string>();
+  const add = (url: string | undefined, role: LinkRef['role']): void => {
+    if (typeof url !== 'string') return;
+    const trimmed = url.trim();
+    if (trimmed === '' || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    links.push({ url: trimmed, role });
+  };
+
+  for (const url of hrefValues(status.content ?? '')) {
+    add(url, contentRole);
+  }
+  if (status.card !== null && status.card !== undefined) {
+    add(status.card.url, 'card');
+  }
+  if (status.quote !== null && status.quote !== undefined) {
+    for (const url of hrefValues(status.quote.content ?? '')) {
+      add(url, 'quoted-post');
+    }
+  }
+  return links;
+}
+
+function normalizedInstance(value: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`Mastodon instanceUrl must be an absolute http(s) URL: ${value}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Mastodon instanceUrl must be an absolute http(s) URL: ${value}`);
+  }
+  return new URL(parsed.origin);
+}
+
+function clampInteger(
+  value: number | undefined,
+  fallback: number,
+  minimum: number,
+  maximum: number,
+): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(maximum, Math.max(minimum, Math.trunc(value)));
+}
+
+function hostFromIdentity(identity: SiloIdentity, fallback: string): string {
+  const accountId = identity.accountId.replace(/^@+/, '');
+  const at = accountId.lastIndexOf('@');
+  if (at > 0 && at < accountId.length - 1) {
+    return accountId.slice(at + 1).toLowerCase();
+  }
+  if (identity.profileUrl !== undefined) {
+    try {
+      return new URL(identity.profileUrl).host.toLowerCase();
+    } catch {
+      // Fall back to the configured instance below.
+    }
+  }
+  return fallback;
+}
+
+function baseFromIdentity(identity: SiloIdentity, host: string): string {
+  if (identity.profileUrl !== undefined) {
+    try {
+      return new URL(identity.profileUrl).origin;
+    } catch {
+      // Fall back to the identity's host below.
+    }
+  }
+  return `https://${host}`;
+}
+
+function hrefValues(html: string): string[] {
+  const values: string[] = [];
+  const pattern = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+  for (const match of html.matchAll(pattern)) {
+    const raw = match[1] ?? match[2] ?? match[3] ?? '';
+    const decoded = decodeHtmlEntities(raw).trim();
+    if (decoded !== '') values.push(decoded);
+  }
+  return values;
+}
+
+function htmlToText(html: string): string {
+  const withBreaks = html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|blockquote|h[1-6])>/gi, '\n')
+    .replace(/<[^>]*>/g, '');
+  return decodeHtmlEntities(withBreaks).replace(/\u00a0/g, ' ');
+}
+
+function trimDecodedText(text: string): string {
+  return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (entity, code: string) => {
+    const lower = code.toLowerCase();
+    if (lower === 'amp') return '&';
+    if (lower === 'lt') return '<';
+    if (lower === 'gt') return '>';
+    if (lower === 'quot') return '"';
+    if (lower === 'apos') return "'";
+    if (lower === 'nbsp') return '\u00a0';
+    const number = lower.startsWith('#x')
+      ? Number.parseInt(lower.slice(2), 16)
+      : Number.parseInt(lower.slice(1), 10);
+    if (!Number.isFinite(number) || number <= 0 || number > 0x10ffff) return entity;
+    try {
+      return String.fromCodePoint(number);
+    } catch {
+      return entity;
+    }
+  });
+}
+
+async function mastodonJson<T>(
+  ctx: ExtensionContext,
+  credential: string,
+  url: string,
+  operation: string,
+): Promise<T> {
+  const response = await mastodonCall(ctx, credential, url);
+  if (!response.ok) throw mastodonError(response, operation);
+  return (await response.json()) as T;
+}
+
+async function mastodonCall(
+  ctx: ExtensionContext,
+  credential: string,
+  url: string,
+): Promise<Response> {
+  const headers = new Headers();
+  headers.set('authorization', `Bearer ${credential}`);
+  headers.set('accept', 'application/json');
+  return ctx.fetch(url, { headers, signal: ctx.signal });
+}
+
+function mastodonError(response: Response, operation: string): SiloError {
+  return new SiloError(
+    `Mastodon ${operation} answered ${response.status}`,
+    response.status,
+    retryAfterMs(response.headers.get('retry-after')),
+  );
+}
+
+function retryAfterMs(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1_000;
+  const date = Date.parse(trimmed);
+  if (Number.isNaN(date)) return undefined;
+  return Math.max(0, date - Date.now());
+}
+
+async function allOwnStatuses(
+  ctx: ExtensionContext,
+  credential: string,
+  base: string,
+  ownerId: string,
+  pageSize: number,
+  maxPages: number,
+): Promise<MastodonStatus[]> {
+  const statuses: MastodonStatus[] = [];
+  const seenStatuses = new Set<string>();
+  let maxId: string | undefined;
+  let previousLastId: string | undefined;
+
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+    const url = new URL(`${base}/api/v1/accounts/${encodeURIComponent(ownerId)}/statuses`);
+    url.searchParams.set('limit', String(pageSize));
+    url.searchParams.set('exclude_replies', 'true');
+    url.searchParams.set('exclude_reblogs', 'true');
+    if (maxId !== undefined) url.searchParams.set('max_id', maxId);
+    const page = await mastodonJson<MastodonStatus[]>(
+      ctx,
+      credential,
+      url.toString(),
+      'status listing',
+    );
+    if (!Array.isArray(page)) {
+      throw new Error('Mastodon status listing returned something other than an array');
+    }
+    for (const status of page) {
+      if (typeof status.id !== 'string' || status.id === '') continue;
+      if (status.account?.id !== ownerId) continue;
+      if (status.reblog !== undefined && status.reblog !== null) continue;
+      if (status.in_reply_to_id !== undefined && status.in_reply_to_id !== null) continue;
+      if (seenStatuses.has(status.id)) continue;
+      seenStatuses.add(status.id);
+      statuses.push(status);
+    }
+    const last = page.at(-1);
+    if (page.length < pageSize || last === undefined || typeof last.id !== 'string') break;
+    if (last.id === previousLastId) break;
+    previousLastId = last.id;
+    maxId = last.id;
+  }
+  return statuses;
+}
+
+function countsFor(status: MastodonStatus): PostCounts {
+  return {
+    favourites: countOf(status.favourites_count),
+    reblogs: countOf(status.reblogs_count),
+    replies: countOf(status.replies_count),
+  };
+}
+
+function countOf(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value < 0) return 0;
+  return Math.trunc(value);
+}
+
+function higherStatusId(current: string | undefined, candidate: string): string {
+  if (current === undefined) return candidate;
+  if (/^\d+$/.test(current) && /^\d+$/.test(candidate)) {
+    return BigInt(candidate) > BigInt(current) ? candidate : current;
+  }
+  return candidate > current ? candidate : current;
+}
+
+function parseCursor(cursor: string | undefined): MastodonCursorState {
+  if (cursor === undefined || cursor === '') return { version: 1, posts: {} };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cursor);
+  } catch {
+    return { version: 1, posts: {} };
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { version: 1, posts: {} };
+  }
+  const record = parsed as Record<string, unknown>;
+  if (record['version'] !== 1) return { version: 1, posts: {} };
+  const posts: Record<string, PostCounts> = {};
+  const rawPosts = record['posts'];
+  if (typeof rawPosts === 'object' && rawPosts !== null && !Array.isArray(rawPosts)) {
+    for (const [id, rawCounts] of Object.entries(rawPosts as Record<string, unknown>)) {
+      if (typeof rawCounts !== 'object' || rawCounts === null || Array.isArray(rawCounts)) continue;
+      const counts = rawCounts as Record<string, unknown>;
+      posts[id] = {
+        favourites: countOf(counts['favourites'] as number | undefined),
+        reblogs: countOf(counts['reblogs'] as number | undefined),
+        replies: countOf(counts['replies'] as number | undefined),
+      };
+    }
+  }
+  const highWaterMark =
+    typeof record['highWaterMark'] === 'string' && record['highWaterMark'] !== ''
+      ? record['highWaterMark']
+      : undefined;
+  return { version: 1, posts, ...(highWaterMark === undefined ? {} : { highWaterMark }) };
+}
+
+function appendReactionItems(
+  items: Map<string, FetchedMastodonItem>,
+  kind: 'favourite' | 'reblog',
+  ownStatus: MastodonStatus,
+  actors: readonly MastodonAccount[],
+  accountHost: string,
+): void {
+  for (const actor of actors) {
+    const actorIdentity = mastodonAccountId(actor, accountHost);
+    const itemId = siloItemId(`${kind}:${ownStatus.id}:${actorIdentity}`);
+    if (items.has(itemId)) continue;
+    items.set(itemId, {
+      itemId,
+      item: { kind, status: ownStatus, actor },
+    });
+  }
+}
+
+async function reactionAccounts(
+  ctx: ExtensionContext,
+  credential: string,
+  base: string,
+  statusId: string,
+  which: 'favourited_by' | 'reblogged_by',
+): Promise<MastodonAccount[]> {
+  const accounts: MastodonAccount[] = [];
+  const seen = new Set<string>();
+  let maxId: string | undefined;
+  let previousLastId: string | undefined;
+  for (let pageIndex = 0; pageIndex < MAX_REACTION_PAGES; pageIndex += 1) {
+    const url = new URL(
+      `${base}/api/v1/statuses/${encodeURIComponent(statusId)}/${which}`,
+    );
+    url.searchParams.set('limit', String(REACTION_PAGE_SIZE));
+    if (maxId !== undefined) url.searchParams.set('max_id', maxId);
+    const page = await mastodonJson<MastodonAccount[]>(
+      ctx,
+      credential,
+      url.toString(),
+      which === 'favourited_by' ? 'favourite listing' : 'boost listing',
+    );
+    if (!Array.isArray(page)) break;
+    for (const account of page) {
+      if (typeof account.id !== 'string' || account.id === '') continue;
+      if (seen.has(account.id)) continue;
+      seen.add(account.id);
+      accounts.push(account);
+    }
+    const last = page.at(-1);
+    if (page.length < REACTION_PAGE_SIZE || last === undefined || typeof last.id !== 'string') {
+      break;
+    }
+    if (last.id === previousLastId) break;
+    previousLastId = last.id;
+    maxId = last.id;
+  }
+  return accounts;
+}
+
+function parseReactionItemId(
+  raw: string,
+):
+  | {
+      readonly kind: 'favourite' | 'reblog';
+      readonly statusId: string;
+      readonly actorIdentity: string;
+    }
+  | undefined {
+  const match = /^(favourite|reblog):([^:]+):(.+)$/.exec(raw);
+  if (match?.[1] === undefined || match[2] === undefined || match[3] === undefined) {
+    return undefined;
+  }
+  return {
+    kind: match[1] === 'favourite' ? 'favourite' : 'reblog',
+    statusId: match[2],
+    actorIdentity: match[3],
+  };
+}
+
+type SingleStatus =
+  | { readonly kind: 'ok'; readonly status: MastodonStatus }
+  | { readonly kind: 'deleted' }
+  | { readonly kind: 'unavailable' };
+
+async function fetchOneStatus(
+  ctx: ExtensionContext,
+  credential: string,
+  base: string,
+  statusId: string,
+): Promise<SingleStatus> {
+  let response: Response;
+  try {
+    response = await mastodonCall(
+      ctx,
+      credential,
+      `${base}/api/v1/statuses/${encodeURIComponent(statusId)}`,
+    );
+  } catch {
+    return { kind: 'unavailable' };
+  }
+  if (response.status === 404 || response.status === 410) return { kind: 'deleted' };
+  if (!response.ok) return { kind: 'unavailable' };
+  try {
+    const payload = (await response.json()) as unknown;
+    if (
+      typeof payload !== 'object' ||
+      payload === null ||
+      Array.isArray(payload) ||
+      typeof (payload as { id?: unknown }).id !== 'string'
+    ) {
+      return { kind: 'unavailable' };
+    }
+    return { kind: 'ok', status: payload as MastodonStatus };
+  } catch {
+    return { kind: 'unavailable' };
+  }
+}
+
+async function resolveOwnSubject(
+  ctx: ExtensionContext,
+  credential: string,
+  base: string,
+  status: MastodonStatus,
+  accountHost: string,
+  ownIdentity: string,
+): Promise<SingleStatus> {
+  let current = status;
+  const seen = new Set<string>([status.id]);
+  for (let depth = 0; depth < MAX_REPLY_DEPTH; depth += 1) {
+    const parentId = current.in_reply_to_id;
+    if (parentId === undefined || parentId === null || parentId === '') {
+      return { kind: 'unavailable' };
+    }
+    if (seen.has(parentId)) return { kind: 'unavailable' };
+    seen.add(parentId);
+    const parent = await fetchOneStatus(ctx, credential, base, parentId);
+    if (parent.kind !== 'ok') return parent;
+    if (
+      mastodonAccountId(parent.status.account, accountHost) === ownIdentity &&
+      (parent.status.in_reply_to_id === undefined || parent.status.in_reply_to_id === null)
+    ) {
+      return parent;
+    }
+    current = parent.status;
+  }
+  return { kind: 'unavailable' };
+}

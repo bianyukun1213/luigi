@@ -1,0 +1,1072 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { TestContext } from 'node:test';
+import type { ServerResponse } from 'node:http';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import { SiloError, siloItemId } from '../extension/interface.ts';
+import type { ExtensionContext, SiloIdentity } from '../extension/interface.ts';
+import { runCli } from '../cli.ts';
+import { parseConfiguration } from '../config/configuration.ts';
+import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
+import { Pipeline } from '../core/pipeline.ts';
+import { ExtensionRegistry } from '../extension/registry.ts';
+import { FakeClock, CollectingLogger, ScriptedTransport } from '../fixtures/test-doubles.ts';
+import {
+  countingIds,
+  TEST_ENCRYPTION_KEY,
+  testCredentialCipher,
+} from '../fixtures/harness.ts';
+import { startServer } from '../fixtures/local-server.ts';
+import type { LocalServer } from '../fixtures/local-server.ts';
+import { InMemoryRepository } from '../repository/memory.ts';
+import { PollScheduler } from '../scheduling/poll-scheduler.ts';
+import { startService } from '../service/service.ts';
+import { createExtensionRegistry } from './index.ts';
+import {
+  MASTODON_CAPABILITIES,
+  MASTODON_POLL_BOUNDS,
+  MASTODON_SCOPES,
+  mastodonExtension,
+} from './mastodon.ts';
+import type { MastodonAccount, MastodonItem, MastodonStatus } from './mastodon.ts';
+
+/**
+ * Ticket 09: the Mastodon extension's pure rules.
+ *
+ * Raw status-shaped records go in; the closed classification, normalized
+ * interaction, target links, and per-instance URL canonicalization come out.
+ * No network or Mastodon server is needed here.
+ */
+
+const INSTANCE = 'https://instance.example';
+const ALICE: SiloIdentity = {
+  accountId: '@alice@instance.example',
+  displayName: 'Alice',
+  profileUrl: 'https://instance.example/@alice',
+};
+const ALICE_ACCOUNT: MastodonAccount = {
+  id: '1',
+  username: 'alice',
+  acct: 'alice',
+  display_name: 'Alice',
+  url: 'https://instance.example/@alice',
+  avatar: 'https://instance.example/avatars/alice.png',
+};
+const BOB_ACCOUNT: MastodonAccount = {
+  id: '2',
+  username: 'bob',
+  acct: 'bob@elsewhere.example',
+  display_name: 'Bob',
+  url: 'https://elsewhere.example/@bob',
+  avatar: 'https://elsewhere.example/avatars/bob.png',
+};
+
+function status(overrides: Partial<MastodonStatus> = {}): MastodonStatus {
+  return {
+    id: '100',
+    account: ALICE_ACCOUNT,
+    content: '<p>An article about <a href="https://own.example/posts/1">webmentions</a>.</p>',
+    created_at: '2026-01-02T03:04:05.000Z',
+    visibility: 'public',
+    favourites_count: 0,
+    reblogs_count: 0,
+    replies_count: 0,
+    in_reply_to_id: null,
+    url: 'https://instance.example/@alice/100',
+    uri: 'https://instance.example/users/alice/statuses/100',
+    ...overrides,
+  };
+}
+
+function reply(overrides: Partial<MastodonStatus> = {}): MastodonStatus {
+  return status({
+    id: '200',
+    account: BOB_ACCOUNT,
+    content: '<p>A useful reply.</p>',
+    in_reply_to_id: '100',
+    url: 'https://elsewhere.example/@bob/200',
+    uri: 'https://elsewhere.example/users/bob/statuses/200',
+    ...overrides,
+  });
+}
+
+const extension = mastodonExtension({
+  instanceUrl: INSTANCE,
+  clientId: 'luigi-client-id',
+  clientSecret: 'luigi-client-secret',
+});
+
+test('the Mastodon extension declares a read-only redirect flow, its capabilities, bounds, and error mapping', () => {
+  assert.equal(extension.id, 'mastodon');
+  assert.equal(extension.displayName, 'Mastodon');
+  assert.equal(extension.credentialFlow.kind, 'redirect');
+  if (extension.credentialFlow.kind !== 'redirect') return;
+  const authorizationUrl = new URL(extension.credentialFlow.startUrl);
+  assert.equal(authorizationUrl.origin + authorizationUrl.pathname, `${INSTANCE}/oauth/authorize`);
+  assert.equal(authorizationUrl.searchParams.get('client_id'), 'luigi-client-id');
+  assert.deepEqual(extension.credentialFlow.scopes, [...MASTODON_SCOPES]);
+  assert.ok(extension.credentialFlow.scopes.length > 0);
+  for (const scope of extension.credentialFlow.scopes) {
+    assert.match(scope, /^read(?::|$)/, `${scope} is a read-only Mastodon scope`);
+  }
+  assert.deepEqual(extension.capabilities, MASTODON_CAPABILITIES);
+  assert.equal(extension.capabilities.canEnumerateReactions, true);
+  assert.equal(extension.capabilities.supportsSingleItemFetch, true);
+  assert.deepEqual(extension.pollBounds, MASTODON_POLL_BOUNDS);
+  assert.ok(MASTODON_POLL_BOUNDS.minMs < MASTODON_POLL_BOUNDS.maxMs);
+});
+
+test('Mastodon HTTP errors map revoked credentials to disable, rate limits to back-off, and transient failures to retry', () => {
+  assert.equal(extension.classifyError(new SiloError('unauthorized', 401)), 'disable');
+  assert.equal(extension.classifyError(new SiloError('forbidden', 403)), 'disable');
+  assert.equal(extension.classifyError(new SiloError('slow down', 429)), 'rateLimited');
+  assert.equal(extension.classifyError(new SiloError('request timeout', 408)), 'transient');
+  assert.equal(extension.classifyError(new SiloError('server error', 500)), 'transient');
+  assert.equal(extension.classifyError(new SiloError('bad gateway', 502)), 'transient');
+  assert.equal(extension.classifyError(new Error('connection reset')), 'transient');
+  assert.equal(extension.classifyError(new SiloError('not found', 404)), 'permanent');
+});
+
+test('an own post is an own-post and a reply, at any nesting depth, is a reply', () => {
+  const ownPost: MastodonItem = { kind: 'status', status: status(), subject: status() };
+  assert.equal(extension.classify(ownPost, ALICE), 'own-post');
+
+  const directReply: MastodonItem = {
+    kind: 'status',
+    status: reply({ id: '201', in_reply_to_id: '100' }),
+    subject: status(),
+  };
+  const nestedReply: MastodonItem = {
+    kind: 'status',
+    status: reply({ id: '202', in_reply_to_id: '201' }),
+    subject: status(),
+  };
+  assert.equal(extension.classify(directReply, ALICE), 'in-reply-to');
+  assert.equal(extension.classify(nestedReply, ALICE), 'in-reply-to');
+});
+
+test('a reply quoting one of the user own articles remains a reply and keeps the article as a target', () => {
+  const quotedReply: MastodonItem = {
+    kind: 'status',
+    status: reply({
+      id: '203',
+      content:
+        '<p>I quoted <a href="https://own.example/articles/42">this article</a> and replied.</p>',
+      in_reply_to_id: '201',
+      quote: status({
+        id: '42',
+        account: ALICE_ACCOUNT,
+        url: 'https://instance.example/@alice/42',
+        content: '<p><a href="https://own.example/articles/42">https://own.example/articles/42</a></p>',
+      }),
+    }),
+    subject: status(),
+  };
+  assert.equal(extension.classify(quotedReply, ALICE), 'in-reply-to');
+  const normalized = extension.normalize(quotedReply, ALICE);
+  assert.ok(normalized.links.some((link) => link.url === 'https://own.example/articles/42'));
+  assert.equal(normalized.authorIdentity, '@bob@elsewhere.example');
+});
+
+test('a favourite is a like and a boost is a reshare, with the subject post links attached', () => {
+  const own = status();
+  const favourite: MastodonItem = { kind: 'favourite', status: own, actor: BOB_ACCOUNT };
+  const boost: MastodonItem = { kind: 'reblog', status: own, actor: BOB_ACCOUNT };
+  assert.equal(extension.classify(favourite, ALICE), 'like-of');
+  assert.equal(extension.classify(boost, ALICE), 'repost-of');
+  for (const item of [favourite, boost]) {
+    const normalized = extension.normalize(item, ALICE);
+    assert.equal(normalized.authorIdentity, '@bob@elsewhere.example');
+    assert.ok(normalized.links.some((link) => link.url === 'https://own.example/posts/1'));
+    assert.equal(normalized.isPublic, true);
+  }
+});
+
+test('only Mastodon public visibility is public; unlisted, followers-only, direct, and unknown are not', () => {
+  for (const visibility of ['public']) {
+    const item: MastodonItem = {
+      kind: 'status',
+      status: reply({ visibility }),
+      subject: status(),
+    };
+    assert.equal(extension.normalize(item, ALICE).isPublic, true);
+  }
+  for (const visibility of ['unlisted', 'private', 'direct', 'followers-only', '']) {
+    const item: MastodonItem = {
+      kind: 'status',
+      status: reply({ visibility }),
+      subject: status(),
+    };
+    assert.equal(
+      extension.normalize(item, ALICE).isPublic,
+      false,
+      `${visibility} must not be mistaken for public`,
+    );
+  }
+  const favouritedUnlisted: MastodonItem = {
+    kind: 'favourite',
+    status: status({ visibility: 'unlisted' }),
+    actor: BOB_ACCOUNT,
+  };
+  assert.equal(extension.normalize(favouritedUnlisted, ALICE).isPublic, false);
+});
+
+test('Mastodon turns HTML content into plain text and carries status URLs and links', () => {
+  const directReply: MastodonItem = {
+    kind: 'status',
+    status: reply({
+      content:
+        '<p>Hello &amp; welcome<br>to <a href="https://own.example/posts/1">the post</a>.</p>',
+    }),
+    subject: status(),
+  };
+  const normalized = extension.normalize(directReply, ALICE);
+  assert.equal(normalized.body, 'Hello & welcome\nto the post.');
+  assert.equal(normalized.siloUrl, 'https://elsewhere.example/@bob/200');
+  assert.equal(normalized.publishedAt.toISOString(), '2026-01-02T03:04:05.000Z');
+  assert.ok(normalized.links.some((link) => link.url === 'https://own.example/posts/1'));
+});
+
+test('Mastodon canonicalizes status URLs for the authenticated instance only', () => {
+  assert.equal(
+    extension.canonicalizeSiloUrl('https://instance.example/@alice/100?x=1#frag', ALICE),
+    '100',
+  );
+  assert.equal(
+    extension.canonicalizeSiloUrl('https://instance.example/users/alice/statuses/100', ALICE),
+    '100',
+  );
+  assert.equal(
+    extension.canonicalizeSiloUrl('https://instance.example/web/statuses/100', ALICE),
+    '100',
+  );
+  assert.equal(
+    extension.canonicalizeSiloUrl('https://other.example/@alice/100', ALICE),
+    null,
+  );
+  assert.equal(
+    extension.canonicalizeSiloUrl('https://instance.example/about', ALICE),
+    null,
+  );
+  assert.equal(extension.canonicalizeSiloUrl('not a url', ALICE), null);
+});
+
+const LOGGER = { debug(): void {}, warn(): void {} };
+
+function context(fetchImpl: typeof globalThis.fetch = globalThis.fetch): ExtensionContext {
+  return { fetch: fetchImpl, signal: new AbortController().signal, logger: LOGGER };
+}
+
+interface FakeMastodonState {
+  readonly token: string;
+  readonly owner: MastodonAccount;
+  ownStatuses: MastodonStatus[];
+  contexts: Map<string, MastodonStatus[]>;
+  favourites: Map<string, MastodonAccount[]>;
+  reblogs: Map<string, MastodonAccount[]>;
+  catalog: Map<string, MastodonStatus>;
+  rejectToken: boolean;
+  forcedError?: {
+    readonly path: string;
+    readonly status: number;
+    readonly headers?: Record<string, string>;
+    remaining: number;
+  };
+}
+
+interface FakeMastodon {
+  readonly server: LocalServer;
+  readonly state: FakeMastodonState;
+  readonly tokenRequests: URLSearchParams[];
+}
+
+function respondJson(
+  response: ServerResponse,
+  status: number,
+  payload: unknown,
+  headers: Record<string, string> = {},
+): void {
+  response.writeHead(status, { 'content-type': 'application/json', ...headers });
+  response.end(JSON.stringify(payload));
+}
+
+async function startFakeMastodon(
+  t: TestContext,
+  overrides: Partial<FakeMastodonState> = {},
+): Promise<FakeMastodon> {
+  const owner: MastodonAccount = {
+    ...ALICE_ACCOUNT,
+    url: 'https://instance.example/@alice',
+  };
+  const ownStatus = status({ id: '100', favourites_count: 1, reblogs_count: 1, replies_count: 2 });
+  const direct = reply({ id: '201', in_reply_to_id: '100' });
+  const nested = reply({
+    id: '202',
+    in_reply_to_id: '201',
+    account: {
+      id: '3',
+      username: 'carol',
+      acct: 'carol@third.example',
+      display_name: 'Carol',
+      url: 'https://third.example/@carol',
+    },
+    content: '<p>A nested reply.</p>',
+  });
+  const state: FakeMastodonState = {
+    token: 'mastodon-access-token',
+    owner,
+    ownStatuses: [ownStatus],
+    contexts: new Map([['100', [direct, nested]]]),
+    favourites: new Map([['100', [{ ...BOB_ACCOUNT }]]]),
+    reblogs: new Map([['100', [{ ...BOB_ACCOUNT }]]]),
+    catalog: new Map([
+      ['100', ownStatus],
+      ['201', direct],
+      ['202', nested],
+    ]),
+    rejectToken: false,
+    ...overrides,
+  };
+  const tokenRequests: URLSearchParams[] = [];
+  let origin = '';
+  const server = await startServer((request, response) => {
+    const url = new URL(request.path, origin);
+    const path = url.pathname;
+
+    if (request.method === 'GET' && path === '/oauth/authorize') {
+      const redirectUri = url.searchParams.get('redirect_uri');
+      if (redirectUri === null) {
+        respondJson(response, 400, { error: 'missing redirect_uri' });
+        return;
+      }
+      const callback = new URL(redirectUri);
+      callback.searchParams.set('code', 'one-time-code');
+      const returnedState = url.searchParams.get('state');
+      if (returnedState !== null) callback.searchParams.set('state', returnedState);
+      response.writeHead(302, { location: callback.toString() });
+      response.end();
+      return;
+    }
+
+    if (request.method === 'POST' && path === '/oauth/token') {
+      const form = new URLSearchParams(request.body);
+      tokenRequests.push(form);
+      if (
+        form.get('grant_type') !== 'authorization_code' ||
+        form.get('code') !== 'one-time-code' ||
+        form.get('client_id') !== 'luigi-client-id' ||
+        form.get('client_secret') !== 'luigi-client-secret'
+      ) {
+        respondJson(response, 400, { error: 'invalid_grant' });
+        return;
+      }
+      respondJson(response, 200, {
+        access_token: state.token,
+        token_type: 'Bearer',
+        scope: MASTODON_SCOPES.join(' '),
+        created_at: 1,
+      });
+      return;
+    }
+
+    if (!path.startsWith('/api/v1/')) {
+      respondJson(response, 404, { error: 'not found' });
+      return;
+    }
+    if (state.rejectToken || request.headers.authorization !== `Bearer ${state.token}`) {
+      respondJson(response, 401, { error: 'The access token is invalid' });
+      return;
+    }
+    const forced = state.forcedError;
+    if (forced !== undefined && forced.remaining > 0 && path === forced.path) {
+      forced.remaining -= 1;
+      respondJson(response, forced.status, { error: 'forced failure' }, forced.headers ?? {});
+      return;
+    }
+
+    if (path === '/api/v1/accounts/verify_credentials') {
+      respondJson(response, 200, { ...state.owner, url: originForOwner(state, server) });
+      return;
+    }
+
+    if (path === `/api/v1/accounts/${state.owner.id}/statuses`) {
+      respondJson(response, 200, state.ownStatuses);
+      return;
+    }
+
+    const contextMatch = /^\/api\/v1\/statuses\/([^/]+)\/context$/.exec(path);
+    if (contextMatch !== null) {
+      const id = decodeURIComponent(contextMatch[1] ?? '');
+      respondJson(response, 200, { ancestors: [], descendants: state.contexts.get(id) ?? [] });
+      return;
+    }
+    const favouriteMatch = /^\/api\/v1\/statuses\/([^/]+)\/favourited_by$/.exec(path);
+    if (favouriteMatch !== null) {
+      const id = decodeURIComponent(favouriteMatch[1] ?? '');
+      respondJson(
+        response,
+        200,
+        pageAccounts(state.favourites.get(id) ?? [], url.searchParams),
+      );
+      return;
+    }
+    const reblogMatch = /^\/api\/v1\/statuses\/([^/]+)\/reblogged_by$/.exec(path);
+    if (reblogMatch !== null) {
+      const id = decodeURIComponent(reblogMatch[1] ?? '');
+      respondJson(
+        response,
+        200,
+        pageAccounts(state.reblogs.get(id) ?? [], url.searchParams),
+      );
+      return;
+    }
+    const statusMatch = /^\/api\/v1\/statuses\/([^/]+)$/.exec(path);
+    if (statusMatch !== null) {
+      const id = decodeURIComponent(statusMatch[1] ?? '');
+      const found = state.catalog.get(id);
+      if (found === undefined) {
+        respondJson(response, 404, { error: 'Record not found' });
+      } else {
+        respondJson(response, 200, found);
+      }
+      return;
+    }
+    respondJson(response, 404, { error: 'not found' });
+  });
+  origin = server.origin;
+  t.after(() => server.close());
+  return { server, state, tokenRequests };
+}
+
+function pageAccounts(
+  accounts: readonly MastodonAccount[],
+  query: URLSearchParams,
+): readonly MastodonAccount[] {
+  const maxId = query.get('max_id');
+  const requested = Number(query.get('limit') ?? '40');
+  const limit = Number.isFinite(requested) && requested > 0 ? Math.trunc(requested) : 40;
+  let remaining = accounts;
+  if (maxId !== null) {
+    const index = remaining.findIndex((account) => account.id === maxId);
+    remaining = index === -1 ? [] : remaining.slice(index + 1);
+  }
+  return remaining.slice(0, limit);
+}
+
+/** The owner's profile URL on the local instance, where the server origin is known. */
+function originForOwner(state: FakeMastodonState, server: LocalServer): string {
+  return `${server.origin}/@${state.owner.username}`;
+}
+
+async function localIdentity(
+  fake: FakeMastodon,
+  ext: ReturnType<typeof mastodonExtension>,
+): Promise<SiloIdentity> {
+  return ext.deriveIdentity(context(), fake.state.token);
+}
+
+function localExtension(fake: FakeMastodon): ReturnType<typeof mastodonExtension> {
+  return mastodonExtension({
+    instanceUrl: fake.server.origin,
+    clientId: 'luigi-client-id',
+    clientSecret: 'luigi-client-secret',
+  });
+}
+
+test('Mastodon exchanges the redirect code, derives the authenticated instance identity, and authenticates its API calls with the credential', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const token = await ext.exchangeAuthorizationCode(context(), {
+    code: 'one-time-code',
+    state: 'state-1',
+    redirectUri: 'http://127.0.0.1:9999/admin/oauth/callback',
+  });
+  assert.equal(token, 'mastodon-access-token');
+  assert.equal(fake.tokenRequests.length, 1);
+  assert.equal(fake.tokenRequests[0]?.get('redirect_uri'), 'http://127.0.0.1:9999/admin/oauth/callback');
+
+  const identity = await ext.deriveIdentity(context(), token);
+  const host = new URL(fake.server.origin).host;
+  assert.equal(identity.accountId, `@alice@${host}`);
+  assert.equal(identity.displayName, 'Alice');
+  assert.equal(identity.profileUrl, `${fake.server.origin}/@alice`);
+  assert.equal(identity.avatarUrl, 'https://instance.example/avatars/alice.png');
+  const verify = fake.server.requests.find((request) => request.path === '/api/v1/accounts/verify_credentials');
+  assert.equal(verify?.headers.authorization, 'Bearer mastodon-access-token');
+  assert.equal(
+    ext.canonicalizeSiloUrl(`${fake.server.origin}/@alice/100`, identity),
+    '100',
+  );
+});
+
+test('a Mastodon poll reads own posts before reactions, expands nested replies, and the next quiet poll skips every reaction list', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const identity = await localIdentity(fake, ext);
+
+  const first = await ext.fetchItems(context(), identity, fake.state.token);
+  assert.ok(first.nextCursor !== undefined);
+  const byKind = (kind: MastodonItem['kind']) =>
+    first.items.filter((entry) => entry.item.kind === kind);
+  const ownPosts = first.items.filter(
+    (entry) => ext.classify(entry.item, identity) === 'own-post',
+  );
+  assert.equal(ownPosts.length, 1);
+  assert.equal(ext.classify(byKind('favourite')[0]!.item, identity), 'like-of');
+  assert.equal(ext.classify(byKind('reblog')[0]!.item, identity), 'repost-of');
+  const replies = first.items.filter(
+    (entry) => ext.classify(entry.item, identity) === 'in-reply-to',
+  );
+  assert.equal(replies.length, 2, 'the direct reply and the reply under another reply');
+  for (const entry of replies) {
+    const normalized = ext.normalize(entry.item, identity);
+    assert.ok(
+      normalized.links.some((link) => link.url === 'https://own.example/posts/1'),
+      'a nested reply still targets the article linked by the own post',
+    );
+  }
+
+  const firstPaths = fake.server.requests.map((request) => new URL(request.path, fake.server.origin).pathname);
+  assert.ok(firstPaths.indexOf('/api/v1/accounts/1/statuses') < firstPaths.indexOf('/api/v1/statuses/100/favourited_by'));
+  for (const request of fake.server.requests.filter((entry) => entry.path.startsWith('/api/v1/'))) {
+    assert.equal(request.headers.authorization, `Bearer ${fake.state.token}`);
+  }
+  assert.equal(ext.normalize(byKind('favourite')[0]!.item, identity).isPublic, true);
+
+  const beforeQuiet = fake.server.requests.length;
+  const second = await ext.fetchItems(
+    { ...context(), cursor: first.nextCursor },
+    identity,
+    fake.state.token,
+  );
+  const quietPaths = fake.server.requests
+    .slice(beforeQuiet)
+    .map((request) => new URL(request.path, fake.server.origin).pathname);
+  assert.equal(quietPaths.some((path) => path.endsWith('/context')), false);
+  assert.equal(quietPaths.some((path) => path.endsWith('/favourited_by')), false);
+  assert.equal(quietPaths.some((path) => path.endsWith('/reblogged_by')), false);
+  assert.equal(
+    second.items.some((entry) => ext.classify(entry.item, identity) !== 'own-post'),
+    false,
+    'a quiet poll returns no interaction again',
+  );
+  assert.equal(JSON.parse(first.nextCursor ?? '{}').highWaterMark, '202');
+
+  const direct = fake.state.catalog.get('201')!;
+  const newest = reply({
+    id: '203',
+    in_reply_to_id: '201',
+    content: '<p>Another nested reply under the first one.</p>',
+  });
+  fake.state.catalog.set('203', newest);
+  fake.state.contexts.get('100')?.push(newest);
+  fake.state.ownStatuses = [{ ...fake.state.ownStatuses[0]!, replies_count: 3 }];
+  void direct;
+  const beforeChanged = fake.server.requests.length;
+  const third = await ext.fetchItems(
+    { ...context(), cursor: second.nextCursor ?? first.nextCursor },
+    identity,
+    fake.state.token,
+  );
+  const changedPaths = fake.server.requests
+    .slice(beforeChanged)
+    .map((request) => new URL(request.path, fake.server.origin).pathname);
+  assert.ok(changedPaths.includes('/api/v1/statuses/100/context'));
+  assert.equal(changedPaths.includes('/api/v1/statuses/100/favourited_by'), false);
+  assert.equal(changedPaths.includes('/api/v1/statuses/100/reblogged_by'), false);
+  const allReplies = third.items.filter((entry) => ext.classify(entry.item, identity) === 'in-reply-to');
+  assert.deepEqual(allReplies.map((entry) => entry.itemId).sort(), ['201', '202', '203']);
+  assert.equal(JSON.parse(third.nextCursor ?? '{}').highWaterMark, '203');
+});
+
+test('Mastodon maps API failures into SiloError with the status and retry hint', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  fake.state.forcedError = {
+    path: '/api/v1/accounts/verify_credentials',
+    status: 429,
+    headers: { 'retry-after': '30' },
+    remaining: 1,
+  };
+  await assert.rejects(
+    () => ext.deriveIdentity(context(), fake.state.token),
+    (error: unknown) =>
+      error instanceof SiloError &&
+      error.status === 429 &&
+      error.retryAfterMs === 30_000 &&
+      ext.classifyError(error) === 'rateLimited',
+  );
+
+  fake.state.forcedError = {
+    path: '/api/v1/accounts/verify_credentials',
+    status: 401,
+    remaining: 1,
+  };
+  await assert.rejects(
+    () => ext.deriveIdentity(context(), fake.state.token),
+    (error: unknown) => error instanceof SiloError && ext.classifyError(error) === 'disable',
+  );
+});
+
+test('Mastodon fetchItem returns the same nested reply and reaction items that a poll produced, and reports a removed status as deleted', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const identity = await localIdentity(fake, ext);
+  const nested = await ext.fetchItem(context(), identity, siloItemId('202'), fake.state.token);
+  assert.equal(nested.kind, 'ok');
+  if (nested.kind === 'ok') {
+    assert.equal(ext.classify(nested.item, identity), 'in-reply-to');
+    assert.ok(
+      ext.normalize(nested.item, identity).links.some(
+        (link) => link.url === 'https://own.example/posts/1',
+      ),
+    );
+  }
+  const favourite = await ext.fetchItem(
+    context(),
+    identity,
+    siloItemId('favourite:100:@bob@elsewhere.example'),
+    fake.state.token,
+  );
+  assert.equal(favourite.kind, 'ok');
+  if (favourite.kind === 'ok') {
+    assert.equal(ext.classify(favourite.item, identity), 'like-of');
+  }
+  fake.state.favourites.set('100', []);
+  assert.deepEqual(
+    await ext.fetchItem(
+      context(),
+      identity,
+      siloItemId('favourite:100:@bob@elsewhere.example'),
+      fake.state.token,
+    ),
+    { kind: 'deleted' },
+    'a favourite removed from the instance is a deleted interaction',
+  );
+  fake.state.catalog.delete('202');
+  assert.deepEqual(
+    await ext.fetchItem(context(), identity, siloItemId('202'), fake.state.token),
+    { kind: 'deleted' },
+  );
+  fake.state.catalog.delete('100');
+  assert.deepEqual(
+    await ext.fetchItem(context(), identity, siloItemId('201'), fake.state.token),
+    { kind: 'deleted' },
+    'a nested reply whose own post is gone reports gone',
+  );
+  fake.state.rejectToken = true;
+  assert.deepEqual(
+    await ext.fetchItem(context(), identity, siloItemId('201'), fake.state.token),
+    { kind: 'unavailable' },
+  );
+});
+
+test('Mastodon reads every page of favourites and boosts on an own post', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const actors: MastodonAccount[] = Array.from({ length: 81 }, (_, index) => ({
+    id: String(1_000 + index),
+    username: `fan${index}`,
+    acct: `fan${index}@remote.example`,
+    display_name: `Fan ${index}`,
+    url: `https://remote.example/@fan${index}`,
+  }));
+  fake.state.favourites.set('100', actors);
+  fake.state.reblogs.set('100', actors);
+  fake.state.ownStatuses = [
+    { ...fake.state.ownStatuses[0]!, favourites_count: 81, reblogs_count: 81 },
+  ];
+  const ext = localExtension(fake);
+  const identity = await localIdentity(fake, ext);
+  const fetched = await ext.fetchItems(context(), identity, fake.state.token);
+  assert.equal(
+    fetched.items.filter((entry) => entry.item.kind === 'favourite').length,
+    81,
+  );
+  assert.equal(fetched.items.filter((entry) => entry.item.kind === 'reblog').length, 81);
+  assert.ok(
+    fake.server.requests.some(
+      (request) =>
+        new URL(request.path, fake.server.origin).pathname ===
+          '/api/v1/statuses/100/favourited_by' &&
+        new URL(request.path, fake.server.origin).searchParams.has('max_id'),
+    ),
+  );
+  assert.ok(
+    fake.server.requests.some(
+      (request) =>
+        new URL(request.path, fake.server.origin).pathname ===
+          '/api/v1/statuses/100/reblogged_by' &&
+        new URL(request.path, fake.server.origin).searchParams.has('max_id'),
+    ),
+  );
+});
+
+test('the shipped registry registers Mastodon and applies its optional configured instance', () => {
+  const shipped = createExtensionRegistry();
+  assert.ok(shipped.get('mastodon') !== undefined);
+  assert.deepEqual(shipped.ids(), ['mastodon']);
+  const configured = createExtensionRegistry({
+    mastodon: {
+      instanceUrl: 'https://configured.example',
+      clientId: 'configured-client',
+      clientSecret: 'configured-secret',
+    },
+  });
+  const ext = configured.get('mastodon');
+  assert.ok(ext !== undefined);
+  assert.equal(ext.credentialFlow.kind, 'redirect');
+  if (ext.credentialFlow.kind !== 'redirect') return;
+  const url = new URL(ext.credentialFlow.startUrl);
+  assert.equal(url.origin + url.pathname, 'https://configured.example/oauth/authorize');
+  assert.equal(url.searchParams.get('client_id'), 'configured-client');
+  assert.deepEqual(ext.credentialFlow.scopes, [...MASTODON_SCOPES]);
+
+  const multiple = createExtensionRegistry({
+    mastodon: {
+      instanceUrl: 'https://personal.example',
+      clientId: 'personal-client',
+      clientSecret: 'personal-secret',
+    },
+    'mastodon-work': {
+      instanceUrl: 'https://work.example',
+      clientId: 'work-client',
+      clientSecret: 'work-secret',
+    },
+  });
+  assert.deepEqual(multiple.ids(), ['mastodon', 'mastodon-work']);
+  const work = multiple.get('mastodon-work');
+  assert.ok(work !== undefined);
+  assert.equal(work.displayName, 'Mastodon (work)');
+  assert.equal(work.credentialFlow.kind, 'redirect');
+  if (work.credentialFlow.kind !== 'redirect') return;
+  const workUrl = new URL(work.credentialFlow.startUrl);
+  assert.equal(workUrl.origin + workUrl.pathname, 'https://work.example/oauth/authorize');
+  assert.equal(workUrl.searchParams.get('client_id'), 'work-client');
+});
+
+test('Mastodon interactions reach the own site through the pipeline: a like, a boost, and nested replies', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  assert.match(account.identity.accountId, /^@alice@localhost:\d+$/);
+  assert.equal(testCredentialCipher().decrypt(account.credential), fake.state.token);
+
+  const first = await pipeline.recordPoll(account.id);
+  assert.equal(first.dropped, 0);
+  assert.equal(first.suppressed, 0);
+  const interactions = (await repo.listInteractions(account.id)).filter(
+    (interaction) => interaction.kind !== 'own-post',
+  );
+  assert.deepEqual(
+    interactions.map((interaction) => interaction.kind).sort(),
+    ['in-reply-to', 'in-reply-to', 'like-of', 'repost-of'],
+  );
+  for (const interaction of interactions) {
+    const page = await repo.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined, `${interaction.kind} has a permanent source page`);
+    const targets = await repo.listTargets(page.id);
+    assert.deepEqual(targets.map((target) => target.targetUrl), ['https://own.example/posts/1']);
+  }
+  assert.equal(transport.requests.length, 4);
+  assert.ok(transport.requests.every((request) => request.target === 'https://own.example/posts/1'));
+  const kinds = await Promise.all(
+    interactions.map(async (interaction) => {
+      const page = await repo.findSourcePageByInteraction(interaction.id);
+      return pipeline.renderSourcePage(page?.opaqueId ?? '');
+    }),
+  );
+  assert.ok(kinds.some((page) => page?.html.includes('u-like-of')));
+  assert.ok(kinds.some((page) => page?.html.includes('u-repost-of')));
+  assert.ok(kinds.some((page) => page?.html.includes('u-in-reply-to')));
+
+  const requestsBeforeQuiet = fake.server.requests.length;
+  const transportBeforeQuiet = transport.requests.length;
+  const second = await pipeline.recordPoll(account.id);
+  assert.equal(second.created, 0);
+  assert.equal(second.updated, 0);
+  assert.equal(transport.requests.length, transportBeforeQuiet);
+  const quietPaths = fake.server.requests
+    .slice(requestsBeforeQuiet)
+    .map((request) => new URL(request.path, fake.server.origin).pathname);
+  assert.equal(quietPaths.some((path) => path.endsWith('/context')), false);
+  assert.equal(quietPaths.some((path) => path.endsWith('/favourited_by')), false);
+  assert.equal(quietPaths.some((path) => path.endsWith('/reblogged_by')), false);
+});
+
+test('owner-authored actions and non-public interactions produce no record or Webmention', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const own = fake.state.ownStatuses[0]!;
+  const selfReply = reply({
+    id: '204',
+    in_reply_to_id: '201',
+    account: { ...fake.state.owner, acct: 'alice' },
+    content: '<p>My own reply.</p>',
+  });
+  const unlistedReply = reply({
+    id: '205',
+    in_reply_to_id: '100',
+    visibility: 'unlisted',
+    content: '<p>An unlisted interaction.</p>',
+  });
+  fake.state.catalog.set(selfReply.id, selfReply);
+  fake.state.catalog.set(unlistedReply.id, unlistedReply);
+  fake.state.contexts.get('100')?.push(selfReply, unlistedReply);
+  fake.state.ownStatuses = [
+    { ...own, favourites_count: 2, reblogs_count: 2, replies_count: 4 },
+  ];
+  fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }, { ...fake.state.owner, acct: 'alice' }]);
+  fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, { ...fake.state.owner, acct: 'alice' }]);
+
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  const result = await pipeline.recordPoll(account.id);
+  assert.equal(result.suppressed, 4);
+  assert.equal(result.created, 4);
+  assert.equal(transport.requests.length, 4);
+  const interactions = (await repo.listInteractions(account.id)).filter(
+    (interaction) => interaction.kind !== 'own-post',
+  );
+  assert.equal(interactions.length, 4);
+  assert.equal(interactions.some((interaction) => interaction.siloItemId === '204'), false);
+  assert.equal(interactions.some((interaction) => interaction.siloItemId === '205'), false);
+  assert.equal(
+    interactions.some((interaction) => interaction.authorIdentity === account.identity.accountId),
+    false,
+  );
+  const reasons = pipeline.examinedWithoutWebmention().map((item) => item.reason);
+  assert.equal(reasons.filter((reason) => reason === 'not public on the silo').length, 1);
+  assert.equal(reasons.filter((reason) => reason === "the user's own action").length, 3);
+});
+
+test('a revoked Mastodon credential disables the account, a rate limit lengthens the interval, and a transient failure retries', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  const scheduler = new PollScheduler({
+    repo,
+    registry,
+    clock,
+    logger,
+    poll: (id) => pipeline.recordPoll(id),
+    random: () => 0.5,
+  });
+
+  const first = await scheduler.tick(clock.now());
+  assert.equal(first.runs[0]?.outcome, 'new-interactions');
+  const afterFirst = await repo.getSiloAccount(account.id);
+  assert.equal(afterFirst?.pollIntervalMs, MASTODON_POLL_BOUNDS.minMs);
+
+  fake.state.forcedError = {
+    path: '/api/v1/accounts/verify_credentials',
+    status: 429,
+    headers: { 'retry-after': '1800' },
+    remaining: 1,
+  };
+  clock.advance(120_000);
+  const limited = await scheduler.tick(clock.now());
+  assert.equal(limited.runs[0]?.outcome, 'rate-limited');
+  const afterLimit = await repo.getSiloAccount(account.id);
+  assert.equal(afterLimit?.pollIntervalMs, 1_800_000);
+  assert.ok((afterLimit?.pollIntervalMs ?? 0) > (afterFirst?.pollIntervalMs ?? 0));
+  assert.equal(afterLimit?.disabledAt, undefined);
+
+  fake.state.forcedError = {
+    path: '/api/v1/accounts/verify_credentials',
+    status: 503,
+    remaining: 1,
+  };
+  clock.advance(2_000_000);
+  const transient = await scheduler.tick(clock.now());
+  assert.equal(transient.runs[0]?.outcome, 'failed');
+  const afterTransient = await repo.getSiloAccount(account.id);
+  assert.equal(afterTransient?.disabledAt, undefined);
+  assert.equal(afterTransient?.pollIntervalMs, MASTODON_POLL_BOUNDS.maxMs);
+
+  fake.state.rejectToken = true;
+  clock.advance(4_000_000);
+  const revoked = await scheduler.tick(clock.now());
+  assert.equal(revoked.runs[0]?.outcome, 'disabled');
+  const disabled = await repo.getSiloAccount(account.id);
+  assert.ok(disabled?.disabledAt !== undefined);
+  assert.match(disabled?.disabledReason ?? '', /401/);
+  const requestsBeforeNextTick = fake.server.requests.length;
+  clock.advance(10_000_000);
+  const afterDisabled = await scheduler.tick(clock.now());
+  assert.equal(afterDisabled.runs.length, 0);
+  assert.equal(fake.server.requests.length, requestsBeforeNextTick);
+});
+
+test('the CLI connects a Mastodon account through its read-only redirect flow and the account view shows the derived identity', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-mastodon-cli-'));
+  const dataDirectory = join(directory, 'data');
+  const adminToken = 'mastodon-cli-management-token';
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const service = await startService({
+    config: parseConfiguration(
+      JSON.stringify({
+        ownSites: ['own.example'],
+        publicUrl: 'https://luigi.example',
+        dataDir: dataDirectory,
+        listen: '127.0.0.1:0',
+        adminToken,
+      }),
+    ),
+    credentialCipher: testCredentialCipher(),
+    registry,
+    transport: new ScriptedTransport(),
+    fetch: globalThis.fetch,
+    deliveryIntervalMs: 1_000,
+  });
+  t.after(async () => {
+    await service.stop();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const clientConfigPath = join(directory, 'client.json');
+  writeFileSync(
+    clientConfigPath,
+    JSON.stringify({
+      ownSites: ['own.example'],
+      publicUrl: 'https://luigi.example',
+      dataDir: dataDirectory,
+      listen: `127.0.0.1:${service.address.port}`,
+      adminToken,
+    }),
+    'utf8',
+  );
+
+  let stdout = '';
+  let stderr = '';
+  const codePromise = runCli(['connect', 'mastodon', '--config', clientConfigPath], {
+    cwd: directory,
+    env: { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY },
+    stdout: (text) => {
+      stdout += text;
+    },
+    stderr: (text) => {
+      stderr += text;
+    },
+  });
+
+  let authorizationUrl: string | undefined;
+  for (let attempt = 0; attempt < 200 && authorizationUrl === undefined; attempt += 1) {
+    authorizationUrl = /https?:\/\/\S+/.exec(stdout)?.[0];
+    if (authorizationUrl === undefined) await delay(10);
+  }
+  assert.ok(authorizationUrl !== undefined, `no authorization URL was printed:\n${stderr}`);
+  const parsed = new URL(authorizationUrl);
+  const returnedState = parsed.searchParams.get('state');
+  assert.equal(parsed.origin + parsed.pathname, `${fake.server.origin}/oauth/authorize`);
+  assert.equal(parsed.searchParams.get('response_type'), 'code');
+  assert.equal(parsed.searchParams.get('client_id'), 'luigi-client-id');
+  assert.equal(
+    parsed.searchParams.get('redirect_uri'),
+    `http://127.0.0.1:${service.address.port}/admin/oauth/callback`,
+  );
+  const requestedScopes = (parsed.searchParams.get('scope') ?? '').split(/\s+/);
+  assert.deepEqual(requestedScopes, [...MASTODON_SCOPES]);
+  assert.ok(requestedScopes.every((scope) => /^read(?::|$)/.test(scope)));
+
+  const authorizeResponse = await fetch(parsed, { redirect: 'manual' });
+  assert.equal(authorizeResponse.status, 302);
+  const callback = await fetch(authorizeResponse.headers.get('location') ?? '');
+  assert.equal(callback.status, 200);
+  assert.match(await callback.text(), /Account connected/);
+  assert.equal(await codePromise, 0, stderr);
+  const host = new URL(fake.server.origin).host;
+  assert.match(stdout, new RegExp(`connected mastodon @alice@${host.replace('.', '\\.')}`));
+  assert.equal(fake.tokenRequests.length, 1);
+  assert.equal(fake.tokenRequests[0]?.get('code'), 'one-time-code');
+  assert.equal(fake.tokenRequests[0]?.get('redirect_uri'), parsed.searchParams.get('redirect_uri'));
+  assert.ok(returnedState !== null);
+
+  const [account] = await service.repository.listSiloAccounts();
+  assert.ok(account !== undefined);
+  assert.equal(account.extensionId, 'mastodon');
+  assert.equal(account.identity.accountId, `@alice@${host}`);
+  assert.equal(testCredentialCipher().decrypt(account.credential), fake.state.token);
+  const listedResponse = await fetch(
+    `http://127.0.0.1:${service.address.port}/admin/api/accounts`,
+    { headers: { authorization: `Bearer ${adminToken}` } },
+  );
+  assert.equal(listedResponse.status, 200);
+  const listed = (await listedResponse.json()) as {
+    accounts: { extensionId: string; identity: { accountId: string } }[];
+  };
+  assert.equal(listed.accounts[0]?.extensionId, 'mastodon');
+  assert.equal(listed.accounts[0]?.identity.accountId, `@alice@${host}`);
+
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const stored = await service.repository.getSiloAccount(account.id);
+    if (stored?.lastPolledAt !== undefined) break;
+    await delay(10);
+  }
+  assert.ok((await service.repository.getSiloAccount(account.id))?.lastPolledAt !== undefined);
+});

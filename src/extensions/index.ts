@@ -1,14 +1,41 @@
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { MASTODON_DISPLAY_NAME, mastodonExtension } from './mastodon.ts';
+import type { MastodonExtensionOptions } from './mastodon.ts';
 
 /**
  * The extensions a shipped `luigi serve` process knows.
  *
  * The registry is the single place a built-in silo extension is registered.
- * The core pipeline and this service name none; the Mastodon and Telegram
- * tickets add their extensions here. Until then a running process can serve
- * source pages and run the poll/delivery loops, while tests register fixture
- * extensions directly through the service options.
+ * The core pipeline and this service name none. A caller can supply one
+ * extension's settings under its registry key; tests instead pass fixture
+ * registries directly through the service options.
  */
-export function createExtensionRegistry(): ExtensionRegistry {
-  return new ExtensionRegistry();
+export function createExtensionRegistry(
+  settings: Readonly<Record<string, unknown>> = {},
+): ExtensionRegistry {
+  const registry = new ExtensionRegistry();
+  const ids = ['mastodon', ...Object.keys(settings).filter((id) => id.startsWith('mastodon-'))];
+  for (const id of ids) {
+    const options = mastodonSettings(settings[id]);
+    const displayName =
+      id === 'mastodon'
+        ? MASTODON_DISPLAY_NAME
+        : `${MASTODON_DISPLAY_NAME} (${id.slice('mastodon-'.length)})`;
+    registry.register(mastodonExtension({ ...options, id, displayName }));
+  }
+  return registry;
+}
+
+function mastodonSettings(value: unknown): MastodonExtensionOptions {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return {};
+  }
+  const record = value as Record<string, unknown>;
+  const string = (name: string): string | undefined =>
+    typeof record[name] === 'string' ? record[name] : undefined;
+  return {
+    instanceUrl: string('instanceUrl'),
+    clientId: string('clientId'),
+    clientSecret: string('clientSecret'),
+  };
 }

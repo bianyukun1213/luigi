@@ -48,6 +48,7 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
 | `dataDir` | Required data directory. A relative path is resolved against the configuration file's directory. It is created if absent. |
 | `listen` | Required loopback `host:port` the HTTP listener binds (`127.0.0.1:8731`, `[::1]:8731`, or `localhost:8731`). A non-loopback address fails startup. |
 | `adminToken` | Required management token for the admin surface. |
+| `extensions` | Optional object keyed by extension id. The built-in `mastodon` extension reads its own `instanceUrl`, `clientId`, and `clientSecret` from this object. |
 
 The configuration is read once at startup; a change takes effect on the next
 restart. Startup validates the configuration and key, takes an exclusive lock on
@@ -56,6 +57,38 @@ polling and delivery. An empty data directory becomes a usable database without
 a separate migration step. A second process on the same `dataDir` exits
 non-zero with a message that the directory is already in use; the operating
 system releases the lock when the holding process exits or is killed.
+
+To connect a real Mastodon account, register an OAuth application by hand on
+the account's instance with read-only access and the redirect URI
+`http://<listen>/admin/oauth/callback` (for the example above,
+`http://127.0.0.1:8731/admin/oauth/callback`). Put the instance origin and the
+registered application's public client id and secret in the optional
+`extensions` object:
+
+```json
+{
+  "extensions": {
+    "mastodon": {
+      "instanceUrl": "https://mastodon.social",
+      "clientId": "your-application-client-id",
+      "clientSecret": "your-application-client-secret"
+    }
+  }
+}
+```
+
+Then run `luigi connect mastodon --config ./luigi.config.json`. The CLI prints
+the instance's authorization URL, requests only `read:accounts` and
+`read:statuses`, and completes the grant on the loopback callback. The
+authorization code is exchanged for an access token before the credential is
+encrypted and stored; the account view shows the derived `@user@instance`
+identity.
+
+For accounts on additional instances, add entries whose ids begin with
+`mastodon-` (for example `mastodon-work`) with their own `instanceUrl`,
+`clientId`, and `clientSecret`, then run `luigi connect mastodon-work`. Each
+alias is a separate registered extension and keeps its own credential and
+schedule.
 
 Source pages are served from the loopback listener at `/i/<opaqueId>` with no
 token, and the URL rendered in each page is built from `publicUrl`. The URL is

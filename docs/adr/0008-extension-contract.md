@@ -37,6 +37,10 @@ An item classified as null gets no record and no debug-level audit trail beyond 
 
 The extension returns a `nextCursor` string the core persists verbatim and hands back on the next poll. It carries the silo's native cursor. Refetching recent items each poll instead would multiply quota consumption on every silo with a reaction-enumeration call, and a timestamp cursor would drop interactions that share a second. The same native cursor is what makes the Telegram loss window detectable.
 
+### A redirect flow may exchange its authorization code
+
+Some silos issue a one-time authorization code on a redirect that is useless as a credential until it is exchanged at the silo's token URL. The extension declares the optional `exchangeAuthorizationCode(ctx, authorization)` method; the core hands it the callback's code, state, and redirect URI and stores the credential it returns. The extension then authenticates its identity and fetch calls with that stored credential, so it still holds no state between calls. An extension that omits the method keeps the original behavior: the callback's code is the credential. Core never learns the silo's token URL or client parameters.
+
 ### Poll cadence is a core policy between extension-declared bounds
 
 The extension declares `minMs` and `maxMs`. The core owns the policy inside them: faster for a newly added account, slower after a long silence, backed off when the silo reports a rate limit. The prior art's cadence rules are silo-independent, so putting the whole policy in the extension would make each one rewrite it; putting no bounds in the extension would make the core unable to back off a silo whose limits differ by three orders of magnitude.
