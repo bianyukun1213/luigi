@@ -1,3 +1,4 @@
+import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { mf2 } from 'microformats-parser';
 
 import { parseLinkHeader } from '../delivery/endpoint-discovery.ts';
@@ -45,6 +46,37 @@ export interface ParsedFeedDocument {
 
 type JsonRecord = Record<string, unknown>;
 
+/**
+ * XML feed parsing options.
+ *
+ * `preserveOrder` keeps every element in document order, so repeated
+ * `<entry>`, `<item>`, `<link>` and `<syndication>` elements never collapse
+ * into a single overwritten property and a single element is still walked as
+ * a one-item list. Namespace prefixes are stripped for local-name matching,
+ * text and attribute values stay strings, and entities/CDATA are decoded by
+ * the XML parser.
+ */
+const feedXmlParser = new XMLParser({
+  preserveOrder: true,
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  removeNSPrefix: true,
+  parseTagValue: false,
+  parseAttributeValue: false,
+  trimValues: false,
+  processEntities: true,
+  htmlEntities: true,
+  cdataPropName: false,
+  commentPropName: false,
+  ignoreDeclaration: true,
+  ignorePiTags: true,
+});
+
+const XML_TEXT_NODE = '#text';
+const XML_ATTRIBUTES_NODE = ':@';
+const XML_ATTRIBUTE_PREFIX = '@_';
+type XmlRecord = Record<string, unknown>;
+
 interface Mf2Item {
   readonly type?: readonly string[];
   readonly properties?: Record<string, readonly unknown[]>;
@@ -57,11 +89,6 @@ interface Mf2Document {
     Record<string, { readonly rels?: readonly string[]; readonly type?: string }>
   >;
   readonly items?: readonly Mf2Item[];
-}
-
-interface LinkElement {
-  readonly attrs: ReadonlyMap<string, string>;
-  readonly inner: string;
 }
 
 interface HtmlEntryFact {
@@ -95,7 +122,7 @@ export function parseFeedDocument(input: FeedDocumentInput): ParsedFeedDocument 
     contentType.includes('rss') ||
     contentType.includes('atom') ||
     /^<\?xml\b/i.test(trimmed) ||
-    /^<(?:rss|feed|rdf:RDF)\b/i.test(trimmed);
+    /^<(?:[\w.-]+:)?(?:rss|feed|rdf:RDF)\b/i.test(trimmed);
   if (isXml) {
     return parseXmlDocument(body, input.url, input.linkHeader);
   }
@@ -232,21 +259,27 @@ function parseXmlDocument(
   url: string,
   linkHeader: string | undefined,
 ): ParsedFeedDocument {
+  let document: unknown;
+  try {
+    if (XMLValidator.validate(body) !== true) {
+      return emptyXmlDocument(url, linkHeader);
+    }
+    document = feedXmlParser.parse(body);
+  } catch {
+    return emptyXmlDocument(url, linkHeader);
+  }
+
+  const rootNodes = Array.isArray(document) ? document : [];
   const rawEntries: ParsedFeedEntry[] = [];
 
-  const atomEntries = findElements(body, 'entry');
-  for (const entry of atomEntries) {
-    rawEntries.push(parseAtomEntry(entry.inner, url));
+  for (const entry of collectXmlElements(rootNodes, 'entry')) {
+    rawEntries.push(parseAtomEntry(entry, url));
+  }
+  for (const item of collectXmlElements(rootNodes, 'item')) {
+    rawEntries.push(parseRssEntry(item, url));
   }
 
-  const rssEntries = findElements(body, 'item');
-  for (const entry of rssEntries) {
-    rawEntries.push(parseRssEntry(entry.inner, url));
-  }
-
-  const headerSplit = /<(?:[\w.-]+:)?(?:entry|item)\b/i.exec(body);
-  const header = headerSplit === null ? body : body.slice(0, headerSplit.index);
-  const documentNext = nextFromElements(findElements(header, 'link'), url);
+  const documentNext = nextFromXml(rootNodes, url);
   const nextPageUrl = documentNext ?? nextFromLinkHeader(linkHeader, url);
 
   const merged = mergeAndOrderEntries(rawEntries);
@@ -258,17 +291,30 @@ function parseXmlDocument(
   };
 }
 
-function parseAtomEntry(block: string, base: string): ParsedFeedEntry {
-  const { permalink: linkedPermalink, syndication } = scanEntryLinks(block, base, false);
+function emptyXmlDocument(
+  base: string,
+  linkHeader: string | undefined,
+): ParsedFeedDocument {
+  const nextPageUrl = nextFromLinkHeader(linkHeader, base);
+  return {
+    feedUrls: [],
+    entries: [],
+    syndicationUrls: [],
+    ...(nextPageUrl === undefined ? {} : { nextPageUrl }),
+  };
+}
+
+function parseAtomEntry(entry: XmlRecord, base: string): ParsedFeedEntry {
+  const children = xmlChildrenOf(entry);
+  const { permalink: linkedPermalink, syndication } = scanEntryLinks(children, base, false);
   let permalink = linkedPermalink;
 
   if (permalink === undefined) {
-    const id = xmlText(findFirstElement(block, 'id')?.inner ?? '');
-    permalink = resolveHttpUrl(id, base, false);
+    permalink = resolveHttpUrl(xmlElementText(children, 'id'), base, false);
   }
 
-  const updatedAt = optionalText(xmlText(findFirstElement(block, 'updated')?.inner ?? ''));
-  const publishedAt = optionalText(xmlText(findFirstElement(block, 'published')?.inner ?? ''));
+  const updatedAt = optionalText(xmlElementText(children, 'updated'));
+  const publishedAt = optionalText(xmlElementText(children, 'published'));
 
   return {
     permalink: permalink ?? '',
@@ -278,22 +324,26 @@ function parseAtomEntry(block: string, base: string): ParsedFeedEntry {
   };
 }
 
-function parseRssEntry(block: string, base: string): ParsedFeedEntry {
-  const { permalink: linkedPermalink, syndication } = scanEntryLinks(block, base, true);
+function parseRssEntry(item: XmlRecord, base: string): ParsedFeedEntry {
+  const children = xmlChildrenOf(item);
+  const { permalink: linkedPermalink, syndication } = scanEntryLinks(children, base, true);
   let permalink = linkedPermalink;
 
   if (permalink === undefined) {
-    const guid = findFirstElement(block, 'guid');
-    if (guid !== undefined && (guid.attrs.get('ispermalink') ?? 'true').toLowerCase() !== 'false') {
-      permalink = resolveHttpUrl(xmlText(guid.inner), base, false);
+    const guid = firstXmlElement(children, 'guid');
+    if (
+      guid !== undefined &&
+      (xmlAttributes(guid).get('ispermalink') ?? 'true').toLowerCase() !== 'false'
+    ) {
+      permalink = resolveHttpUrl(xmlTextOf(xmlChildrenOf(guid)), base, false);
     }
   }
 
   const publishedAt =
-    optionalText(xmlText(findFirstElement(block, 'pubDate')?.inner ?? '')) ??
-    optionalText(xmlText(findFirstElement(block, 'published')?.inner ?? '')) ??
-    optionalText(xmlText(findFirstElement(block, 'date')?.inner ?? ''));
-  const updatedAt = optionalText(xmlText(findFirstElement(block, 'updated')?.inner ?? ''));
+    optionalText(xmlElementText(children, 'pubDate')) ??
+    optionalText(xmlElementText(children, 'published')) ??
+    optionalText(xmlElementText(children, 'date'));
+  const updatedAt = optionalText(xmlElementText(children, 'updated'));
 
   return {
     permalink: permalink ?? '',
@@ -304,19 +354,20 @@ function parseRssEntry(block: string, base: string): ParsedFeedEntry {
 }
 
 function scanEntryLinks(
-  block: string,
+  entryChildren: readonly unknown[],
   base: string,
   allowLinkText: boolean,
 ): { readonly permalink?: string; readonly syndication: Set<string> } {
   const syndication = new Set<string>();
   let permalink: string | undefined;
 
-  for (const link of findElements(block, 'link')) {
-    const relation = (link.attrs.get('rel') ?? '').toLowerCase();
-    const href = link.attrs.get('href');
+  for (const link of collectXmlElements(entryChildren, 'link')) {
+    const attributes = xmlAttributes(link);
+    const relation = (attributes.get('rel') ?? '').toLowerCase();
+    const href = attributes.get('href');
     if (href === undefined) {
       if (!allowLinkText || relation !== '' || permalink !== undefined) continue;
-      const resolved = resolveHttpUrl(xmlText(link.inner), base, false);
+      const resolved = resolveHttpUrl(xmlTextOf(xmlChildrenOf(link)), base, false);
       if (resolved !== undefined) permalink = resolved;
       continue;
     }
@@ -329,8 +380,8 @@ function scanEntryLinks(
     }
   }
 
-  for (const value of findElements(block, 'syndication')) {
-    const resolved = resolveHttpUrl(xmlText(value.inner), base, false);
+  for (const value of collectXmlElements(entryChildren, 'syndication')) {
+    const resolved = resolveHttpUrl(xmlTextOf(xmlChildrenOf(value)), base, false);
     if (resolved !== undefined) syndication.add(resolved);
   }
 
@@ -486,14 +537,28 @@ function nextRelationValues(
   return values;
 }
 
-function nextFromElements(
-  links: readonly LinkElement[],
-  base: string,
-): string | undefined {
+function nextFromXml(nodes: readonly unknown[], base: string): string | undefined {
+  const links: XmlRecord[] = [];
+  const visit = (list: readonly unknown[]): void => {
+    for (const candidate of list) {
+      if (!isRecord(candidate)) continue;
+      const name = xmlElementName(candidate);
+      if (name === undefined) continue;
+      const localName = name.toLowerCase();
+      // Entry/item links describe a post. Feed pagination links live on the
+      // feed or channel itself, outside any entry or item subtree.
+      if (localName === 'entry' || localName === 'item') continue;
+      if (localName === 'link') links.push(candidate);
+      visit(xmlChildren(candidate, name));
+    }
+  };
+  visit(nodes);
+
   for (const link of links) {
-    const relations = (link.attrs.get('rel') ?? '').toLowerCase().split(/\s+/);
+    const attributes = xmlAttributes(link);
+    const relations = (attributes.get('rel') ?? '').toLowerCase().split(/\s+/);
     if (!relations.includes('next')) continue;
-    const href = link.attrs.get('href');
+    const href = attributes.get('href');
     if (href === undefined) continue;
     const resolved = fetchableUrl(href, base);
     if (resolved !== undefined) return resolved;
@@ -501,79 +566,81 @@ function nextFromElements(
   return undefined;
 }
 
-function findElements(xml: string, localName: string): LinkElement[] {
-  const escaped = localName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const tag = `(?:[\\w.-]+:)?${escaped}`;
-  const pattern = new RegExp(
-    `<(?:${tag})\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/(?:${tag})\\s*>)`,
-    'gi',
-  );
-  const elements: LinkElement[] = [];
-  for (const match of xml.matchAll(pattern)) {
-    elements.push({
-      attrs: parseTagAttributes(match[1] ?? ''),
-      inner: match[2] ?? '',
-    });
+function collectXmlElements(nodes: readonly unknown[], localName: string): XmlRecord[] {
+  const wanted = localName.toLowerCase();
+  const found: XmlRecord[] = [];
+  const visit = (list: readonly unknown[]): void => {
+    for (const candidate of list) {
+      if (!isRecord(candidate)) continue;
+      const name = xmlElementName(candidate);
+      if (name === undefined) continue;
+      if (name.toLowerCase() === wanted) found.push(candidate);
+      visit(xmlChildren(candidate, name));
+    }
+  };
+  visit(nodes);
+  return found;
+}
+
+function firstXmlElement(
+  nodes: readonly unknown[],
+  localName: string,
+): XmlRecord | undefined {
+  return collectXmlElements(nodes, localName)[0];
+}
+
+function xmlElementText(nodes: readonly unknown[], localName: string): string {
+  const element = firstXmlElement(nodes, localName);
+  return element === undefined ? '' : xmlTextOf(xmlChildrenOf(element));
+}
+
+function xmlElementName(node: XmlRecord): string | undefined {
+  for (const key of Object.keys(node)) {
+    if (key !== XML_TEXT_NODE && key !== XML_ATTRIBUTES_NODE) return key;
   }
-  return elements;
+  return undefined;
 }
 
-function findFirstElement(xml: string, localName: string): LinkElement | undefined {
-  return findElements(xml, localName)[0];
+function xmlChildren(node: XmlRecord, name: string): readonly unknown[] {
+  const children = node[name];
+  return Array.isArray(children) ? children : [];
 }
 
-function parseTagAttributes(source: string): Map<string, string> {
+function xmlChildrenOf(node: XmlRecord): readonly unknown[] {
+  const name = xmlElementName(node);
+  return name === undefined ? [] : xmlChildren(node, name);
+}
+
+function xmlTextOf(nodes: readonly unknown[]): string {
+  const pieces: string[] = [];
+  const visit = (list: readonly unknown[]): void => {
+    for (const candidate of list) {
+      if (!isRecord(candidate)) continue;
+      const text = candidate[XML_TEXT_NODE];
+      if (typeof text === 'string') {
+        pieces.push(text);
+        continue;
+      }
+      const name = xmlElementName(candidate);
+      if (name !== undefined) visit(xmlChildren(candidate, name));
+    }
+  };
+  visit(nodes);
+  return pieces.join('').replace(/\s+/g, ' ').trim();
+}
+
+function xmlAttributes(node: XmlRecord): ReadonlyMap<string, string> {
   const attributes = new Map<string, string>();
-  const pattern = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
-  for (const match of source.matchAll(pattern)) {
-    const name = (match[1] ?? '').toLowerCase();
-    if (name === '') continue;
-    const value = match[2] ?? match[3] ?? match[4] ?? '';
-    attributes.set(name, decodeXmlEntities(value));
+  const raw = node[XML_ATTRIBUTES_NODE];
+  if (!isRecord(raw)) return attributes;
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value !== 'string') continue;
+    const name = key.startsWith(XML_ATTRIBUTE_PREFIX)
+      ? key.slice(XML_ATTRIBUTE_PREFIX.length)
+      : key;
+    attributes.set(name.toLowerCase(), value);
   }
   return attributes;
-}
-
-function xmlText(source: string): string {
-  if (source === '') return '';
-  const unwrapped = source.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]+>/g, '');
-  return decodeXmlEntities(unwrapped).replace(/\s+/g, ' ').trim();
-}
-
-function decodeXmlEntities(value: string): string {
-  return value
-    .replace(/&#x([0-9a-f]+);/gi, (match, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) ? safeCodePoint(code, match) : match;
-    })
-    .replace(/&#(\d+);/g, (match, decimal: string) => {
-      const code = Number.parseInt(decimal, 10);
-      return Number.isFinite(code) ? safeCodePoint(code, match) : match;
-    })
-    .replace(/&(amp|lt|gt|quot|apos);/g, (match, name: string) => {
-      switch (name) {
-        case 'amp':
-          return '&';
-        case 'lt':
-          return '<';
-        case 'gt':
-          return '>';
-        case 'quot':
-          return '"';
-        case 'apos':
-          return "'";
-        default:
-          return match;
-      }
-    });
-}
-
-function safeCodePoint(code: number, fallback: string): string {
-  try {
-    return String.fromCodePoint(code);
-  } catch {
-    return fallback;
-  }
 }
 
 function normalizedContentType(value: string | undefined): string {
