@@ -10,6 +10,9 @@ import { connect as tcpConnect, isIP, type Socket } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 
 import { isPublicAddress } from '../core/address-guard.ts';
+import { RESPONSE_TRUNCATED_HEADER } from '../extension/avatar.ts';
+
+export { RESPONSE_TRUNCATED_HEADER };
 
 /**
  * The HTTP client, where the specification's network-safety rules live once.
@@ -67,9 +70,11 @@ export class ProxyError extends Error {
 
 export interface GuardedRequest {
   readonly url: string;
-  readonly method: 'GET' | 'POST';
+  readonly method: 'GET' | 'POST' | 'PUT';
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string;
+  /** Binary request body, sent verbatim (used by the avatar storage PUT). */
+  readonly bodyBytes?: Uint8Array;
   readonly signal: AbortSignal;
   /** The most bytes of response body that will be read. */
   readonly sizeLimitBytes: number;
@@ -79,7 +84,10 @@ export interface GuardedResponse {
   readonly status: number;
   readonly url: string;
   readonly headers: Readonly<Record<string, string | undefined>>;
+  /** The body decoded as UTF-8. Kept for every existing text caller. */
   readonly body: string;
+  /** The exact response bytes, including binary data and non-UTF-8 sequences. */
+  readonly bytes: Uint8Array;
   /** False when the ceiling cut the body off before the response ended. */
   readonly complete: boolean;
   /** Stop downloading this response. Idempotent, and safe after it has ended. */
@@ -102,6 +110,20 @@ export interface GuardedFetch {
     url: string,
     form: Readonly<Record<string, string>>,
     options: Omit<GuardedRequest, 'url' | 'method' | 'body'>,
+  ): Promise<GuardedResponse>;
+  /**
+   * A binary PUT, whose redirects are never followed and whose body is sent as
+   * the exact bytes supplied. The route is the same guarded direct address or
+   * operator-configured CONNECT tunnel every other request uses.
+   */
+  putObject(
+    url: string,
+    options: {
+      readonly headers: Readonly<Record<string, string>>;
+      readonly body: Uint8Array;
+      readonly signal: AbortSignal;
+      readonly sizeLimitBytes: number;
+    },
   ): Promise<GuardedResponse>;
 }
 
@@ -205,7 +227,53 @@ export function createGuardedFetch(options: GuardedFetchOptions = {}): GuardedFe
       // receiver answers with is handed back rather than followed.
       return send(request, parsed);
     },
+
+    async putObject(url, putOptions) {
+      const parsed = assertEligibleUrl(parseUrl(url));
+      if (putOptions.signal.aborted) {
+        throw putOptions.signal.reason ?? new Error('the request was aborted');
+      }
+      const request: GuardedRequest = {
+        url: parsed.href,
+        method: 'PUT',
+        headers: headersForPut(putOptions.headers, putOptions.body.byteLength, parsed, userAgent),
+        bodyBytes: putOptions.body,
+        signal: putOptions.signal,
+        sizeLimitBytes: putOptions.sizeLimitBytes,
+      };
+      // A 3xx is the answer: a PUT is never turned into a followed request.
+      return send(request, parsed);
+    },
   };
+}
+
+/**
+ * Keep every SDK-prepared signed header exactly as given, merging only the
+ * headers a local HTTP client must supply itself. Content-Length is always the
+ * length of the bytes actually written, so a stale value cannot desynchronise
+ * the wire request from its body.
+ */
+function headersForPut(
+  supplied: Readonly<Record<string, string>>,
+  byteLength: number,
+  url: URL,
+  userAgent: string,
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const present = new Set<string>();
+  for (const [name, value] of Object.entries(supplied)) {
+    const lower = name.toLowerCase();
+    if (lower === 'content-length') continue;
+    // Host and User-Agent are merged over defaults by the shared request
+    // options, so normalizing their spelling prevents duplicate headers when a
+    // caller supplies them capitalized.
+    headers[lower === 'host' || lower === 'user-agent' ? lower : name] = value;
+    present.add(lower);
+  }
+  if (!present.has('host')) headers['host'] = url.host;
+  if (!present.has('user-agent')) headers['user-agent'] = userAgent;
+  headers['content-length'] = String(byteLength);
+  return headers;
 }
 
 /** Parse, and refuse anything that is not an HTTP or HTTPS URL. */
@@ -403,11 +471,16 @@ function performRequest(
         function settleResponse(): void {
           if (settled.done) return;
           settled.done = true;
+          const buffer = Buffer.concat(chunks);
+          const bytes = new Uint8Array(buffer);
+          const headers = flattenHeaders(incoming);
+          if (!complete) headers[RESPONSE_TRUNCATED_HEADER] = '1';
           resolve({
             status: incoming.statusCode ?? 0,
             url: url.href,
-            headers: flattenHeaders(incoming),
-            body: Buffer.concat(chunks).toString('utf8'),
+            headers,
+            body: buffer.toString('utf8'),
+            bytes,
             complete,
             abandon: () => incoming.destroy(),
           });
@@ -424,6 +497,9 @@ function performRequest(
       reject(error);
     });
     if (request.method === 'POST') outgoing.write(request.body ?? '');
+    else if (request.method === 'PUT' && request.bodyBytes !== undefined) {
+      outgoing.write(Buffer.from(request.bodyBytes));
+    }
     outgoing.end();
   });
 }

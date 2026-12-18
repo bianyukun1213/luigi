@@ -173,6 +173,39 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
     name: 'silo account loss windows',
     statements: [`ALTER TABLE silo_accounts ADD COLUMN loss_windows_json TEXT`],
   },
+  {
+    version: 7,
+    name: 'interaction author profile snapshot',
+    statements: [
+      `ALTER TABLE interactions ADD COLUMN author_display_name TEXT`,
+      `ALTER TABLE interactions ADD COLUMN author_handle TEXT`,
+      `ALTER TABLE interactions ADD COLUMN author_profile_url TEXT`,
+    ],
+  },
+  {
+    version: 8,
+    name: 'avatar snapshot fields and durable avatar jobs',
+    statements: [
+      `ALTER TABLE interactions ADD COLUMN author_avatar_url TEXT`,
+      `ALTER TABLE interactions ADD COLUMN avatar_version INTEGER NOT NULL DEFAULT 0`,
+      `CREATE TABLE avatar_jobs (
+         id               TEXT PRIMARY KEY,
+         interaction_id   TEXT NOT NULL UNIQUE REFERENCES interactions(id) ON DELETE CASCADE,
+         mode             TEXT NOT NULL CHECK (mode IN ('download', 'upload')),
+         descriptor       TEXT,
+         bytes_blob       BLOB,
+         media_type       TEXT,
+         content_hash     TEXT,
+         snapshot_version INTEGER NOT NULL,
+         attempts         INTEGER NOT NULL,
+         last_error       TEXT,
+         next_attempt_at  INTEGER NOT NULL,
+         created_at       INTEGER NOT NULL,
+         updated_at       INTEGER NOT NULL
+       ) STRICT`,
+      `CREATE INDEX avatar_jobs_due ON avatar_jobs (next_attempt_at)`,
+    ],
+  },
 ];
 
 /** The newest schema version this build knows how to produce. */

@@ -14,11 +14,13 @@ import type { LinkRef, LossWindow, SiloIdentity } from '../extension/interface.t
 import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import { DELIVERY_STATES, SOURCE_PAGE_STATES } from './interface.ts';
 import type {
+  AvatarJobRecord,
   CrawledPageRecord,
   DiscoveredSyndicationUpdate,
   DiscoveryStateRecord,
   InteractionRecord,
   ListSyndicationMappingsOptions,
+  NewAvatarJob,
   NewInteraction,
   NewSiloAccount,
   NewSourcePage,
@@ -30,11 +32,13 @@ import type {
   SyndicationMappingRecord,
   TargetRecord,
 } from './interface.ts';
+import { AVATAR_JOB_MODES } from './interface.ts';
 import type { Migration } from './migrations.ts';
 import { SCHEMA_MIGRATIONS, migrate } from './migrations.ts';
 import type { Row } from './sqlite-values.ts';
 import {
   bindBoolean,
+  bindBytes,
   bindInstant,
   bindInteger,
   bindJson,
@@ -45,6 +49,7 @@ import {
   jsonAt,
   oneOfAt,
   optionalInstantAt,
+  optionalBytesAt,
   optionalIntegerAt,
   optionalTextAt,
   textAt,
@@ -247,9 +252,11 @@ export class SqliteRepository implements Repository {
         this.#db
           .prepare(
             `INSERT INTO interactions
-               (id, silo_account_id, silo_item_id, kind, author_identity, body,
+               (id, silo_account_id, silo_item_id, kind, author_identity,
+                author_display_name, author_handle, author_profile_url,
+                author_avatar_url, avatar_version, body,
                 silo_url, published_at, links_json, content_hash, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -257,6 +264,11 @@ export class SqliteRepository implements Repository {
             interaction.siloItemId,
             interaction.kind,
             interaction.authorIdentity,
+            bindText(interaction.authorDisplayName),
+            bindText(interaction.authorHandle),
+            bindText(interaction.authorProfileUrl),
+            bindText(interaction.authorAvatarUrl),
+            interaction.avatarVersion ?? 0,
             interaction.body,
             bindText(interaction.siloUrl),
             toEpoch(interaction.publishedAt),
@@ -305,9 +317,11 @@ export class SqliteRepository implements Repository {
     await this.#write(() => {
       const result = this.#db
         .prepare(
-          `UPDATE interactions SET
+            `UPDATE interactions SET
              silo_account_id = ?, silo_item_id = ?, kind = ?, author_identity = ?,
-             body = ?, silo_url = ?, published_at = ?, links_json = ?, content_hash = ?,
+             author_display_name = ?, author_handle = ?, author_profile_url = ?,
+             author_avatar_url = ?, avatar_version = ?, body = ?, silo_url = ?,
+             published_at = ?, links_json = ?, content_hash = ?,
              updated_at = ?
            WHERE id = ?`,
         )
@@ -316,6 +330,11 @@ export class SqliteRepository implements Repository {
           interaction.siloItemId,
           interaction.kind,
           interaction.authorIdentity,
+          bindText(interaction.authorDisplayName),
+          bindText(interaction.authorHandle),
+          bindText(interaction.authorProfileUrl),
+          bindText(interaction.authorAvatarUrl),
+          interaction.avatarVersion,
           interaction.body,
           bindText(interaction.siloUrl),
           toEpoch(interaction.publishedAt),
@@ -327,6 +346,105 @@ export class SqliteRepository implements Repository {
           interaction.id,
         );
       requireChanged(result, 'interaction', interaction.id);
+    });
+  }
+
+  // -- avatar jobs -----------------------------------------------------------
+
+  async replaceAvatarJob(job: NewAvatarJob): Promise<AvatarJobRecord> {
+    return this.#write(() => {
+      const interaction = this.#one(
+        'SELECT id FROM interactions WHERE id = ?',
+        job.interactionId,
+      );
+      if (interaction === undefined) {
+        throw new NoSuchRecordError('interaction', job.interactionId);
+      }
+      const id = this.#newId();
+      const now = toEpoch(this.#clock.now());
+      this.#db
+        .prepare('DELETE FROM avatar_jobs WHERE interaction_id = ?')
+        .run(job.interactionId);
+      this.#db
+        .prepare(
+          `INSERT INTO avatar_jobs
+             (id, interaction_id, mode, descriptor, bytes_blob, media_type, content_hash,
+              snapshot_version, attempts, last_error, next_attempt_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          job.interactionId,
+          job.mode,
+          bindText(job.descriptor),
+          bindBytes(job.bytes),
+          bindText(job.mediaType),
+          bindText(job.contentHash),
+          job.snapshotVersion,
+          job.attempts ?? 0,
+          bindText(job.lastError),
+          toEpoch(job.nextAttemptAt),
+          now,
+          now,
+        );
+      return this.#must(this.#readAvatarJobById(id), 'avatar job', id);
+    });
+  }
+
+  async getAvatarJob(interactionId: string): Promise<AvatarJobRecord | undefined> {
+    const row = this.#one(
+      'SELECT * FROM avatar_jobs WHERE interaction_id = ?',
+      interactionId,
+    );
+    return row === undefined ? undefined : toAvatarJob(row);
+  }
+
+  async listDueAvatarJobs(now: Date): Promise<AvatarJobRecord[]> {
+    return this.#all(
+      `SELECT * FROM avatar_jobs
+        WHERE next_attempt_at <= ?
+        ORDER BY next_attempt_at ASC, created_at ASC, id ASC`,
+      toEpoch(now),
+    ).map(toAvatarJob);
+  }
+
+  async nextAvatarJobAt(): Promise<Date | undefined> {
+    const row = this.#one('SELECT MIN(next_attempt_at) AS next FROM avatar_jobs');
+    const value = row?.['next'];
+    return typeof value === 'number' ? new Date(value) : undefined;
+  }
+
+  async updateAvatarJob(job: AvatarJobRecord): Promise<void> {
+    await this.#write(() => {
+      const result = this.#db
+        .prepare(
+          `UPDATE avatar_jobs SET
+             interaction_id = ?, mode = ?, descriptor = ?, bytes_blob = ?, media_type = ?,
+             content_hash = ?, snapshot_version = ?, attempts = ?, last_error = ?,
+             next_attempt_at = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          job.interactionId,
+          job.mode,
+          bindText(job.descriptor),
+          bindBytes(job.bytes),
+          bindText(job.mediaType),
+          bindText(job.contentHash),
+          job.snapshotVersion,
+          job.attempts,
+          bindText(job.lastError),
+          toEpoch(job.nextAttemptAt),
+          toEpoch(this.#clock.now()),
+          job.id,
+        );
+      requireChanged(result, 'avatar job', job.id);
+    });
+  }
+
+  async deleteAvatarJob(id: string): Promise<void> {
+    await this.#write(() => {
+      this.#db.prepare('DELETE FROM avatar_jobs WHERE id = ?').run(id);
     });
   }
 
@@ -719,6 +837,11 @@ export class SqliteRepository implements Repository {
     return row === undefined ? undefined : toSyndicationMapping(row);
   }
 
+  #readAvatarJobById(id: string): AvatarJobRecord | undefined {
+    const row = this.#one('SELECT * FROM avatar_jobs WHERE id = ?', id);
+    return row === undefined ? undefined : toAvatarJob(row);
+  }
+
   /** A just-written record, which is absent only if the write did not land. */
   #must<T>(record: T | undefined, what: string, id: string): T {
     if (record === undefined) {
@@ -777,17 +900,49 @@ function lossWindowsAt(row: Row, column: string): readonly LossWindow[] | undefi
 }
 
 function toInteraction(row: Row): InteractionRecord {
+  const authorDisplayName = optionalTextAt(row, 'author_display_name');
+  const authorHandle = optionalTextAt(row, 'author_handle');
+  const authorProfileUrl = optionalTextAt(row, 'author_profile_url');
+  const authorAvatarUrl = optionalTextAt(row, 'author_avatar_url');
   return {
     id: textAt(row, 'id'),
     siloAccountId: textAt(row, 'silo_account_id'),
     siloItemId: textAt(row, 'silo_item_id'),
     kind: oneOfAt(row, 'kind', INTERACTION_KINDS),
     authorIdentity: textAt(row, 'author_identity'),
+    ...(authorDisplayName === undefined ? {} : { authorDisplayName }),
+    ...(authorHandle === undefined ? {} : { authorHandle }),
+    ...(authorProfileUrl === undefined ? {} : { authorProfileUrl }),
+    ...(authorAvatarUrl === undefined ? {} : { authorAvatarUrl }),
+    avatarVersion: integerAt(row, 'avatar_version'),
     body: textAt(row, 'body'),
     siloUrl: optionalTextAt(row, 'silo_url'),
     publishedAt: instantAt(row, 'published_at'),
     links: jsonAt<LinkRef[]>(row, 'links_json'),
     contentHash: textAt(row, 'content_hash'),
+    createdAt: instantAt(row, 'created_at'),
+    updatedAt: instantAt(row, 'updated_at'),
+  };
+}
+
+function toAvatarJob(row: Row): AvatarJobRecord {
+  const descriptor = optionalTextAt(row, 'descriptor');
+  const bytes = optionalBytesAt(row, 'bytes_blob');
+  const mediaType = optionalTextAt(row, 'media_type');
+  const contentHash = optionalTextAt(row, 'content_hash');
+  const lastError = optionalTextAt(row, 'last_error');
+  return {
+    id: textAt(row, 'id'),
+    interactionId: textAt(row, 'interaction_id'),
+    mode: oneOfAt(row, 'mode', AVATAR_JOB_MODES),
+    ...(descriptor === undefined ? {} : { descriptor }),
+    ...(bytes === undefined ? {} : { bytes }),
+    ...(mediaType === undefined ? {} : { mediaType: mediaType as AvatarJobRecord['mediaType'] }),
+    ...(contentHash === undefined ? {} : { contentHash }),
+    snapshotVersion: integerAt(row, 'snapshot_version'),
+    attempts: integerAt(row, 'attempts'),
+    ...(lastError === undefined ? {} : { lastError }),
+    nextAttemptAt: instantAt(row, 'next_attempt_at'),
     createdAt: instantAt(row, 'created_at'),
     updatedAt: instantAt(row, 'updated_at'),
   };

@@ -6,7 +6,10 @@ import { isUnspecifiedAddress } from '../core/address-guard.ts';
 import { errorMessage } from '../core/errors.ts';
 import type { CredentialCipher } from '../core/credential-cipher.ts';
 import { CredentialCipher as Cipher } from '../core/credential-cipher.ts';
+import type { AvatarStorageCredentials } from '../core/avatar-storage.ts';
 import { normalizeBasePath } from '../core/opaque-id.ts';
+
+export type { AvatarStorageCredentials } from '../core/avatar-storage.ts';
 import { canonicalDomain } from '../core/own-sites.ts';
 import type { OutboundProxy } from '../delivery/guarded-fetch.ts';
 
@@ -25,6 +28,22 @@ export const DEFAULT_CONFIG_PATH = 'luigi.config.json';
 export interface ListenAddress {
   readonly host: string;
   readonly port: number;
+}
+
+/**
+ * Optional object storage for immutable, content-addressed avatars. The
+ * endpoint is where uploads go; `publicBaseUrl` is the origin (and optional
+ * path) rendered pages use, so a cache in front of the bucket is independent
+ * from the upload endpoint.
+ */
+export interface AvatarStorageSettings {
+  readonly endpoint: string;
+  readonly bucket: string;
+  readonly publicBaseUrl: string;
+  readonly region: string;
+  readonly keyPrefix: string;
+  readonly forcePathStyle: boolean;
+  readonly credentials: AvatarStorageCredentials;
 }
 
 export interface Configuration {
@@ -46,6 +65,11 @@ export interface Configuration {
    * and own-site discovery keep using the direct guarded client.
    */
   readonly outboundProxy?: OutboundProxy;
+  /**
+   * Optional avatar storage. Absent means no avatar work is performed at all;
+   * the credentials come only from the environment, never from this file.
+   */
+  readonly avatarStorage?: AvatarStorageSettings;
 }
 
 /** A configuration value that cannot be used, naming the setting to fix. */
@@ -64,6 +88,11 @@ export interface ParseConfigurationOptions {
   readonly configPath?: string;
   /** Base for resolving a relative `dataDir`. Defaults to the config file's directory or cwd. */
   readonly baseDir?: string;
+  /**
+   * Environment used to read the storage credentials when `avatarStorage` is
+   * present. Defaults to `process.env`.
+   */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 /**
@@ -99,6 +128,10 @@ export function parseConfiguration(
   const adminToken = parseAdminToken(object['adminToken']);
   const extensions = parseExtensions(object['extensions']);
   const outboundProxy = parseOutboundProxy(object['outboundProxy']);
+  const avatarStorage = parseAvatarStorage(
+    object['avatarStorage'],
+    options.env ?? process.env,
+  );
 
   const baseDir =
     options.baseDir ??
@@ -115,11 +148,15 @@ export function parseConfiguration(
     adminToken,
     ...(extensions === undefined ? {} : { extensions }),
     ...(outboundProxy === undefined ? {} : { outboundProxy }),
+    ...(avatarStorage === undefined ? {} : { avatarStorage }),
   };
 }
 
 /** Read the configuration file once. A missing or unreadable file is a startup error. */
-export function loadConfiguration(configPath: string): Configuration {
+export function loadConfiguration(
+  configPath: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Configuration {
   const resolved = resolve(configPath);
   let text: string;
   try {
@@ -130,7 +167,7 @@ export function loadConfiguration(configPath: string): Configuration {
       `cannot read configuration file ${resolved}: ${errorMessage(error)}`,
     );
   }
-  return parseConfiguration(text, { configPath: resolved });
+  return parseConfiguration(text, { configPath: resolved, env });
 }
 
 /** The validated non-secret settings together with the one credential cipher. */
@@ -148,7 +185,7 @@ export function loadServiceSettings(
   configPath: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ServiceSettings {
-  const config = loadConfiguration(configPath);
+  const config = loadConfiguration(configPath, env);
   const credentialCipher = Cipher.fromEnv(env);
   return { config, credentialCipher };
 }
@@ -320,6 +357,238 @@ function parseOutboundProxy(value: unknown): OutboundProxy | undefined {
   const host = parsed.hostname.replace(/^\[|\]$/g, '');
   if (host === '') throw bad('the proxy host is empty');
   return { host, port };
+}
+
+/**
+ * Validate the optional avatar storage block and read its credentials from the
+ * environment. Nothing here opens a socket: a storage outage at startup is
+ * discovered by the durable avatar loop, never by a connectivity probe.
+ */
+function parseAvatarStorage(
+  value: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+): AvatarStorageSettings | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new ConfigurationError(
+      'avatarStorage',
+      'avatarStorage must be a JSON object with endpoint, bucket, and publicBaseUrl',
+    );
+  }
+  const object = value as Record<string, unknown>;
+
+  const endpoint = parseAvatarEndpoint(object['endpoint']);
+  const bucket = parseAvatarBucket(object['bucket']);
+  const publicBaseUrl = parseAvatarPublicBaseUrl(object['publicBaseUrl']);
+  const region = parseAvatarRegion(object['region']);
+  const keyPrefix = parseAvatarKeyPrefix(object['keyPrefix']);
+  const forcePathStyle = parseAvatarForcePathStyle(object['forcePathStyle']);
+  const credentials = parseAvatarCredentials(env);
+
+  return {
+    endpoint,
+    bucket,
+    publicBaseUrl,
+    region,
+    keyPrefix,
+    forcePathStyle,
+    credentials,
+  };
+}
+
+function parseAvatarEndpoint(value: unknown): string {
+  const setting = 'avatarStorage.endpoint';
+  if (value === undefined || value === null) {
+    throw new ConfigurationError(setting, `${setting} is required when avatarStorage is configured`);
+  }
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must be an absolute http(s) URL, for example https://account.r2.cloudflarestorage.com`,
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(value.trim());
+  } catch {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must be an absolute http(s) URL: ${JSON.stringify(value)}`,
+    );
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    parsed.hostname === '' ||
+    parsed.username !== '' ||
+    parsed.password !== ''
+  ) {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must be an absolute http(s) URL without credentials: ${JSON.stringify(value)}`,
+    );
+  }
+  if (parsed.search !== '' || parsed.hash !== '') {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must not contain a query string or fragment: ${JSON.stringify(value)}`,
+    );
+  }
+  const path = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${path === '/' ? '' : path}`;
+}
+
+function parseAvatarBucket(value: unknown): string {
+  const setting = 'avatarStorage.bucket';
+  if (value === undefined || value === null) {
+    throw new ConfigurationError(setting, `${setting} is required when avatarStorage is configured`);
+  }
+  if (typeof value !== 'string' || value === '') {
+    throw new ConfigurationError(setting, `${setting} must be a non-empty string`);
+  }
+  if (
+    value.trim() !== value ||
+    /\s/.test(value) ||
+    value.includes('/') ||
+    value.includes('\\') ||
+    value.includes('..')
+  ) {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must not contain whitespace, slashes, or '..': ${JSON.stringify(value)}`,
+    );
+  }
+  return value;
+}
+
+function parseAvatarPublicBaseUrl(value: unknown): string {
+  const setting = 'avatarStorage.publicBaseUrl';
+  if (value === undefined || value === null) {
+    throw new ConfigurationError(setting, `${setting} is required when avatarStorage is configured`);
+  }
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must be an absolute http(s) URL, for example https://avatars.example.com`,
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(value.trim());
+  } catch {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must be an absolute http(s) URL: ${JSON.stringify(value)}`,
+    );
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    parsed.hostname === ''
+  ) {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must be an absolute http(s) URL: ${JSON.stringify(value)}`,
+    );
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must not contain credentials: ${JSON.stringify(value)}`,
+    );
+  }
+  if (parsed.search !== '' || parsed.hash !== '') {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must not contain a query string or fragment: ${JSON.stringify(value)}`,
+    );
+  }
+  return `${parsed.origin}${normalizeBasePath(parsed.pathname)}`;
+}
+
+function parseAvatarRegion(value: unknown): string {
+  const setting = 'avatarStorage.region';
+  if (value === undefined || value === null) return 'auto';
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must be a non-empty string such as "auto"`,
+    );
+  }
+  return value.trim();
+}
+
+function parseAvatarKeyPrefix(value: unknown): string {
+  const setting = 'avatarStorage.keyPrefix';
+  if (value === undefined || value === null) return 'avatars/';
+  if (typeof value !== 'string' || value === '') {
+    throw new ConfigurationError(setting, `${setting} must be a non-empty relative path prefix`);
+  }
+  if (
+    value.startsWith('/') ||
+    value.includes('\\') ||
+    value.includes('?') ||
+    value.includes('#') ||
+    /[\s\u0000-\u001f\u007f]/.test(value)
+  ) {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must be a path-safe relative prefix: ${JSON.stringify(value)}`,
+    );
+  }
+  const withoutTrailing = value.replace(/\/+$/, '');
+  if (withoutTrailing === '') {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must name at least one path segment: ${JSON.stringify(value)}`,
+    );
+  }
+  const segments = withoutTrailing.split('/');
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must not contain empty, "." or ".." path segments: ${JSON.stringify(value)}`,
+    );
+  }
+  return `${withoutTrailing}/`;
+}
+
+function parseAvatarForcePathStyle(value: unknown): boolean {
+  const setting = 'avatarStorage.forcePathStyle';
+  if (value === undefined || value === null) return false;
+  if (typeof value !== 'boolean') {
+    throw new ConfigurationError(setting, `${setting} must be true or false`);
+  }
+  return value;
+}
+
+function parseAvatarCredentials(
+  env: Readonly<Record<string, string | undefined>>,
+): AvatarStorageCredentials {
+  const read = (name: string): string | undefined => {
+    const raw = env[name];
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    return trimmed === '' ? undefined : trimmed;
+  };
+  const accessKeyId = read('AWS_ACCESS_KEY_ID');
+  if (accessKeyId === undefined) {
+    throw new ConfigurationError(
+      'AWS_ACCESS_KEY_ID',
+      'AWS_ACCESS_KEY_ID is required in the environment when avatarStorage is configured',
+    );
+  }
+  const secretAccessKey = read('AWS_SECRET_ACCESS_KEY');
+  if (secretAccessKey === undefined) {
+    throw new ConfigurationError(
+      'AWS_SECRET_ACCESS_KEY',
+      'AWS_SECRET_ACCESS_KEY is required in the environment when avatarStorage is configured',
+    );
+  }
+  const sessionToken = read('AWS_SESSION_TOKEN');
+  return {
+    accessKeyId,
+    secretAccessKey,
+    ...(sessionToken === undefined ? {} : { sessionToken }),
+  };
 }
 
 function requireNonEmptyString(object: Record<string, unknown>, name: string): string {

@@ -1,0 +1,198 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import type { AvatarUploader, AvatarUploadInput } from './avatar-storage.ts';
+import { inspectAvatarImage } from './avatar.ts';
+import { Pipeline } from './pipeline.ts';
+import { ExtensionRegistry } from '../extension/registry.ts';
+import { fakeExtension } from '../fixtures/fake-extension.ts';
+import { pngBytes } from '../fixtures/avatar-images.ts';
+import { countingIds, item, link, testCredentialCipher } from '../fixtures/harness.ts';
+import {
+  CollectingLogger,
+  FakeClock,
+  ScriptedTransport,
+  stubFetch,
+} from '../fixtures/test-doubles.ts';
+import { SqliteRepository } from '../repository/sqlite.ts';
+
+class FakeUploader implements AvatarUploader {
+  readonly uploads: AvatarUploadInput[] = [];
+
+  publicUrl(key: string): string {
+    return `https://avatars.example.com/avatars/${key}`;
+  }
+
+  async upload(input: AvatarUploadInput): Promise<{ url: string }> {
+    this.uploads.push({ ...input, bytes: Uint8Array.from(input.bytes) });
+    return { url: this.publicUrl(input.key) };
+  }
+}
+
+const DOWNLOAD_ITEM = item({
+  id: 'durable-reply',
+  classified: 'in-reply-to',
+  body: 'A reply whose avatar downloads later.',
+  links: [link('https://own.example/post/1')],
+  profile: {
+    displayName: 'Bob B.',
+    handle: '@bob@fake.example',
+    profileUrl: 'https://fake.example/@bob',
+    avatar: { kind: 'descriptor', descriptor: 'https://silo.example/avatars/bob' },
+  },
+});
+
+test('a pending download job survives SQLite close and reopen, retries with backoff, then transitions in place to upload and renders the avatar without redelivery', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-avatar-download-durable-'));
+  const dataDirectory = join(directory, 'data');
+  const opened: SqliteRepository[] = [];
+  t.after(async () => {
+    for (const repo of opened) await repo.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const clock = new FakeClock('2026-03-01T00:00:00.000Z');
+  const logger = new CollectingLogger();
+  const transport = new ScriptedTransport();
+  const uploader = new FakeUploader();
+  const bytes = pngBytes(93);
+  let failing = true;
+  const credentialsSeen: string[] = [];
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [DOWNLOAD_ITEM],
+    fetchAvatar: async (_ctx, _identity, _authorIdentity, descriptor, credential) => {
+      credentialsSeen.push(`${descriptor}|${credential}`);
+      if (failing) throw new Error('the silo temporarily answered 503');
+      return { kind: 'bytes', bytes };
+    },
+  });
+  const registry = new ExtensionRegistry();
+  registry.register(extension);
+  const cipher = testCredentialCipher();
+
+  const firstRepo = new SqliteRepository({
+    dataDirectory,
+    clock,
+    newId: countingIds('rec-a'),
+  });
+  opened.push(firstRepo);
+  const firstPipeline = new Pipeline({
+    repo: firstRepo,
+    registry,
+    transport,
+    credentialCipher: cipher,
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: stubFetch(),
+    avatarStorage: uploader,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await firstPipeline.connectAccount({
+    extensionId: 'fake',
+    credential: 'first-credential',
+  });
+  const poll = await firstPipeline.recordPoll(account.id);
+  assert.equal(poll.created, 1);
+  assert.equal(transport.requests.length, 1);
+  const interaction = await firstRepo.findInteractionBySiloItem(account.id, 'durable-reply');
+  assert.ok(interaction !== undefined);
+  const page = await firstRepo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  const before = await firstPipeline.renderSourcePage(page.opaqueId);
+  assert.ok(before !== undefined);
+  assert.equal(before.html.includes('<img'), false);
+
+  const failed = await firstPipeline.runAvatarJobs();
+  assert.equal(failed.attempted, 1);
+  assert.equal(failed.failed, 1);
+  const pending = await firstRepo.getAvatarJob(interaction.id);
+  assert.ok(pending !== undefined);
+  assert.equal(pending.mode, 'download');
+  assert.equal(pending.attempts, 1);
+  assert.equal(pending.nextAttemptAt.getTime(), clock.now().getTime() + 5_000);
+  assert.equal(pending.descriptor, 'https://silo.example/avatars/bob');
+  await firstRepo.close();
+
+  // A brand new repository and pipeline resume from SQLite after the backoff.
+  clock.advance(5_000);
+  const secondRepo = new SqliteRepository({
+    dataDirectory,
+    clock,
+    newId: countingIds('rec-b'),
+  });
+  opened.push(secondRepo);
+  const reopenedJob = await secondRepo.getAvatarJob(interaction.id);
+  assert.ok(reopenedJob !== undefined);
+  assert.equal(reopenedJob.id, pending.id);
+  assert.equal(reopenedJob.mode, 'download');
+  assert.equal(reopenedJob.attempts, 1);
+  assert.equal(reopenedJob.descriptor, 'https://silo.example/avatars/bob');
+  assert.equal(reopenedJob.lastError, pending.lastError);
+  const reopenedInteraction = await secondRepo.getInteraction(interaction.id);
+  assert.ok(reopenedInteraction !== undefined);
+  assert.equal(reopenedInteraction.avatarVersion, 1);
+
+  const secondPipeline = new Pipeline({
+    repo: secondRepo,
+    registry,
+    transport,
+    credentialCipher: cipher,
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: stubFetch(),
+    avatarStorage: uploader,
+    mintOpaqueId: countingIds('opaque-b'),
+  });
+  failing = false;
+  const recovered = await secondPipeline.runAvatarJobs();
+  assert.equal(recovered.attempted, 2, 'download then upload in the same pass');
+  assert.equal(recovered.succeeded, 1);
+  assert.equal(recovered.failed, 0);
+  assert.deepEqual(credentialsSeen, [
+    'https://silo.example/avatars/bob|first-credential',
+    'https://silo.example/avatars/bob|first-credential',
+  ]);
+  assert.equal(uploader.uploads.length, 1);
+  const inspection = inspectAvatarImage(bytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  const storedAfter = await secondRepo.getInteraction(interaction.id);
+  assert.ok(storedAfter !== undefined);
+  assert.equal(storedAfter.authorAvatarUrl, uploader.publicUrl(inspection.avatar.key));
+  assert.equal(storedAfter.avatarVersion, 1, 'the in-place transition kept the snapshot version');
+  assert.equal(await secondRepo.getAvatarJob(interaction.id), undefined);
+
+  const after = await secondPipeline.renderSourcePage(page.opaqueId);
+  assert.ok(after !== undefined);
+  assert.notEqual(after.etag, before.etag, 'the page ETag changed after recovery');
+  assert.ok(after.html.includes(`src="${uploader.publicUrl(inspection.avatar.key)}"`));
+  assert.ok(after.html.includes('u-photo'));
+  assert.equal(transport.requests.length, 1, 'recovery and restart never redeliver the Webmention');
+  const targetPage = await secondRepo.findSourcePageByOpaqueId(page.opaqueId);
+  assert.ok(targetPage !== undefined);
+  const targets = await secondRepo.listTargets(targetPage.id);
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0]?.state, 'sent');
+  assert.equal(targets[0]?.attempts, 1);
+
+  const messages = logger.messages();
+  for (const message of [
+    'avatar job enqueued',
+    'avatar download attempted',
+    'avatar download failed',
+    'avatar download recovered',
+    'avatar upload attempted',
+    'avatar upload recovered',
+  ]) {
+    assert.ok(messages.includes(message), `logged ${message}`);
+  }
+  assert.equal(JSON.stringify(logger.entries).includes('first-credential'), false);
+});

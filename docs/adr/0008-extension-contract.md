@@ -11,6 +11,10 @@ Amended by ADR-0018: extension traffic may be tunnelled through an
 operator-configured outbound HTTP proxy, where the proxy resolves the target
 address.
 
+Amended by ADR-0019: normalized interactions may carry an optional author
+profile, and an extension may implement an optional deferred-avatar
+operation.
+
 ## Context
 
 ADR-0002 fixed the split — the extension normalizes, the core interprets and delivers. This records the contract's actual shape, which was settled by five follow-on decisions about where individual judgements live.
@@ -51,11 +55,41 @@ The extension declares `minMs` and `maxMs`. The core owns the policy inside them
 
 ### Services are injected, never constructed
 
-The extension receives `fetch`, an abort signal, and a logger. The instrumented `fetch` is where rate limiting, timeouts, and the safe-transport rules live — including the Webmention specification's requirement that a sender not be usable to reach internal addresses. An extension that held its own HTTP client would have a way around all of it.
+The extension receives `fetch`, an abort signal, a logger, and an optional `avatarsEnabled` flag that is true only when the core has avatar storage configured. The instrumented `fetch` is where rate limiting, timeouts, and the safe-transport rules live — including the Webmention specification's requirement that a sender not be usable to reach internal addresses. An extension that held its own HTTP client would have a way around all of it.
+
+### Author profiles and deferred avatars are optional
+
+`normalize` may include an optional `authorProfile` on the normalized
+interaction: trimmed display name, handle, an absolute HTTP(S) profile URL, and
+an optional avatar. The avatar is either candidate image bytes already
+downloaded during `fetchItems` or `fetchItem` through the injected `fetch`, or a
+small extension-owned retry descriptor. Normalization stays pure and
+synchronous; network work to obtain profile text or image bytes belongs to the
+fetch methods, which carry the result on the item. Avatar network work happens
+only while `ctx.avatarsEnabled` is true; when the flag is absent or false the
+extension skips candidate downloads and photo, chat or file lookups while still
+supplying the text profile. Every profile value is untrusted silo text that the
+core escapes when rendering, and an absent or empty value falls back to the
+next source-page rule.
+
+An extension may implement the optional
+`fetchAvatar(ctx, identity, authorIdentity, descriptor, credential)` method.
+The core calls it later with a stored descriptor and the account's current
+decrypted credential; the extension fetches through the injected client and
+returns candidate bytes or a permanent `unavailable` result. A thrown error is
+transient and retried with backoff. A descriptor is extension-owned and small:
+it may name a public URL or a silo-native user or file identifier, and must
+never contain a bearer credential, bot token or token-bearing URL. The core,
+never the extension, validates the media magic bytes and the 1 MiB ceiling (an
+image of at most 1 MiB is accepted), hashes
+the bytes, uploads them, forms the public avatar URL and stores snapshots and
+durable jobs. An extension that supplies no profile, no avatar, or no
+deferred-avatar operation remains valid; the source page renders the author
+identity fallback.
 
 ## Consequences
 
-An extension is a data object plus five async methods and three pure functions. It holds no state between calls; everything persistent is the core's. That makes an extension reloadable and testable in isolation, and it means the core can never be surprised by silo-specific state it did not know about.
+An extension is a data object plus async methods (some optional) and three pure functions. It holds no state between calls; everything persistent is the core's. That makes an extension reloadable and testable in isolation, and it means the core can never be surprised by silo-specific state it did not know about.
 
 ## Open at implementation
 

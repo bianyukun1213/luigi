@@ -29,7 +29,13 @@ import { startService } from './service.ts';
 
 const APP = join(import.meta.dirname, '..', 'cli.ts');
 const REPO = join(import.meta.dirname, '..', '..');
-const KEY_ENV = { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY };
+const KEY_ENV = {
+  [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY,
+  // The sample enables optional avatarStorage; its credentials come from the
+  // environment and startup never probes the configured endpoint.
+  AWS_ACCESS_KEY_ID: 'AKIADEPLOYMENTEXAMPLE',
+  AWS_SECRET_ACCESS_KEY: 'SECRETDEPLOYMENTEXAMPLE',
+};
 
 interface ServeProcess {
   readonly child: ChildProcess;
@@ -137,6 +143,7 @@ test('the sample, default config path, and fresh-directory procedure start the r
       'listen',
       'adminToken',
       'outboundProxy',
+      'avatarStorage',
     ]) {
       assert.ok(setting in sample, `the complete sample names ${setting}`);
     }
@@ -172,6 +179,7 @@ test('the sample, default config path, and fresh-directory procedure start the r
     const linkOut: string[] = [];
     const code = await runCli(['link', '--config', configPath], {
       cwd: directory,
+      env: KEY_ENV,
       stdout: (text) => linkOut.push(text),
       stderr: () => {},
     });

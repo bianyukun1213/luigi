@@ -16,6 +16,8 @@ export interface RecordedRequest {
   readonly path: string;
   readonly headers: IncomingMessage['headers'];
   readonly body: string;
+  /** The exact request body bytes, for binary and signed requests. */
+  readonly bodyBytes: Buffer;
 }
 
 export type Responder = (request: RecordedRequest, response: ServerResponse) => void;
@@ -65,11 +67,13 @@ export async function startServer(responder: Responder): Promise<LocalServer> {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk));
     request.on('end', () => {
+      const bodyBytes = Buffer.concat(chunks);
       const recorded: RecordedRequest = {
         method: request.method ?? '',
         path: request.url ?? '',
         headers: request.headers,
-        body: Buffer.concat(chunks).toString('utf8'),
+        body: bodyBytes.toString('utf8'),
+        bodyBytes,
       };
       requests.push(recorded);
       responder(recorded, response);

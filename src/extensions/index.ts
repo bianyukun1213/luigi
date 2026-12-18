@@ -2,6 +2,7 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { MASTODON_DISPLAY_NAME, mastodonExtension } from './mastodon.ts';
 import type { MastodonExtensionOptions } from './mastodon.ts';
 import { telegramExtension } from './telegram.ts';
+import type { TelegramExtensionOptions } from './telegram.ts';
 
 /**
  * The extensions a shipped `luigi serve` process knows.
@@ -24,7 +25,7 @@ export function createExtensionRegistry(
         : `${MASTODON_DISPLAY_NAME} (${id.slice('mastodon-'.length)})`;
     registry.register(mastodonExtension({ ...options, id, displayName }));
   }
-  registry.register(telegramExtension());
+  registry.register(telegramExtension(telegramSettings(settings['telegram'])));
   return registry;
 }
 
@@ -40,4 +41,14 @@ function mastodonSettings(value: unknown): MastodonExtensionOptions {
     clientId: string('clientId'),
     clientSecret: string('clientSecret'),
   };
+}
+
+function telegramSettings(value: unknown): TelegramExtensionOptions {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return {};
+  }
+  const record = value as Record<string, unknown>;
+  const string = (name: string): string | undefined =>
+    typeof record[name] === 'string' ? record[name] : undefined;
+  return { apiBaseUrl: string('apiBaseUrl') };
 }

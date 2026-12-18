@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mf2 } from 'microformats-parser';
 
 import { siloItemId } from '../extension/interface.ts';
+import type { AuthorProfile } from '../extension/interface.ts';
 import { CREDENTIAL_REENTRY_REASON } from './credential-cipher.ts';
 import { InvalidClassificationError } from './errors.ts';
 import { INTERACTION_TYPES } from './interaction-types.ts';
@@ -495,4 +496,271 @@ test('reconnecting an account re-enables it and lets the next poll be prompt aga
   assert.equal(reconnected.nextPollAt, undefined, 'which makes it due at once');
   assert.equal(reconnected.pollIntervalMs, undefined);
   assert.deepEqual(await w.repo.listSiloAccounts(), [reconnected]);
+});
+
+test('a poll stores the trimmed author profile snapshot and renders it on the source page', async () => {
+  const profile: AuthorProfile = {
+    displayName: '  Bob B.  ',
+    handle: '  @bob@fake.example  ',
+    profileUrl: '  https://fake.example/@bob  ',
+  };
+  const withProfile = await walkthrough({
+    items: [
+      item({
+        id: 'reply-1',
+        classified: 'in-reply-to',
+        links: [link(`${OWN}/post/1`)],
+        profile,
+      }),
+    ],
+  });
+  const poll = await withProfile.pipeline.recordPoll(withProfile.account.id);
+  const record = await withProfile.repo.findInteractionBySiloItem(
+    withProfile.account.id,
+    'reply-1',
+  );
+  assert.ok(record !== undefined);
+  assert.equal(record.authorDisplayName, 'Bob B.');
+  assert.equal(record.authorHandle, '@bob@fake.example');
+  assert.equal(record.authorProfileUrl, 'https://fake.example/@bob');
+
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const rendered = await withProfile.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  const parsed = mf2(rendered.html, { baseUrl: rendered.sourceUrl });
+  const author = parsed.items[0]?.properties.author?.[0] as
+    | { properties: Record<string, unknown[]> }
+    | undefined;
+  assert.ok(author !== undefined && author.properties !== undefined);
+  assert.deepEqual(author.properties.name, ['Bob B.']);
+  assert.deepEqual(author.properties.nickname, ['@bob@fake.example']);
+  assert.deepEqual(author.properties.url, ['https://fake.example/@bob']);
+
+  // The re-send hash is the same as the profile-less observation.
+  const without = await walkthrough({
+    items: [
+      item({ id: 'reply-1', classified: 'in-reply-to', links: [link(`${OWN}/post/1`)] }),
+    ],
+  });
+  await without.pipeline.recordPoll(without.account.id);
+  const plain = await without.repo.findInteractionBySiloItem(without.account.id, 'reply-1');
+  assert.equal(record.contentHash, plain?.contentHash);
+});
+
+test('empty profile values are stored as absent and fall back to the identity on the page', async () => {
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        links: [link(`${OWN}/post/1`)],
+        profile: { displayName: '   ', handle: '', profileUrl: '   ' },
+      }),
+    ],
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const record = await w.repo.findInteractionBySiloItem(w.account.id, 'like-1');
+  assert.ok(record !== undefined);
+  assert.equal(record.authorDisplayName, undefined);
+  assert.equal(record.authorHandle, undefined);
+  assert.equal(record.authorProfileUrl, undefined);
+
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(rendered.html.includes('<span class="p-name">@bob@fake.example</span>'));
+  assert.equal(rendered.html.includes('p-nickname'), false);
+  assert.equal(rendered.html.includes('u-url p-name'), false);
+  assert.equal(rendered.html.includes('href="https://fake.example/@bob"'), false);
+});
+
+test('a profile-only change updates the snapshot and page without changing the hash or re-sending', async () => {
+  const firstProfile: AuthorProfile = {
+    displayName: 'Bob',
+    handle: '@bob@fake.example',
+    profileUrl: 'https://fake.example/@bob',
+  };
+  const otherProfile: AuthorProfile = {
+    displayName: 'Carol',
+    handle: '@carol@fake.example',
+    profileUrl: 'https://fake.example/@carol',
+  };
+  const fixture = (replyProfile: AuthorProfile | undefined) => [
+    item({
+      id: 'reply-1',
+      classified: 'in-reply-to',
+      links: [link(`${OWN}/post/1`)],
+      profile: replyProfile,
+    }),
+    item({
+      id: 'like-2',
+      classified: 'like-of',
+      links: [link(`${OWN}/post/2`)],
+      profile: otherProfile,
+    }),
+  ];
+
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({ items: fixture(firstProfile), transport });
+  const first = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(first.created, 2);
+  assert.equal(transport.requests.length, 2);
+
+  const reply = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1');
+  const like = await w.repo.findInteractionBySiloItem(w.account.id, 'like-2');
+  assert.ok(reply !== undefined && like !== undefined);
+  const replyPage = await w.repo.findSourcePageByInteraction(reply.id);
+  assert.ok(replyPage !== undefined);
+  const beforeReply = await w.repo.getInteraction(reply.id);
+  const beforeLike = await w.repo.getInteraction(like.id);
+  const beforeTargets = await w.repo.listTargets(replyPage.id);
+  const beforeRender = await w.pipeline.renderSourcePage(replyPage.opaqueId);
+  assert.ok(beforeReply !== undefined && beforeLike !== undefined && beforeRender !== undefined);
+
+  const renamedProfile: AuthorProfile = {
+    displayName: 'Bob B.',
+    handle: '@bobby@fake.example',
+    profileUrl: 'https://fake.example/@bobby',
+  };
+  w.extension.setItems(fixture(renamedProfile));
+  const second = await w.pipeline.recordPoll(w.account.id);
+
+  assert.equal(second.created, 0);
+  assert.equal(second.updated, 1, 'the profile-only change counts as an update');
+  assert.equal(second.unchanged, 1);
+  assert.deepEqual(second.sourcePagesMinted, []);
+  assert.deepEqual(second.targetsCreated, []);
+  assert.equal(transport.requests.length, 2, 'a profile-only change sends nothing');
+  assert.equal(second.delivery.attempted, 0);
+
+  const afterReply = await w.repo.getInteraction(reply.id);
+  assert.ok(afterReply !== undefined);
+  assert.equal(afterReply.contentHash, beforeReply.contentHash, 'the re-send hash ignores the profile');
+  assert.equal(afterReply.body, beforeReply.body);
+  assert.equal(afterReply.authorDisplayName, 'Bob B.');
+  assert.equal(afterReply.authorHandle, '@bobby@fake.example');
+  assert.equal(afterReply.authorProfileUrl, 'https://fake.example/@bobby');
+  assert.deepEqual(await w.repo.listTargets(replyPage.id), beforeTargets, 'no target is staged');
+  assert.deepEqual(await w.repo.getInteraction(like.id), beforeLike, 'the other snapshot is untouched');
+
+  const afterRender = await w.pipeline.renderSourcePage(replyPage.opaqueId);
+  assert.ok(afterRender !== undefined);
+  assert.notEqual(afterRender.html, beforeRender.html);
+  assert.notEqual(afterRender.etag, beforeRender.etag);
+  assert.ok(afterRender.html.includes('Bob B.'));
+  assert.ok(afterRender.html.includes('@bobby@fake.example'));
+  assert.ok(afterRender.html.includes('https://fake.example/@bobby'));
+
+  // A content edit still re-notifies the target as before.
+  w.extension.setItems([
+    item({
+      id: 'reply-1',
+      classified: 'in-reply-to',
+      body: 'An edited reply.',
+      links: [link(`${OWN}/post/1`)],
+      profile: renamedProfile,
+    }),
+    item({
+      id: 'like-2',
+      classified: 'like-of',
+      links: [link(`${OWN}/post/2`)],
+      profile: otherProfile,
+    }),
+  ]);
+  const third = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(third.updated, 1);
+  assert.equal(transport.requests.length, 3, 'a content edit still notifies');
+  const edited = await w.repo.getInteraction(reply.id);
+  assert.ok(edited !== undefined);
+  assert.notEqual(edited.contentHash, beforeReply.contentHash);
+  assert.equal(edited.body, 'An edited reply.');
+});
+
+test('a later observation without profile fields clears the snapshot and falls back to identity', async () => {
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({
+    transport,
+    items: [
+      item({
+        id: 'reply-1',
+        classified: 'in-reply-to',
+        links: [link(`${OWN}/post/1`)],
+        profile: { displayName: 'Bob', handle: '@bob@fake.example' },
+      }),
+    ],
+  });
+  const first = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(transport.requests.length, 1);
+  const reply = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1');
+  assert.ok(reply !== undefined);
+  const page = await w.repo.findSourcePageByInteraction(reply.id);
+  assert.ok(page !== undefined);
+  const before = await w.repo.getInteraction(reply.id);
+  assert.ok(before !== undefined);
+
+  w.extension.setItems([
+    item({ id: 'reply-1', classified: 'in-reply-to', links: [link(`${OWN}/post/1`)] }),
+  ]);
+  const second = await w.pipeline.recordPoll(w.account.id);
+
+  assert.equal(second.updated, 1);
+  assert.equal(second.unchanged, 0);
+  assert.equal(transport.requests.length, 1, 'clearing a profile sends nothing');
+  const after = await w.repo.getInteraction(reply.id);
+  assert.ok(after !== undefined);
+  assert.equal(after.authorDisplayName, undefined);
+  assert.equal(after.authorHandle, undefined);
+  assert.equal(after.authorProfileUrl, undefined);
+  assert.equal(after.contentHash, before.contentHash);
+
+  const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(rendered.html.includes('<span class="p-name">@bob@fake.example</span>'));
+  assert.equal(rendered.html.includes('Bob'), false);
+  assert.equal(rendered.html.includes('p-nickname'), false);
+  assert.equal(first.updated, 0);
+});
+
+test('a stored profile survives an unchanged re-poll without rewriting the record', async () => {
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'reply-1',
+        classified: 'in-reply-to',
+        links: [link(`${OWN}/post/1`)],
+        profile: { displayName: 'Bob', handle: '@bob@fake.example' },
+      }),
+    ],
+  });
+  await w.pipeline.recordPoll(w.account.id);
+  const before = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1');
+  assert.ok(before !== undefined);
+
+  const second = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(second.unchanged, 1);
+  assert.equal(second.updated, 0);
+  assert.deepEqual(await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1'), before);
+});
+
+test('an own post may store its author profile without gaining a source page', async () => {
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'own-post-1',
+        classified: 'own-post',
+        author: '@alice@fake.example',
+        profile: { displayName: 'Alice', handle: '@alice@fake.example' },
+      }),
+    ],
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.created, 0);
+  const own = await w.repo.findInteractionBySiloItem(w.account.id, 'own-post-1');
+  assert.ok(own !== undefined);
+  assert.equal(own.authorDisplayName, 'Alice');
+  assert.equal(own.authorHandle, '@alice@fake.example');
+  assert.equal(await w.repo.findSourcePageByInteraction(own.id), undefined);
 });

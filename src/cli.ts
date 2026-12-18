@@ -365,7 +365,7 @@ function adminContext(
   stdout: (text: string) => void,
   dependencies: CliDependencies,
 ): AdminClientContext {
-  const config = loadConfiguration(configPath);
+  const config = loadConfiguration(configPath, dependencies.env);
   const baseUrl = `http://${formatClientListenAddress(config.listen)}`;
   const adminBasePath = adminRootPath(publicBasePath(config.publicUrl));
   return {
@@ -410,7 +410,7 @@ async function runLink(
 ): Promise<number> {
   const context = adminContext(configPath, stdout, dependencies);
   await requireService(context);
-  const config = loadConfiguration(configPath);
+  const config = loadConfiguration(configPath, dependencies.env);
   const token = encodeURIComponent(config.adminToken);
   stdout(`${context.baseUrl}${context.adminBasePath}?token=${token}\n`);
   return 0;

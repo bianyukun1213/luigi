@@ -6,6 +6,10 @@ Accepted. Amends ADR-0008: the address guard applies to direct extension
 requests; the operator-configured proxy carries extension traffic and resolves
 the target address.
 
+Amended by ADR-0019: the same proxy also carries operator-configured S3
+avatar uploads through the guarded transport; Webmention delivery and own-site
+discovery remain direct.
+
 ## Context
 
 A deployment on a network where Mastodon or Telegram is reachable only through
@@ -44,6 +48,14 @@ endpoint discovery and delivery, plus own-site discovery crawler requests.
 Supplying an explicit extension fetch to the service continues to override the
 built-in client.
 
+The proxy also carries operator-configured avatar storage uploads: the official
+S3 client's request handler bridges to the same guarded transport (proxied when
+`outboundProxy` is configured, direct with the public-address guard otherwise),
+so a deployment whose network reaches Cloudflare only through the proxy can
+store avatars. Only extension traffic and these operator-configured storage
+uploads take the proxy; Webmention endpoint discovery and delivery and the
+own-site discovery crawler stay on the direct guarded client.
+
 ## Consequences
 
 Proxied extension requests no longer depend on local DNS for the silo hostname
@@ -56,7 +68,8 @@ documentation states this and the browser-side Mastodon authorization step.
 Operators can point `outboundProxy` at a container name on an internal compose
 network. A proxy that requires authentication, exposes HTTPS itself, or speaks
 SOCKS is not supported. No setting bypasses the proxy for individual extension
-hosts; every silo request takes the tunnel when the setting is present.
+hosts or configured storage endpoints; every silo request and avatar upload
+takes the tunnel when the setting is present.
 
 ## Alternatives considered
 

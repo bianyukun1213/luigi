@@ -2,7 +2,9 @@ import type {
   Capabilities,
   Classification,
   CredentialFlow,
+  DeferredAvatarResult,
   ErrorDisposition,
+  ExtensionContext,
   Fetched,
   FetchResult,
   ItemAvailability,
@@ -51,6 +53,14 @@ export interface FakeExtensionOptions {
   readonly availability?: (id: SiloItemId) => ItemAvailability<FakeItem>;
   readonly disposition?: (error: unknown) => ErrorDisposition;
   readonly canonicalize?: (url: string, identity: SiloIdentity) => SiloItemId | null;
+  /** Deferred avatar retrieval. Absent leaves the extension without the optional method. */
+  readonly fetchAvatar?: (
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    authorIdentity: string,
+    descriptor: string,
+    credential: string,
+  ) => Promise<DeferredAvatarResult>;
 }
 
 export interface FakeExtension extends SiloExtension<FakeItem> {
@@ -74,6 +84,7 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
     profileUrl: 'https://fake.example/@alice',
   };
   const find = (id: string): FakeItem | undefined => items.find((entry) => entry.id === id);
+  const fetchAvatar = options.fetchAvatar;
 
   return {
     id: options.id ?? 'fake',
@@ -121,6 +132,27 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
       const found = find(id);
       return found === undefined ? { kind: 'deleted' } : { kind: 'ok', item: found };
     },
+
+    ...(fetchAvatar === undefined
+      ? {}
+      : {
+          async fetchAvatar(
+            ctx: ExtensionContext,
+            who: SiloIdentity,
+            authorIdentity: string,
+            descriptor: string,
+            credential: string,
+          ): Promise<DeferredAvatarResult> {
+            log.record('fetchAvatar', [
+              who.accountId,
+              authorIdentity,
+              descriptor,
+              credential,
+              ...collectStrings(ctx),
+            ]);
+            return fetchAvatar(ctx, who, authorIdentity, descriptor, credential);
+          },
+        }),
 
     classify(item, who): Classification {
       log.record('classify', [item.id, who.accountId]);

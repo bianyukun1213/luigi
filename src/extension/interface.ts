@@ -14,6 +14,30 @@
 
 import type { Classification } from '../core/interaction-types.ts';
 
+/**
+ * Pure avatar helpers an extension may use to choose a candidate. The core
+ * re-validates every candidate at its own boundary, so an extension declaring
+ * or sniffing a media type never decides what is stored.
+ */
+export {
+  AVATAR_MAX_BYTES,
+  RESPONSE_TRUNCATED_HEADER,
+  avatarExtensionFor,
+  inspectAvatarImage,
+} from './avatar.ts';
+export type {
+  AvatarExtension,
+  AvatarInspection,
+  AvatarMediaType,
+  InspectedAvatar,
+} from './avatar.ts';
+
+/**
+ * A pure HTML element walker for reading a silo response. Re-exported here so
+ * an extension needs only this file for the seam and its pure helpers.
+ */
+export { walkHtmlElements } from '../core/html-walk.ts';
+
 // ---------------------------------------------------------------------------
 // Identifiers
 // ---------------------------------------------------------------------------
@@ -106,6 +130,14 @@ export interface ExtensionContext {
   readonly fetch: typeof globalThis.fetch;
   readonly signal: AbortSignal;
   readonly logger: ExtensionLogger;
+  /**
+   * True only when the core has avatar storage configured. Extensions must
+   * perform no avatar network work — no candidate download, photo or chat
+   * lookup, file-path lookup or deferred avatar fetch — while this is absent or
+   * false, and still return their text author profile. The flag carries no
+   * storage settings and the core never exposes those to an extension.
+   */
+  readonly avatarsEnabled?: boolean;
 }
 
 export interface PollContext extends ExtensionContext {
@@ -203,6 +235,50 @@ export interface LinkRef {
 }
 
 /**
+ * A silo-supplied avatar candidate: downloaded bytes (validated by the core
+ * before anything is stored or uploaded) or a small extension-owned retry
+ * descriptor that must never carry a credential.
+ */
+export type AuthorAvatar =
+  | {
+      readonly kind: 'bytes';
+      readonly bytes: Uint8Array;
+      readonly mediaType?: string;
+    }
+  | { readonly kind: 'descriptor'; readonly descriptor: string };
+
+/**
+ * What an extension's deferred-avatar operation returns for one stored
+ * descriptor: validated-candidate bytes to hand to the core, or a permanent
+ * "this avatar is gone" answer. A thrown error is a retryable failure.
+ */
+export type DeferredAvatarResult =
+  | {
+      readonly kind: 'bytes';
+      readonly bytes: Uint8Array;
+      readonly mediaType?: string;
+    }
+  | { readonly kind: 'unavailable' };
+
+/**
+ * Presentation data a silo supplies for the author of one interaction.
+ *
+ * It is a snapshot, independent of the internal `authorIdentity` used for
+ * matching. Every value is untrusted silo text: the core escapes it when it
+ * renders, and an omitted or empty value means the next fallback applies.
+ */
+export interface AuthorProfile {
+  /** Trimmed; empty is absent. */
+  readonly displayName?: string;
+  /** e.g. "@user@instance" or "@username"; empty is absent. */
+  readonly handle?: string;
+  /** Absolute http(s) URL from the silo. */
+  readonly profileUrl?: string;
+  /** Optional avatar candidate. The core owns validation, storage, and retry. */
+  readonly avatar?: AuthorAvatar;
+}
+
+/**
  * The normalized interaction.
  *
  * Everything here must already be present on the item: `normalize` may not
@@ -212,6 +288,8 @@ export interface LinkRef {
 export interface NormalizedInteraction {
   /** Comparable to `SiloIdentity.accountId`, to drop the user's own actions. */
   readonly authorIdentity: string;
+  /** Optional presentation data; an extension that omits it stays valid. */
+  readonly authorProfile?: AuthorProfile;
   /** Rendered into the source page. */
   readonly body: string;
   /** Where this interaction happened on the silo, linked from the source page. */
@@ -302,6 +380,22 @@ export interface SiloExtension<Item> {
     id: SiloItemId,
     credential: string,
   ): Promise<ItemAvailability<Item>>;
+
+  /**
+   * Optional deferred avatar retrieval. Given a credential-free descriptor an
+   * earlier observation stored, fetch the image through the injected client
+   * using the account's current credential. Throw for transient failures so
+   * the core retries with backoff; return `unavailable` for a permanently
+   * missing or invalid image. Extensions without this method remain valid; a
+   * pending download for one is permanently discarded.
+   */
+  fetchAvatar?(
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    authorIdentity: string,
+    descriptor: string,
+    credential: string,
+  ): Promise<DeferredAvatarResult>;
 
   readonly classify: Classify<Item>;
   readonly normalize: Normalize<Item>;

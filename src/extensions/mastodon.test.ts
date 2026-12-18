@@ -6,13 +6,17 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { mf2 } from 'microformats-parser';
 
 import { SiloError, siloItemId } from '../extension/interface.ts';
 import type { ExtensionContext, SiloIdentity } from '../extension/interface.ts';
 import { runCli } from '../cli.ts';
 import { parseConfiguration } from '../config/configuration.ts';
+import { AVATAR_MAX_BYTES, inspectAvatarImage } from '../core/avatar.ts';
+import type { AvatarUploader, AvatarUploadInput } from '../core/avatar-storage.ts';
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
+import { RESPONSE_TRUNCATED_HEADER } from '../delivery/extension-fetch.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { FakeClock, CollectingLogger, ScriptedTransport } from '../fixtures/test-doubles.ts';
 import {
@@ -25,6 +29,7 @@ import type { LocalServer } from '../fixtures/local-server.ts';
 import { InMemoryRepository } from '../repository/memory.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 import { startService } from '../service/service.ts';
+import { jpegBytes, pngBytes, pngOfLength } from '../fixtures/avatar-images.ts';
 import { createExtensionRegistry } from './index.ts';
 import {
   MASTODON_CAPABILITIES,
@@ -501,8 +506,16 @@ test('Mastodon canonicalizes status URLs for the authenticated instance only', (
 
 const LOGGER = { debug(): void {}, warn(): void {} };
 
-function context(fetchImpl: typeof globalThis.fetch = globalThis.fetch): ExtensionContext {
-  return { fetch: fetchImpl, signal: new AbortController().signal, logger: LOGGER };
+function context(
+  fetchImpl: typeof globalThis.fetch = globalThis.fetch,
+  avatarsEnabled = true,
+): ExtensionContext {
+  return {
+    fetch: fetchImpl,
+    signal: new AbortController().signal,
+    logger: LOGGER,
+    avatarsEnabled,
+  };
 }
 
 interface FakeMastodonState {
@@ -581,6 +594,12 @@ async function startFakeMastodon(
     const url = new URL(request.path, origin);
     const path = url.pathname;
 
+    if (request.method === 'GET' && path.startsWith('/avatars/')) {
+      response.writeHead(200, { 'content-type': 'image/png' });
+      response.end(Buffer.from(pngBytes(1)));
+      return;
+    }
+
     if (request.method === 'GET' && path === '/oauth/authorize') {
       const redirectUri = url.searchParams.get('redirect_uri');
       if (redirectUri === null) {
@@ -633,19 +652,27 @@ async function startFakeMastodon(
     }
 
     if (path === '/api/v1/accounts/verify_credentials') {
-      respondJson(response, 200, { ...state.owner, url: originForOwner(state, server) });
+      respondJson(response, 200, {
+        ...localizeAccount(state.owner, origin),
+        url: originForOwner(state, server),
+      });
       return;
     }
 
     if (path === `/api/v1/accounts/${state.owner.id}/statuses`) {
-      respondJson(response, 200, state.ownStatuses);
+      respondJson(response, 200, state.ownStatuses.map((entry) => localizeStatus(entry, origin)));
       return;
     }
 
     const contextMatch = /^\/api\/v1\/statuses\/([^/]+)\/context$/.exec(path);
     if (contextMatch !== null) {
       const id = decodeURIComponent(contextMatch[1] ?? '');
-      respondJson(response, 200, { ancestors: [], descendants: state.contexts.get(id) ?? [] });
+      respondJson(response, 200, {
+        ancestors: [],
+        descendants: (state.contexts.get(id) ?? []).map((entry) =>
+          localizeStatus(entry, origin),
+        ),
+      });
       return;
     }
     const favouriteMatch = /^\/api\/v1\/statuses\/([^/]+)\/favourited_by$/.exec(path);
@@ -654,7 +681,9 @@ async function startFakeMastodon(
       respondJson(
         response,
         200,
-        pageAccounts(state.favourites.get(id) ?? [], url.searchParams),
+        pageAccounts(state.favourites.get(id) ?? [], url.searchParams).map((account) =>
+          localizeAccount(account, origin),
+        ),
       );
       return;
     }
@@ -664,7 +693,9 @@ async function startFakeMastodon(
       respondJson(
         response,
         200,
-        pageAccounts(state.reblogs.get(id) ?? [], url.searchParams),
+        pageAccounts(state.reblogs.get(id) ?? [], url.searchParams).map((account) =>
+          localizeAccount(account, origin),
+        ),
       );
       return;
     }
@@ -675,7 +706,7 @@ async function startFakeMastodon(
       if (found === undefined) {
         respondJson(response, 404, { error: 'Record not found' });
       } else {
-        respondJson(response, 200, found);
+        respondJson(response, 200, localizeStatus(found, origin));
       }
       return;
     }
@@ -684,6 +715,47 @@ async function startFakeMastodon(
   origin = server.origin;
   t.after(() => server.close());
   return { server, state, tokenRequests };
+}
+
+/**
+ * Point every test account's `/avatars/...` URL at the local fake API, so the
+ * extension downloads avatar candidates from the test server.
+ */
+function localizeAvatarUrl(value: string | undefined, origin: string): string | undefined {
+  if (typeof value !== 'string') return value;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return value;
+    if (!parsed.pathname.startsWith('/avatars/')) return value;
+    return `${origin}${parsed.pathname}${parsed.search}`;
+  } catch {
+    return value;
+  }
+}
+
+function localizeAccount(account: MastodonAccount, origin: string): MastodonAccount {
+  return {
+    ...account,
+    ...(account.avatar === undefined
+      ? {}
+      : { avatar: localizeAvatarUrl(account.avatar, origin) }),
+    ...(account.avatar_static === undefined
+      ? {}
+      : { avatar_static: localizeAvatarUrl(account.avatar_static, origin) }),
+  };
+}
+
+function localizeStatus(status: MastodonStatus, origin: string): MastodonStatus {
+  return {
+    ...status,
+    account: localizeAccount(status.account, origin),
+    ...(status.reblog === undefined || status.reblog === null
+      ? {}
+      : { reblog: localizeStatus(status.reblog, origin) }),
+    ...(status.quote === undefined || status.quote === null
+      ? {}
+      : { quote: localizeStatus(status.quote, origin) }),
+  };
 }
 
 function pageAccounts(
@@ -738,7 +810,7 @@ test('Mastodon exchanges the redirect code, derives the authenticated instance i
   assert.equal(identity.accountId, `@alice@${host}`);
   assert.equal(identity.displayName, 'Alice');
   assert.equal(identity.profileUrl, `${fake.server.origin}/@alice`);
-  assert.equal(identity.avatarUrl, 'https://instance.example/avatars/alice.png');
+  assert.equal(identity.avatarUrl, `${fake.server.origin}/avatars/alice.png`);
   const verify = fake.server.requests.find((request) => request.path === '/api/v1/accounts/verify_credentials');
   assert.equal(verify?.headers.authorization, 'Bearer mastodon-access-token');
   assert.equal(
@@ -1365,4 +1437,1048 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
     await delay(10);
   }
   assert.ok((await service.repository.getSiloAccount(account.id))?.lastPolledAt !== undefined);
+});
+
+test('Mastodon maps reply, favourite and boost accounts to display name, handle and profile URL', () => {
+  const replyItem: MastodonItem = { kind: 'status', status: reply(), subject: status() };
+  const replyNormalized = extension.normalize(replyItem, ALICE);
+  assert.equal(replyNormalized.authorIdentity, '@bob@elsewhere.example');
+  assert.deepEqual(replyNormalized.authorProfile, {
+    displayName: 'Bob',
+    handle: '@bob@elsewhere.example',
+    profileUrl: 'https://elsewhere.example/@bob',
+  });
+
+  const localActor: MastodonAccount = {
+    id: '7',
+    username: 'Carol',
+    acct: 'Carol',
+    display_name: '  Carol C.  ',
+    url: 'https://instance.example/@Carol',
+  };
+  const reactionItems: MastodonItem[] = [
+    { kind: 'favourite', status: status(), actor: localActor },
+    { kind: 'reblog', status: status(), actor: localActor },
+  ];
+  for (const reaction of reactionItems) {
+    const normalized = extension.normalize(reaction, ALICE);
+    assert.deepEqual(normalized.authorProfile, {
+      displayName: 'Carol C.',
+      handle: '@Carol@instance.example',
+      profileUrl: 'https://instance.example/@Carol',
+    });
+  }
+});
+
+test('Mastodon omits an empty display name, an empty acct and a non-http(s) profile URL', () => {
+  const quiet: MastodonAccount = {
+    id: '8',
+    username: 'quiet',
+    acct: ' Quiet@Remote.Example ',
+    display_name: '   ',
+    url: 'https://remote.example/@quiet',
+  };
+  const normalized = extension.normalize(
+    { kind: 'status', status: reply({ account: quiet }), subject: status() },
+    ALICE,
+  );
+  assert.equal(normalized.authorProfile?.displayName, undefined);
+  assert.equal(normalized.authorProfile?.handle, '@Quiet@Remote.Example', 'case is preserved');
+  assert.equal(normalized.authorProfile?.profileUrl, 'https://remote.example/@quiet');
+
+  for (const url of ['', '   ', '/@quiet', 'ftp://remote.example/@quiet', 'javascript:alert(1)']) {
+    const other = extension.normalize(
+      { kind: 'status', status: reply({ account: { ...quiet, url } }), subject: status() },
+      ALICE,
+    );
+    assert.equal(other.authorProfile?.profileUrl, undefined, `${url} is not absolute http(s)`);
+  }
+
+  const noAcct = extension.normalize(
+    { kind: 'status', status: reply({ account: { ...quiet, acct: '   ' } }), subject: status() },
+    ALICE,
+  );
+  assert.equal(noAcct.authorProfile?.handle, undefined);
+});
+
+test('a Mastodon poll stores and escapes reply, favourite and boost text profiles', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const host = new URL(fake.server.origin).host;
+  const htmlName = '<b>Bob</b> & "friends" <style>body{color:red}</style>';
+  const direct = reply({
+    id: '201',
+    in_reply_to_id: '100',
+    account: {
+      ...BOB_ACCOUNT,
+      acct: 'BoB@Elsewhere.Example',
+      display_name: `  ${htmlName}  `,
+      url: 'https://elsewhere.example/@bob',
+    },
+  });
+  fake.state.catalog.set('201', direct);
+  fake.state.contexts.set('100', [direct]);
+  fake.state.ownStatuses = [
+    { ...fake.state.ownStatuses[0]!, replies_count: 1, favourites_count: 1, reblogs_count: 1 },
+  ];
+  const favouriteActor: MastodonAccount = {
+    id: '5',
+    username: 'fan',
+    acct: 'fan',
+    display_name: '   ',
+    url: 'javascript:alert(1)',
+  };
+  const boostActor: MastodonAccount = {
+    id: '6',
+    username: 'booster',
+    acct: 'booster@remote.example',
+    display_name: 'Boost Person',
+    url: 'https://remote.example/@booster',
+  };
+  fake.state.favourites.set('100', [favouriteActor]);
+  fake.state.reblogs.set('100', [boostActor]);
+
+  const ext = localExtension(fake);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport: new ScriptedTransport(),
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+
+  const result = await pipeline.recordPoll(account.id);
+  assert.equal(result.created, 3);
+  const interactions = await repo.listInteractions(account.id);
+  const replyRecord = interactions.find((record) => record.siloItemId === '201');
+  const likeRecord = interactions.find((record) => record.kind === 'like-of');
+  const boostRecord = interactions.find((record) => record.kind === 'repost-of');
+  assert.ok(replyRecord !== undefined && likeRecord !== undefined && boostRecord !== undefined);
+
+  assert.equal(replyRecord.authorIdentity, '@bob@elsewhere.example');
+  assert.equal(replyRecord.authorDisplayName, htmlName, 'the silo HTML stays plain text');
+  assert.equal(replyRecord.authorHandle, '@BoB@Elsewhere.Example');
+  assert.equal(replyRecord.authorProfileUrl, 'https://elsewhere.example/@bob');
+  assert.equal(likeRecord.authorDisplayName, undefined);
+  assert.equal(likeRecord.authorHandle, `@fan@${host}`);
+  assert.equal(likeRecord.authorProfileUrl, undefined);
+  assert.equal(boostRecord.authorDisplayName, 'Boost Person');
+  assert.equal(boostRecord.authorHandle, '@booster@remote.example');
+  assert.equal(boostRecord.authorProfileUrl, 'https://remote.example/@booster');
+
+  const replyPage = await repo.findSourcePageByInteraction(replyRecord.id);
+  assert.ok(replyPage !== undefined);
+  const renderedReply = await pipeline.renderSourcePage(replyPage.opaqueId);
+  assert.ok(renderedReply !== undefined);
+  assert.equal(renderedReply.html.includes('<b>Bob</b>'), false);
+  assert.equal(renderedReply.html.includes('<style>body'), false);
+  assert.ok(
+    renderedReply.html.includes(
+      '&lt;b&gt;Bob&lt;/b&gt; &amp; &quot;friends&quot; &lt;style&gt;body{color:red}&lt;/style&gt;',
+    ),
+  );
+  assert.ok(
+    renderedReply.html.includes(
+      '<title>Interaction from &lt;b&gt;Bob&lt;/b&gt; &amp; &quot;friends&quot; &lt;style&gt;body{color:red}&lt;/style&gt;</title>',
+    ),
+  );
+  const parsed = mf2(renderedReply.html, { baseUrl: renderedReply.sourceUrl });
+  const author = parsed.items[0]?.properties.author?.[0] as
+    | { properties: Record<string, unknown[]> }
+    | undefined;
+  assert.ok(author !== undefined && author.properties !== undefined);
+  assert.deepEqual(author.properties.name, [htmlName]);
+  assert.deepEqual(author.properties.nickname, ['@BoB@Elsewhere.Example']);
+  assert.deepEqual(author.properties.url, ['https://elsewhere.example/@bob']);
+
+  const likePage = await repo.findSourcePageByInteraction(likeRecord.id);
+  assert.ok(likePage !== undefined);
+  const renderedLike = await pipeline.renderSourcePage(likePage.opaqueId);
+  assert.ok(renderedLike !== undefined);
+  assert.ok(renderedLike.html.includes(`<span class="p-name">@fan@${host}</span>`));
+  assert.equal(renderedLike.html.includes('p-nickname'), false);
+  assert.equal(renderedLike.html.includes('u-url p-name'), false);
+  assert.equal(renderedLike.html.includes('javascript:'), false);
+  assert.ok(renderedLike.html.includes(`<title>Interaction from @fan@${host}</title>`));
+
+  const boostPage = await repo.findSourcePageByInteraction(boostRecord.id);
+  assert.ok(boostPage !== undefined);
+  const renderedBoost = await pipeline.renderSourcePage(boostPage.opaqueId);
+  assert.ok(renderedBoost !== undefined);
+  assert.ok(renderedBoost.html.includes('>Boost Person</a>'));
+  assert.ok(renderedBoost.html.includes('href="https://remote.example/@booster"'));
+  assert.ok(renderedBoost.html.includes('<span class="p-nickname">@booster@remote.example</span>'));
+});
+
+// -- avatars ---------------------------------------------------------------
+
+class FakeAvatarUploader implements AvatarUploader {
+  readonly uploads: AvatarUploadInput[] = [];
+
+  publicUrl(key: string): string {
+    return `https://avatars.example.com/avatars/${key}`;
+  }
+
+  async upload(input: AvatarUploadInput): Promise<{ url: string }> {
+    this.uploads.push({ ...input, bytes: Uint8Array.from(input.bytes) });
+    return { url: this.publicUrl(input.key) };
+  }
+}
+
+type FetchInit = Parameters<typeof globalThis.fetch>[1];
+type AvatarRoute = (url: URL, init: FetchInit, call: number) => Response | Promise<Response>;
+
+interface AvatarFetchCall {
+  readonly path: string;
+  readonly url: URL;
+  readonly init: FetchInit;
+  readonly call: number;
+}
+
+/**
+ * A fetch that answers avatar paths from the test's routes and sends every
+ * other request (the fake API) to the real local server.
+ */
+function routedFetch(routes: Record<string, AvatarRoute>): {
+  readonly fetch: typeof globalThis.fetch;
+  readonly calls: AvatarFetchCall[];
+} {
+  const counts = new Map<string, number>();
+  const calls: AvatarFetchCall[] = [];
+  const impl = async (
+    input: Parameters<typeof globalThis.fetch>[0],
+    init?: Parameters<typeof globalThis.fetch>[1],
+  ): Promise<Response> => {
+    const raw =
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const url = new URL(raw);
+    const route = routes[url.pathname];
+    if (route !== undefined) {
+      const call = (counts.get(url.pathname) ?? 0) + 1;
+      counts.set(url.pathname, call);
+      calls.push({ path: url.pathname, url, init, call });
+      return route(url, init, call);
+    }
+    return globalThis.fetch(raw, init);
+  };
+  return { fetch: impl as typeof globalThis.fetch, calls };
+}
+
+function headerOf(init: FetchInit, name: string): string | null {
+  return new Headers(init?.headers).get(name);
+}
+
+function avatarResponse(
+  bytes: Uint8Array,
+  options: { readonly status?: number; readonly headers?: Record<string, string> } = {},
+): Response {
+  return new Response(Buffer.from(bytes), {
+    status: options.status ?? 200,
+    headers: { 'content-type': 'image/png', ...options.headers },
+  });
+}
+
+function failedResponse(status: number, headers: Record<string, string> = {}): Response {
+  return new Response('failure', { status, headers });
+}
+
+const DAVE_ACCOUNT: MastodonAccount = {
+  id: '4',
+  username: 'dave',
+  acct: 'dave',
+  display_name: 'Dave D.',
+  url: 'https://instance.example/@dave',
+  avatar: 'https://instance.example/avatars/dave_hot.png',
+  avatar_static: 'https://instance.example/avatars/dave.png',
+};
+
+function installDaveReply(fake: FakeMastodon): MastodonStatus {
+  const own = fake.state.ownStatuses[0]!;
+  fake.state.ownStatuses = [
+    { ...own, replies_count: 1, favourites_count: 0, reblogs_count: 0 },
+  ];
+  fake.state.favourites.set('100', []);
+  fake.state.reblogs.set('100', []);
+  const daveReply = reply({
+    id: '301',
+    in_reply_to_id: '100',
+    account: DAVE_ACCOUNT,
+    content: '<p>A reply with avatar candidates.</p>',
+  });
+  fake.state.catalog.set('301', daveReply);
+  fake.state.contexts.set('100', [daveReply]);
+  return daveReply;
+}
+
+function recordingContext(
+  fetchImpl: typeof globalThis.fetch,
+): { readonly ctx: ExtensionContext; readonly warns: { message: string; data: unknown }[] } {
+  const warns: { message: string; data: unknown }[] = [];
+  return {
+    ctx: {
+      fetch: fetchImpl,
+      signal: new AbortController().signal,
+      logger: {
+        debug() {},
+        warn(message, data) {
+          warns.push({ message, data });
+        },
+      },
+      avatarsEnabled: true,
+    },
+    warns,
+  };
+}
+
+function avatarOf(
+  fetched: { items: readonly { itemId: string; item: MastodonItem }[] },
+  ext: ReturnType<typeof mastodonExtension>,
+  identity: SiloIdentity,
+  itemId = '301',
+): ReturnType<typeof ext.normalize>['authorProfile'] {
+  const entry = fetched.items.find((candidate) => candidate.itemId === itemId);
+  assert.ok(entry !== undefined, `item ${itemId} was fetched`);
+  return ext.normalize(entry.item, identity).authorProfile;
+}
+
+test('Mastodon tries avatar then avatar_static, skipping missing, invalid, oversized and truncated candidates', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const identity = await localIdentity(fake, ext);
+  installDaveReply(fake);
+  const hotPath = '/avatars/dave_hot.png';
+  const staticPath = '/avatars/dave.png';
+  const hotBytes = pngBytes(21);
+  const staticBytes = pngBytes(22);
+  const invalid = new TextEncoder().encode('<html>not an image</html>');
+
+  const cases: {
+    readonly name: string;
+    readonly hot: AvatarRoute;
+    readonly static: AvatarRoute;
+    readonly expected: 'hot' | 'static' | 'none';
+    readonly paths: readonly string[];
+  }[] = [
+    {
+      name: 'a valid avatar wins without requesting the static candidate',
+      hot: () => avatarResponse(hotBytes),
+      static: () => avatarResponse(staticBytes),
+      expected: 'hot',
+      paths: [hotPath],
+    },
+    {
+      name: 'a missing avatar (404) falls back to avatar_static',
+      hot: () => failedResponse(404),
+      static: () => avatarResponse(staticBytes),
+      expected: 'static',
+      paths: [hotPath, staticPath],
+    },
+    {
+      name: 'a gone avatar (410) falls back to avatar_static',
+      hot: () => failedResponse(410),
+      static: () => avatarResponse(staticBytes),
+      expected: 'static',
+      paths: [hotPath, staticPath],
+    },
+    {
+      name: 'an HTML 200 response falls back to avatar_static',
+      hot: () => avatarResponse(invalid, { headers: { 'content-type': 'text/html' } }),
+      static: () => avatarResponse(staticBytes),
+      expected: 'static',
+      paths: [hotPath, staticPath],
+    },
+    {
+      name: 'oversized bytes fall back to avatar_static',
+      hot: () => avatarResponse(pngOfLength(AVATAR_MAX_BYTES + 1)),
+      static: () => avatarResponse(staticBytes),
+      expected: 'static',
+      paths: [hotPath, staticPath],
+    },
+    {
+      name: 'an over-limit declared content-length falls back to avatar_static',
+      hot: () =>
+        avatarResponse(pngBytes(23), {
+          headers: { 'content-length': String(AVATAR_MAX_BYTES + 1) },
+        }),
+      static: () => avatarResponse(staticBytes),
+      expected: 'static',
+      paths: [hotPath, staticPath],
+    },
+    {
+      name: 'a safe-fetch truncation marker falls back to avatar_static even when the prefix looks valid',
+      hot: () =>
+        avatarResponse(pngBytes(24), { headers: { [RESPONSE_TRUNCATED_HEADER]: '1' } }),
+      static: () => avatarResponse(staticBytes),
+      expected: 'static',
+      paths: [hotPath, staticPath],
+    },
+    {
+      name: 'invalid and missing candidates leave the avatar absent',
+      hot: () => avatarResponse(invalid, { headers: { 'content-type': 'text/html' } }),
+      static: () => failedResponse(404),
+      expected: 'none',
+      paths: [hotPath, staticPath],
+    },
+  ];
+
+  for (const scenario of cases) {
+    const routed = routedFetch({ [hotPath]: scenario.hot, [staticPath]: scenario.static });
+    const { ctx, warns } = recordingContext(routed.fetch);
+    const fetched = await ext.fetchItems(ctx, identity, fake.state.token);
+    const profile = avatarOf(fetched, ext, identity);
+    assert.equal(profile?.displayName, 'Dave D.', scenario.name);
+    assert.equal(profile?.handle, `@dave@${new URL(fake.server.origin).host}`, scenario.name);
+    assert.equal(profile?.profileUrl, 'https://instance.example/@dave', scenario.name);
+    assert.deepEqual(
+      routed.calls.map((call) => call.path),
+      scenario.paths,
+      `${scenario.name}: candidate order`,
+    );
+    for (const call of routed.calls) {
+      assert.equal(
+        headerOf(call.init, 'authorization'),
+        null,
+        `${scenario.name}: avatar downloads carry no authorization header`,
+      );
+      assert.equal(call.url.href.includes(fake.state.token), false, scenario.name);
+    }
+    if (scenario.expected === 'none') {
+      assert.equal(profile?.avatar, undefined, scenario.name);
+      assert.ok(
+        warns.some((entry) => entry.message.includes('no usable avatar')),
+        `${scenario.name}: absent avatar logs a warning`,
+      );
+      assert.equal(JSON.stringify(warns).includes(fake.state.token), false, scenario.name);
+      continue;
+    }
+    const expectedBytes = scenario.expected === 'hot' ? hotBytes : staticBytes;
+    assert.equal(profile?.avatar?.kind, 'bytes', scenario.name);
+    if (profile?.avatar?.kind === 'bytes') {
+      assert.deepEqual(Buffer.from(profile.avatar.bytes), Buffer.from(expectedBytes), scenario.name);
+      assert.equal(profile.avatar.mediaType, 'image/png', scenario.name);
+    }
+  }
+});
+
+test('Mastodon records the first transiently failed public avatar URL as a descriptor and prefers any valid candidate', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const identity = await localIdentity(fake, ext);
+  installDaveReply(fake);
+  const hotPath = '/avatars/dave_hot.png';
+  const staticPath = '/avatars/dave.png';
+  const hotUrl = `${fake.server.origin}${hotPath}`;
+  const staticUrl = `${fake.server.origin}${staticPath}`;
+  const validBytes = pngBytes(31);
+  const networkDown: AvatarRoute = () => {
+    throw new TypeError('network is down');
+  };
+
+  const cases: {
+    readonly name: string;
+    readonly hot: AvatarRoute;
+    readonly static: AvatarRoute;
+    readonly expected: 'hot' | 'static' | 'descriptor-hot' | 'descriptor-static';
+  }[] = [
+    {
+      name: 'a transient avatar failure still uses a valid static candidate',
+      hot: () => failedResponse(503),
+      static: () => avatarResponse(validBytes),
+      expected: 'static',
+    },
+    {
+      name: 'both candidates transient: the descriptor is the first (avatar) URL',
+      hot: () => failedResponse(503),
+      static: () => failedResponse(500),
+      expected: 'descriptor-hot',
+    },
+    {
+      name: 'a missing avatar with a rate-limited static candidate: the descriptor is the static URL',
+      hot: () => failedResponse(404),
+      static: () => failedResponse(429, { 'retry-after': '5' }),
+      expected: 'descriptor-static',
+    },
+    {
+      name: 'a network failure on avatar with a valid static candidate uses static',
+      hot: networkDown,
+      static: () => avatarResponse(validBytes),
+      expected: 'static',
+    },
+    {
+      name: 'network failures on both candidates: the descriptor is the first transient URL',
+      hot: networkDown,
+      static: networkDown,
+      expected: 'descriptor-hot',
+    },
+    {
+      name: 'a timeout on avatar with a gone static candidate keeps the avatar descriptor',
+      hot: () => failedResponse(408),
+      static: () => failedResponse(410),
+      expected: 'descriptor-hot',
+    },
+  ];
+
+  for (const scenario of cases) {
+    const routed = routedFetch({ [hotPath]: scenario.hot, [staticPath]: scenario.static });
+    const { ctx } = recordingContext(routed.fetch);
+    const fetched = await ext.fetchItems(ctx, identity, fake.state.token);
+    const profile = avatarOf(fetched, ext, identity);
+    assert.equal(profile?.displayName, 'Dave D.', scenario.name);
+    if (scenario.expected === 'static') {
+      assert.equal(profile?.avatar?.kind, 'bytes', scenario.name);
+      if (profile?.avatar?.kind === 'bytes') {
+        assert.deepEqual(Buffer.from(profile.avatar.bytes), Buffer.from(validBytes), scenario.name);
+      }
+    } else {
+      const expectedDescriptor = scenario.expected === 'descriptor-hot' ? hotUrl : staticUrl;
+      assert.deepEqual(
+        profile?.avatar,
+        { kind: 'descriptor', descriptor: expectedDescriptor },
+        scenario.name,
+      );
+      assert.equal(expectedDescriptor.includes(fake.state.token), false, scenario.name);
+      assert.equal(new URL(expectedDescriptor).username, '', scenario.name);
+      assert.equal(new URL(expectedDescriptor).password, '', scenario.name);
+    }
+    for (const call of routed.calls) {
+      assert.equal(headerOf(call.init, 'authorization'), null, scenario.name);
+      assert.equal(call.url.href.includes(fake.state.token), false, scenario.name);
+    }
+  }
+});
+
+test('Mastodon fetchItem attaches the chosen avatar to a reply and to a reaction actor', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const identity = await localIdentity(fake, ext);
+  const daveReply = reply({
+    id: '301',
+    in_reply_to_id: '100',
+    account: DAVE_ACCOUNT,
+    content: '<p>A reply fetched on its own.</p>',
+  });
+  fake.state.catalog.set('301', daveReply);
+  fake.state.contexts.set('100', [daveReply]);
+  const staticBytes = jpegBytes(33);
+  const routed = routedFetch({
+    '/avatars/dave_hot.png': () => failedResponse(404),
+    '/avatars/dave.png': () => avatarResponse(staticBytes, { headers: { 'content-type': 'image/png' } }),
+  });
+  const { ctx } = recordingContext(routed.fetch);
+
+  const fetchedReply = await ext.fetchItem(ctx, identity, siloItemId('301'), fake.state.token);
+  assert.equal(fetchedReply.kind, 'ok');
+  if (fetchedReply.kind === 'ok') {
+    const normalized = ext.normalize(fetchedReply.item, identity);
+    assert.equal(normalized.authorProfile?.displayName, 'Dave D.');
+    assert.equal(normalized.authorProfile?.avatar?.kind, 'bytes');
+    if (normalized.authorProfile?.avatar?.kind === 'bytes') {
+      assert.deepEqual(
+        Buffer.from(normalized.authorProfile.avatar.bytes),
+        Buffer.from(staticBytes),
+      );
+    }
+  }
+
+  const favourite = await ext.fetchItem(
+    ctx,
+    identity,
+    siloItemId('favourite:100:@bob@elsewhere.example'),
+    fake.state.token,
+  );
+  assert.equal(favourite.kind, 'ok');
+  if (favourite.kind === 'ok') {
+    const normalized = ext.normalize(favourite.item, identity);
+    assert.equal(normalized.authorProfile?.displayName, 'Bob');
+    assert.equal(normalized.authorProfile?.avatar?.kind, 'bytes');
+    if (normalized.authorProfile?.avatar?.kind === 'bytes') {
+      assert.deepEqual(
+        Buffer.from(normalized.authorProfile.avatar.bytes),
+        Buffer.from(pngBytes(1)),
+        'the actor avatar came from the fake API host',
+      );
+    }
+  }
+  for (const call of routed.calls) {
+    assert.equal(headerOf(call.init, 'authorization'), null);
+    assert.equal(call.url.href.includes(fake.state.token), false);
+  }
+});
+
+test('Mastodon fetchAvatar uses the injected client without credentials, returning bytes, unavailable, or throwing for transient failures', async () => {
+  const validBytes = jpegBytes(41);
+  const successPath = '/avatars/ok.png';
+  const fetched = routedFetch({ [successPath]: () => avatarResponse(validBytes, { headers: { 'content-type': 'image/jpeg' } }) });
+  const controller = new AbortController();
+  const ctx: ExtensionContext = {
+    fetch: fetched.fetch,
+    signal: controller.signal,
+    logger: LOGGER,
+    avatarsEnabled: true,
+  };
+  const credential = 'current-credential-value';
+  const descriptor = `https://instance.example${successPath}`;
+  const result = await extension.fetchAvatar!(ctx, ALICE, '@dave@instance.example', descriptor, credential);
+  assert.deepEqual(result, { kind: 'bytes', bytes: validBytes, mediaType: 'image/jpeg' });
+  assert.equal(fetched.calls.length, 1);
+  assert.equal(fetched.calls[0]?.url.href, descriptor);
+  assert.equal(fetched.calls[0]?.init?.signal, controller.signal, 'the context signal is passed through');
+  assert.equal(headerOf(fetched.calls[0]?.init, 'authorization'), null, 'no credential is sent');
+  assert.equal(fetched.calls[0]?.url.href.includes(credential), false);
+  assert.equal(JSON.stringify(fetched.calls[0]?.init?.headers ?? {}).includes(credential), false);
+
+  const unavailableCases: {
+    readonly name: string;
+    readonly path: string;
+    readonly route: AvatarRoute;
+  }[] = [
+    { name: '404 is unavailable', path: '/avatars/404.png', route: () => failedResponse(404) },
+    { name: '410 is unavailable', path: '/avatars/410.png', route: () => failedResponse(410) },
+    { name: '403 is a permanent failure', path: '/avatars/403.png', route: () => failedResponse(403) },
+    {
+      name: '200 HTML is unavailable',
+      path: '/avatars/html.png',
+      route: () => avatarResponse(new TextEncoder().encode('<html>bad</html>'), { headers: { 'content-type': 'text/html' } }),
+    },
+    {
+      name: 'oversized bytes are unavailable',
+      path: '/avatars/big.png',
+      route: () => avatarResponse(pngOfLength(AVATAR_MAX_BYTES + 1)),
+    },
+    {
+      name: 'an oversized declared content-length is unavailable',
+      path: '/avatars/limited.png',
+      route: () => avatarResponse(pngBytes(42), { headers: { 'content-length': String(AVATAR_MAX_BYTES + 1) } }),
+    },
+    {
+      name: 'a truncation marker is unavailable even when the prefix looks valid',
+      path: '/avatars/truncated.png',
+      route: () => avatarResponse(pngBytes(43), { headers: { [RESPONSE_TRUNCATED_HEADER]: '1' } }),
+    },
+  ];
+  for (const scenario of unavailableCases) {
+    const scenarioFetch = routedFetch({ [scenario.path]: scenario.route });
+    const scenarioCtx: ExtensionContext = {
+      fetch: scenarioFetch.fetch,
+      signal: new AbortController().signal,
+      logger: LOGGER,
+      avatarsEnabled: true,
+    };
+    const outcome = await extension.fetchAvatar!(
+      scenarioCtx,
+      ALICE,
+      '@dave@instance.example',
+      `https://instance.example${scenario.path}`,
+      credential,
+    );
+    assert.deepEqual(outcome, { kind: 'unavailable' }, scenario.name);
+    for (const call of scenarioFetch.calls) {
+      assert.equal(headerOf(call.init, 'authorization'), null, scenario.name);
+      assert.equal(call.url.href.includes(credential), false, scenario.name);
+    }
+  }
+
+  const transientCases: {
+    readonly name: string;
+    readonly path: string;
+    readonly route: AvatarRoute;
+    readonly status?: number;
+  }[] = [
+    { name: '429 throws', path: '/avatars/rate.png', route: () => failedResponse(429, { 'retry-after': '7' }), status: 429 },
+    { name: '503 throws', path: '/avatars/server.png', route: () => failedResponse(503), status: 503 },
+    { name: '408 throws', path: '/avatars/timeout.png', route: () => failedResponse(408), status: 408 },
+    {
+      name: 'a network error throws',
+      path: '/avatars/network.png',
+      route: () => {
+        throw new TypeError('network is down');
+      },
+    },
+  ];
+  for (const scenario of transientCases) {
+    const scenarioFetch = routedFetch({ [scenario.path]: scenario.route });
+    const scenarioCtx: ExtensionContext = {
+      fetch: scenarioFetch.fetch,
+      signal: new AbortController().signal,
+      logger: LOGGER,
+      avatarsEnabled: true,
+    };
+    await assert.rejects(
+      () =>
+        extension.fetchAvatar!(
+          scenarioCtx,
+          ALICE,
+          '@dave@instance.example',
+          `https://instance.example${scenario.path}`,
+          credential,
+        ),
+      (error: unknown) => {
+        if (scenario.status !== undefined) {
+          assert.ok(error instanceof SiloError, scenario.name);
+          assert.equal(error.status, scenario.status, scenario.name);
+        }
+        assert.equal(String(error).includes(credential), false, scenario.name);
+        return true;
+      },
+      scenario.name,
+    );
+    for (const call of scenarioFetch.calls) {
+      assert.equal(headerOf(call.init, 'authorization'), null, scenario.name);
+      assert.equal(call.url.href.includes(credential), false, scenario.name);
+    }
+  }
+
+  const neverFetched = routedFetch({});
+  const neverCtx: ExtensionContext = {
+    fetch: neverFetched.fetch,
+    signal: new AbortController().signal,
+    logger: LOGGER,
+    avatarsEnabled: true,
+  };
+  for (const invalidDescriptor of [
+    '',
+    'not a url',
+    'ftp://instance.example/avatars/a.png',
+    'https://user:pass@instance.example/avatars/a.png',
+    'javascript:alert(1)',
+  ]) {
+    assert.deepEqual(
+      await extension.fetchAvatar!(neverCtx, ALICE, '@dave@instance.example', invalidDescriptor, credential),
+      { kind: 'unavailable' },
+      invalidDescriptor,
+    );
+  }
+  assert.equal(neverFetched.calls.length, 0, 'an invalid descriptor is never fetched');
+});
+
+test('a Mastodon static avatar falls back during the poll, uploads through the pipeline, renders as u-photo and changes the ETag without redelivery', async (t) => {
+  const fake = await startFakeMastodon(t);
+  installDaveReply(fake);
+  const ext = localExtension(fake);
+  const staticBytes = jpegBytes(51);
+  const invalid = new TextEncoder().encode('<html>not an image</html>');
+  const routed = routedFetch({
+    '/avatars/dave_hot.png': () => avatarResponse(invalid, { headers: { 'content-type': 'text/html' } }),
+    '/avatars/dave.png': () => avatarResponse(staticBytes, { headers: { 'content-type': 'image/jpeg' } }),
+  });
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const uploader = new FakeAvatarUploader();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: routed.fetch,
+    avatarStorage: uploader,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.created, 1);
+  assert.equal(poll.ownPosts, 1);
+  assert.equal(transport.requests.length, 1, 'the Webmention is delivered before any upload');
+  const interaction = await repo.findInteractionBySiloItem(account.id, '301');
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.authorDisplayName, 'Dave D.');
+  assert.equal(interaction.authorAvatarUrl, undefined);
+  const inspection = inspectAvatarImage(staticBytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  const pending = await repo.getAvatarJob(interaction.id);
+  assert.ok(pending !== undefined);
+  assert.equal(pending.mode, 'upload', 'valid avatar_static bytes enqueue an upload directly');
+  assert.equal(pending.snapshotVersion, 1);
+  assert.equal(pending.attempts, 0);
+  assert.equal(pending.contentHash, inspection.avatar.contentHash);
+  assert.equal(pending.mediaType, 'image/jpeg');
+  assert.deepEqual(Buffer.from(pending.bytes ?? []), Buffer.from(staticBytes));
+  assert.equal(JSON.stringify(pending).includes(fake.state.token), false);
+  assert.deepEqual(
+    routed.calls.map((call) => call.path),
+    ['/avatars/dave_hot.png', '/avatars/dave.png'],
+    'the invalid avatar was skipped for the static candidate',
+  );
+  for (const call of routed.calls) {
+    assert.equal(headerOf(call.init, 'authorization'), null);
+    assert.equal(call.url.href.includes(fake.state.token), false);
+  }
+
+  const page = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  const before = await pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(before !== undefined);
+  assert.equal(before.html.includes('<img'), false);
+  assert.ok(before.html.includes('Dave D.'));
+
+  const summary = await pipeline.runAvatarJobs();
+  assert.equal(summary.succeeded, 1);
+  assert.equal(uploader.uploads.length, 1);
+  assert.deepEqual(Buffer.from(uploader.uploads[0]!.bytes), Buffer.from(staticBytes));
+  const publicUrl = uploader.publicUrl(inspection.avatar.key);
+  assert.equal((await repo.getInteraction(interaction.id))?.authorAvatarUrl, publicUrl);
+  assert.equal(await repo.getAvatarJob(interaction.id), undefined);
+
+  const after = await pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(after !== undefined);
+  assert.notEqual(after.etag, before.etag);
+  assert.ok(after.html.includes(`<img class="u-photo" src="${publicUrl}" alt="">`));
+  assert.ok(after.html.includes('Dave D.'));
+  assert.equal(transport.requests.length, 1, 'avatar success never redelivers the Webmention');
+  const targets = await repo.listTargets(page.id);
+  assert.equal(targets[0]?.state, 'sent');
+  assert.equal(targets[0]?.attempts, 1);
+  assert.equal(JSON.stringify(logger.entries).includes(fake.state.token), false);
+});
+
+test('a transient Mastodon avatar failure records a retry descriptor; the durable download and upload recover later and refresh the page without redelivery', async (t) => {
+  const fake = await startFakeMastodon(t);
+  installDaveReply(fake);
+  const ext = localExtension(fake);
+  let mode: 'failing' | 'recovering' = 'failing';
+  const hotBytes = jpegBytes(61);
+  const routed = routedFetch({
+    '/avatars/dave_hot.png': () =>
+      mode === 'failing'
+        ? failedResponse(503)
+        : avatarResponse(hotBytes, { headers: { 'content-type': 'image/jpeg' } }),
+    '/avatars/dave.png': () => failedResponse(503),
+  });
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const uploader = new FakeAvatarUploader();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: routed.fetch,
+    avatarStorage: uploader,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.created, 1);
+  assert.equal(transport.requests.length, 1, 'the reply is delivered while its avatar is pending');
+  const interaction = await repo.findInteractionBySiloItem(account.id, '301');
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.authorDisplayName, 'Dave D.');
+  assert.equal(interaction.authorAvatarUrl, undefined);
+  const descriptorUrl = `${fake.server.origin}/avatars/dave_hot.png`;
+  const pending = await repo.getAvatarJob(interaction.id);
+  assert.ok(pending !== undefined);
+  assert.equal(pending.mode, 'download');
+  assert.equal(pending.descriptor, descriptorUrl);
+  assert.equal(pending.attempts, 0);
+  assert.equal(pending.snapshotVersion, 1);
+  assert.equal(pending.bytes, undefined);
+  assert.equal(descriptorUrl.includes(fake.state.token), false);
+  assert.equal(JSON.stringify(pending).includes(fake.state.token), false);
+  for (const call of routed.calls) {
+    assert.equal(headerOf(call.init, 'authorization'), null);
+    assert.equal(call.url.href.includes(fake.state.token), false);
+  }
+
+  const page = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  const before = await pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(before !== undefined);
+  assert.equal(before.html.includes('<img'), false);
+  assert.ok(before.html.includes('Dave D.'));
+
+  const failed = await pipeline.runAvatarJobs();
+  assert.equal(failed.attempted, 1);
+  assert.equal(failed.failed, 1);
+  assert.equal(uploader.uploads.length, 0);
+  const failedJob = await repo.getAvatarJob(interaction.id);
+  assert.ok(failedJob !== undefined);
+  assert.equal(failedJob.mode, 'download');
+  assert.equal(failedJob.attempts, 1);
+  assert.equal(failedJob.nextAttemptAt.getTime(), clock.now().getTime() + 5_000);
+  assert.match(failedJob.lastError ?? '', /503/);
+  assert.equal(failedJob.lastError?.includes(fake.state.token) ?? false, false);
+  assert.equal(transport.requests.length, 1);
+  assert.ok(logger.messages().includes('avatar download failed'));
+  assert.equal(JSON.stringify(logger.entries).includes(fake.state.token), false);
+
+  clock.advance(5_000);
+  mode = 'recovering';
+  const recovered = await pipeline.runAvatarJobs();
+  assert.equal(recovered.attempted, 2, 'download then upload in the same pass');
+  assert.equal(recovered.succeeded, 1);
+  assert.equal(recovered.failed, 0);
+  assert.equal(uploader.uploads.length, 1);
+  assert.deepEqual(Buffer.from(uploader.uploads[0]!.bytes), Buffer.from(hotBytes));
+  assert.equal(uploader.uploads[0]!.mediaType, 'image/jpeg');
+  const inspection = inspectAvatarImage(hotBytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  const publicUrl = uploader.publicUrl(inspection.avatar.key);
+  const stored = await repo.getInteraction(interaction.id);
+  assert.equal(stored?.authorAvatarUrl, publicUrl);
+  assert.equal(stored?.avatarVersion, 1);
+  assert.equal(await repo.getAvatarJob(interaction.id), undefined);
+
+  const after = await pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(after !== undefined);
+  assert.notEqual(after.etag, before.etag, 'recovery refreshed the page ETag');
+  assert.ok(after.html.includes(`<img class="u-photo" src="${publicUrl}" alt="">`));
+  assert.ok(after.html.includes('Dave D.'));
+  assert.equal(transport.requests.length, 1, 'download and upload recovery never resend the Webmention');
+  const targets = await repo.listTargets(page.id);
+  assert.equal(targets[0]?.state, 'sent');
+  assert.equal(targets[0]?.attempts, 1);
+  const messages = logger.messages();
+  for (const message of [
+    'avatar job enqueued',
+    'avatar download attempted',
+    'avatar download failed',
+    'avatar download recovered',
+    'avatar upload attempted',
+    'avatar upload recovered',
+  ]) {
+    assert.ok(messages.includes(message), `logged ${message}`);
+  }
+  const allLogs = JSON.stringify(logger.entries);
+  assert.equal(allLogs.includes(fake.state.token), false, 'the account credential never appears in logs');
+  assert.equal(allLogs.includes('authorization'), false, 'no authorization header appears in logs');
+});
+
+test('Mastodon performs no avatar network work when the context has no avatar storage signal, while keeping the text profile', async (t) => {
+  const fake = await startFakeMastodon(t);
+  installDaveReply(fake);
+  const ext = localExtension(fake);
+  const identity = await localIdentity(fake, ext);
+  const avatarRequests = (): string[] =>
+    fake.server.requests
+      .map((request) => new URL(request.path, fake.server.origin).pathname)
+      .filter((path) => path.startsWith('/avatars/'));
+
+  const beforeFalse = avatarRequests().length;
+  const disabled = context(globalThis.fetch, false);
+  const fetched = await ext.fetchItems(disabled, identity, fake.state.token);
+  const profile = avatarOf(fetched, ext, identity);
+  assert.equal(profile?.displayName, 'Dave D.');
+  assert.equal(profile?.handle, `@dave@${new URL(fake.server.origin).host}`);
+  assert.equal(profile?.profileUrl, 'https://instance.example/@dave');
+  assert.equal(profile?.avatar, undefined, 'no avatar candidate is downloaded when storage is absent');
+  assert.equal(avatarRequests().length, beforeFalse, 'no avatar HTTP traffic while avatars are disabled');
+
+  const beforeAbsent = avatarRequests().length;
+  const absentSignal: ExtensionContext = {
+    fetch: globalThis.fetch,
+    signal: new AbortController().signal,
+    logger: LOGGER,
+  };
+  const fetchedAbsent = await ext.fetchItems(absentSignal, identity, fake.state.token);
+  const absentProfile = avatarOf(fetchedAbsent, ext, identity);
+  assert.equal(absentProfile?.displayName, 'Dave D.');
+  assert.equal(absentProfile?.avatar, undefined, 'an absent flag also disables avatar work');
+  assert.equal(avatarRequests().length, beforeAbsent);
+
+  const fetchedItem = await ext.fetchItem(disabled, identity, siloItemId('301'), fake.state.token);
+  assert.equal(fetchedItem.kind, 'ok');
+  if (fetchedItem.kind === 'ok') {
+    const normalized = ext.normalize(fetchedItem.item, identity);
+    assert.equal(normalized.authorProfile?.displayName, 'Dave D.');
+    assert.equal(normalized.authorProfile?.handle, `@dave@${new URL(fake.server.origin).host}`);
+    assert.equal(normalized.authorProfile?.avatar, undefined);
+  }
+  assert.equal(avatarRequests().length, beforeAbsent, 'fetchItem skips avatar downloads too');
+
+  const routed = routedFetch({});
+  const deferred = await ext.fetchAvatar!(
+    context(routed.fetch, false),
+    identity,
+    '@dave@instance.example',
+    'https://instance.example/avatars/dave.png',
+    fake.state.token,
+  );
+  assert.deepEqual(deferred, { kind: 'unavailable' });
+  assert.equal(routed.calls.length, 0, 'deferred avatar fetch makes no request without storage');
+});
+
+test('the pipeline performs no Mastodon avatar download without avatarStorage and still renders the text profile', async (t) => {
+  const fake = await startFakeMastodon(t);
+  installDaveReply(fake);
+  const ext = localExtension(fake);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger: new CollectingLogger(),
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.created, 1);
+  assert.equal(transport.requests.length, 1);
+  const interaction = await repo.findInteractionBySiloItem(account.id, '301');
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.authorDisplayName, 'Dave D.');
+  assert.equal(interaction.authorHandle, `@dave@${new URL(fake.server.origin).host}`);
+  assert.equal(interaction.authorProfileUrl, 'https://instance.example/@dave');
+  assert.equal(interaction.authorAvatarUrl, undefined);
+  assert.equal(await repo.getAvatarJob(interaction.id), undefined, 'no avatar job without storage');
+  assert.equal(
+    fake.server.requests.some((request) =>
+      new URL(request.path, fake.server.origin).pathname.startsWith('/avatars/'),
+    ),
+    false,
+    'no avatar HTTP request is made without storage',
+  );
+  const page = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  const rendered = await pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(rendered.html.includes('Dave D.'));
+  assert.ok(rendered.html.includes('href="https://instance.example/@dave"'));
+  assert.equal(rendered.html.includes('<img'), false);
+  assert.equal(rendered.html.includes('u-photo'), false);
 });

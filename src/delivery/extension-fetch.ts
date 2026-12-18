@@ -1,4 +1,7 @@
+import { RESPONSE_TRUNCATED_HEADER } from './guarded-fetch.ts';
 import type { GuardedFetch, GuardedResponse } from './guarded-fetch.ts';
+
+export { RESPONSE_TRUNCATED_HEADER } from './guarded-fetch.ts';
 
 /**
  * The instrumented client handed to extensions as `ExtensionContext.fetch`.
@@ -112,8 +115,11 @@ function toResponse(response: GuardedResponse): Response {
   for (const [name, value] of Object.entries(response.headers)) {
     if (value !== undefined) headers.set(name, value);
   }
+  if (!response.complete) headers.set(RESPONSE_TRUNCATED_HEADER, '1');
   const bodyless = response.status === 204 || response.status === 205 || response.status === 304;
-  return new Response(bodyless ? null : response.body, {
+  // The binary bytes, not the UTF-8 text view, so an extension reading an image
+  // with arrayBuffer() gets the exact bytes the server sent.
+  return new Response(bodyless ? null : response.bytes, {
     status: response.status,
     headers,
   });

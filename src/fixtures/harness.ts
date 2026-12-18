@@ -1,10 +1,11 @@
 import type { Classification } from '../core/interaction-types.ts';
+import type { AvatarUploader } from '../core/avatar-storage.ts';
 import {
   CredentialCipher,
   ENCRYPTION_KEY_ENV,
   encryptionKeyFromEnv,
 } from '../core/credential-cipher.ts';
-import type { LinkRef, LinkRole, SiloIdentity } from '../extension/interface.ts';
+import type { AuthorProfile, LinkRef, LinkRole, SiloIdentity } from '../extension/interface.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import type { OpaqueIdFactory } from '../core/opaque-id.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
@@ -54,6 +55,8 @@ export interface WalkthroughOptions {
   readonly credential?: string;
   /** Defaults to a cipher under {@link TEST_ENCRYPTION_KEY}. */
   readonly credentialCipher?: CredentialCipher;
+  readonly avatarStorage?: AvatarUploader;
+  readonly onAvatarWork?: () => void;
 }
 
 export interface Walkthrough {
@@ -115,6 +118,7 @@ export interface ItemSpec {
   readonly publishedAt?: Date | string;
   readonly links?: readonly LinkRef[];
   readonly isPublic?: boolean;
+  readonly profile?: AuthorProfile;
 }
 
 /** One silo item, as the fixture extension would hand it back. */
@@ -131,6 +135,7 @@ export function item(spec: ItemSpec = {}): FakeItem {
       publishedAt: new Date(spec.publishedAt ?? '2026-01-01T00:00:00.000Z'),
       links: spec.links ?? [],
       isPublic: spec.isPublic ?? true,
+      ...(spec.profile === undefined ? {} : { authorProfile: spec.profile }),
     },
   };
 }
@@ -165,6 +170,8 @@ export async function walkthrough(options: WalkthroughOptions = {}): Promise<Wal
     mintOpaqueId: options.mintOpaqueId ?? countingIds('opaque'),
     fetch: options.fetch ?? stubFetch(),
     credentialCipher,
+    ...(options.avatarStorage === undefined ? {} : { avatarStorage: options.avatarStorage }),
+    ...(options.onAvatarWork === undefined ? {} : { onAvatarWork: options.onAvatarWork }),
   });
 
   const account = await pipeline.connectAccount({

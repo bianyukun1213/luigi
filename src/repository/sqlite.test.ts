@@ -11,7 +11,7 @@ import { INTERACTION_KINDS } from '../core/interaction-types.ts';
 import type { InteractionRecord, Repository } from './interface.ts';
 import { DELIVERY_STATES } from './interface.ts';
 import { InMemoryRepository } from './memory.ts';
-import { LATEST_SCHEMA_VERSION } from './migrations.ts';
+import { LATEST_SCHEMA_VERSION, SCHEMA_MIGRATIONS } from './migrations.ts';
 import type { SqliteRepositoryOptions } from './sqlite.ts';
 import { DEFAULT_DATABASE_FILE, SqliteRepository } from './sqlite.ts';
 
@@ -92,6 +92,7 @@ test('a fresh database holds only the single-user tables, with no user or owner 
 
   const tables = schemaObjectNames(repo.databaseFile, 'table');
   assert.deepEqual(tables, [
+    'avatar_jobs',
     'crawled_pages',
     'discovery_state',
     'interactions',
@@ -118,6 +119,7 @@ test('a fresh database holds only the single-user tables, with no user or owner 
 
   const indexes = schemaObjectNames(repo.databaseFile, 'index');
   assert.deepEqual(indexes, [
+    'avatar_jobs_due',
     'interactions_account',
     'interactions_silo_item',
     'silo_accounts_identity',
@@ -478,6 +480,144 @@ test('silo account uniqueness is global on extension and identity account', asyn
       'the same identity on the same extension is one account',
     );
   }
+});
+
+test('both implementations round-trip the nullable author profile and clear it with undefined', async (t) => {
+  const { open } = storage(t);
+  for (const repo of [open(), new InMemoryRepository({ newId: countingIds('rec') })]) {
+    const account = await repo.createSiloAccount({
+      extensionId: 'fake',
+      identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
+      credential: 'a-credential',
+    });
+    const created = await repo.createInteraction({
+      siloAccountId: account.id,
+      siloItemId: 'reply-1',
+      kind: 'in-reply-to',
+      authorIdentity: '@bob@fake.example',
+      body: 'A reply.',
+      publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+      links: [],
+      contentHash: 'hash-1',
+      authorDisplayName: 'Bob B.',
+      authorHandle: '@bob@fake.example',
+      authorProfileUrl: 'https://fake.example/@bob',
+    });
+
+    const stored = await repo.getInteraction(created.id);
+    assert.equal(stored?.authorDisplayName, 'Bob B.');
+    assert.equal(stored?.authorHandle, '@bob@fake.example');
+    assert.equal(stored?.authorProfileUrl, 'https://fake.example/@bob');
+    assert.deepEqual(stored, created, 'a created record reads back identically');
+
+    const listed = await repo.listInteractions(account.id);
+    assert.equal(listed[0]?.authorDisplayName, 'Bob B.');
+    assert.equal(listed[0]?.authorHandle, '@bob@fake.example');
+    assert.equal(listed[0]?.authorProfileUrl, 'https://fake.example/@bob');
+    const found = await repo.findInteractionBySiloItem(account.id, 'reply-1');
+    assert.equal(found?.authorProfileUrl, 'https://fake.example/@bob');
+
+    await repo.updateInteraction({
+      ...created,
+      authorDisplayName: 'Bobby',
+      authorHandle: undefined,
+      authorProfileUrl: undefined,
+    });
+    const cleared = await repo.getInteraction(created.id);
+    assert.equal(cleared?.authorDisplayName, 'Bobby');
+    assert.equal(cleared?.authorHandle, undefined, 'an empty field is stored as absent');
+    assert.equal(cleared?.authorProfileUrl, undefined);
+    assert.equal(cleared?.contentHash, created.contentHash);
+  }
+});
+
+test('migration 7 adds nullable profile columns and leaves old rows without a profile', async (t) => {
+  const { dataDirectory, open } = storage(t);
+  const beforeProfile = open({
+    migrations: SCHEMA_MIGRATIONS.filter((migration) => migration.version <= 6),
+  });
+  assert.equal(beforeProfile.schemaVersion, 6);
+  await beforeProfile.close();
+
+  // An interaction row as a version-6 build left it: no profile columns exist yet.
+  withRawDatabase(join(dataDirectory, DEFAULT_DATABASE_FILE), (db) => {
+    db.prepare(
+      `INSERT INTO silo_accounts
+         (id, extension_id, identity_account, identity_json, credential, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run('old-account', 'fake', '@alice@fake.example', JSON.stringify({ accountId: '@alice@fake.example', displayName: 'Alice' }), 'credential', 1);
+    db.prepare(
+      `INSERT INTO interactions
+         (id, silo_account_id, silo_item_id, kind, author_identity, body,
+          silo_url, published_at, links_json, content_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run('old-interaction', 'old-account', 'reply-1', 'in-reply-to', '@bob@fake.example', 'An old reply.', null, 1767225600000, '[]', 'old-hash', 1767225600000, 1767225600000);
+  });
+
+  const migrated = open();
+  assert.equal(migrated.schemaVersion, LATEST_SCHEMA_VERSION);
+  assert.equal(migrated.schemaVersion, 8);
+
+  const old = await migrated.getInteraction('old-interaction');
+  assert.equal(old?.authorIdentity, '@bob@fake.example');
+  assert.equal(old?.body, 'An old reply.');
+  assert.equal(old?.authorDisplayName, undefined);
+  assert.equal(old?.authorHandle, undefined);
+  assert.equal(old?.authorProfileUrl, undefined);
+  assert.equal(old?.authorAvatarUrl, undefined);
+  assert.equal(old?.avatarVersion, 0);
+
+  // The columns are nullable and the new row shape round-trips after the upgrade.
+  const account = await migrated.createSiloAccount({
+    extensionId: 'other',
+    identity: { accountId: '@alice@other.example', displayName: 'Alice' },
+    credential: 'a-credential',
+  });
+  const fresh = await migrated.createInteraction({
+    siloAccountId: account.id,
+    siloItemId: 'like-1',
+    kind: 'like-of',
+    authorIdentity: '@carol@other.example',
+    body: '',
+    publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+    links: [],
+    contentHash: 'hash-2',
+    authorDisplayName: 'Carol',
+  });
+  assert.equal((await migrated.getInteraction(fresh.id))?.authorDisplayName, 'Carol');
+  assert.equal((await migrated.getInteraction('old-interaction'))?.authorDisplayName, undefined);
+  await migrated.close();
+
+  const reopened = open();
+  assert.equal((await reopened.getInteraction('old-interaction'))?.authorHandle, undefined);
+  assert.equal((await reopened.getInteraction(fresh.id))?.authorDisplayName, 'Carol');
+});
+
+test('a profile snapshot survives closing and reopening a real database', async (t) => {
+  const { open } = storage(t);
+  const first = open();
+  const account = await first.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
+    credential: 'a-credential',
+  });
+  const created = await first.createInteraction({
+    siloAccountId: account.id,
+    siloItemId: 'reply-1',
+    kind: 'in-reply-to',
+    authorIdentity: '@bob@fake.example',
+    body: 'A reply.',
+    publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+    links: [],
+    contentHash: 'hash-1',
+    authorDisplayName: 'Bob B.',
+    authorHandle: '@bob@fake.example',
+    authorProfileUrl: 'https://fake.example/@bob',
+  });
+  await first.close();
+
+  const second = open();
+  assert.deepEqual(await second.getInteraction(created.id), created);
 });
 
 /** Move the marker to a version this build does not know, as a newer build would. */

@@ -4,13 +4,22 @@
 
 **Blocked by:** source-page-author-profiles/01 — Store and render author profile snapshots; priority-library-adoption/01 — Runtime dependency baseline
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] With `avatarStorage` absent, the service starts normally, performs no avatar uploads, omits avatars and still renders profile text; present blocks validate required fields/defaults and required AWS environment variables with setting-named startup errors and no startup connectivity probe.
-- [ ] The S3 adapter uses the official SDK with explicit endpoint/region/bucket/path-style/session credentials, one HTTP attempt per job attempt, R2-compatible checksum settings, immutable object cache headers and content-addressed keys/public URLs.
-- [ ] Uploads reach the configured endpoint through the guarded transport or `outboundProxy` CONNECT tunnel, preserve signed request bytes/headers, refuse redirects and surface sanitized S3 error details; Webmention/direct discovery traffic stays on its existing path.
-- [ ] Avatar bytes are accepted only after magic-byte format validation and the 1 MiB ceiling; invalid/oversized images are permanently omitted with a warning and no retry.
-- [ ] The avatar job queue is persisted in SQLite and mirrored in memory, starts/recovers on service start, retries upload failures with the documented unbounded capped backoff, replaces pending work for a newer observation and never lets stale completion overwrite a newer snapshot.
-- [ ] A successful upload updates only the interaction's avatar URL, changes source-page bytes/ETag and never resends a Webmention; plaintext credentials/tokens/authorization headers never appear in logs or pages.
-- [ ] Tests through the service seam with local fake S3 and proxy servers verify the wire PUT, proxy/direct routing, retries, persistence across restart and rendered avatar; existing source-page target verification stays intact.
+- [x] With `avatarStorage` absent, the service starts normally, performs no avatar uploads, omits avatars and still renders profile text; present blocks validate required fields/defaults and required AWS environment variables with setting-named startup errors and no startup connectivity probe.
+- [x] The S3 adapter uses the official SDK with explicit endpoint/region/bucket/path-style/session credentials, one HTTP attempt per job attempt, R2-compatible checksum settings, immutable object cache headers and content-addressed keys/public URLs.
+- [x] Uploads reach the configured endpoint through the guarded transport or `outboundProxy` CONNECT tunnel, preserve signed request bytes/headers, refuse redirects and surface sanitized S3 error details; Webmention/direct discovery traffic stays on its existing path.
+- [x] Avatar bytes are accepted only after magic-byte format validation and the 1 MiB ceiling; invalid/oversized images are permanently omitted with a warning and no retry.
+- [x] The avatar job queue is persisted in SQLite and mirrored in memory, starts/recovers on service start, retries upload failures with the documented unbounded capped backoff, replaces pending work for a newer observation and never lets stale completion overwrite a newer snapshot.
+- [x] A successful upload updates only the interaction's avatar URL, changes source-page bytes/ETag and never resends a Webmention; plaintext credentials/tokens/authorization headers never appear in logs or pages.
+- [x] Tests through the service seam with local fake S3 and proxy servers verify the wire PUT, proxy/direct routing, retries, persistence across restart and rendered avatar; existing source-page target verification stays intact.
 
+## Comments
+
+Implemented in `7881bf2` and merged into `feat/source-page-author-profiles` as
+`2d974d4`. `avatarStorage` is validated with env-only AWS credentials; the S3
+adapter uses the official SDK PutObject over a new guarded binary PUT; migration
+8 adds the avatar snapshot fields and durable `avatar_jobs`; the pipeline and
+background worker handle upload jobs, capped unbounded backoff, stale/superseded
+and tombstoned work, and never redeliver Webmentions. Rendering emits `img.u-photo`
+for the stored public URL. `npm run typecheck` and `npm test` pass (470 tests).
