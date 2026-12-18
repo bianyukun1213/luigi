@@ -44,6 +44,12 @@ _Avoid_: verified domains, registered domains, owned domains
 **interaction**: One thing someone did on a silo that concerns one of the user's own posts — a reply, a like, a boost, a quote. The unit that becomes at most one Webmention.
 _Avoid_: response, activity, reaction, event
 
+**direct comment**: A comment whose immediate parent on its silo is one of the user's **own posts**. A direct comment can become an interaction.
+_Avoid_: top-level reply, direct mention
+
+**nested reply**: A comment whose immediate parent on its silo is another comment. It never becomes an interaction and gets no source page.
+_Avoid_: sub-comment, child mention
+
 **normalization**: An extension's pure, network-free transformation of one silo-native item into an **interaction**. Pure means the same input always yields the same output, which is what makes it testable in isolation.
 _Avoid_: conversion, mapping, adaptation
 
