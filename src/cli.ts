@@ -732,7 +732,7 @@ function waitForAbort(signal: AbortSignal): Promise<void> {
   });
 }
 
-function consoleLogger(stderr: (text: string) => void): Logger {
+export function consoleLogger(stderr: (text: string) => void): Logger {
   const write = (level: string, message: string, data?: unknown): void => {
     const suffix = data === undefined ? '' : ` ${safeJson(data)}`;
     stderr(`[${level}] ${message}${suffix}\n`);

@@ -1,0 +1,8 @@
+{
+  "ownSites": ["example.com"],
+  "publicUrl": "https://luigi.example.com",
+  "dataDir": "./data",
+  "listen": "127.0.0.1:8731",
+  "adminToken": "replace-with-a-long-random-token",
+  "extensions": {}
+}

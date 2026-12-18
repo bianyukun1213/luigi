@@ -122,9 +122,21 @@ export class DeliveryService {
 
     await this.#repo.updateTarget(updated);
     this.#logger.info('delivery attempt', {
+      targetId: target.id,
+      sourcePageId: page.id,
+      sourcePageOpaqueId: page.opaqueId,
+      sourceUrl: source,
       targetUrl: target.targetUrl,
+      previousState: target.state,
       state: updated.state,
       attempts,
+      endpoint: updated.endpoint,
+      statusCode: updated.statusCode,
+      statusUrl: updated.statusUrl,
+      reason: updated.lastReason,
+      error: updated.lastError,
+      nextAttemptAt: updated.nextAttemptAt?.toISOString(),
+      rediscover,
     });
     return updated;
   }

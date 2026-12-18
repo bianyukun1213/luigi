@@ -1,0 +1,20 @@
+# Public origin: https://luigi.example.com -> luigi.config.json publicUrl.
+# Only the source-page prefix /i/ is public. luigi itself binds 127.0.0.1:8731.
+server {
+    listen 443 ssl;
+    server_name luigi.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/luigi.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/luigi.example.com/privkey.pem;
+
+    location ^~ /i/ {
+        proxy_pass http://127.0.0.1:8731;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Admin routes, credentials, and everything else are never forwarded.
+    location / {
+        return 404;
+    }
+}

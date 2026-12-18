@@ -1,0 +1,13 @@
+# Public origin: https://luigi.example.com -> luigi.config.json publicUrl.
+# Only the source-page prefix /i/ is public. luigi itself binds 127.0.0.1:8731.
+luigi.example.com {
+	@source_pages path /i/*
+	handle @source_pages {
+		reverse_proxy 127.0.0.1:8731
+	}
+
+	# Admin routes, credentials, and everything else are never forwarded.
+	handle {
+		respond "Not Found" 404
+	}
+}

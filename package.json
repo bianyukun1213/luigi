@@ -14,7 +14,8 @@
   "scripts": {
     "test": "node --test \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
-    "serve": "node src/cli.ts serve"
+    "serve": "node src/cli.ts serve",
+    "demo": "node src/demo/local-demo.ts"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

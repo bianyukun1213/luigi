@@ -11,7 +11,9 @@ writing one; the `reference` and `hostile` fixtures exercise every step.
 
 Start with [`.scratch/luigi-single-user/spec.md`](.scratch/luigi-single-user/spec.md)
 and [`GLOSSARY.md`](GLOSSARY.md). Architectural decisions are in
-[`docs/adr/`](docs/adr/).
+[`docs/adr/`](docs/adr/). For installation, configuration, the reverse-proxy
+boundary, logs, and a local demonstration, see
+[`docs/deployment.md`](docs/deployment.md).
 
 ## Working on it
 
@@ -30,6 +32,8 @@ npm run typecheck
 `luigi serve` starts one process that owns the HTTP listener, polling, and
 delivery. Non-secret settings live in one hand-written JSON file passed with
 `--config`; the default is `./luigi.config.json` in the working directory.
+[`luigi.config.example.json`](luigi.config.example.json) is the complete sample
+used by the deployment procedure in [`docs/deployment.md`](docs/deployment.md).
 
 ```json
 {
@@ -57,6 +61,17 @@ polling and delivery. An empty data directory becomes a usable database without
 a separate migration step. A second process on the same `dataDir` exits
 non-zero with a message that the directory is already in use; the operating
 system releases the lock when the holding process exits or is killed.
+
+The service binds a loopback address only; a non-loopback `listen` fails startup.
+The public face is a deployment-provided reverse proxy that forwards only the
+source-page prefix `/i/` to the loopback listener. Every `/admin` route stays
+reachable on loopback alone. [`docs/deployment.md`](docs/deployment.md) gives the
+full fresh-machine procedure and samples for Caddy and nginx in
+[`docs/reverse-proxy/`](docs/reverse-proxy/).
+
+This is pre-release software with a fresh single-user schema. A database left
+by the earlier multi-user shape has no upgrade path: delete that old pre-release
+data directory and let `luigi` create a fresh one; connect its accounts again.
 
 To connect a real Mastodon account, register an OAuth application by hand on
 the account's instance with read-only access and the redirect URI
@@ -183,6 +198,26 @@ input. `disconnect` deletes the stored credential and stops polling that
 account. With the service stopped, these commands exit non-zero and say the
 service is not running.
 
+### Local demonstration and logs
+
+`npm run demo` runs the whole journey offline against fake applications: it
+writes a temporary config and key, starts the real service, connects a fake
+silo account through the CLI, publishes a fake interaction, polls it, serves
+its permanent source page, delivers the Webmention through the real transport
+to a fake own site, and checks the result in the loopback admin UI. It needs no
+real credentials and no external network. Use
+`npm run demo -- --keep-open` to leave the instance running for the printed
+management link; `Ctrl+C` stops it and removes the temporary workspace.
+
+`serve` writes structured lifecycle logs to stderr. Each successful poll logs
+`poll finished` with its counts and delivery summary; each delivery attempt
+logs its outcome, endpoint, status code, reason, error, and retry time; source
+pages, targets, accounts, and interaction edits log their state transitions and
+causes. Items that produce no Webmention or no targets log their account,
+extension, silo item id, and reason. [`docs/deployment.md`](docs/deployment.md#logs-and-diagnosis)
+documents the operational events and fields operators use to diagnose missing
+interactions.
+
 ### Syndication mappings
 
 A syndication mapping pairs a copied post on a silo (`siloUrl`) with the
@@ -271,4 +306,8 @@ stores fresh ciphertext under the current key.
 | `src/http/` | The loopback HTTP listener and source-page routes |
 | `src/cli.ts` | The `luigi` command, starting with `serve` |
 | `src/fixtures/` | The fake, reference, and hostile extensions, the walkthrough harness, and test doubles |
+| `src/demo/local-demo.ts` | The repeatable offline journey behind `npm run demo` |
+| `luigi.config.example.json` | The complete hand-written configuration sample |
+| `docs/deployment.md` | Fresh-machine setup, proxy boundary, logs, demo, and upgrade notes |
+| `docs/reverse-proxy/` | Caddy and nginx samples that forward only `/i/` to loopback |
 | `docs/extension-author-guide.md` | How to add an application through the extension interface |

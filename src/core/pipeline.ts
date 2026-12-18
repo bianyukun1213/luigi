@@ -223,14 +223,31 @@ export class Pipeline {
         pollIntervalMs: undefined,
       };
       await this.#repo.updateSiloAccount(reconnected);
+      this.#logger.info('silo account reconnected', {
+        siloAccountId: reconnected.id,
+        extensionId: reconnected.extensionId,
+        identity: identity.accountId,
+        previousDisabledAt: existing.disabledAt?.toISOString() ?? null,
+        previousCredentialError: existing.credentialError ?? null,
+        previousNextPollAt: existing.nextPollAt?.toISOString() ?? null,
+        nextPollAt: null,
+      });
       return reconnected;
     }
 
-    return this.#repo.createSiloAccount({
+    const created = await this.#repo.createSiloAccount({
       extensionId: input.extensionId,
       identity,
       credential,
     });
+    this.#logger.info('silo account connected', {
+      siloAccountId: created.id,
+      extensionId: created.extensionId,
+      identity: created.identity.accountId,
+      identityDisplayName: created.identity.displayName,
+      nextPollAt: null,
+    });
+    return created;
   }
 
   /**
@@ -269,6 +286,13 @@ export class Pipeline {
       pollIntervalMs: undefined,
     };
     await this.#repo.updateSiloAccount(disconnected);
+    this.#logger.info('silo account disconnected', {
+      siloAccountId: disconnected.id,
+      extensionId: disconnected.extensionId,
+      identity: disconnected.identity.accountId,
+      disabledAt: disconnected.disabledAt?.toISOString(),
+      state: 'disconnected',
+    });
     return disconnected;
   }
 
@@ -295,6 +319,14 @@ export class Pipeline {
           manual: true,
         }),
       );
+    }
+    for (const mapping of saved) {
+      this.#logger.info('syndication mapping claimed', {
+        mappingId: mapping.id,
+        siloUrl: mapping.siloUrl,
+        ownSiteUrl: mapping.ownSiteUrl,
+        claim: 'manual',
+      });
     }
     await this.#refreshTargetsForExistingInteractions();
     await this.deliverPending();
@@ -324,6 +356,14 @@ export class Pipeline {
   ): Promise<void> {
     if (updates.length === 0) return;
     await this.#repo.syncDiscoveredSyndicationMappingsBatch(updates);
+    for (const update of updates) {
+      this.#logger.info('syndication mapping reading applied', {
+        ownSiteUrl: update.ownSiteUrl,
+        siloUrls: [...update.siloUrls],
+        claim: 'discovered',
+        state: update.siloUrls.length === 0 ? 'retracted' : 'active',
+      });
+    }
     await this.#refreshTargetsForExistingInteractions();
     await this.deliverPending();
   }
@@ -370,9 +410,11 @@ export class Pipeline {
         // No record, and no audit trail beyond this line: persisting every
         // unclassifiable item would grow the store without bound (ADR-0008).
         dropped += 1;
-        this.#logger.debug('item classified as nothing', {
+        this.#logger.info('item classified as nothing', {
+          siloAccountId: account.id,
           extensionId: extension.id,
           siloItemId: fetchedItem.itemId,
+          reason: 'the extension classified the item as nothing to propagate',
         });
         continue;
       }
@@ -390,6 +432,15 @@ export class Pipeline {
           targetContext,
         );
         this.#forgetExamined(account.id, fetchedItem.itemId);
+        this.#logger.info('item is an own post and produces no Webmention', {
+          siloAccountId: account.id,
+          extensionId: extension.id,
+          siloItemId: fetchedItem.itemId,
+          kind: classification,
+          authorIdentity: normalized.authorIdentity,
+          siloUrl: normalized.siloUrl,
+          reason: 'an own post is the subject interactions are found on',
+        });
         ownPosts += 1;
         continue;
       }
@@ -406,9 +457,15 @@ export class Pipeline {
           reason: refusal,
           examinedAt: now,
         });
-        this.#logger.debug('interaction produces no Webmention', {
+        this.#logger.info('interaction produces no Webmention', {
+          siloAccountId: account.id,
+          extensionId: extension.id,
           siloItemId: fetchedItem.itemId,
+          kind: classification,
+          authorIdentity: normalized.authorIdentity,
+          siloUrl: normalized.siloUrl,
           reason: refusal,
+          examinedAt: now.toISOString(),
         });
         continue;
       }
@@ -433,6 +490,8 @@ export class Pipeline {
     // flight, and this write must not restore the snapshot from before it.
     const latest = (await this.#repo.getSiloAccount(siloAccountId)) ?? account;
     const lossWindows = mergeLossWindows(latest.lossWindows, fetched.lossWindows);
+    const knownLosses = new Set((latest.lossWindows ?? []).map(lossWindowKey));
+    const addedLosses = (lossWindows ?? []).filter((window) => !knownLosses.has(lossWindowKey(window)));
     await this.#repo.updateSiloAccount({
       ...latest,
       // The core hands the cursor back unread, so it cannot know that an absent
@@ -441,10 +500,23 @@ export class Pipeline {
       lastPolledAt: now,
       ...(lossWindows === undefined ? {} : { lossWindows }),
     });
+    if (addedLosses.length > 0) {
+      this.#logger.warn('loss window recorded', {
+        siloAccountId: account.id,
+        extensionId: extension.id,
+        identity: account.identity.accountId,
+        lossWindows: addedLosses.map((window) => ({
+          from: window.from.toISOString(),
+          to: window.to.toISOString(),
+          reason: window.reason,
+        })),
+      });
+    }
 
     const delivery = await this.deliverPending();
 
-    return {
+    const cursorChanged = (fetched.nextCursor ?? latest.cursor) !== account.cursor;
+    const result: PollResult = {
       fetched: fetched.items.length,
       ownPosts,
       created,
@@ -456,6 +528,23 @@ export class Pipeline {
       targetsCreated,
       delivery,
     };
+    this.#logger.info('poll finished', {
+      siloAccountId: account.id,
+      extensionId: extension.id,
+      identity: account.identity.accountId,
+      fetched: result.fetched,
+      ownPosts: result.ownPosts,
+      created: result.created,
+      updated: result.updated,
+      unchanged: result.unchanged,
+      dropped: result.dropped,
+      suppressed: result.suppressed,
+      sourcePageOpaqueIds: sourcePagesMinted.map((page) => page.opaqueId),
+      targetsCreated: targetsCreated.map((target) => target.targetUrl),
+      delivery: result.delivery,
+      cursorChanged,
+    });
+    return result;
   }
 
   /** Attempt every target whose delivery is due, one run at a time. */
@@ -481,8 +570,7 @@ export class Pipeline {
       // Staging the target as due clears the previous attempt's outcome, so a
       // view or an interrupted attempt never shows a fresh state beside a
       // stale reason, status code, or endpoint.
-      const due = stagedForRedelivery(target);
-      await this.#repo.updateTarget(due);
+      const due = await this.#stageForRedelivery(target, 'manual resend');
       return this.#delivery.attempt(due);
     });
   }
@@ -662,10 +750,19 @@ export class Pipeline {
     // and the due rows are already durable for the delivery loop.
     const targets = await this.#repo.listTargets(page.id);
     for (const target of targets) {
-      await this.#repo.updateTarget(stagedForRedelivery(target));
+      await this.#stageForRedelivery(target, 'subject deleted');
       this.#delivery.markForRediscovery(target.id);
     }
     await this.#repo.updateSourcePage({ ...latest, state: 'tombstone' });
+    this.#logger.info('source page tombstoned', {
+      sourcePageId: latest.id,
+      opaqueId: latest.opaqueId,
+      interactionId: latest.interactionId,
+      previousState: latest.state,
+      state: 'tombstone',
+      targetCount: targets.length,
+      reason: 'the silo reported the subject deleted',
+    });
     return true;
   }
 
@@ -766,6 +863,16 @@ export class Pipeline {
         state: 'live',
       });
       minted = page;
+      this.#logger.info('source page minted', {
+        sourcePageId: page.id,
+        interactionId: interaction.id,
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        siloItemId,
+        opaqueId: page.opaqueId,
+        sourceUrl: this.sourceUrl(page.opaqueId),
+        state: page.state,
+      });
     }
 
     const existingTargets = await this.#repo.listTargets(page.id);
@@ -779,19 +886,61 @@ export class Pipeline {
     });
     const targets = await this.#createMissingTargets(page.id, computed, existingTargets);
 
+    if (computed.length === 0 && (existing === undefined || !unchanged)) {
+      this.#logger.info('interaction produced no targets', {
+        interactionId: interaction.id,
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        siloItemId,
+        siloUrl: normalized.siloUrl,
+        reason:
+          'no current link or active syndication mapping points at one of the configured own-site URLs',
+        remainingTargetCount: 0,
+        previouslyNotifiedTargetCount: existingTargets.length,
+      });
+    }
+
     if (existing !== undefined && !unchanged) {
       // An edit is a new notification to every target this page ever had:
       // ones still linked, ones removed by the edit, and ones whose previous
       // attempt was skipped or failed. The attempt history stays on the row.
       for (const target of existingTargets) {
-        await this.#repo.updateTarget(stagedForRedelivery(target));
+        await this.#stageForRedelivery(target, 'interaction edited');
         this.#delivery.markForRediscovery(target.id);
       }
       await this.#repo.updateInteraction(interaction);
     }
 
+    const outcome = existing === undefined ? 'created' : unchanged ? 'unchanged' : 'updated';
+    if (outcome === 'created' || outcome === 'updated') {
+      this.#logger.info(`interaction ${outcome}`, {
+        interactionId: interaction.id,
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        siloItemId,
+        kind,
+        authorIdentity: normalized.authorIdentity,
+        siloUrl: normalized.siloUrl,
+        previousKind: existing?.kind ?? null,
+        sourcePageId: page.id,
+        sourcePageOpaqueId: page.opaqueId,
+        sourceUrl: this.sourceUrl(page.opaqueId),
+        targetsCreated: targets.length,
+        targetCount: existingTargets.length + targets.length,
+        currentTargetCount: computed.length,
+      });
+    } else {
+      this.#logger.debug('interaction unchanged', {
+        interactionId: interaction.id,
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        siloItemId,
+        kind,
+      });
+    }
+
     return {
-      outcome: existing === undefined ? 'created' : unchanged ? 'unchanged' : 'updated',
+      outcome,
       page: minted,
       targets,
     };
@@ -846,6 +995,12 @@ export class Pipeline {
         state: 'unsent',
         attempts: 0,
       });
+      this.#logger.info('target created', {
+        targetId: record.id,
+        sourcePageId,
+        targetUrl: record.targetUrl,
+        state: record.state,
+      });
       created.push(record);
       knownUrls.add(target.url);
     }
@@ -871,6 +1026,27 @@ export class Pipeline {
 
   #extensionContext(): ExtensionContext {
     return { fetch: this.#fetch, signal: this.#signal, logger: this.#logger };
+  }
+
+  /**
+   * Stage a target as due again, and record the state transition and its cause.
+   * The target row stays: it is the record of every target ever notified.
+   */
+  async #stageForRedelivery(
+    target: TargetRecord,
+    cause: 'interaction edited' | 'subject deleted' | 'manual resend',
+  ): Promise<TargetRecord> {
+    const staged = stagedForRedelivery(target);
+    await this.#repo.updateTarget(staged);
+    this.#logger.info('target queued for redelivery', {
+      targetId: target.id,
+      sourcePageId: target.sourcePageId,
+      targetUrl: target.targetUrl,
+      previousState: target.state,
+      state: staged.state,
+      cause,
+    });
+    return staged;
   }
 
   #queueDelivery<T>(run: () => Promise<T>): Promise<T> {
@@ -933,6 +1109,11 @@ function mergeLossWindows(
     return left.reason < right.reason ? -1 : left.reason > right.reason ? 1 : 0;
   });
   return merged.length === 0 ? undefined : merged;
+}
+
+/** The identity of one loss window, matching the deduplication merge uses. */
+function lossWindowKey(window: LossWindow): string {
+  return `${window.from.getTime()}|${window.to.getTime()}|${window.reason}`;
 }
 
 /**

@@ -244,6 +244,7 @@ export class PollScheduler {
           this.#logger.warn('silo account needs its credential entered again', {
             siloAccountId: account.id,
             extensionId: extension.id,
+            identity: account.identity.accountId,
             reason: error.message,
           });
         }
@@ -257,6 +258,7 @@ export class PollScheduler {
         this.#logger.warn('silo account disabled', {
           siloAccountId: account.id,
           extensionId: extension.id,
+          identity: account.identity.accountId,
           error: String(error),
         });
         return { siloAccountId: account.id, outcome: 'disabled' };
@@ -268,6 +270,7 @@ export class PollScheduler {
       this.#logger.warn('poll failed', {
         siloAccountId: account.id,
         extensionId: extension.id,
+        identity: account.identity.accountId,
         disposition,
         error: String(error),
       });
@@ -289,9 +292,17 @@ export class PollScheduler {
         signal.kind === 'rate-limited' ? signal.retryAfterMs : undefined,
       ),
     );
-    await this.#update(account, { pollIntervalMs: intervalMs, nextPollAt });
+    const scheduled = await this.#update(account, { pollIntervalMs: intervalMs, nextPollAt });
 
-    this.#logger.debug('poll scheduled', { siloAccountId: account.id, intervalMs, nextPollAt });
+    this.#logger.info('poll scheduled', {
+      siloAccountId: account.id,
+      extensionId: extension.id,
+      identity: account.identity.accountId,
+      outcome: signal.kind,
+      previousIntervalMs: account.pollIntervalMs,
+      intervalMs,
+      nextPollAt: scheduled.nextPollAt?.toISOString(),
+    });
     return { siloAccountId: account.id, outcome: signal.kind };
   }
 
