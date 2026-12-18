@@ -1,11 +1,7 @@
 import type { DeliveryRunSummary } from '../delivery/delivery.ts';
 import { DeliveryService } from '../delivery/delivery.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
-import type {
-  ExtensionContext,
-  NormalizedInteraction,
-  RedirectAuthorization,
-} from '../extension/interface.ts';
+import type { ExtensionContext, NormalizedInteraction } from '../extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from '../extension/registry.ts';
 import type {
   InteractionRecord,
@@ -180,22 +176,6 @@ export class Pipeline {
       identity,
       credential,
     });
-  }
-
-  /**
-   * Complete a redirect credential flow. An extension that needs a token
-   * exchange implements `exchangeAuthorizationCode`; otherwise the code the
-   * authorization server returned is itself the credential.
-   */
-  async credentialFromRedirect(
-    extensionId: string,
-    authorization: RedirectAuthorization,
-  ): Promise<string> {
-    const extension = this.#extension(extensionId);
-    if (extension.exchangeAuthorizationCode === undefined) {
-      return authorization.code;
-    }
-    return extension.exchangeAuthorizationCode(this.#extensionContext(), authorization);
   }
 
   /**

@@ -225,13 +225,6 @@ export interface PollBounds {
   readonly maxMs: number;
 }
 
-/** The code-bearing loopback callback of a `redirect` credential flow. */
-export interface RedirectAuthorization {
-  readonly code: string;
-  readonly state: string;
-  readonly redirectUri: string;
-}
-
 export interface SiloExtension<Item> {
   /** The registry key: this silo's own short name. */
   readonly id: string;
@@ -245,17 +238,6 @@ export interface SiloExtension<Item> {
 
   /** Read the authenticated account's identity. Called once per credential. */
   deriveIdentity(ctx: ExtensionContext, credential: string): Promise<SiloIdentity>;
-
-  /**
-   * Optional completion of a `redirect` credential flow: exchange the
-   * authorization code for the credential worth storing. An extension whose
-   * provider accepts the code itself may leave this absent; the core then
-   * stores the callback's `code` as the credential.
-   */
-  exchangeAuthorizationCode?(
-    ctx: ExtensionContext,
-    authorization: RedirectAuthorization,
-  ): Promise<string>;
 
   /**
    * Fetch the user's own posts and the interactions on them.

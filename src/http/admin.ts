@@ -130,21 +130,21 @@ export class AdminSurface {
       url.searchParams.has('token')
     ) {
       const candidate = url.searchParams.get('token') ?? '';
-      if (!this.#matchesToken(candidate)) {
-        sendText(response, method, 401, 'unauthorized');
+      if (this.#matchesToken(candidate)) {
+        const redirect = url.searchParams;
+        redirect.delete('token');
+        const remaining = redirect.toString();
+        const location = remaining === '' ? '/admin' : `/admin?${remaining}`;
+        response.writeHead(302, {
+          location,
+          'set-cookie': this.#cookieHeader(),
+          'content-length': '0',
+        });
+        response.end();
         return true;
       }
-      const redirect = url.searchParams;
-      redirect.delete('token');
-      const remaining = redirect.toString();
-      const location = remaining === '' ? '/admin' : `/admin?${remaining}`;
-      response.writeHead(302, {
-        location,
-        'set-cookie': this.#cookieHeader(),
-        'content-length': '0',
-      });
-      response.end();
-      return true;
+      // A bad query token does not defeat a valid cookie or header; with
+      // neither present the authorization check below answers 401.
     }
 
     if (!this.#isAuthorized(request)) {
@@ -264,13 +264,13 @@ export class AdminSurface {
       return;
     }
 
-    const redirectStatus = /^\/admin\/api\/connect\/redirect\/([^/]+)$/.exec(pathname);
-    if (redirectStatus !== null) {
+    const redirectRoute = /^\/admin\/api\/connect\/redirect\/([^/]+)$/.exec(pathname);
+    if (redirectRoute !== null) {
       if (method !== 'GET' && method !== 'HEAD') {
         methodNotAllowed(response, method, 'GET, HEAD');
         return;
       }
-      const flowId = decodePathPart(redirectStatus[1]);
+      const flowId = decodePathPart(redirectRoute[1]);
       const flow = this.#flowsById.get(flowId);
       if (flow === undefined) {
         throw new HttpRequestError(404, 'no such authorization flow');
@@ -407,14 +407,9 @@ export class AdminSurface {
     }
 
     try {
-      const credential = await this.#pipeline.credentialFromRedirect(flow.extensionId, {
-        code,
-        state: state ?? flow.state,
-        redirectUri: flow.redirectUri,
-      });
       const account = await this.#pipeline.connectAccount({
         extensionId: flow.extensionId,
-        credential,
+        credential: code,
       });
       flow.status = 'completed';
       flow.account = toAccountView(account);
@@ -443,10 +438,11 @@ export class AdminSurface {
 
   #isAuthorized(request: IncomingMessage): boolean {
     const header = request.headers.authorization;
-    if (typeof header === 'string' && header.length > 0) {
-      if (!this.#matchesAuthorization(header)) {
-        return false;
-      }
+    if (
+      typeof header === 'string' &&
+      header.length > 0 &&
+      this.#matchesAuthorization(header)
+    ) {
       return true;
     }
     const cookie = cookieValue(request.headers.cookie, ADMIN_COOKIE_NAME);

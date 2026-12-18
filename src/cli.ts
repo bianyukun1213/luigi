@@ -88,8 +88,6 @@ const HELP = [
 const VALUE_OPTIONS = new Set([
   '--config',
   '-c',
-  '--token',
-  '--credential',
   '--extension',
   '--account',
   '--account-id',
@@ -452,10 +450,11 @@ async function runConnect(
     if (flow.kind === 'pasteBotToken') {
       stdout(`${flow.registrationUrl}\n`);
     }
-    const given = parsed.values.get('token') ?? parsed.values.get('credential');
-    const credential =
-      given ??
-      (await readCredentialLine(`${flow.label}: `, context.stdin, context.stdout));
+    const credential = await readCredentialLine(
+      `${flow.label}: `,
+      context.stdin,
+      context.stdout,
+    );
     if (credential === '') {
       throw new Error('no credential was entered');
     }

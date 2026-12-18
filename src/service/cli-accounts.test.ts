@@ -56,7 +56,6 @@ interface IdentityExtensionOptions {
   readonly id?: string;
   readonly flow?: CredentialFlow;
   readonly identityFor?: (credential: string) => SiloIdentity;
-  readonly exchangeAuthorizationCode?: FakeExtension['exchangeAuthorizationCode'];
   readonly pollBounds?: { minMs: number; maxMs: number };
 }
 
@@ -83,13 +82,6 @@ function identityExtension(options: IdentityExtensionOptions = {}): FakeExtensio
       return identity;
     },
   };
-  if (options.exchangeAuthorizationCode !== undefined) {
-    const exchange = options.exchangeAuthorizationCode;
-    return {
-      ...extension,
-      exchangeAuthorizationCode: exchange,
-    };
-  }
   return extension;
 }
 
@@ -230,6 +222,17 @@ test('admin routes require the management token from the Authorization header al
   const page = await fetch(`${base}/admin`, { headers: { cookie: cookiePair } });
   assert.equal(page.status, 200);
   assert.equal((await page.text()).includes(ADMIN_TOKEN), false);
+  const stillAuthenticated = await fetch(`${base}/admin?token=wrong`, {
+    headers: { cookie: cookiePair },
+    redirect: 'manual',
+  });
+  assert.equal(stillAuthenticated.status, 200, 'a bad query token does not defeat the cookie');
+  const wrongHeaderWithCookie = await fetch(`${base}/admin`, {
+    headers: { authorization: 'Bearer wrong', cookie: cookiePair },
+  });
+  assert.equal(wrongHeaderWithCookie.status, 200, 'a bad header does not defeat the cookie');
+  const badQueryWithoutCookie = await fetch(`${base}/admin?token=wrong`, { redirect: 'manual' });
+  assert.equal(badQueryWithoutCookie.status, 401);
 });
 
 test('with the service not running, CLI commands exit non-zero with a clear message', async (t) => {
@@ -629,61 +632,6 @@ test('a redirect flow prints the authorization URL, completes at the loopback ca
     const stored = await service.repository.getSiloAccount(account.id);
     return stored?.lastPolledAt !== undefined;
   }, 'the newly connected redirect account to poll immediately').promise;
-});
-
-test('a redirect extension can exchange the authorization code for the credential worth storing', async (t) => {
-  let authorizationServerOrigin = '';
-  const authServer = await startServer((request, response) => {
-    const url = new URL(request.path, authorizationServerOrigin);
-    if (url.pathname === '/authorize') {
-      const redirectUri = url.searchParams.get('redirect_uri');
-      if (redirectUri === null) throw new Error('missing redirect_uri');
-      const target = new URL(redirectUri);
-      target.searchParams.set('code', 'short-lived-code');
-      target.searchParams.set('state', url.searchParams.get('state') ?? '');
-      response.writeHead(302, { location: target.toString() });
-      response.end();
-      return;
-    }
-    response.writeHead(404);
-    response.end('not found');
-  });
-  t.after(() => authServer.close());
-  authorizationServerOrigin = authServer.origin;
-
-  const exchangeArguments: unknown[] = [];
-  const extension = identityExtension({
-    flow: { kind: 'redirect', startUrl: `${authServer.origin}/authorize`, scopes: [] },
-    exchangeAuthorizationCode: async (_ctx, authorization) => {
-      exchangeArguments.push(authorization);
-      return `exchanged:${authorization.code}`;
-    },
-  });
-  const { service, clientConfigPath, directory } = await startConfigured(t, extension);
-  let stdout = '';
-  let stderr = '';
-  const codePromise = runCli(['connect', 'fake', '--config', clientConfigPath], {
-    cwd: directory,
-    env: KEY_ENV,
-    stdout: (text) => {
-      stdout += text;
-    },
-    stderr: (text) => {
-      stderr += text;
-    },
-  });
-  let authorizationUrl: string | undefined;
-  await waitFor(() => {
-    authorizationUrl = /https?:\/\/\S+/.exec(stdout)?.[0];
-    return authorizationUrl !== undefined;
-  }, 'the authorization URL').promise;
-  const authorizeResponse = await fetch(authorizationUrl as string, { redirect: 'manual' });
-  await fetch(authorizeResponse.headers.get('location') ?? '');
-  assert.equal(await codePromise, 0, stderr);
-  assert.equal(exchangeArguments.length, 1);
-  const [account] = await service.repository.listSiloAccounts();
-  assert.ok(account !== undefined);
-  assert.equal(testCredentialCipher().decrypt(account.credential), 'exchanged:short-lived-code');
 });
 
 test('an admin request without a management token cannot complete a redirect or disconnect an account', async (t) => {
