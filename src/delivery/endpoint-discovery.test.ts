@@ -94,6 +94,205 @@ test('a document advertising nothing gives no endpoint', () => {
   assert.equal(endpointFrom(undefined, '<link rel="webmention">', BASE), undefined);
 });
 
+test('markup inside comments, scripts, styles and templates does not advertise an endpoint', () => {
+  const html =
+    '<!-- <link rel="webmention" href="/comment"> -->' +
+    '<script>const tag = \'<link rel="webmention" href="/script">\';</script>' +
+    '<style>.x::after { content: "<a rel=webmention href=/style>"; }</style>' +
+    '<template><link rel="webmention" href="/template"><template><a rel=webmention href="/nested"></template></template>' +
+    '<link rel="webmention" href="/real">';
+
+  assert.deepEqual(findAdvertisedEndpoints(html), ['/real']);
+  assert.deepEqual(endpointFrom(undefined, html, BASE), {
+    endpoint: 'https://own.example/real',
+    source: 'element',
+  });
+});
+
+test('attribute values are HTML-decoded before relations and URLs are read', () => {
+  const html =
+    '<a rel="web&#109;ention" href="/wm?a=1&amp;b=2&#38;c=3">x</a>' +
+    '<link rel="noopener&Tab;WEBMENTION" href="/tab">' +
+    '<link rel="noopener&#x09;http://webmention.org/" href="/legacy">';
+
+  assert.deepEqual(findAdvertisedEndpoints(html), [
+    '/wm?a=1&b=2&c=3',
+    '/tab',
+    '/legacy',
+  ]);
+  assert.deepEqual(
+    endpointFrom(undefined, '<a rel="webmention" href="/wm?a=1&amp;b=2#part">x</a>', BASE),
+    {
+      endpoint: 'https://own.example/wm?a=1&b=2',
+      source: 'element',
+    },
+  );
+});
+
+test('a quoted attribute value may carry a greater-than sign', () => {
+  assert.deepEqual(
+    findAdvertisedEndpoints('<a rel="webmention" title="1 > 0" href="/quoted>">x</a>'),
+    ['/quoted>'],
+  );
+  assert.deepEqual(
+    endpointFrom(undefined, '<link rel="webmention" title="1 > 0" href="/wm">', BASE),
+    {
+      endpoint: 'https://own.example/wm',
+      source: 'element',
+    },
+  );
+});
+
+test('relation matching is case-insensitive across tokens, including the legacy relation', () => {
+  const html =
+    '<LINK REL="stylesheet noopener WebMention" HREF="/modern">' +
+    '<A Rel="nofollow   HTTP://WEBMENTION.ORG/" HREF="/legacy">x</A>' +
+    '<link rel="webmentionish x-webmention" href="/partial">' +
+    '<link rel="" href="/empty"><a href="/no-rel">x</a>';
+
+  assert.deepEqual(findAdvertisedEndpoints(html), ['/modern', '/legacy']);
+});
+
+test('elements without a usable href are skipped in favour of later advertisements', () => {
+  const html =
+    '<link rel="webmention">' +
+    '<link rel="webmention" href>' +
+    '<link rel="webmention" href="">' +
+    '<a rel="webmention" href="">empty</a>' +
+    '<a rel="webmention" href="mailto:wm@own.example">unusable</a>' +
+    '<link rel="webmention" href="/usable">';
+
+  assert.deepEqual(findAdvertisedEndpoints(html), ['mailto:wm@own.example', '/usable']);
+  assert.deepEqual(endpointFrom(undefined, html, BASE), {
+    endpoint: 'https://own.example/usable',
+    source: 'element',
+  });
+});
+
+test('the first usable Link header value wins over HTML advertisements', () => {
+  const header =
+    '<https://own.example/me>; rel="me", ' +
+    '<mailto:wm@own.example>; rel="webmention", ' +
+    '<https://own.example/wm>; rel="webmention"';
+  const html = '<link rel="webmention" href="/from-element">';
+
+  assert.deepEqual(endpointFrom(header, html, BASE), {
+    endpoint: 'https://own.example/wm',
+    source: 'header',
+  });
+});
+
+test('head and body advertisements are returned in parsed document order', () => {
+  const html =
+    '<html><head>' +
+    '<link rel="me" href="/not-an-endpoint">' +
+    '<link rel="webmention" href="/head">' +
+    '</head><body>' +
+    '<a rel="webmention" href="/body-anchor">x</a>' +
+    '<link rel="webmention" href="/body-link">' +
+    '</body></html>';
+
+  assert.deepEqual(findAdvertisedEndpoints(html), ['/head', '/body-anchor', '/body-link']);
+  assert.deepEqual(endpointFrom(undefined, html, BASE), {
+    endpoint: 'https://own.example/head',
+    source: 'element',
+  });
+});
+
+test('malformed but parseable HTML yields only its real advertisements without throwing', () => {
+  assert.deepEqual(findAdvertisedEndpoints('<div><a rel=webmention href="/unclosed">one'), [
+    '/unclosed',
+  ]);
+  assert.deepEqual(
+    findAdvertisedEndpoints('<<a rel=webmention href="/after-bogus-lt">one'),
+    ['/after-bogus-lt'],
+  );
+  assert.deepEqual(
+    findAdvertisedEndpoints(
+      '<a rel=webmention href="/first">one<a rel=webmention href="/second">two',
+    ),
+    ['/first', '/second'],
+  );
+  assert.deepEqual(
+    endpointFrom(
+      undefined,
+      '<a rel=webmention href="/first">one<a rel=webmention href="/second">two',
+      BASE,
+    ),
+    { endpoint: 'https://own.example/first', source: 'element' },
+  );
+
+  assert.deepEqual(findAdvertisedEndpoints('<a rel=webmention href=/unterminated'), []);
+  assert.deepEqual(findAdvertisedEndpoints('<a rel="webmention href="/still-in-quote>'), []);
+  assert.deepEqual(findAdvertisedEndpoints('<!-- <link rel=webmention href=/comment>'), []);
+  assert.deepEqual(
+    findAdvertisedEndpoints('<script>const x = "<link rel=webmention href=/swallowed>";'),
+    [],
+  );
+  assert.deepEqual(findAdvertisedEndpoints('<template><link rel=webmention href=/template>'), []);
+  assert.equal(endpointFrom(undefined, '<link rel="webmention" href="/unterminated', BASE), undefined);
+  assert.equal(endpointFrom(undefined, '<', BASE), undefined);
+});
+
+test('other raw-text elements are text, so their contents cannot advertise', () => {
+  const html =
+    '<textarea><link rel=webmention href=/textarea></textarea>' +
+    '<title><a rel=webmention href=/title></a></title>' +
+    '<noscript><link rel=webmention href=/noscript></noscript>' +
+    '<iframe><a rel=webmention href=/iframe></a></iframe>' +
+    '<xmp><link rel=webmention href=/xmp></xmp>' +
+    '<noembed><a rel=webmention href=/noembed></a></noembed>' +
+    '<a rel=webmention href=/real>x</a>';
+
+  assert.deepEqual(findAdvertisedEndpoints(html), ['/real']);
+});
+
+test('duplicate attributes keep the first value, as HTML parsing specifies', () => {
+  assert.deepEqual(
+    findAdvertisedEndpoints('<link rel="me" rel="webmention" href="/first-rel">'),
+    [],
+  );
+  assert.deepEqual(
+    findAdvertisedEndpoints('<link rel="webmention" href="/first-href" href="/second-href">'),
+    ['/first-href'],
+  );
+});
+
+test('foreign-namespace lookalikes do not advertise as HTML link or anchor elements', () => {
+  const html =
+    '<svg><a rel="webmention" href="/svg-anchor"><text>x</text></a>' +
+    '<link rel="webmention" href="/svg-link"></svg>' +
+    '<math><a rel="webmention" href="/math-anchor"></a></math>' +
+    '<a rel="webmention" href="/html">x</a>';
+
+  assert.deepEqual(findAdvertisedEndpoints(html), ['/html']);
+  assert.deepEqual(
+    findAdvertisedEndpoints(
+      '<svg><foreignObject><a rel=webmention href=/inside-foreign-object>x</a></foreignObject></svg>',
+    ),
+    ['/inside-foreign-object'],
+  );
+});
+
+test('document order is the parsed tree order when the parser moves an element', () => {
+  const html =
+    '<table><tr><td><a rel="webmention" href="/in-cell">x</a></td></tr>' +
+    '<link rel="webmention" href="/fostered"></table>';
+
+  assert.deepEqual(findAdvertisedEndpoints(html), ['/fostered', '/in-cell']);
+  assert.deepEqual(endpointFrom(undefined, html, BASE), {
+    endpoint: 'https://own.example/fostered',
+    source: 'element',
+  });
+});
+
+test('deeply nested markup is walked without exhausting the call stack', () => {
+  const depth = 20_000;
+  const html = '<div>'.repeat(depth) + '<a rel=webmention href=/deep>x</a>' + '</div>'.repeat(depth);
+
+  assert.deepEqual(findAdvertisedEndpoints(html), ['/deep']);
+});
+
 test('the destination’s cache headers decide how long an answer is reused', () => {
   const now = new Date('2026-01-01T00:00:00.000Z');
   const hour = 3_600_000;
