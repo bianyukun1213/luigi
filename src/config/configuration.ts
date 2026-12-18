@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { isIP } from 'node:net';
 
-import { isLoopbackAddress } from '../core/address-guard.ts';
+import { isUnspecifiedAddress } from '../core/address-guard.ts';
 import { errorMessage } from '../core/errors.ts';
 import type { CredentialCipher } from '../core/credential-cipher.ts';
 import { CredentialCipher as Cipher } from '../core/credential-cipher.ts';
@@ -151,6 +151,20 @@ export function formatListenAddress(listen: ListenAddress): string {
   return `${host}:${listen.port}`;
 }
 
+/**
+ * The address a local client can use to reach a listener. An unspecified bind
+ * accepts loopback connections too; `127.0.0.1` and `::1` avoid browser and
+ * client problems with the wildcard literal itself.
+ */
+export function formatClientListenAddress(listen: ListenAddress): string {
+  const host = isUnspecifiedAddress(listen.host)
+    ? isIP(listen.host) === 6
+      ? '::1'
+      : '127.0.0.1'
+    : listen.host;
+  return formatListenAddress({ host, port: listen.port });
+}
+
 // -- settings -----------------------------------------------------------------
 
 function parseOwnSites(value: unknown): readonly string[] {
@@ -225,6 +239,14 @@ function parsePublicUrl(value: unknown): string {
       `publicUrl must not contain a query string or fragment: ${JSON.stringify(value)}`,
     );
   }
+  // A literal semicolon would end the admin cookie's Path attribute early.
+  // Percent-encoding it keeps the pathname intact on the wire and in cookies.
+  if (parsed.pathname.includes(';')) {
+    throw new ConfigurationError(
+      'publicUrl',
+      `publicUrl pathname must not contain a semicolon; percent-encode it as %3B: ${JSON.stringify(value)}`,
+    );
+  }
   // Source pages are served at <path>/i/<opaqueId>. A trailing slash is
   // normalized so joining the source-page path never doubles a separator; a
   // root deployment keeps the historical origin-only value.
@@ -267,7 +289,7 @@ function parseListen(value: unknown): ListenAddress {
   const bad = (detail: string): ConfigurationError =>
     new ConfigurationError(
       'listen',
-      `listen must be a loopback address in host:port form: ${detail}`,
+      `listen must be a host:port address: ${detail}`,
     );
 
   if (value === undefined || value === null) {
@@ -309,17 +331,6 @@ function parseListen(value: unknown): ListenAddress {
   }
 
   const normalizedHost = host.toLowerCase().replace(/\.$/, '');
-  const loopback =
-    normalizedHost === 'localhost' ||
-    (isIP(normalizedHost) !== 0 && isLoopbackAddress(normalizedHost));
-  if (!loopback) {
-    throw new ConfigurationError(
-      'listen',
-      `listen must be a loopback address (127.0.0.0/8, ::1, or localhost); ` +
-        `${JSON.stringify(value)} is not one`,
-    );
-  }
-
   return { host: normalizedHost, port };
 }
 

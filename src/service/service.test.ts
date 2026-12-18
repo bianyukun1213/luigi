@@ -150,6 +150,52 @@ test('an empty data directory is migrated and the configured loopback listener s
   removeOnExit(t, directory);
 });
 
+test('a wildcard listener serves LAN clients and gives local clients a loopback admin URL', async (t) => {
+  const directory = tempDir(t);
+  const dataDirectory = join(directory, 'data');
+  const config = configuration(dataDirectory, { listen: '0.0.0.0:0' });
+  const service = await startService({
+    config,
+    credentialCipher: testCredentialCipher(),
+    logger: new CollectingLogger(),
+    transport: new ScriptedTransport(),
+    deliveryIntervalMs: 1_000,
+  });
+  t.after(() => service.stop());
+  removeOnExit(t, directory);
+
+  const port = service.address.port;
+  assert.ok(port > 0);
+  assert.equal(service.localUrl, `http://127.0.0.1:${port}`);
+  assert.equal((await fetch(`${service.localUrl}/i/unknown`)).status, 404);
+  assert.equal((await fetch(`${service.localUrl}/admin/api/health`)).status, 401);
+  const health = await fetch(`${service.localUrl}/admin/api/health`, {
+    headers: { authorization: 'management-secret' },
+  });
+  assert.equal(health.status, 200);
+
+  const configPath = join(directory, 'luigi.config.json');
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      ownSites: ['own.example'],
+      publicUrl: 'https://public.example',
+      dataDir: dataDirectory,
+      listen: `0.0.0.0:${port}`,
+      adminToken: 'management-secret',
+    }),
+    'utf8',
+  );
+  let stdout = '';
+  const linked = await runCli(['link', '--config', configPath], {
+    cwd: directory,
+    stdout: (text) => (stdout += text),
+    stderr: () => {},
+  });
+  assert.equal(linked, 0);
+  assert.equal(stdout.trim(), `http://127.0.0.1:${port}/admin?token=management-secret`);
+});
+
 test('the running process polls a stored account, serves the new source page without a token, and delivers its target', async (t) => {
   const directory = tempDir(t);
   const dataDirectory = join(directory, 'data');
@@ -460,7 +506,7 @@ test('startup configuration failures name the setting and never start the proces
     },
     { text: JSON.stringify({ ...valid, ownSites: [] }), env: KEY_ENV, expected: /ownSites/ },
     {
-      text: JSON.stringify({ ...valid, listen: '0.0.0.0:3000' }),
+      text: JSON.stringify({ ...valid, listen: '127.0.0.1:notaport' }),
       env: KEY_ENV,
       expected: /listen/,
     },

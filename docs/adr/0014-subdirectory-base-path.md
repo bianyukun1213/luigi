@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Accepted. Amended by ADR-0015: admin routes follow the configured subdirectory on loopback.
 
 ## Context
 

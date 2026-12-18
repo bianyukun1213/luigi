@@ -48,9 +48,9 @@ used by the deployment procedure in [`docs/deployment.md`](docs/deployment.md).
 | Setting | Meaning |
 | --- | --- |
 | `ownSites` | Required, non-empty array of the user's own domains. A bare domain or a URL on it both name the domain; matching is exact, so subdomains do not inherit it. |
-| `publicUrl` | Required public `http(s)` base source-page URLs are built from: an origin, optionally with a subdirectory such as `https://example.com/luigi`. Trailing slashes are removed; query strings, fragments, and credentials fail startup naming `publicUrl`. Source pages live at `<publicUrl>/i/<opaqueId>`. |
+| `publicUrl` | Required public `http(s)` base source-page URLs are built from: an origin, optionally with a subdirectory such as `https://example.com/luigi`. Trailing slashes are removed; query strings, fragments, credentials, and a raw semicolon in the pathname fail startup naming `publicUrl`. Source pages live at `<publicUrl>/i/<opaqueId>`. |
 | `dataDir` | Required data directory. A relative path is resolved against the configuration file's directory. It is created if absent. |
-| `listen` | Required loopback `host:port` the HTTP listener binds (`127.0.0.1:8731`, `[::1]:8731`, or `localhost:8731`). A non-loopback address fails startup. |
+| `listen` | Required `host:port` the HTTP listener binds. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the wildcard `0.0.0.0` or `::`. Only the `host:port` syntax is validated. With a wildcard bind, local management links and the OAuth callback use `127.0.0.1` or `::1`. Reachability of the listener is controlled by the deployment network or firewall. |
 | `adminToken` | Required management token for the admin surface. |
 | `extensions` | Optional object keyed by extension id. The built-in `mastodon` extension reads its own `instanceUrl`, `clientId`, and `clientSecret` from this object. |
 
@@ -62,14 +62,29 @@ a separate migration step. A second process on the same `dataDir` exits
 non-zero with a message that the directory is already in use; the operating
 system releases the lock when the holding process exits or is killed.
 
-The service binds a loopback address only; a non-loopback `listen` fails startup.
-The public face is a deployment-provided reverse proxy that forwards only the
-source-page prefix (`/i/`, or `<subdirectory>/i/` when `publicUrl` has a path) to
-the loopback listener. Every `/admin` route stays reachable on loopback alone.
+The service binds the configured listener. Loopback keeps the admin surface on
+the machine running `luigi`. A LAN address such as `192.168.1.10:8731`, a host
+name, or a wildcard lets a reverse proxy on another internal host or container
+reach the listener. The wildcard forms `0.0.0.0` and `::` bind every interface
+the machine has. The public face is a deployment-provided reverse proxy that
+forwards only the source-page prefix (`/i/`, or `<subdirectory>/i/` when
+`publicUrl` has a path). Every admin route stays under the configured base path
+plus `/admin`: `/admin` for a root deployment and `/luigi/admin` when
+`publicUrl` is `https://example.com/luigi`.
 For example, `"publicUrl": "https://example.com/luigi"` makes the public source
 URL `https://example.com/luigi/i/<opaqueId>`; the listener accepts that prefixed
 route and the internal `/i/<opaqueId>` route, so the proxy may preserve or strip
-the prefix. [`docs/deployment.md`](docs/deployment.md) gives the full
+the prefix. With the example `listen` of `127.0.0.1:8731`, its management root is
+`http://127.0.0.1:8731/luigi/admin`, and the CLI and OAuth callback use that same
+prefixed root. With a non-loopback `listen`, the admin routes are reachable
+wherever that address is reachable and still require `adminToken`. The reverse
+proxy controls only the requests sent through it; clients can connect directly
+to the listener unless the firewall, security group, or container network
+blocks them. Keep admin routes out of the public proxy, and use a trusted
+network. Admin traffic to a non-loopback listener uses plain HTTP, exposing
+the management token and cookie to that network. A wildcard bind uses loopback
+for local links; every other bind uses its configured host.
+[`docs/deployment.md`](docs/deployment.md) gives the full
 fresh-machine procedure and samples for Caddy and nginx in
 [`docs/reverse-proxy/`](docs/reverse-proxy/).
 
@@ -79,10 +94,14 @@ data directory and let `luigi` create a fresh one; connect its accounts again.
 
 To connect a real Mastodon account, register an OAuth application by hand on
 the account's instance with read-only access and the redirect URI
-`http://<listen>/admin/oauth/callback` (for the example above,
-`http://127.0.0.1:8731/admin/oauth/callback`). Put the instance origin and the
-registered application's public client id and secret in the optional
-`extensions` object:
+`http://<listen><publicUrl path>/admin/oauth/callback`: for the root example
+above that is `http://127.0.0.1:8731/admin/oauth/callback`, and for
+`"publicUrl": "https://example.com/luigi"` it is
+`http://127.0.0.1:8731/luigi/admin/oauth/callback`. A LAN listener or host name
+uses that configured host and the listener port in the callback; a wildcard
+listener uses the loopback address that `luigi link` prints. Put the instance
+origin and the registered application's public client id and secret in the
+optional `extensions` object:
 
 ```json
 {
@@ -98,7 +117,7 @@ registered application's public client id and secret in the optional
 
 Then run `luigi connect mastodon --config ./luigi.config.json`. The CLI prints
 the instance's authorization URL, requests only `read:accounts` and
-`read:statuses`, and completes the grant on the loopback callback. The
+`read:statuses`, and completes the grant on the listener's admin callback. The
 authorization code is exchanged for an access token before the credential is
 encrypted and stored; the account view shows the derived `@user@instance`
 identity.
@@ -148,7 +167,7 @@ window survives restarts. A missing reply parent that expired before the bot
 started is not recoverable; there is no history or back-fill request to hide
 the gap.
 
-Source pages are served from the loopback listener at `/i/<opaqueId>` and, when
+Source pages are served from the configured listener at `/i/<opaqueId>` and, when
 `publicUrl` has a subdirectory, at `<subdirectory>/i/<opaqueId>` with no token.
 The URL rendered in each page is built from `publicUrl`. The URL is minted even
 when an interaction has no targets and never changes or redirects.
@@ -160,32 +179,36 @@ re-notifies those rows with freshly discovered endpoints. A subject the silo
 reports temporarily unavailable renders a `503` error page and notifies nobody.
 
 The management link printed by `luigi link` opens the read-only admin web UI on
-the loopback listener. The first visit to `/admin?token=…` sets an `HttpOnly`,
-`SameSite=Strict` cookie and redirects to `/admin` with the token removed from
-the address. The accounts view at `/admin` shows each silo account's extension,
-identity, last successful poll, last delivery, current interval, and any
-disabled or credential-re-entry state with its reason. The own-sites view at
-`/admin/own-sites` lists the configured `ownSites`. Accounts and own sites are
-read-only in the browser; connect and disconnect accounts from the CLI.
+the configured listener. Call its management root `<admin root>`: that is
+`/admin` when `publicUrl` has no subdirectory and `/luigi/admin` when
+`publicUrl` is `https://example.com/luigi`. The first visit to
+`<admin root>?token=…` sets an `HttpOnly`, `SameSite=Strict` cookie whose path
+is `<admin root>` and redirects to `<admin root>` with the token removed from
+the address. The accounts view at `<admin root>` shows each silo account's
+extension, identity, last successful poll, last delivery, current interval, and
+any disabled or credential-re-entry state with its reason. The own-sites view
+at `<admin root>/own-sites` lists the configured `ownSites`. Accounts and own
+sites are read-only in the browser; connect and disconnect accounts from the
+CLI.
 
-`/admin/interactions` lists what `luigi` examined and delivered, and each
+`<admin root>/interactions` lists what `luigi` examined and delivered, and each
 interaction's view shows every target with its delivery state, attempts, last
 reason or error, status code, and endpoint. The view distinguishes a missing
 Webmention endpoint, a rejection by the receiver, and temporary unreachability,
 and explains interactions that produced no Webmention. Interactions refused
 before a record is made are shown in a recent, process-local explanation window
-that is kept in memory and cleared on restart. A failed or errored target
-has a `Resend` form that makes it due immediately and attempts it without an
-edit or a wait for its retry time. Resend authenticates with the same browser
-cookie and is the only write the web UI offers; its form action carries no
-token.
+that is kept in memory and cleared on restart. A failed or errored target has a
+`Resend` form that posts to `<admin root>/targets/…/resend`, makes the target
+due immediately, and attempts it without an edit or a wait for its retry time.
+Resend authenticates with the same browser cookie and is the only write the web
+UI offers; its form action carries no token.
 
 ```sh
 LUIGI_ENCRYPTION_KEY=<64 hex characters> node src/cli.ts serve --config ./luigi.config.json
 ```
 
 While the service is running, the other commands are clients of it over the
-loopback admin API. They read `listen` and `adminToken` from the same
+local admin API. They read `listen` and `adminToken` from the same
 configuration file and send the token in the `Authorization` header:
 
 ```sh
@@ -196,7 +219,7 @@ node src/cli.ts import-mappings ./mappings.json --config ./luigi.config.json
 ```
 
 `connect` follows the extension's declared credential flow. A redirect flow
-prints the authorization URL and completes on the loopback callback of the
+prints the authorization URL and completes on the admin callback of the
 running service; a paste-token or paste-bot-token flow prints the flow's
 label, hint, and registration URL before reading the token from standard
 input. `disconnect` deletes the stored credential and stops polling that
@@ -209,7 +232,7 @@ service is not running.
 writes a temporary config and key, starts the real service, connects a fake
 silo account through the CLI, publishes a fake interaction, polls it, serves
 its permanent source page, delivers the Webmention through the real transport
-to a fake own site, and checks the result in the loopback admin UI. It needs no
+to a fake own site, and checks the result in the local admin UI. It needs no
 real credentials and no external network. Use
 `npm run demo -- --keep-open` to leave the instance running for the printed
 management link; `Ctrl+C` stops it and removes the temporary workspace.
@@ -248,7 +271,7 @@ URLs must be absolute `http(s)` URLs:
 ```
 
 `luigi import-mappings <file>` is a client of the running service: it sends the
-batch over the authenticated loopback admin API, and the service writes the
+batch over the authenticated local admin API, and the service writes the
 mappings (and retargets existing interactions) in its one process. A malformed
 file or entry is reported naming its position and field, and imports nothing.
 Duplicate pairs within a batch or across repeated imports collapse to one
@@ -279,9 +302,9 @@ re-checked, and existing mapping, interaction, source-page, and target rows
 survive.
 
 The admin home page reports the mapping count and the time of the last
-discovery run. `/admin/mappings` lists the mapping rows and their manual and
-discovered claims, and `GET /admin/api/mappings` exposes the same state to an
-authenticated client.
+discovery run. `<admin root>/mappings` lists the mapping rows and their manual
+and discovered claims, and `GET <admin root>/api/mappings` exposes the same
+state to an authenticated client.
 
 ## Credentials
 
@@ -308,11 +331,11 @@ stores fresh ciphertext under the current key.
 | `src/scheduling/` | The poll cadence: the interval policy, and when each account is next asked |
 | `src/config/` | The hand-written JSON configuration validator and loader |
 | `src/service/` | The single running process: lock, store, listener, poll loop, and delivery loop |
-| `src/http/` | The loopback HTTP listener and source-page routes |
+| `src/http/` | The HTTP listener and source-page/admin routes |
 | `src/cli.ts` | The `luigi` command, starting with `serve` |
 | `src/fixtures/` | The fake, reference, and hostile extensions, the walkthrough harness, and test doubles |
 | `src/demo/local-demo.ts` | The repeatable offline journey behind `npm run demo` |
 | `luigi.config.example.json` | The complete hand-written configuration sample |
 | `docs/deployment.md` | Fresh-machine setup, proxy boundary, logs, demo, and upgrade notes |
-| `docs/reverse-proxy/` | Caddy and nginx samples for root and subdirectory hosting that forward only the source-page prefix to loopback |
+| `docs/reverse-proxy/` | Caddy and nginx samples for root and subdirectory hosting that forward only the source-page prefix to the configured listener |
 | `docs/extension-author-guide.md` | How to add an application through the extension interface |

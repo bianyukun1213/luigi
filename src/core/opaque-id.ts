@@ -33,6 +33,14 @@ export function publicBasePath(baseUrl: string): string {
   return normalizeBasePath(new URL(baseUrl).pathname);
 }
 
+/**
+ * The management root under a configured public base path. A root deployment
+ * keeps `/admin`; a `/luigi` deployment uses `/luigi/admin`.
+ */
+export function adminRootPath(basePath: string | undefined): string {
+  return `${normalizeBasePath(basePath)}/admin`;
+}
+
 /** The absolute URL a source page is served at. */
 export function sourceUrlFor(baseUrl: string, opaqueId: string): string {
   const base = new URL(baseUrl);

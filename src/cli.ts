@@ -6,12 +6,13 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_CONFIG_PATH,
-  formatListenAddress,
+  formatClientListenAddress,
   loadConfiguration,
 } from './config/configuration.ts';
 import { ENCRYPTION_KEY_ENV } from './core/credential-cipher.ts';
 import { errorMessage } from './core/errors.ts';
 import type { Logger } from './core/logger.ts';
+import { adminRootPath, publicBasePath } from './core/opaque-id.ts';
 import { parseMappingImportText } from './core/syndication-mappings.ts';
 import type { ConfiguredServiceOptions } from './service/service.ts';
 import { startConfiguredService } from './service/service.ts';
@@ -22,7 +23,7 @@ import type { CredentialFlow } from './extension/interface.ts';
  * The `luigi` command.
  *
  * `serve` is the one long-running process. Every other command is a client of
- * that process over the loopback admin API: it reads the management token and
+ * that process over the local admin API: it reads the management token and
  * listener address from the same hand-written configuration file, sends the
  * token in the Authorization header, and lets the service process do the work.
  */
@@ -306,6 +307,7 @@ interface AdminAccount {
 interface AdminClientContext {
   readonly client: AdminClient;
   readonly baseUrl: string;
+  readonly adminBasePath: string;
   readonly configPath: string;
   readonly stdout: (text: string) => void;
   readonly stdin: NodeJS.ReadableStream | string | undefined;
@@ -364,14 +366,16 @@ function adminContext(
   dependencies: CliDependencies,
 ): AdminClientContext {
   const config = loadConfiguration(configPath);
-  const baseUrl = `http://${formatListenAddress(config.listen)}`;
+  const baseUrl = `http://${formatClientListenAddress(config.listen)}`;
+  const adminBasePath = adminRootPath(publicBasePath(config.publicUrl));
   return {
     client: new AdminClient(
-      baseUrl,
+      `${baseUrl}${adminBasePath}`,
       config.adminToken,
       dependencies.fetch ?? globalThis.fetch,
     ),
     baseUrl,
+    adminBasePath,
     configPath,
     stdout,
     stdin: dependencies.stdin,
@@ -381,7 +385,7 @@ function adminContext(
 
 async function requireService(context: AdminClientContext): Promise<void> {
   try {
-    await context.client.request('GET', '/admin/api/health');
+    await context.client.request('GET', '/api/health');
   } catch (error) {
     if (error instanceof ServiceUnreachableError) {
       throw new Error(
@@ -408,7 +412,7 @@ async function runLink(
   await requireService(context);
   const config = loadConfiguration(configPath);
   const token = encodeURIComponent(config.adminToken);
-  stdout(`${context.baseUrl}/admin?token=${token}\n`);
+  stdout(`${context.baseUrl}${context.adminBasePath}?token=${token}\n`);
   return 0;
 }
 
@@ -439,7 +443,7 @@ async function runImportMappings(
   const mappings = parseMappingImportText(text);
   const context = adminContext(configPath, stdout, dependencies);
   await requireService(context);
-  const imported = (await context.client.request('POST', '/admin/api/mappings/import', {
+  const imported = (await context.client.request('POST', '/api/mappings/import', {
     mappings,
   })) as { imported?: unknown };
   const count = typeof imported.imported === 'number' ? imported.imported : mappings.length;
@@ -468,7 +472,7 @@ async function runConnect(
   const context = adminContext(configPath, stdout, dependencies);
   await requireService(context);
 
-  const listed = (await context.client.request('GET', '/admin/api/extensions')) as {
+  const listed = (await context.client.request('GET', '/api/extensions')) as {
     extensions: AdminExtension[];
   };
   const extension = listed.extensions.find((entry) => entry.id === extensionId);
@@ -484,7 +488,7 @@ async function runConnect(
   if (flow.kind === 'redirect') {
     const started = (await context.client.request(
       'POST',
-      '/admin/api/connect/redirect',
+      '/api/connect/redirect',
       { extensionId: extension.id },
     )) as {
       flowId: string;
@@ -513,7 +517,7 @@ async function runConnect(
     if (credential === '') {
       throw new Error('no credential was entered');
     }
-    const connected = (await context.client.request('POST', '/admin/api/accounts', {
+    const connected = (await context.client.request('POST', '/api/accounts', {
       extensionId: extension.id,
       credential,
     })) as { account: AdminAccount };
@@ -536,7 +540,7 @@ async function waitForRedirectAccount(
     try {
       update = (await context.client.request(
         'GET',
-        `/admin/api/connect/redirect/${encodeURIComponent(flowId)}`,
+        `/api/connect/redirect/${encodeURIComponent(flowId)}`,
       )) as { status: string; account?: AdminAccount; error?: string };
     } catch (error) {
       if (error instanceof ServiceUnreachableError) {
@@ -595,7 +599,7 @@ async function runDisconnect(
 
   const context = adminContext(configPath, stdout, dependencies);
   await requireService(context);
-  const listed = (await context.client.request('GET', '/admin/api/accounts')) as {
+  const listed = (await context.client.request('GET', '/api/accounts')) as {
     accounts: AdminAccount[];
   };
 
@@ -647,7 +651,7 @@ async function runDisconnect(
   const account = matches[0] as AdminAccount;
   await context.client.request(
     'DELETE',
-    `/admin/api/accounts/${encodeURIComponent(account.id)}`,
+    `/api/accounts/${encodeURIComponent(account.id)}`,
   );
   stdout(`disconnected ${describeAccount(account)}\n`);
   return 0;

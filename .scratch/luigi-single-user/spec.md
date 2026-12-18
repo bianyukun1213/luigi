@@ -18,19 +18,19 @@ A self-hosted, single-instance, single-user service written in TypeScript. It po
 
 Support for each silo stays in an extension behind the declared interface of ADR-0002 and ADR-0008, unchanged: `luigi` is the core plus extensions, and a new silo is a new extension.
 
-The person who runs the instance is the only user. There is no user record, no login, no session, and no owner on any record. Own sites are a list in configuration. Non-secret settings live in one hand-written JSON file; the single encryption key comes from one environment variable. One process listens on the loopback interface only: a reverse proxy is the public face and forwards only the source-page routes. A CLI, acting as a client of the running service, starts it, connects and disconnects accounts, and prints a management link. A minimal web UI served on the same loopback listener shows accounts, interactions, deliveries and loss windows, and offers a manual resend. Admin routes are guarded by a management token in the configuration. Silo credentials are encrypted at rest with AES-256-GCM under the single key. One user may still connect several silo accounts.
+The person who runs the instance is the only user. There is no user record, no login, no session, and no owner on any record. Own sites are a list in configuration. Non-secret settings live in one hand-written JSON file; the single encryption key comes from one environment variable. One process listens on a configured network address: the deployment provides the reverse proxy and network controls that make only the source-page routes public. A CLI, acting as a client of the running service, starts it, connects and disconnects accounts, and prints a management link. A minimal web UI served on the same listener shows accounts, interactions, deliveries and loss windows, and offers a manual resend. Admin routes are guarded by a management token in the configuration. Silo credentials are encrypted at rest with AES-256-GCM under the single key. One user may still connect several silo accounts.
 
 ## User Stories
 
 ### Setting up and configuring
 
 1. As a site owner, I want to run one `luigi` instance for myself with no account and no sign-in, so that I can start using it without a registration step.
-2. As a self-hoster, I want one hand-written JSON configuration file holding my own sites, the public URL, the data directory, the loopback listen address and the management token, so that all settings are in one place I can edit in a text editor.
+2. As a self-hoster, I want one hand-written JSON configuration file holding my own sites, the public URL, the data directory, the listen address and the management token, so that all settings are in one place I can edit in a text editor.
 3. As a self-hoster, I want the encryption key to come from one environment variable, so that the secret can stay out of the configuration file and any copy of the data directory.
 4. As a self-hoster, I want a `--config` flag with a documented default path, so that I can choose where the configuration file lives.
 5. As a self-hoster, I want invalid JSON, a missing required setting, or an empty `ownSites` to fail startup with a message naming the setting, so that misconfiguration is caught before anything runs.
 6. As a self-hoster, I want the configuration read once at startup, so that the own-site list and listen address cannot change underneath a running poll; a change takes a restart.
-7. As a self-hoster, I want startup to refuse a listen address that is not a loopback address, so that a typo cannot expose the admin surface publicly.
+7. As a self-hoster, I want startup to accept any host name or IP literal in `listen` while validating the `host:port` syntax, so that the deployment's proxy, firewall, or container network can decide which address the listener binds.
 8. As a self-hoster, I want to list my own-site domains directly in configuration, so that I never sign in to prove a domain and never fetch a `rel="me"` document.
 9. As a self-hoster, I want a subdomain of a configured domain to stay outside my own sites, so that a third party hosting that subdomain never becomes a target.
 10. As a self-hoster, I want a startup failure that names `LUIGI_ENCRYPTION_KEY` when it is missing or malformed, so that I fix the key before the first credential is written.
@@ -42,7 +42,7 @@ The person who runs the instance is the only user. There is no user record, no l
 
 14. As a site owner, I want to connect a silo account with a CLI command, so that credential entry happens in my terminal.
 15. As a site owner, I want the CLI to ask for exactly the credential flow my extension declares, so that I am not shown a generic token prompt for an account that needs a redirect grant.
-16. As a site owner, I want a redirect flow to print the authorization URL and complete on a loopback callback of the running service, so that I approve access in a browser.
+16. As a site owner, I want a redirect flow to print the authorization URL and complete on the admin callback of the running service, so that I approve access in a browser.
 17. As a site owner, I want a paste-a-token or paste-a-bot-token flow to show the extension's label, hint and registration URL before prompting, so that I know where the token comes from.
 18. As a site owner, I want to connect a Mastodon account through a redirect grant with read-only scopes, so that a bug in `luigi` cannot post, boost or delete as me.
 19. As a site owner, I want to connect a Telegram bot to my channel, so that `luigi` reads the comments on my channel's posts.
@@ -64,16 +64,16 @@ The person who runs the instance is the only user. There is no user record, no l
 ### Administering from the terminal
 
 31. As a site owner, I want a command that starts the service, so that one command brings up the HTTP listener, polling and delivery.
-32. As a site owner, I want the CLI to be a client of the running service over loopback, so that there is only one database writer.
+32. As a site owner, I want the CLI to be a client of the running service over its local admin API, so that there is only one database writer.
 33. As a site owner, I want the CLI to read the management token from the same configuration file, so that I never type it on every command.
 34. As a site owner, I want the CLI to tell me clearly when the service is not running, so that a failed command is not mysterious.
 35. As a site owner, I want a command that prints the management link with the token in its URL, so that opening the web UI is one copy and one paste.
 36. As a site owner, I want the CLI to keep working while polling runs, so that reconnecting an account or printing the link does not interrupt the service.
 
-### The loopback web UI
+### The local web UI
 
-37. As a site owner, I want a minimal web UI served by the running process on the loopback interface, so that I can inspect state in a browser.
-38. As a site owner, I want the first visit to `/admin?token=…` with a valid token to set an `HttpOnly`, `SameSite=Strict` cookie and redirect to the same address without the token, so that the token leaves the address bar.
+37. As a site owner, I want a minimal web UI served by the running process on its configured listener, so that I can inspect state in a browser.
+38. As a site owner, I want the first visit to the management root with `?token=…` and a valid token to set an `HttpOnly`, `SameSite=Strict` cookie and redirect to the same address without the token, so that the token leaves the address bar.
 39. As a site owner, I want every later browser request to authenticate with that cookie, and every admin request without a valid token or cookie to get 401, so that admin routes are closed by default.
 40. As a site owner, I want pages after the first visit never to embed the token in links or form actions, so that it does not spread through browser history and page markup.
 41. As a site owner, I want a read-only list of connected accounts showing extension, identity, last successful poll, last delivery and current interval, so that I can tell whether each account is working.
@@ -136,8 +136,8 @@ The person who runs the instance is the only user. There is no user record, no l
 ### Running it
 
 85. As a self-hoster, I want one process to run the HTTP server, the poll loop, and delivery, so that deployment is a single unit rather than an orchestration problem.
-86. As a self-hoster, I want the HTTP listener bound only to the loopback address from my configuration, so that nothing is reachable from the network without my proxy.
-87. As a self-hoster, I want a documented reverse-proxy setup that forwards only the source-page routes to the loopback listener, so that receivers can fetch source pages while admin routes stay local.
+86. As a self-hoster, I want the HTTP listener bound to the configured address, with the deployment's network or firewall restricting who can reach it, so that the bind address follows my infrastructure.
+87. As a self-hoster, I want a documented reverse-proxy setup that forwards only the source-page routes to the configured listener, so that receivers can fetch source pages while admin routes stay out of the public proxy.
 88. As a self-hoster, I want source page URLs built from `publicUrl`, so that the URL a receiver fetches matches the origin my proxy serves.
 89. As a self-hoster, I want the default storage to need no separate database server, so that installing is one process plus a data directory.
 90. As a self-hoster, I want to know what environment variables are required and what each does, so that I can configure it without reading the source.
@@ -181,12 +181,12 @@ Target computation accepts a URL only when its hostname equals a configured doma
 One JSON configuration file holds the non-secret settings and the management token. Its settings:
 
 - `ownSites` — the non-empty own-site domain list.
-- `publicUrl` — the public origin source page URLs are built from.
+- `publicUrl` — the public origin and optional subdirectory that source page URLs are built from; its normalized pathname also prefixes the admin root.
 - `dataDir` — the data directory.
-- `listen` — the loopback `host:port` the HTTP listener binds.
+- `listen` — any `host:port` the HTTP listener binds; only the syntax and port range are validated.
 - `adminToken` — the management token for admin routes.
 
-The file path comes from a `--config` flag with a documented default. The file is hand-written; there is no `init` command and no configuration-writing API. Reading happens once at startup. Invalid JSON, a missing required setting, an empty `ownSites`, or a `listen` address that is not a loopback address fails startup with a message naming the offending setting. A configuration change takes effect on the next restart. The only environment variable is `LUIGI_ENCRYPTION_KEY`, which carries the encryption key.
+The file path comes from a `--config` flag with a documented default. The file is hand-written; there is no `init` command and no configuration-writing API. Reading happens once at startup. Invalid JSON, a missing required setting, an empty `ownSites`, or malformed `listen` syntax fails startup with a message naming the offending setting. A configuration change takes effect on the next restart. The only environment variable is `LUIGI_ENCRYPTION_KEY`, which carries the encryption key.
 
 ### Credentials at rest
 
@@ -204,36 +204,36 @@ One process runs the HTTP server, the poll loop, and delivery; CPU-bound work (m
 
 At startup the service validates configuration and the encryption key, takes an exclusive operating-system lock on its data directory, runs migrations, and then starts serving and polling. A second service process on the same data directory fails fast with a message saying the directory is in use. The lock is the operating system's hold on the directory, so a crash releases it.
 
-The single HTTP listener binds the loopback address from configuration. It serves:
+The single HTTP listener binds the address from configuration. It serves:
 
 - **Source pages** at `/i/<opaqueId>` — the public face. They require no token.
-- **Admin routes** under `/admin` — the server-rendered minimal web UI and the JSON admin API the CLI uses. They require the management token.
+- **Admin routes** under the configured admin root (`/admin`, or `<publicUrl pathname>/admin` when `publicUrl` includes a subdirectory) — the server-rendered minimal web UI and the JSON admin API the CLI uses. They require the management token.
 
-A reverse proxy in front of the service is deployment-provided; the service does not terminate public TLS. The documented proxy setup forwards only the source-page route prefix to the loopback listener, so admin routes are never reachable from the network. The service itself never binds a non-loopback address.
+A reverse proxy in front of the service is deployment-provided; the service does not terminate public TLS. The documented proxy setup forwards only the source-page route prefix to the configured listener, so admin routes stay out of the public proxy. The proxy controls only requests sent to it; direct connections to the listener follow the deployment's firewall, security group, or container network. A loopback listener keeps admin local to the service host. Any other listener also serves admin wherever that address is reachable, behind the token; admin traffic crosses a non-loopback network over plain HTTP. Keep admin routes out of the public proxy and restrict the listener port to trusted networks.
 
 ### Admin authentication
 
 - The CLI sends the management token in the `Authorization` header on every admin request.
-- The browser enters through the management link the CLI prints: `/admin?token=<token>`. A valid first visit sets an `HttpOnly`, `SameSite=Strict` cookie and redirects to the same address without the token query parameter. Every later browser request authenticates with that cookie. The cookie carries the management token; there is no separate session store and no expiry bookkeeping.
+- The browser enters through the management link the CLI prints: `<admin root>?token=<token>`. A valid first visit sets an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root and redirects to the same address without the token query parameter. Every later browser request authenticates with that cookie. The cookie carries the management token; there is no separate session store and no expiry bookkeeping.
 - A request to an admin route with neither a valid token nor a valid cookie gets 401.
 - After the first visit, pages never put the token in links or form actions.
 - There is no login page.
 
 ### CLI
 
-The CLI is a client of the running service. It reads the same configuration file for the loopback admin base and the management token, sends every request over the loopback admin routes, and lets the service process do the work. When the service is not running it reports that clearly and exits non-zero. It has commands to:
+The CLI is a client of the running service. It reads the same configuration file for the admin base and the management token, sends every request over the admin routes, and lets the service process do the work. A wildcard bind uses its loopback address for local clients. When the service is not running it reports that clearly and exits non-zero. It has commands to:
 
 - **start the service** (the one long-running process);
-- **connect a silo account**, naming the extension. The interaction follows the extension's declared `CredentialFlow` kind: `redirect` prints the authorization URL and completes on a loopback callback route of the admin listener; `pasteToken` and `pasteBotToken` show the extension's `label`, `hint`, and (for a bot token) `registrationUrl`, then prompt for the token. The derived identity is remembered on the silo account; an existing `(extension, identity account)` account is reconnected with the new credential and its schedule reset; a new one polls immediately;
+- **connect a silo account**, naming the extension. The interaction follows the extension's declared `CredentialFlow` kind: `redirect` prints the authorization URL and completes on an admin callback route of the listener; `pasteToken` and `pasteBotToken` show the extension's `label`, `hint`, and (for a bot token) `registrationUrl`, then prompt for the token. The derived identity is remembered on the silo account; an existing `(extension, identity account)` account is reconnected with the new credential and its schedule reset; a new one polls immediately;
 - **disconnect a silo account**, deleting its stored credential so it stops polling and the credential is gone from the store;
 - **import a batch of syndication mappings by hand** from a local file, writing the same mapping table discovery writes and resolving duplicates to one mapping per pair;
 - **print the management link** with the token in its URL.
 
 Connecting, disconnecting, mapping import, and configuration editing are CLI-only; the web UI offers none of them.
 
-### The loopback web UI
+### The local web UI
 
-Server-rendered HTML served by the same process, one page set under `/admin`. Read-only views of:
+Server-rendered HTML served by the same process, one page set under the admin root. Read-only views of:
 
 - connected silo accounts: extension, identity, last successful poll, last delivery, current interval, and any disabled or credential-re-entry state with its reason;
 - the configured own sites;
@@ -325,7 +325,7 @@ A good test asserts externally observable behaviour: what a receiver fetches, wh
 
 ### New seams, at the highest point available
 
-**Configuration loading.** A pure seam from file content / missing file / environment to a validated configuration value or a descriptive error. Tests cover valid configuration, invalid JSON, a missing required setting, an empty `ownSites`, a non-loopback listen address, and a missing/malformed/wrong-length `LUIGI_ENCRYPTION_KEY`, asserting the reported setting name. No filesystem or process needed beyond reading the test input.
+**Configuration loading.** A pure seam from file content / missing file / environment to a validated configuration value or a descriptive error. Tests cover valid configuration, loopback, LAN, public, wildcard and host-name listen addresses, malformed listen syntax, invalid JSON, a missing required setting, an empty `ownSites`, and a missing/malformed/wrong-length `LUIGI_ENCRYPTION_KEY`, asserting the reported setting name. No filesystem or process needed beyond reading the test input.
 
 **The loopback HTTP surface.** Exercise the real server on an ephemeral loopback port with ordinary HTTP requests: a source page is served without any token; an admin route without token returns 401; `/admin?token=…` sets an `HttpOnly`, `SameSite=Strict` cookie and redirects to the address without the token; the cookie alone opens the views; a wrong token or wrong cookie is 401; resend POST changes the target's observable state; pages never contain the token in links or form actions. The reverse-proxy rule is tested as route separation (admin routes demand credentials on every path the proxy is told to forward).
 

@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Configuration } from '../config/configuration.ts';
-import { formatListenAddress, loadServiceSettings } from '../config/configuration.ts';
+import { formatClientListenAddress, loadServiceSettings } from '../config/configuration.ts';
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import type { CredentialCipher } from '../core/credential-cipher.ts';
@@ -34,7 +34,7 @@ export const DEFAULT_DISCOVERY_INTERVAL_MS = 15 * 60 * 1000;
  *
  * Startup validates and reads configuration once, validates the encryption key,
  * takes the exclusive data-directory lock, opens and migrates the store, binds
- * the loopback listener, and then runs polling and delivery in this same
+ * the configured listener, and then runs polling and delivery in this same
  * process. Everything the process owns is released by `stop()`, and a failed
  * start releases whatever it had already taken.
  */
@@ -78,7 +78,7 @@ export class ConfiguredService {
   readonly scheduler: PollScheduler;
   readonly server: LuigiHttpServer;
   readonly lock: DataDirectoryLock;
-  /** The address the loopback listener actually bound (port 0 resolves to its port). */
+  /** The address the listener actually bound (port 0 resolves to its port). */
   readonly address: BoundAddress;
   readonly #controller: AbortController;
   readonly #deliveryLoop: RepeatingLoop;
@@ -112,9 +112,12 @@ export class ConfiguredService {
     this.#logger = fields.logger;
   }
 
-  /** The loopback origin of this listener, for logs and local clients. */
+  /** The client-reachable origin, for logs and local clients. */
   get localUrl(): string {
-    return `http://${formatListenAddress(this.address)}`;
+    return `http://${formatClientListenAddress({
+      host: this.config.listen.host,
+      port: this.address.port,
+    })}`;
   }
 
   /** Stop polling, delivery, serving, the store, and the directory lock. Idempotent. */
@@ -239,7 +242,8 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       fetch: extensionFetch,
     });
 
-    let localUrl = `http://${formatListenAddress(config.listen)}`;
+    let localUrl = `http://${formatClientListenAddress(config.listen)}`;
+    const basePath = publicBasePath(config.publicUrl);
     const admin = new AdminSurface({
       pipeline,
       repository,
@@ -247,6 +251,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       token: config.adminToken,
       ownSites: config.ownSites,
       localBaseUrl: () => localUrl,
+      basePath,
       logger,
       onAccountsChanged: () => scheduler?.wake(),
     });
@@ -256,13 +261,16 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       port: config.listen.port,
       logger,
       admin,
-      basePath: publicBasePath(config.publicUrl),
+      basePath,
     });
 
     // Bound before polling starts, so the source page a delivery advertises is
     // already fetchable when the receiver verifies it.
     const address = await server.start();
-    localUrl = `http://${formatListenAddress(address)}`;
+    localUrl = `http://${formatClientListenAddress({
+      host: config.listen.host,
+      port: address.port,
+    })}`;
 
     scheduler = new PollScheduler({
       repo: repository,

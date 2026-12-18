@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { isLoopbackAddress, isPublicAddress } from './address-guard.ts';
+import { isLoopbackAddress, isPublicAddress, isUnspecifiedAddress } from './address-guard.ts';
 
 /**
  * The address decision, on its own.
@@ -83,4 +83,13 @@ test('the loopback interface is its own question, and only its own', () => {
   assert.equal(isLoopbackAddress('10.0.0.1'), false);
   assert.equal(isLoopbackAddress('::ffff:127.0.0.1'), false, 'a mapped address is not the loopback interface');
   assert.equal(isLoopbackAddress('8.8.8.8'), false);
+});
+
+test('only the wildcard literal is unspecified', () => {
+  for (const address of ['0.0.0.0', '::', '0:0:0:0:0:0:0:0', '::ffff:0.0.0.0']) {
+    assert.equal(isUnspecifiedAddress(address), true, `${address} is a wildcard`);
+  }
+  for (const address of ['127.0.0.1', '::1', '192.168.1.5', '::ffff:127.0.0.1', '8.8.8.8']) {
+    assert.equal(isUnspecifiedAddress(address), false, `${address} is a specific address`);
+  }
 });

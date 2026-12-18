@@ -14,6 +14,7 @@ import { isLoopbackAddress } from '../core/address-guard.ts';
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { errorMessage } from '../core/errors.ts';
 import type { Logger } from '../core/logger.ts';
+import { adminRootPath, publicBasePath } from '../core/opaque-id.ts';
 import type {
   Capabilities,
   Classification,
@@ -440,7 +441,8 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
         `the demo management link did not set a browser cookie (HTTP ${firstVisit.status})`,
       );
     }
-    const accountsResponse = await fetch(`${service.localUrl}/admin`, {
+    const adminRoot = adminRootPath(publicBasePath(service.config.publicUrl));
+    const accountsResponse = await fetch(`${service.localUrl}${adminRoot}`, {
       headers: { cookie },
     });
     const accountsPageHtml = await accountsResponse.text();
@@ -450,7 +452,7 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
     ) {
       throw new Error('the demo admin account page did not show the connected account');
     }
-    const interactionPath = `/admin/interactions/${encodeURIComponent(interaction.id)}`;
+    const interactionPath = `${adminRoot}/interactions/${encodeURIComponent(interaction.id)}`;
     const interactionResponse = await fetch(`${service.localUrl}${interactionPath}`, {
       headers: { cookie },
     });

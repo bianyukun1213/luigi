@@ -1,7 +1,7 @@
 # Deploying and running `luigi`
 
-`luigi` is one long-running process for one person. It owns the loopback HTTP
-listener, the SQLite store, account polling, discovery, and Webmention delivery.
+`luigi` is one long-running process for one person. It owns the HTTP listener,
+the SQLite store, account polling, discovery, and Webmention delivery.
 There is no signup, login, session, or user record. Node.js 24 or later is the
 only runtime prerequisite; SQLite is embedded, so there is no database server.
 
@@ -25,7 +25,7 @@ temporary directory.
    ```
 
    Edit `luigi.config.json` for the real public base (origin and optional
-   subdirectory), own-site domains, data directory, loopback listener, and a
+   subdirectory), own-site domains, data directory, listener address, and a
    long random management token. The default config path is
    `./luigi.config.json`; pass `--config <path>` (or `-c <path>`) to `serve` and
    to every client command to use another file.
@@ -52,7 +52,7 @@ temporary directory.
 
    `serve` prints `luigi listening on http://127.0.0.1:8731`. Startup reads the
    configuration once, validates the key, takes an exclusive lock on `dataDir`,
-   applies the schema migrations, binds the configured loopback listener, and
+   applies the schema migrations, binds the configured listener, and
    starts polling, delivery, and discovery in that process. A relative `dataDir`
    is resolved against the config file's directory. An empty data directory
    becomes a usable database without a separate migration command. Editing the
@@ -70,15 +70,21 @@ temporary directory.
    ```
 
    The command reads `listen` and `adminToken` from the same config file and
-   confirms the service is reachable before printing
-   `http://127.0.0.1:8731/admin?token=…`. The CLI is a client of the running
-   service over loopback; it opens the database only for `serve`. When the
-   service is stopped, client commands exit non-zero and name the service as
-   unreachable.
+   confirms the service is reachable before printing the management link. For
+   the example loopback listener it prints
+   `http://127.0.0.1:8731/admin?token=…` for a root deployment, or
+   `http://127.0.0.1:8731/luigi/admin?token=…` for
+   `publicUrl = https://example.com/luigi`. The admin root follows the
+   normalized path of `publicUrl` plus `/admin`. The CLI is a client of the
+   running service over that admin root; it opens the database only
+   for `serve`. When the service is stopped, client commands exit non-zero and
+   name the service as unreachable. A `listen` of `192.168.1.10:8731` prints
+   that LAN address; a wildcard bind prints the loopback address a local client
+   can use.
 
 6. Connect an account from the terminal. The command follows the extension's
    declared flow: a redirect extension prints an authorization URL and completes
-   on the loopback callback; a paste-token or paste-bot-token extension prints
+   on the admin callback; a paste-token or paste-bot-token extension prints
    its label, hint, and registration URL before reading the credential from
    standard input.
 
@@ -89,21 +95,27 @@ temporary directory.
 
    The built-in extensions are `mastodon` and `telegram`. The Mastodon OAuth
    application has to be registered by hand with read-only scopes and the
-   redirect URI `http://<listen>/admin/oauth/callback`; put its instance origin,
+   redirect URI `http://<management host><publicUrl path>/admin/oauth/callback`,
+   where the management host is the LAN address from `listen`, or loopback for
+   a wildcard listen. For the loopback listener a root deployment registers
+   `http://127.0.0.1:8731/admin/oauth/callback`, and a
+   `publicUrl = https://example.com/luigi` deployment registers
+   `http://127.0.0.1:8731/luigi/admin/oauth/callback`. Put its instance origin,
    client id, and client secret under `extensions.mastodon`. Additional Mastodon
    instances use ids such as `mastodon-work` under `extensions`. The Telegram
    flow prints the bot's group membership and administrator requirements before
    prompting for the bot token. See the [README](../README.md#connecting-telegram)
    for those account-specific instructions.
 
-7. Put the reverse proxy in front of the loopback listener, using the sample for
+7. Put the reverse proxy in front of the configured listener, using the sample for
    Caddy or nginx below. `publicUrl` must be the proxy's public base: its origin,
-   optionally with a subdirectory such as `https://example.com/luigi`. The
-   output of `luigi link` and all `/admin` paths stay on the loopback root for
-   the machine running `luigi`, including when `publicUrl` has a subdirectory;
-   on a headless host, reach them through an SSH local forward such as
-   `ssh -L 8731:127.0.0.1:8731 host` and open the printed loopback link on the
-   workstation.
+   optionally with a subdirectory such as `https://example.com/luigi`. The admin
+   root is on the configured listener under that same path prefix. Keep admin
+   routes out of the public proxy. With a loopback listener a headless host's
+   admin pages stay local; reach them through an SSH forward such as
+   `ssh -L 8731:127.0.0.1:8731 host` and open the printed loopback link. With a
+   LAN listener the management link uses that LAN address, and the network
+   around the listener must restrict admin access.
 
 ## Configuration reference
 
@@ -113,16 +125,16 @@ hand-written sample. All top-level settings are read once at startup.
 | Setting | Required | Purpose and accepted value |
 | --- | --- | --- |
 | `ownSites` | Yes | Non-empty array of the site owner's own domains. A bare domain or an `http(s)` URL on it both name the domain. Each entry is lowercased with a trailing dot removed. Matching is exact at the URL hostname, so a subdomain stays outside the own-site set. Own sites come from this list; no verification fetch or login exists. |
-| `publicUrl` | Yes | Absolute `http(s)` base used to build permanent source-page URLs: `<publicUrl>/i/<opaqueId>`. It may include a subdirectory, for example `https://example.com/luigi` or `https://luigi.example.com`; trailing slashes are removed. A query string, fragment, or credentials fail startup naming `publicUrl`. |
+| `publicUrl` | Yes | Absolute `http(s)` base used to build permanent source-page URLs: `<publicUrl>/i/<opaqueId>`. It may include a subdirectory, for example `https://example.com/luigi` or `https://luigi.example.com`; trailing slashes are removed. The same normalized pathname prefixes the admin root as `<pathname>/admin`. A query string, fragment, credentials, or a raw semicolon in the pathname fail startup naming `publicUrl`; write a semicolon as `%3B`. |
 | `dataDir` | Yes | Non-empty directory path holding the SQLite database. A relative path is resolved against the config file's directory. It is created if absent. One process at a time may hold this directory. |
-| `listen` | Yes | Loopback `host:port` for the single HTTP listener: `127.0.0.1:8731`, `[::1]:8731`, or `localhost:8731`. Port `0` asks the operating system for a free port and is useful in tests. A non-loopback host fails startup with a message naming `listen`. |
-| `adminToken` | Yes | Non-empty management token used verbatim. The CLI sends it in `Authorization: Bearer`; the browser enters with `/admin?token=…`, receives an `HttpOnly`, `SameSite=Strict` cookie, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
+| `listen` | Yes | `host:port` for the single HTTP listener. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the unspecified wildcard `0.0.0.0` / `::`. Only the `host:port` syntax and port range are validated. Port `0` asks the operating system for a free port and is useful in tests. A wildcard bind accepts loopback connections; local management links and the OAuth callback use `127.0.0.1` or `::1`. The deployment's firewall, security group, or container network controls which networks can reach the listener. |
+| `adminToken` | Yes | Non-empty management token used verbatim. The CLI sends it in `Authorization: Bearer`; the browser enters with `<admin root>?token=…` (`/admin` or `/luigi/admin`), receives an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
 | `extensions` | No | JSON object keyed by registered extension id. `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`; the Telegram extension needs no config block. Omit the object when there are no per-extension settings. |
 
-Invalid JSON, a missing required setting, an empty `ownSites`, a non-loopback
-`listen`, and an invalid `publicUrl`, `dataDir`, or `adminToken` each fail
-startup with an error naming the config file or setting to fix. A config change
-affects the next start.
+Invalid JSON, a missing required setting, an empty `ownSites`, malformed
+`listen` syntax, and an invalid `publicUrl`, `dataDir`, or `adminToken` each
+fail startup with an error naming the config file or setting to fix. A config
+change affects the next start.
 
 The one required environment variable is `LUIGI_ENCRYPTION_KEY`. It holds the
 single AES-256-GCM key as exactly 64 hexadecimal characters (32 bytes). A
@@ -136,13 +148,32 @@ schedule so it polls promptly.
 
 ## Bind, proxy, and admin boundary
 
-The service always binds a loopback address and refuses a non-loopback `listen`.
-The reverse proxy is the only public face. It forwards **only** the source-page
-prefix to the loopback listener: `/i/` for a root deployment and
-`<subdirectory>/i/` when `publicUrl` has a path. Source pages are public because
-a Webmention receiver fetches `<publicUrl>/i/<opaqueId>` to verify a mention.
-Every `/admin` route, including the browser UI and JSON API, stays reachable
-only on the loopback root.
+The service binds the configured listener. `listen` accepts any host name or IP
+literal and validates only `host:port` syntax and the port range. The bind
+address determines where the listener is reachable: loopback serves the local
+machine, a LAN address serves that internal interface, a public address serves
+that public interface, and a wildcard listens on every interface the host has.
+The deployment's firewall, security group, or container network must restrict
+the port to the networks that should reach it.
+
+The intended public face is a deployment-provided reverse proxy. It forwards
+**only** the source-page prefix to the listener: `/i/` for a root deployment
+and `<subdirectory>/i/` when `publicUrl` has a path. Source pages are public
+because a Webmention
+receiver fetches `<publicUrl>/i/<opaqueId>` to verify a mention. Every admin
+route, including the browser UI and JSON API, lives under the configured base
+path plus `/admin`. A root deployment uses `/admin`; `publicUrl =
+https://example.com/luigi` uses `/luigi/admin`.
+
+The reverse proxy controls only requests sent to it. Clients can connect
+directly to the listener whenever the network permits it, regardless of the
+proxy's `/i/` rule. A loopback `listen` keeps the admin surface on the machine
+running `luigi`. Any other listener also serves the admin routes wherever that
+address is reachable, still guarded by `adminToken`; keep admin paths out of
+the public proxy and limit who can reach the listener port. The admin token and
+cookie cross a non-loopback network over plain HTTP, so restrict it to a
+trusted or isolated network. A reverse proxy on the same host can keep using
+`127.0.0.1:8731`.
 
 Samples live in [`docs/reverse-proxy/`](reverse-proxy/):
 
@@ -156,13 +187,29 @@ Samples live in [`docs/reverse-proxy/`](reverse-proxy/):
 - [`nginx.conf.subpath.example`](reverse-proxy/nginx.conf.subpath.example) is
   the matching nginx layout for `/luigi/i/`.
 
-None of the samples has an `/admin` location. Keep it that way when adapting
-the proxy: forwarding `/admin` would expose the admin surface beyond the
-loopback boundary. When the public host already serves a site, keep its existing
-routes and add only the source-page location for `luigi`. The automated check
-reads all four sample files and asserts that each has exactly one proxy
-destination, inside the source-page matcher, and that the fallback answers
-`404`.
+None of the samples forwards an admin path, whether `/admin` or
+`/luigi/admin`. Keep that boundary when adapting the proxy: forwarding the
+admin root would expose the token-guarded admin surface to the public. When the
+public host already serves a site, keep its existing routes and add only the
+source-page location for `luigi`. The automated check reads all four sample
+files and asserts that each has exactly one proxy destination, inside the
+source-page matcher, and that the fallback answers `404`.
+
+When the reverse proxy runs on another internal host or container, bind a LAN
+address or wildcard and point only the source location at it. For example:
+
+```json
+{
+  "publicUrl": "https://example.com/luigi",
+  "listen": "192.168.1.10:8731"
+}
+```
+
+The subpath Caddy sample then changes only its upstream to `reverse_proxy
+192.168.1.10:8731`, and the nginx sample to `proxy_pass http://192.168.1.10:8731;`.
+Both still match only `/luigi/i/*`. With `listen` set to `0.0.0.0:8731` or
+`[::]:8731` inside an isolated container network, do not publish that port to
+the public interface.
 
 ### Hosting under a subdirectory
 
@@ -182,9 +229,21 @@ at `/luigi/i/<opaqueId>` and at the internal `/i/<opaqueId>` route, so a proxy
 configuration may preserve the prefix (as the subpath samples do) or strip it
 before forwarding. Both reach the same permanent page. The public proxy matches
 only the `/luigi/i/` prefix; `/luigi/admin` and every other path are outside
-the public surface. The admin UI, CLI management link, and OAuth callback stay
-at the loopback root, `http://127.0.0.1:8731/admin...`, and the Mastodon
-redirect URI remains `http://<listen>/admin/oauth/callback`.
+the public surface.
+
+With the example `listen` of `127.0.0.1:8731`, the admin root for this
+deployment is `http://127.0.0.1:8731/luigi/admin`. With
+`listen = 192.168.1.10:8731`, it is `http://192.168.1.10:8731/luigi/admin`; with
+a wildcard bind, `luigi link` prints `http://127.0.0.1:8731/luigi/admin` (or
+`[::1]`). The admin cookie uses `Path=/luigi/admin`, and the pages, form
+actions, redirects, and JSON API used by the CLI all keep the prefix.
+
+The OAuth callback uses the same management address:
+`http://127.0.0.1:8731/luigi/admin/oauth/callback` for loopback,
+`http://192.168.1.10:8731/luigi/admin/oauth/callback` for that LAN listener, and
+the loopback form for a wildcard listener. For this deployment the unprefixed
+admin path `/admin` is `404`; source pages keep both their prefixed and internal
+routes.
 
 ## Logs and diagnosis
 
@@ -277,7 +336,9 @@ permits only loopback addresses, so it needs no external network.
 The automated checks exercise this same path in
 `src/demo/local-demo.test.ts`; the deployment and double-start check lives
 in `src/service/deployment.test.ts`, and subdirectory URL generation, delivery,
-routing, and admin display are covered in `src/service/subdirectory.test.ts`.
+routing, the management link, admin cookie, views, and resend actions are
+covered in `src/service/subdirectory.test.ts`. The prefixed redirect flow and
+OAuth callback are covered in `src/service/cli-accounts.test.ts`.
 Worker-thread feed parsing while a source page is served is covered by
 `src/crawler/discovery-crawler.test.ts`.
 Run the focused checks with:

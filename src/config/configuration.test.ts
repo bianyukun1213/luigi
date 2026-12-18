@@ -10,6 +10,7 @@ import type { Configuration } from './configuration.ts';
 import {
   DEFAULT_CONFIG_PATH,
   ConfigurationError,
+  formatClientListenAddress,
   loadConfiguration,
   loadServiceSettings,
   parseConfiguration,
@@ -80,6 +81,16 @@ test('publicUrl keeps a subdirectory, drops trailing slashes, and rejects query,
   }
 });
 
+test('publicUrl rejects a raw semicolon pathname while accepting its percent-encoded form', () => {
+  const error = parseError(valid({ publicUrl: 'https://example.com/a;b/luigi' }));
+  assert.equal(error.setting, 'publicUrl');
+  assert.match(error.message, /semicolon|%3B/i);
+  assert.equal(
+    validConfig({ publicUrl: 'https://example.com/a%3Bb/luigi' }).publicUrl,
+    'https://example.com/a%3Bb/luigi',
+  );
+});
+
 test('IPv6 loopback and localhost are accepted listen addresses', () => {
   assert.deepEqual(validConfig({ listen: '[::1]:4010' }).listen, { host: '::1', port: 4010 });
   assert.deepEqual(validConfig({ listen: 'localhost:4010' }).listen, {
@@ -122,13 +133,34 @@ test('an empty or unusable ownSites names ownSites', () => {
   assert.match(invalidDomain.message, /ownSites/);
 });
 
-test('a non-loopback listen address fails naming listen', () => {
-  for (const listen of ['0.0.0.0:3000', '192.168.1.5:3000', '[::]:3000', 'example.com:3000']) {
-    const error = parseError(valid({ listen }));
-    assert.equal(error.setting, 'listen');
-    assert.match(error.message, /listen/);
-    assert.match(error.message, /loopback/);
+test('listen accepts any host name or IP literal for the deployment network', () => {
+  for (const [listen, host] of [
+    ['0.0.0.0:3000', '0.0.0.0'],
+    ['192.168.1.5:3000', '192.168.1.5'],
+    ['10.10.0.5:3000', '10.10.0.5'],
+    ['100.64.0.5:3000', '100.64.0.5'],
+    ['8.8.8.8:3000', '8.8.8.8'],
+    ['example.com:3000', 'example.com'],
+    ['Luigi.Internal.:3000', 'luigi.internal'],
+    ['[::]:3000', '::'],
+    ['[fd12:3456::5]:3000', 'fd12:3456::5'],
+    ['[2606:4700:4700::1111]:3000', '2606:4700:4700::1111'],
+  ] as const) {
+    assert.deepEqual(validConfig({ listen }).listen, { host, port: 3000 });
   }
+});
+
+test('an unspecified listener gives local clients a loopback address', () => {
+  assert.equal(formatClientListenAddress({ host: '0.0.0.0', port: 8731 }), '127.0.0.1:8731');
+  assert.equal(formatClientListenAddress({ host: '::', port: 8731 }), '[::1]:8731');
+  assert.equal(
+    formatClientListenAddress({ host: '192.168.1.5', port: 8731 }),
+    '192.168.1.5:8731',
+  );
+  assert.equal(
+    formatClientListenAddress({ host: 'luigi.internal', port: 8731 }),
+    'luigi.internal:8731',
+  );
 });
 
 test('a malformed listen address fails naming listen', () => {

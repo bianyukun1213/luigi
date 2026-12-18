@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { errorMessage } from '../core/errors.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
+import { adminRootPath } from '../core/opaque-id.ts';
 import type { Pipeline } from '../core/pipeline.ts';
 import { TargetNotResendableError } from '../core/pipeline.ts';
 import {
@@ -36,18 +37,21 @@ import type {
 export type { AdminAccountView } from './admin-views.ts';
 
 /**
- * The loopback admin surface (ADR-0012).
+ * The token-guarded admin surface (ADR-0012).
  *
- * Everything under `/admin` is closed unless the request carries the
- * management token in the `Authorization` header or the browser cookie the
- * management link sets. The CLI authenticates with the header alone; the
- * browser enters once through `/admin?token=...`. The one exception is the
- * OAuth callback, which the authorization server's redirects reach without the
- * management token; it is guarded by the unguessable flow state instead.
+ * Everything under the configured admin root (`/admin`, or
+ * `<basePath>/admin` for a subdirectory deployment) is closed unless the
+ * request carries the management token in the `Authorization` header or the
+ * browser cookie the management link sets. The CLI authenticates with the
+ * header alone; the browser enters once through `<admin root>?token=...`. The
+ * one exception is the OAuth callback at `<admin root>/oauth/callback`, which
+ * the authorization server's redirects reach without the management token; it
+ * is guarded by the unguessable flow state instead.
  */
 
-export const ADMIN_CALLBACK_PATH = '/admin/oauth/callback';
 export const ADMIN_COOKIE_NAME = 'luigi_admin';
+const ADMIN_CALLBACK_SUFFIX = '/oauth/callback';
+export const ADMIN_CALLBACK_PATH = `/admin${ADMIN_CALLBACK_SUFFIX}`;
 
 export interface AdminExtensionView {
   readonly id: string;
@@ -62,8 +66,10 @@ export interface AdminSurfaceOptions {
   readonly token: string;
   /** The canonical own-site domains from configuration, shown read-only. */
   readonly ownSites: readonly string[];
-  /** The loopback origin the listener is actually reachable at. */
+  /** The origin the listener is actually reachable at. */
   readonly localBaseUrl: () => string;
+  /** The public subdirectory shared with source pages; empty for root hosting. */
+  readonly basePath?: string;
   readonly logger?: Logger;
   /** Called after an account is connected or disconnected, to wake polling. */
   readonly onAccountsChanged?: () => void;
@@ -112,6 +118,7 @@ export class AdminSurface {
   readonly #token: string;
   readonly #ownSites: readonly string[];
   readonly #localBaseUrl: () => string;
+  readonly #adminRoot: string;
   readonly #logger: Logger;
   readonly #onAccountsChanged: (() => void) | undefined;
   readonly #flowsById = new Map<string, RedirectFlow>();
@@ -124,6 +131,7 @@ export class AdminSurface {
     this.#token = options.token;
     this.#ownSites = options.ownSites;
     this.#localBaseUrl = options.localBaseUrl;
+    this.#adminRoot = adminRootPath(options.basePath);
     this.#logger = options.logger ?? silentLogger;
     this.#onAccountsChanged = options.onAccountsChanged;
   }
@@ -132,7 +140,8 @@ export class AdminSurface {
   async handle(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const method = request.method ?? 'GET';
     const url = requestUrl(request.url);
-    const pathname = url.pathname;
+    const pathname = this.#adminPathname(url.pathname);
+    if (pathname === null) return false;
 
     if (pathname === ADMIN_CALLBACK_PATH) {
       await this.#handleCallback(response, url);
@@ -151,7 +160,8 @@ export class AdminSurface {
         const redirect = url.searchParams;
         redirect.delete('token');
         const remaining = redirect.toString();
-        const location = remaining === '' ? '/admin' : `/admin?${remaining}`;
+        const location =
+          remaining === '' ? this.#adminRoot : `${this.#adminRoot}?${remaining}`;
         response.writeHead(302, {
           location,
           'set-cookie': this.#cookieHeader(),
@@ -225,6 +235,7 @@ export class AdminSurface {
               ? {}
               : { lastDiscoveryAt: discovery.lastRunAt }),
           },
+          this.#adminRoot,
         ),
       );
       return;
@@ -235,7 +246,7 @@ export class AdminSurface {
         methodNotAllowed(response, method, 'GET, HEAD');
         return;
       }
-      sendHtml(response, method, 200, renderOwnSitesPage(this.#ownSites));
+      sendHtml(response, method, 200, renderOwnSitesPage(this.#ownSites, this.#adminRoot));
       return;
     }
 
@@ -248,7 +259,11 @@ export class AdminSurface {
         response,
         method,
         200,
-        renderInteractionsPage(await this.#interactionViews(), await this.#examinedViews()),
+        renderInteractionsPage(
+          await this.#interactionViews(),
+          await this.#examinedViews(),
+          this.#adminRoot,
+        ),
       );
       return;
     }
@@ -260,7 +275,12 @@ export class AdminSurface {
       }
       const mappings = await this.#repository.listSyndicationMappings();
       const discovery = await this.#repository.getDiscoveryState();
-      sendHtml(response, method, 200, renderMappingsPage(mappings, discovery.lastRunAt));
+      sendHtml(
+        response,
+        method,
+        200,
+        renderMappingsPage(mappings, discovery.lastRunAt, this.#adminRoot),
+      );
       return;
     }
 
@@ -275,7 +295,12 @@ export class AdminSurface {
       if (interaction === undefined || interaction.kind === 'own-post') {
         throw new HttpRequestError(404, `no such interaction: ${id}`);
       }
-      sendHtml(response, method, 200, renderInteractionPage(await this.#interactionView(interaction)));
+      sendHtml(
+        response,
+        method,
+        200,
+        renderInteractionPage(await this.#interactionView(interaction), this.#adminRoot),
+      );
       return;
     }
 
@@ -302,7 +327,9 @@ export class AdminSurface {
       const interaction =
         page === undefined ? undefined : await this.#repository.getInteraction(page.interactionId);
       const location =
-        interaction === undefined ? '/admin/interactions' : interactionPath(interaction.id);
+        interaction === undefined
+          ? `${this.#adminRoot}/interactions`
+          : interactionPath(interaction.id, this.#adminRoot);
       response.writeHead(303, { location, 'content-length': '0' });
       response.end();
       return;
@@ -480,7 +507,7 @@ export class AdminSurface {
     }
     const flowId = randomUUID();
     const state = randomBytes(24).toString('base64url');
-    const redirectUri = `${this.#localBaseUrl()}${ADMIN_CALLBACK_PATH}`;
+    const redirectUri = `${this.#localBaseUrl()}${this.#adminRoot}${ADMIN_CALLBACK_SUFFIX}`;
     authorizationUrl.searchParams.set('response_type', 'code');
     authorizationUrl.searchParams.set('redirect_uri', redirectUri);
     if (flow.scopes.length > 0) {
@@ -679,8 +706,16 @@ export class AdminSurface {
   #cookieHeader(): string {
     return (
       `${ADMIN_COOKIE_NAME}=${encodeURIComponent(this.#token)}; HttpOnly; SameSite=Strict; ` +
-      'Path=/admin'
+      `Path=${this.#adminRoot}`
     );
+  }
+
+  /** Map the request path to the canonical `/admin...` route, or null outside it. */
+  #adminPathname(pathname: string): string | null {
+    if (pathname === this.#adminRoot) return '/admin';
+    const prefix = `${this.#adminRoot}/`;
+    if (!pathname.startsWith(prefix)) return null;
+    return `/admin${pathname.slice(this.#adminRoot.length)}`;
   }
 }
 

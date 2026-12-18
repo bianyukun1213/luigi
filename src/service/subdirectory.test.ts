@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { runCli } from '../cli.ts';
 import { parseConfiguration } from '../config/configuration.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
@@ -24,16 +25,17 @@ async function waitFor(
   }
 }
 
-test('a publicUrl subdirectory prefixes delivered source URLs, served pages, and admin links', async (t) => {
+test('a publicUrl subdirectory prefixes delivered source URLs, served pages, management link, and admin views', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-subdirectory-'));
+  const settings = {
+    ownSites: ['own.example'],
+    publicUrl: 'https://public.example/luigi/',
+    dataDir: join(directory, 'data'),
+    listen: '127.0.0.1:0',
+    adminToken: 'subdirectory-token',
+  };
   const config = parseConfiguration(
-    JSON.stringify({
-      ownSites: ['own.example'],
-      publicUrl: 'https://public.example/luigi/',
-      dataDir: join(directory, 'data'),
-      listen: '127.0.0.1:0',
-      adminToken: 'subdirectory-token',
-    }),
+    JSON.stringify(settings),
   );
   const registry = new ExtensionRegistry();
   registry.register(
@@ -93,6 +95,12 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, and
   assert.equal(transport.requests[0]?.source, sourceUrl);
 
   const base = `http://127.0.0.1:${service.address.port}`;
+  const clientConfigPath = join(directory, 'client.json');
+  writeFileSync(
+    clientConfigPath,
+    JSON.stringify({ ...settings, listen: `127.0.0.1:${service.address.port}` }),
+    'utf8',
+  );
   const prefixed = await fetch(`${base}/luigi/i/${page.opaqueId}`);
   assert.equal(prefixed.status, 200);
   const html = await prefixed.text();
@@ -102,15 +110,66 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, and
   assert.equal(stripped.status, 200, 'a prefix-stripping proxy also reaches the page');
   assert.equal(await stripped.text(), html);
 
-  assert.equal((await fetch(`${base}/admin`)).status, 401);
-  assert.equal((await fetch(`${base}/luigi/admin`)).status, 404);
+  assert.equal((await fetch(`${base}/admin`)).status, 404, 'admin has no unprefixed alias');
+  assert.equal((await fetch(`${base}/luigi/admin`)).status, 401);
   assert.equal((await fetch(`${base}/luigi/i/not-a-page`)).status, 404);
 
-  const detail = await fetch(`${base}/admin/interactions/${encodeURIComponent(interaction.id)}`, {
-    headers: { authorization: 'subdirectory-token' },
+  let linkedOutput = '';
+  const linked = await runCli(['link', '--config', clientConfigPath], {
+    cwd: directory,
+    stdout: (text) => (linkedOutput += text),
+    stderr: () => {},
   });
+  assert.equal(linked, 0);
+  assert.equal(
+    linkedOutput.trim(),
+    `${base}/luigi/admin?token=${encodeURIComponent('subdirectory-token')}`,
+  );
+
+  const browserEntry = await fetch(
+    `${base}/luigi/admin?token=${encodeURIComponent('subdirectory-token')}`,
+    { redirect: 'manual' },
+  );
+  assert.equal(browserEntry.status, 302);
+  assert.equal(browserEntry.headers.get('location'), '/luigi/admin');
+  const setCookie = browserEntry.headers.get('set-cookie') ?? '';
+  assert.match(setCookie, /HttpOnly/i);
+  assert.match(setCookie, /SameSite=Strict/i);
+  assert.match(setCookie, /Path=\/luigi\/admin(?:;|$)/i);
+  const cookie = setCookie.split(';')[0] ?? '';
+
+  const accountsPage = await fetch(`${base}/luigi/admin`, { headers: { cookie } });
+  assert.equal(accountsPage.status, 200);
+  const accountsHtml = await accountsPage.text();
+  assert.ok(accountsHtml.includes('href="/luigi/admin/own-sites"'));
+  assert.ok(accountsHtml.includes('href="/luigi/admin/interactions"'));
+
+  const target = (await service.repository.listTargets(page.id))[0];
+  assert.ok(target !== undefined);
+  await service.repository.updateTarget({ ...target, state: 'failed' });
+  const detail = await fetch(
+    `${base}/luigi/admin/interactions/${encodeURIComponent(interaction.id)}`,
+    { headers: { cookie } },
+  );
   assert.equal(detail.status, 200);
   const detailHtml = await detail.text();
   assert.ok(detailHtml.includes(sourceUrl), 'the admin view shows the public subdirectory URL');
   assert.ok(detailHtml.includes(`href="/i/${page.opaqueId}"`));
+  assert.ok(detailHtml.includes('href="/luigi/admin/interactions"'));
+  assert.equal(detailHtml.includes('href="/admin'), false, 'admin links keep the prefix');
+  assert.ok(
+    detailHtml.includes(
+      `action="/luigi/admin/targets/${encodeURIComponent(target.id)}/resend"`,
+    ),
+  );
+
+  const resend = await fetch(
+    `${base}/luigi/admin/targets/${encodeURIComponent(target.id)}/resend`,
+    { method: 'POST', headers: { cookie }, redirect: 'manual' },
+  );
+  assert.equal(resend.status, 303);
+  assert.equal(
+    resend.headers.get('location'),
+    `/luigi/admin/interactions/${encodeURIComponent(interaction.id)}`,
+  );
 });

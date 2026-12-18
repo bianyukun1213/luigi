@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted. Amends the consequence in ADR-0007 that no lock is needed.
+Accepted. Amends the consequence in ADR-0007 that no lock is needed. Amended by
+ADR-0015: admin routes follow the configured base path. Amended by ADR-0016
+and ADR-0017: the listener may bind any configured network address.
 
 ## Context
 

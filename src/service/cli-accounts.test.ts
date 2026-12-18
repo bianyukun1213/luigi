@@ -96,12 +96,17 @@ function registryOf(...extensions: FakeExtension[]): ExtensionRegistry {
 async function startConfigured(
   t: TestContext,
   extension: FakeExtension,
-  options: { readonly idleSleepMs?: number; readonly deliveryIntervalMs?: number } = {},
+  options: {
+    readonly idleSleepMs?: number;
+    readonly deliveryIntervalMs?: number;
+    readonly publicUrl?: string;
+  } = {},
 ): Promise<{ service: ConfiguredService; clientConfigPath: string; directory: string }> {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-'));
   const dataDirectory = join(directory, 'data');
+  const publicUrl = options.publicUrl ?? 'https://public.example';
   const service = await startService({
-    config: configuration(dataDirectory),
+    config: configuration(dataDirectory, { publicUrl }),
     credentialCipher: testCredentialCipher(),
     registry: registryOf(extension),
     transport: new ScriptedTransport(),
@@ -119,7 +124,7 @@ async function startConfigured(
     clientConfigPath,
     JSON.stringify({
       ownSites: ['own.example'],
-      publicUrl: 'https://public.example',
+      publicUrl,
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
       adminToken: ADMIN_TOKEN,
@@ -556,7 +561,7 @@ test('disconnecting deletes the stored credential and stops polling, and reconne
   ).promise;
 });
 
-test('a redirect flow prints the authorization URL, completes at the loopback callback, stores the derived identity, and polls immediately', async (t) => {
+test('a redirect flow under a public subdirectory uses the prefixed admin API and loopback callback', async (t) => {
   let authorizationServerOrigin = '';
   const authServer = await startServer((request, response) => {
     const url = new URL(request.path, authorizationServerOrigin);
@@ -584,7 +589,9 @@ test('a redirect flow prints the authorization URL, completes at the loopback ca
       scopes: ['read:accounts', 'read:statuses'],
     },
   });
-  const { service, clientConfigPath, directory } = await startConfigured(t, extension);
+  const { service, clientConfigPath, directory } = await startConfigured(t, extension, {
+    publicUrl: 'https://public.example/luigi',
+  });
   let stdout = '';
   let stderr = '';
   const codePromise = runCli(['connect', 'fake', '--config', clientConfigPath], {
@@ -611,7 +618,7 @@ test('a redirect flow prints the authorization URL, completes at the loopback ca
   const redirectUri = parsed.searchParams.get('redirect_uri');
   if (redirectUri === null) throw new Error('missing redirect_uri');
   assert.ok(redirectUri.startsWith('http://127.0.0.1:'));
-  assert.equal(new URL(redirectUri).pathname, '/admin/oauth/callback');
+  assert.equal(new URL(redirectUri).pathname, '/luigi/admin/oauth/callback');
   assert.ok(parsed.searchParams.get('state'));
 
   const authorizeResponse = await fetch(parsed, { redirect: 'manual' });

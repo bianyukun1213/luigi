@@ -60,6 +60,20 @@ export function isLoopbackAddress(address: string): boolean {
 }
 
 /**
+ * Whether one address literal is an unspecified wildcard: `0.0.0.0` or `::`.
+ * A listener bound to one accepts connections on every interface.
+ */
+export function isUnspecifiedAddress(address: string): boolean {
+  const normalized = address.toLowerCase().split('%')[0] ?? '';
+  if (isIP(normalized) === 4) return normalized === '0.0.0.0';
+  if (isIP(normalized) !== 6) return false;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(normalized);
+  if (mapped?.[1] !== undefined) return isUnspecifiedAddress(mapped[1]);
+  const groups = expandIpv6(normalized);
+  return groups !== null && groups.every((group) => group === 0);
+}
+
+/**
  * Whether one IPv6 address is globally reachable.
  *
  * An IPv4-mapped address is decided by the IPv4 it carries, so `::ffff:127.0.0.1`

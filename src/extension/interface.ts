@@ -244,7 +244,7 @@ export interface PollBounds {
   readonly maxMs: number;
 }
 
-/** The code-bearing loopback callback of a `redirect` credential flow. */
+/** The code-bearing callback of a `redirect` credential flow. */
 export interface RedirectAuthorization {
   readonly code: string;
   readonly state: string;

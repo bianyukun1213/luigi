@@ -11,7 +11,7 @@ import type {
 import { isActiveSyndicationMapping } from '../repository/interface.ts';
 
 /**
- * The server-rendered read-only views under `/admin` (ticket 05).
+ * The server-rendered read-only views under the configured admin root (ticket 05).
  *
  * The renderers are pure: every value they show is handed in, so nothing here
  * knows the management token, the repository, or the configuration file. A
@@ -68,8 +68,8 @@ export const NO_TARGETS_EXPLANATION =
   'This interaction was examined, but it produced no Webmention: no target matched the configured own sites.';
 
 /** The path of one interaction view. */
-export function interactionPath(interactionId: string): string {
-  return `/admin/interactions/${encodeURIComponent(interactionId)}`;
+export function interactionPath(interactionId: string, adminRoot = '/admin'): string {
+  return `${adminRoot}/interactions/${encodeURIComponent(interactionId)}`;
 }
 
 /**
@@ -84,13 +84,16 @@ export function renderAccountsPage(
   interactions: readonly AdminInteractionView[] = [],
   examined: readonly AdminExaminedView[] = [],
   mappings?: AdminMappingsSummary,
+  adminRoot = '/admin',
 ): string {
   const rows =
     accounts.length === 0
       ? '<tr><td colspan="6">No silo accounts have been connected yet.</td></tr>'
       : accounts.map(renderAccountRow).join('');
   const summaries =
-    (interactions.length === 0 ? '' : '<h2>Interactions</h2>' + interactionsTable(interactions)) +
+    (interactions.length === 0
+      ? ''
+      : '<h2>Interactions</h2>' + interactionsTable(interactions, adminRoot)) +
     (examined.length === 0
       ? ''
       : '<h2>Examined without a Webmention</h2>' +
@@ -109,8 +112,9 @@ export function renderAccountsPage(
       '</tr></thead>' +
       `<tbody>${rows}</tbody>` +
       '</table>' +
-      (mappings === undefined ? '' : mappingsSummary(mappings)) +
+      (mappings === undefined ? '' : mappingsSummary(mappings, adminRoot)) +
       summaries,
+    adminRoot,
   );
 }
 
@@ -118,6 +122,7 @@ export function renderAccountsPage(
 export function renderMappingsPage(
   mappings: readonly SyndicationMappingRecord[],
   lastDiscoveryAt?: Date,
+  adminRoot = '/admin',
 ): string {
   const active = mappings.filter(isActiveSyndicationMapping).length;
   const rows =
@@ -135,14 +140,15 @@ export function renderMappingsPage(
       '<thead><tr><th>Own-site post</th><th>Silo copy</th><th>Manual claim</th>' +
       '<th>Discovered claim</th><th>Updated</th></tr></thead>' +
       `<tbody>${rows}</tbody></table>`,
+    adminRoot,
   );
 }
 
-function mappingsSummary(mappings: AdminMappingsSummary): string {
+function mappingsSummary(mappings: AdminMappingsSummary, adminRoot: string): string {
   return (
     '<h2>Syndication mappings</h2>' +
     mappingsSummaryLine(mappings.totalCount, mappings.activeCount, mappings.lastDiscoveryAt) +
-    '<p><a href="/admin/mappings">View syndication mappings</a></p>'
+    `<p><a href="${escapeHtml(`${adminRoot}/mappings`)}">View syndication mappings</a></p>`
   );
 }
 
@@ -172,7 +178,7 @@ function renderMappingRow(mapping: SyndicationMappingRecord): string {
 }
 
 /** The read-only list of domains configured as the user's own sites. */
-export function renderOwnSitesPage(ownSites: readonly string[]): string {
+export function renderOwnSitesPage(ownSites: readonly string[], adminRoot = '/admin'): string {
   const entries = ownSites.map((domain) => `<li>${escapeHtml(domain)}</li>`).join('');
   return page(
     'Own sites',
@@ -181,6 +187,7 @@ export function renderOwnSitesPage(ownSites: readonly string[]): string {
       'from the configuration file and is read-only here; change it in the file and restart ' +
       'the service.</p>' +
       `<ul class="own-sites">${entries}</ul>`,
+    adminRoot,
   );
 }
 
@@ -188,26 +195,31 @@ export function renderOwnSitesPage(ownSites: readonly string[]): string {
 export function renderInteractionsPage(
   interactions: readonly AdminInteractionView[],
   examined: readonly AdminExaminedView[],
+  adminRoot = '/admin',
 ): string {
   return page(
     'Interactions',
     '<h1>Interactions and deliveries</h1>' +
       '<p class="intro">Read-only view of what <code>luigi</code> examined and delivered. ' +
       'Open an interaction to see each target and resend a failed or errored delivery.</p>' +
-      interactionsTable(interactions) +
+      interactionsTable(interactions, adminRoot) +
       '<h2>Examined without a Webmention</h2>' +
       '<p class="intro">A recent, process-local window of interactions <code>luigi</code> examined ' +
       'that produced no Webmention. They have no stored interaction record; this window keeps the ' +
       'latest 200 explanations in memory and is cleared on restart.</p>' +
       examinedTable(examined),
+    adminRoot,
   );
 }
 
-function interactionsTable(interactions: readonly AdminInteractionView[]): string {
+function interactionsTable(
+  interactions: readonly AdminInteractionView[],
+  adminRoot: string,
+): string {
   const rows =
     interactions.length === 0
       ? '<tr><td colspan="5">No interactions have been recorded yet.</td></tr>'
-      : interactions.map(renderInteractionRow).join('');
+      : interactions.map((view) => renderInteractionRow(view, adminRoot)).join('');
   return (
     '<table class="interactions">' +
     '<thead><tr><th>Interaction</th><th>Author</th><th>Account</th>' +
@@ -230,7 +242,10 @@ function examinedTable(examined: readonly AdminExaminedView[]): string {
 }
 
 /** One interaction's view: its content, source page, and every target's delivery state. */
-export function renderInteractionPage(view: AdminInteractionView): string {
+export function renderInteractionPage(
+  view: AdminInteractionView,
+  adminRoot = '/admin',
+): string {
   const interaction = view.interaction;
   const accountParts: string[] = [];
   if (view.extensionName !== undefined && view.extensionName !== view.extensionId) {
@@ -275,7 +290,7 @@ export function renderInteractionPage(view: AdminInteractionView): string {
   if (view.targets.length === 0) {
     targetRows = `<tr class="no-targets"><td colspan="9">${escapeHtml(NO_TARGETS_EXPLANATION)}</td></tr>`;
   } else {
-    targetRows = view.targets.map(renderTargetRow).join('');
+    targetRows = view.targets.map((target) => renderTargetRow(target, adminRoot)).join('');
   }
   const targets =
     '<table class="targets"><thead><tr><th>Target</th><th>State</th><th>Attempts</th>' +
@@ -300,6 +315,7 @@ export function renderInteractionPage(view: AdminInteractionView): string {
       sourcePage +
       '<h2>Targets</h2>' +
       targets,
+    adminRoot,
   );
 }
 
@@ -349,7 +365,7 @@ export function describeTargetReason(target: TargetRecord): string {
   }
 }
 
-function renderInteractionRow(view: AdminInteractionView): string {
+function renderInteractionRow(view: AdminInteractionView, adminRoot: string): string {
   const interaction = view.interaction;
   const author = `<span class="author">${escapeHtml(interaction.authorIdentity)}</span>`;
   let account: string;
@@ -382,7 +398,7 @@ function renderInteractionRow(view: AdminInteractionView): string {
       : `<span class="target-count">${view.targets.length} target${view.targets.length === 1 ? '' : 's'}</span>`;
   return (
     `<tr class="interaction" data-interaction-id="${escapeHtml(interaction.id)}">` +
-    `<td class="interaction"><a href="${escapeHtml(interactionPath(interaction.id))}">` +
+    `<td class="interaction"><a href="${escapeHtml(interactionPath(interaction.id, adminRoot))}">` +
     `<code>${escapeHtml(interaction.kind)}</code></a>` +
     `<div class="body">${escapeHtml(excerpt(interaction.body))}</div>` +
     `<code class="silo-item-id">${escapeHtml(interaction.siloItemId)}</code></td>` +
@@ -424,7 +440,7 @@ function renderExaminedRow(view: AdminExaminedView): string {
   );
 }
 
-function renderTargetRow(target: TargetRecord): string {
+function renderTargetRow(target: TargetRecord, adminRoot: string): string {
   const reasonCode =
     target.lastReason === undefined
       ? '<span class="never">none</span>'
@@ -443,7 +459,7 @@ function renderTargetRow(target: TargetRecord): string {
       : `<code>${escapeHtml(target.endpoint)}</code>`;
   const resend =
     target.state === 'failed' || target.state === 'error'
-      ? `<form class="resend" method="post" action="${escapeHtml(`/admin/targets/${encodeURIComponent(target.id)}/resend`)}">` +
+      ? `<form class="resend" method="post" action="${escapeHtml(`${adminRoot}/targets/${encodeURIComponent(target.id)}/resend`)}">` +
         '<button type="submit">Resend</button></form>'
       : '<span class="never">not resendable</span>';
   return (
@@ -583,7 +599,7 @@ function interval(ms: number | undefined): string {
   return escapeHtml(formatInterval(ms));
 }
 
-function page(title: string, content: string): string {
+function page(title: string, content: string, adminRoot = '/admin'): string {
   return (
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
@@ -596,9 +612,10 @@ function page(title: string, content: string): string {
     '.account-state{margin:0}' +
     '</style></head><body>' +
     '<header><nav aria-label="Admin views">' +
-    '<a href="/admin">Accounts</a> <a href="/admin/own-sites">Own sites</a> ' +
-    '<a href="/admin/interactions">Interactions</a> ' +
-    '<a href="/admin/mappings">Mappings</a>' +
+    `<a href="${escapeHtml(adminRoot)}">Accounts</a> ` +
+    `<a href="${escapeHtml(`${adminRoot}/own-sites`)}">Own sites</a> ` +
+    `<a href="${escapeHtml(`${adminRoot}/interactions`)}">Interactions</a> ` +
+    `<a href="${escapeHtml(`${adminRoot}/mappings`)}">Mappings</a>` +
     '</nav></header>' +
     `<main>${content}</main>` +
     '</body></html>'

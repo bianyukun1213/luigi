@@ -9,12 +9,12 @@ import type { RenderedSourcePage } from '../core/pipeline.ts';
 import type { AdminSurface } from './admin.ts';
 
 /**
- * The one loopback HTTP listener (ADR-0007, ADR-0012).
+ * The one HTTP listener (ADR-0007, ADR-0012).
  *
  * `/i/<opaqueId>` and, when a public base path is configured, its prefixed
  * equivalent are fetchable with no token because a Webmention receiver fetches
  * them to verify a mention. The token-guarded admin surface lives on this same
- * listener under `/admin`. The listener binds the configured loopback address.
+ * listener under `<basePath>/admin`. The listener binds the configured address.
  */
 
 export interface SourcePageRenderer {
@@ -31,7 +31,8 @@ export interface HttpServerOptions {
   /**
    * A public subdirectory such as `/luigi`. Source pages are served at both
    * `<basePath>/i/<opaqueId>` and the internal `/i/<opaqueId>`, so a proxy may
-   * preserve the public prefix or strip it. Admin routes stay at `/admin`.
+   * preserve the public prefix or strip it. Admin routes are served only at
+   * `<basePath>/admin`.
    */
   readonly basePath?: string;
 }
@@ -61,7 +62,7 @@ export class LuigiHttpServer {
     this.#basePath = normalizeBasePath(options.basePath);
   }
 
-  /** Bind the configured loopback address and begin accepting requests. */
+  /** Bind the configured address and begin accepting requests. */
   async start(): Promise<BoundAddress> {
     if (this.#server !== undefined) {
       if (this.#bound === undefined) {
@@ -131,16 +132,11 @@ export class LuigiHttpServer {
   async #handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const method = request.method ?? 'GET';
     const pathname = requestPath(request.url);
-    const sourcePathname = this.#sourcePathname(pathname);
-    const match = /^\/i\/([^/]+)$/.exec(sourcePathname);
-    if (
-      match === null &&
-      (pathname === '/admin' || pathname.startsWith('/admin/')) &&
-      this.#admin !== undefined
-    ) {
-      await this.#admin.handle(request, response);
+    if (this.#admin !== undefined && (await this.#admin.handle(request, response))) {
       return;
     }
+    const sourcePathname = this.#sourcePathname(pathname);
+    const match = /^\/i\/([^/]+)$/.exec(sourcePathname);
 
     if (match === null) {
       // Anything this listener does not know is simply not found.
