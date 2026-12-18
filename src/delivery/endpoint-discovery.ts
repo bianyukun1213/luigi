@@ -1,3 +1,5 @@
+import { html as parse5Html, parse, type DefaultTreeAdapterTypes } from 'parse5';
+
 import { eligibleUrl, type GuardedFetch } from './guarded-fetch.ts';
 
 /**
@@ -65,22 +67,42 @@ export function hasWebmentionRelation(rel: string | undefined): boolean {
 /**
  * The document's own advertisements, in document order.
  *
- * The scan is a single pass over `<link ...>` and `<a ...>` start tags rather than
- * a parse, because the specification's rule is about which came first in the
- * source, and a parser's tree order is a different question.
+ * Only real HTML elements from the parsed tree are considered: markup inside
+ * comments, script/style text and inert template contents never becomes an
+ * element. Attribute values are already HTML-decoded by parse5. A parser failure
+ * leaves the document with no HTML advertisement rather than failing discovery.
  */
 export function findAdvertisedEndpoints(html: string): string[] {
-  const found: string[] = [];
-  const tag = /<a\b([^>]*)>|<link\b([^>]*)>/gi;
+  try {
+    const document = parse(html);
+    const found: string[] = [];
+    const pending: DefaultTreeAdapterTypes.ChildNode[] = [...document.childNodes].reverse();
 
-  for (const match of html.matchAll(tag)) {
-    const attributes = parseAttributes(match[1] ?? match[2] ?? '');
-    if (!hasWebmentionRelation(attributes.get('rel'))) continue;
-    const href = attributes.get('href');
-    if (href === undefined || href === '') continue;
-    found.push(href);
+    while (pending.length > 0) {
+      const node = pending.pop();
+      if (node === undefined || !isElement(node)) continue;
+
+      if (isHtmlElement(node, 'link') || isHtmlElement(node, 'a')) {
+        const href = getAttribute(node, 'href');
+        if (hasWebmentionRelation(getAttribute(node, 'rel')) && href !== undefined && href !== '') {
+          found.push(href);
+        }
+      }
+
+      // The inert contents of an HTML template live in `node.content`, a separate
+      // fragment that is never walked. Its own `childNodes` stay untouched.
+      if (isHtmlElement(node, 'template')) continue;
+
+      for (let index = node.childNodes.length - 1; index >= 0; index -= 1) {
+        const child = node.childNodes[index];
+        if (child !== undefined) pending.push(child);
+      }
+    }
+
+    return found;
+  } catch {
+    return [];
   }
-  return found;
 }
 
 /**
@@ -209,26 +231,16 @@ export function resolve(reference: string, baseUrl: string): string | undefined 
   return eligibleUrl(reference, baseUrl);
 }
 
-function parseAttributes(source: string): Map<string, string> {
-  const attributes = new Map<string, string>();
-  const pattern = /([^\s"'>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'>`]+))?/g;
-
-  for (const match of source.matchAll(pattern)) {
-    const name = (match[1] ?? '').toLowerCase();
-    let value = match[2] ?? '';
-    if (value.startsWith('"') || value.startsWith("'")) value = value.slice(1, -1);
-    if (name !== '' && name !== '/') attributes.set(name, decodeEntities(value));
-  }
-  return attributes;
+function isElement(node: DefaultTreeAdapterTypes.ChildNode): node is DefaultTreeAdapterTypes.Element {
+  return 'tagName' in node;
 }
 
-function decodeEntities(value: string): string {
-  return value
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'");
+function isHtmlElement(node: DefaultTreeAdapterTypes.Element, tagName: string): boolean {
+  return node.namespaceURI === parse5Html.NS.HTML && node.tagName === tagName;
+}
+
+function getAttribute(node: DefaultTreeAdapterTypes.Element, name: string): string | undefined {
+  return node.attrs.find((attribute) => attribute.name.toLowerCase() === name)?.value;
 }
 
 /** Split on a delimiter that is not inside a quoted string. */
