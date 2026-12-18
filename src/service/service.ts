@@ -4,6 +4,7 @@ import type { Configuration } from '../config/configuration.ts';
 import { formatClientListenAddress, loadServiceSettings } from '../config/configuration.ts';
 import { S3AvatarStorage } from '../core/avatar-storage.ts';
 import { AvatarWorker } from '../core/avatar-worker.ts';
+import { BlocklistService } from '../core/blocklist.ts';
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import type { CredentialCipher } from '../core/credential-cipher.ts';
@@ -267,6 +268,10 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
             timeoutMs: options.requestTimeoutMs,
           });
 
+    // One shared blocklist service: the admin API and the pipeline policy gate
+    // read and write the same instance, so a successful write is visible to the
+    // very next policy evaluation with no restart.
+    const blocklist = new BlocklistService({ repo: repository, logger });
     const pipeline = new Pipeline({
       repo: repository,
       registry,
@@ -281,6 +286,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       fetch: extensionFetch,
       ...(avatarStorage === undefined ? {} : { avatarStorage }),
       onAvatarWork: () => avatarWorker?.wake(),
+      blocklist,
     });
 
     if (avatarStorage !== undefined) {
@@ -304,6 +310,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       pipeline,
       repository,
       registry,
+      blocklist,
       token: config.adminToken,
       ownSites: config.ownSites,
       localBaseUrl: () => localUrl,
