@@ -4,11 +4,16 @@
 
 **Blocked by:** priority-library-adoption/01 — Runtime dependency baseline
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Discovery uses parsed HTML elements in document order; quoted/unquoted attributes, case-insensitive tags/attributes and entity-encoded hrefs behave correctly.
-- [ ] `Link` header precedence, multiple relation tokens, legacy `http://webmention.org/` matching, relative URL resolution and fragment removal keep their current behavior.
-- [ ] Markup inside comments, scripts, styles or templates cannot supply an endpoint; missing/empty href and malformed but parseable HTML produce no endpoint without throwing.
-- [ ] Existing endpoint-discovery and `Link` header parser tests remain valid, with new edge-case coverage.
-- [ ] The obsolete custom HTML attribute scanner for discovery is removed; the custom `Link` header parser remains.
+- [x] Discovery uses parsed HTML elements in document order; quoted/unquoted attributes, case-insensitive tags/attributes and entity-encoded hrefs behave correctly.
+- [x] `Link` header precedence, multiple relation tokens, legacy `http://webmention.org/` matching, relative URL resolution and fragment removal keep their current behavior.
+- [x] Markup inside comments, scripts, styles or templates cannot supply an endpoint; missing/empty href and malformed but parseable HTML produce no endpoint without throwing.
+- [x] Existing endpoint-discovery and `Link` header parser tests remain valid, with new edge-case coverage.
+- [x] The obsolete custom HTML attribute scanner for discovery is removed; the custom `Link` header parser remains.
 
+## Comments
+
+Implemented in `71917ad` using `parse5` and merged into
+`feat/priority-library-adoption`. The shared iterative HTML element walk was
+extracted during review in `101effc`. `npm run typecheck` and `npm test` pass.

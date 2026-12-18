@@ -4,11 +4,18 @@
 
 **Blocked by:** priority-library-adoption/01 — Runtime dependency baseline
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Mastodon status body text is produced through `html-to-text` with explicit options matching the documented text contract; default markdown link formatting and line wrapping are not introduced.
-- [ ] Anchor hrefs come from the parsed DOM in document order with entity decoding, blank removal and first-seen deduplication; card/quote/reaction link behavior is unchanged.
-- [ ] Existing Mastodon status/reaction tests still pass, with new fixtures for entities, breaks, lists, blockquotes, script/style, comments, nested anchors/tags and malformed HTML.
-- [ ] A malformed fragment does not throw out of normalization or fail polling.
-- [ ] The old HTML-only helper code is removed; extension interface types and classification/normalization contracts are unchanged.
+- [x] Mastodon status body text is produced through `html-to-text` with explicit options matching the documented text contract; default markdown link formatting and line wrapping are not introduced.
+- [x] Anchor hrefs come from the parsed DOM in document order with entity decoding, blank removal and first-seen deduplication; card/quote/reaction link behavior is unchanged.
+- [x] Existing Mastodon status/reaction tests still pass, with new fixtures for entities, breaks, lists, blockquotes, script/style, comments, nested anchors/tags and malformed HTML.
+- [x] A malformed fragment does not throw out of normalization or fail polling.
+- [x] The old HTML-only helper code is removed; extension interface types and classification/normalization contracts are unchanged.
 
+## Comments
+
+Implemented in `c12d67c` using `parse5` for anchors and `html-to-text` for text
+with explicit options, and merged into `feat/priority-library-adoption`. Review
+restored literal newline/plain-text fallback behavior in `101effc`. The official
+`@types/html-to-text` is a devDependency; no hand-written type shim was added.
+`npm run typecheck` and `npm test` pass.
