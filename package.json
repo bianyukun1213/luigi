@@ -17,9 +17,17 @@
     "serve": "node src/cli.ts serve",
     "demo": "node src/demo/local-demo.ts"
   },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1193.0",
+    "fast-xml-parser": "^5.12.1",
+    "html-to-text": "^10.0.1",
+    "microformats-parser": "^2.0.6",
+    "parse5": "^8.1.1",
+    "winston": "^3.19.0",
+    "winston-daily-rotate-file": "^5.0.0"
+  },
   "devDependencies": {
     "@types/node": "^24.10.1",
-    "microformats-parser": "^2.0.6",
     "typescript": "^5.9.3"
   }
 }
