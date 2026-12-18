@@ -578,7 +578,7 @@ test('own posts ignore avatar bytes even when avatar storage is configured', asy
   assert.equal(uploader.uploads.length, 0);
 });
 
-test('the upload worker safely skips download-mode jobs without changing them', async () => {
+test('a download job is permanently discarded when its extension has no deferred avatar operation', async () => {
   const uploader = new FakeUploader();
   const w = await walkthrough({
     items: [postItem()],
@@ -591,15 +591,22 @@ test('the upload worker safely skips download-mode jobs without changing them', 
     interactionId: interaction.id,
     mode: 'download',
     descriptor: 'https://fake.example/avatar/1',
-    snapshotVersion: 1,
+    snapshotVersion: interaction.avatarVersion,
     nextAttemptAt: due,
   });
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.attempted, 0);
-  assert.equal(summary.skipped, 1);
+  assert.equal(summary.discarded, 1);
   assert.equal(uploader.uploads.length, 0);
-  const stored = await w.repo.getAvatarJob(interaction.id);
-  assert.deepEqual(stored, job, 'the unexpected job was left untouched');
+  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
+  const discarded = w.logger.entries.find(
+    (entry) => entry.message === 'avatar permanently discarded' && entry.level === 'warn',
+  );
+  assert.ok(discarded !== undefined);
+  const data = discarded.data as Record<string, unknown>;
+  assert.equal(data['jobId'], job.id);
+  assert.equal(data['mode'], 'download');
+  assert.match(String(data['reason']), /no deferred avatar operation/);
 });
 
 test('jobs are skipped while the account is disabled and resume after a reconnect', async () => {

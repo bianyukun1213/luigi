@@ -287,6 +287,9 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       avatarWorker = new AvatarWorker({
         repo: repository,
         uploader: avatarStorage,
+        registry,
+        credentialCipher: options.credentialCipher,
+        fetch: extensionFetch,
         clock,
         logger,
         signal: controller.signal,

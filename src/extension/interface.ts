@@ -216,6 +216,19 @@ export type AuthorAvatar =
   | { readonly kind: 'descriptor'; readonly descriptor: string };
 
 /**
+ * What an extension's deferred-avatar operation returns for one stored
+ * descriptor: validated-candidate bytes to hand to the core, or a permanent
+ * "this avatar is gone" answer. A thrown error is a retryable failure.
+ */
+export type DeferredAvatarResult =
+  | {
+      readonly kind: 'bytes';
+      readonly bytes: Uint8Array;
+      readonly mediaType?: string;
+    }
+  | { readonly kind: 'unavailable' };
+
+/**
  * Presentation data a silo supplies for the author of one interaction.
  *
  * It is a snapshot, independent of the internal `authorIdentity` used for
@@ -335,6 +348,22 @@ export interface SiloExtension<Item> {
     id: SiloItemId,
     credential: string,
   ): Promise<ItemAvailability<Item>>;
+
+  /**
+   * Optional deferred avatar retrieval. Given a credential-free descriptor an
+   * earlier observation stored, fetch the image through the injected client
+   * using the account's current credential. Throw for transient failures so
+   * the core retries with backoff; return `unavailable` for a permanently
+   * missing or invalid image. Extensions without this method remain valid; a
+   * pending download for one is permanently discarded.
+   */
+  fetchAvatar?(
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    authorIdentity: string,
+    descriptor: string,
+    credential: string,
+  ): Promise<DeferredAvatarResult>;
 
   readonly classify: Classify<Item>;
   readonly normalize: Normalize<Item>;

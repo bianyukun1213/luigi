@@ -398,3 +398,80 @@ test('migration 8 adds avatar fields with old rows at version 0 and creates the 
   assert.equal((await reopened.getInteraction('old-interaction'))?.authorAvatarUrl, 'https://avatars.example.com/avatars/hash-old.jpg');
   assert.equal((await reopened.getInteraction('old-interaction'))?.avatarVersion, 1);
 });
+
+test('a download job with attempts and backoff survives a real SQLite close and reopen, and is removed when its interaction is deleted', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-avatar-download-durability-'));
+  const opened: SqliteRepository[] = [];
+  t.after(async () => {
+    for (const repo of opened) await repo.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const dataDirectory = join(directory, 'data');
+  const clock = new FakeClock('2026-02-01T00:00:00.000Z');
+  const first = new SqliteRepository({
+    dataDirectory,
+    clock,
+    newId: countingIds('rec'),
+  });
+  opened.push(first);
+  const backend: Backend = { name: 'sqlite', repo: first, clock };
+  const account = await first.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
+    credential: 'a-credential',
+  });
+  const interaction = await createInteraction(backend, account.id, 'durable-download');
+  await first.updateInteraction({ ...interaction, avatarVersion: 4 });
+
+  const createdAt = clock.now();
+  const job = await first.replaceAvatarJob({
+    interactionId: interaction.id,
+    mode: 'download',
+    descriptor: 'https://silo.example/avatars/durable',
+    snapshotVersion: 4,
+    nextAttemptAt: new Date(createdAt.getTime() + 60_000),
+  });
+  clock.advance(1_000);
+  const nextAttemptAt = new Date(createdAt.getTime() + 300_000);
+  await first.updateAvatarJob({
+    ...job,
+    attempts: 3,
+    lastError: 'the silo answered 503 for a deferred avatar',
+    nextAttemptAt,
+    updatedAt: createdAt,
+  });
+  const beforeClose = await first.getAvatarJob(interaction.id);
+  assert.ok(beforeClose !== undefined);
+  await first.close();
+
+  const reopened = new SqliteRepository({ dataDirectory, clock });
+  opened.push(reopened);
+  const stored = await reopened.getAvatarJob(interaction.id);
+  assert.ok(stored !== undefined);
+  assert.equal(stored.id, job.id);
+  assert.equal(stored.interactionId, interaction.id);
+  assert.equal(stored.mode, 'download');
+  assert.equal(stored.descriptor, 'https://silo.example/avatars/durable');
+  assert.equal(stored.bytes, undefined);
+  assert.equal(stored.mediaType, undefined);
+  assert.equal(stored.contentHash, undefined);
+  assert.equal(stored.snapshotVersion, 4);
+  assert.equal(stored.attempts, 3);
+  assert.equal(stored.lastError, beforeClose.lastError);
+  assert.equal(stored.nextAttemptAt.getTime(), nextAttemptAt.getTime());
+  assert.equal(stored.createdAt.getTime(), beforeClose.createdAt.getTime());
+  assert.equal(stored.updatedAt.getTime(), beforeClose.updatedAt.getTime());
+  assert.equal((await reopened.getInteraction(interaction.id))?.avatarVersion, 4);
+  assert.equal((await reopened.listDueAvatarJobs(createdAt)).length, 0, 'the backoff survived the restart');
+  assert.equal((await reopened.listDueAvatarJobs(nextAttemptAt)).length, 1);
+
+  // Deleting the interaction cascades to its job through the foreign key.
+  const db = new DatabaseSync(join(dataDirectory, DEFAULT_DATABASE_FILE));
+  try {
+    db.prepare('DELETE FROM interactions WHERE id = ?').run(interaction.id);
+  } finally {
+    db.close();
+  }
+  assert.equal(await reopened.getAvatarJob(interaction.id), undefined);
+  assert.equal(await reopened.nextAvatarJobAt(), undefined);
+});
