@@ -55,6 +55,28 @@ test('no application name appears in the source tree outside the extensions area
   );
 });
 
+test('shipped extensions reach the core only through the declared extension interface', () => {
+  const offenders: string[] = [];
+  for (const file of sourceFiles(join(SRC, EXTENSIONS_AREA))) {
+    const path = relativeToSrc(file);
+    if (path.endsWith('.test.ts')) continue;
+    const text = readFileSync(file, 'utf8');
+    for (const match of text.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
+      const specifier = match[1] ?? '';
+      if (!specifier.startsWith('..')) continue;
+      const allowed =
+        specifier === '../extension/interface.ts' ||
+        (path === 'extensions/index.ts' && specifier === '../extension/registry.ts');
+      if (!allowed) offenders.push(`${path}: ${specifier}`);
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    'an extension imports its contract and pure helpers only through src/extension/interface.ts',
+  );
+});
+
 test('the fixtures depend only on the extension seam, and no production module imports a fixture', () => {
   const forbiddenFixtureImport =
     /from\s+['"](?:\.\.\/)+(?:core|repository|delivery|scheduling|http|service|config|extensions)\//;

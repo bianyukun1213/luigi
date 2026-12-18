@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type { InteractionType } from './interaction-types.ts';
 import { MF2_MENTION_PROPERTY, MF2_PROPERTY } from './interaction-types.ts';
 import { escapeHtml } from './html.ts';
+import type { AuthorProfileText } from './author-profile.ts';
 
 /**
  * The document served at a Webmention `source` URL.
@@ -18,7 +19,7 @@ import { escapeHtml } from './html.ts';
  *    inject an element into a page `luigi` serves.
  */
 
-export interface SourcePageView {
+export interface SourcePageView extends AuthorProfileText {
   /** The permanent URL this page is served at. */
   readonly sourceUrl: string;
   /** A source page exists only for a propagatable interaction, never for an own post. */
@@ -26,10 +27,6 @@ export interface SourcePageView {
   /** Plain text. Escaped, never parsed. */
   readonly body: string;
   readonly authorIdentity: string;
-  /** Presentation data captured from the silo; absent or empty falls back to identity. */
-  readonly authorDisplayName?: string;
-  readonly authorHandle?: string;
-  readonly authorProfileUrl?: string;
   /** The public URL of the uploaded avatar, when one has been stored. */
   readonly authorAvatarUrl?: string;
   /** Where the interaction happened on the silo, when the silo has such a URL. */
@@ -99,15 +96,19 @@ function authorCardLine(view: SourcePageView): string {
     avatarUrl === undefined
       ? ''
       : `<img class="u-photo" src="${escapeHtml(avatarUrl)}" alt=""> `;
+  // With a valid profile URL both the avatar and the name are inside the
+  // u-url anchor, so a reader can follow either and the h-card still parses
+  // its p-name, u-url and u-photo values. Without one, the plain-name span
+  // sits beside the unlinked image.
   const name =
     url === undefined
-      ? `<span class="p-name">${escapeHtml(visibleName)}</span>`
-      : `<a class="u-url p-name" href="${escapeHtml(url)}">${escapeHtml(visibleName)}</a>`;
+      ? `${photo}<span class="p-name">${escapeHtml(visibleName)}</span>`
+      : `<a class="u-url p-name" href="${escapeHtml(url)}">${photo}${escapeHtml(visibleName)}</a>`;
   const nickname =
     handle !== '' && handle !== visibleName
       ? ` <span class="p-nickname">${escapeHtml(handle)}</span>`
       : '';
-  return `<p class="p-author h-card">${photo}${name}${nickname}</p>`;
+  return `<p class="p-author h-card">${name}${nickname}</p>`;
 }
 
 function htmlDocument(title: string, sourceUrl: string, body: readonly string[]): string {

@@ -9,7 +9,8 @@ import { AVATAR_MAX_BYTES, inspectAvatarImage } from './avatar.ts';
 import type { AuthorAvatar, AuthorProfile } from '../extension/interface.ts';
 import { item, link, walkthrough, type Walkthrough } from '../fixtures/harness.ts';
 import { jpegBytes, pngBytes, pngOfLength } from '../fixtures/avatar-images.ts';
-import type { FakeItem } from '../fixtures/fake-extension.ts';
+import { fakeExtension } from '../fixtures/fake-extension.ts';
+import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 
 class FakeUploader implements AvatarUploader {
@@ -674,12 +675,15 @@ test('two interactions keep independent pending jobs and uploaded avatars', asyn
   );
 });
 
-test('an uploader that only implements upload still publishes, and its returned URL prevents re-upload', async () => {
+test('an upload writes the URL its upload resolves with, and publicUrl predicts already-published bytes', async () => {
   const uploads: AvatarUploadInput[] = [];
   const uploader: AvatarUploader = {
     async upload(input) {
       uploads.push(input);
       return { url: `https://uploaded.example/${input.key}` };
+    },
+    publicUrl(key) {
+      return `https://uploaded.example/${key}`;
     },
   };
   const bytes = jpegBytes(9);
@@ -699,11 +703,87 @@ test('an uploader that only implements upload still publishes, and its returned 
   assert.equal(
     (await interactionOf(w)).authorAvatarUrl,
     `https://uploaded.example/${inspection.avatar.key}`,
+    'the URL returned by upload is what gets stored for the page',
   );
 
   await w.pipeline.recordPoll(w.account.id);
-  assert.equal(uploads.length, 1, 'the returned URL is remembered for the already-published bytes');
+  assert.equal(
+    uploads.length,
+    1,
+    'publicUrl recognises the already-published bytes without another upload',
+  );
   assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
   const summaryAgain = await w.pipeline.runAvatarJobs();
   assert.equal(summaryAgain.attempted, 0);
+});
+
+test('every extension context carries avatarsEnabled true only when avatarStorage is configured', async () => {
+  const seen: Array<{ readonly method: string; readonly enabled: boolean | undefined }> = [];
+  const build = (): FakeExtension => {
+    const base = fakeExtension({
+      items: [
+        item({
+          id: 'ctx-1',
+          classified: 'in-reply-to',
+          body: 'A reply.',
+          links: [link('https://own.example/post/1')],
+          profile: {
+            displayName: 'Bob',
+            avatar: { kind: 'descriptor', descriptor: 'ctx-descriptor' },
+          },
+        }),
+      ],
+      fetchAvatar: async () => ({ kind: 'bytes', bytes: jpegBytes(2), mediaType: 'image/jpeg' }),
+    });
+    return {
+      ...base,
+      async deriveIdentity(ctx, credential) {
+        seen.push({ method: 'deriveIdentity', enabled: ctx.avatarsEnabled });
+        return base.deriveIdentity(ctx, credential);
+      },
+      async fetchItems(ctx, identity, credential) {
+        seen.push({ method: 'fetchItems', enabled: ctx.avatarsEnabled });
+        return base.fetchItems(ctx, identity, credential);
+      },
+      async fetchItem(ctx, identity, id, credential) {
+        seen.push({ method: 'fetchItem', enabled: ctx.avatarsEnabled });
+        return base.fetchItem(ctx, identity, id, credential);
+      },
+      async fetchAvatar(ctx, identity, authorIdentity, descriptor, credential) {
+        seen.push({ method: 'fetchAvatar', enabled: ctx.avatarsEnabled });
+        return base.fetchAvatar!(ctx, identity, authorIdentity, descriptor, credential);
+      },
+    };
+  };
+
+  const withStorage = await walkthrough({ extension: build(), avatarStorage: new FakeUploader() });
+  await withStorage.pipeline.recordPoll(withStorage.account.id);
+  const interaction = await interactionOf(withStorage, 'ctx-1');
+  const page = await pageOf(withStorage, interaction.id);
+  assert.ok((await withStorage.pipeline.renderSourcePage(page.opaqueId)) !== undefined);
+  assert.equal((await withStorage.pipeline.runAvatarJobs()).attempted, 2);
+  for (const method of ['deriveIdentity', 'fetchItems', 'fetchItem', 'fetchAvatar']) {
+    assert.ok(
+      seen.some((entry) => entry.method === method && entry.enabled === true),
+      `${method} receives avatarsEnabled true with storage`,
+    );
+  }
+
+  seen.length = 0;
+  const withoutStorage = await walkthrough({ extension: build() });
+  await withoutStorage.pipeline.recordPoll(withoutStorage.account.id);
+  const plain = await interactionOf(withoutStorage, 'ctx-1');
+  const plainPage = await pageOf(withoutStorage, plain.id);
+  assert.ok((await withoutStorage.pipeline.renderSourcePage(plainPage.opaqueId)) !== undefined);
+  for (const method of ['deriveIdentity', 'fetchItems', 'fetchItem']) {
+    assert.ok(
+      seen.some((entry) => entry.method === method && entry.enabled === false),
+      `${method} receives avatarsEnabled false without storage`,
+    );
+  }
+  assert.equal(
+    seen.some((entry) => entry.method === 'fetchAvatar'),
+    false,
+    'no deferred avatar fetch runs without storage',
+  );
 });

@@ -3,11 +3,8 @@ import type { HtmlToTextOptions } from 'html-to-text';
 import { parseFragment } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 
-import { walkHtmlElements } from '../core/html-walk.ts';
-import { AVATAR_MAX_BYTES, inspectAvatarImage } from '../core/avatar.ts';
-import { errorMessage } from '../core/errors.ts';
-import { RESPONSE_TRUNCATED_HEADER } from '../delivery/extension-fetch.ts';
-import { SiloError, siloItemId } from '../extension/interface.ts';
+import { SiloError, siloItemId, walkHtmlElements } from '../extension/interface.ts';
+import { errorText, fetchAvatarBytes, retryAfterMs, trimmedText } from './avatar-download.ts';
 import type {
   AuthorAvatar,
   AuthorProfile,
@@ -282,7 +279,7 @@ export function mastodonExtension(
         maxStatusPages,
       );
       const items = new Map<string, FetchedMastodonItem>();
-      const avatars = createAvatarResolver(ctx);
+      const avatars = ctx.avatarsEnabled === true ? createAvatarResolver(ctx) : undefined;
       const posts: Record<string, PostCounts> = {};
       let highest = cursor.highWaterMark;
 
@@ -346,15 +343,18 @@ export function mastodonExtension(
       }
 
       // Avatars are fetched here, during the fetch phase, through the injected
-      // client. A download failure leaves the item without an avatar (or with
-      // a descriptor) and never fails the poll.
-      for (const [itemId, entry] of [...items.entries()]) {
-        const item = entry.item;
-        const account = item.kind === 'status' ? item.status.account : item.actor;
-        if (isOwnAccount(account, accountHost, identity)) continue;
-        const avatar = await avatars.resolve(account);
-        if (avatar !== undefined) {
-          items.set(itemId, { itemId: entry.itemId, item: { ...item, avatar } });
+      // client, and only when the core says avatar storage is configured. A
+      // download failure leaves the item without an avatar (or with a
+      // descriptor) and never fails the poll. Text profiles are independent.
+      if (avatars !== undefined) {
+        for (const [itemId, entry] of [...items.entries()]) {
+          const item = entry.item;
+          const account = item.kind === 'status' ? item.status.account : item.actor;
+          if (isOwnAccount(account, accountHost, identity)) continue;
+          const avatar = await avatars.resolve(account);
+          if (avatar !== undefined) {
+            items.set(itemId, { itemId: entry.itemId, item: { ...item, avatar } });
+          }
         }
       }
 
@@ -375,7 +375,7 @@ export function mastodonExtension(
       const raw = String(itemId);
       const parsedReaction = parseReactionItemId(raw);
       if (parsedReaction !== undefined) {
-        const avatars = createAvatarResolver(ctx);
+        const avatars = ctx.avatarsEnabled === true ? createAvatarResolver(ctx) : undefined;
         const status = await fetchOneStatus(ctx, credential, base, parsedReaction.statusId);
         if (status.kind === 'deleted') return { kind: 'deleted' };
         if (status.kind === 'unavailable') return { kind: 'unavailable' };
@@ -397,9 +397,10 @@ export function mastodonExtension(
         });
         if (actor === undefined) return { kind: 'deleted' };
         const accountHost = hostFromIdentity(identity, instanceHost);
-        const avatar = isOwnAccount(actor, accountHost, identity)
-          ? undefined
-          : await avatars.resolve(actor);
+        const avatar =
+          avatars === undefined || isOwnAccount(actor, accountHost, identity)
+            ? undefined
+            : await avatars.resolve(actor);
         return {
           kind: 'ok',
           item: {
@@ -411,15 +412,16 @@ export function mastodonExtension(
         };
       }
 
-      const avatars = createAvatarResolver(ctx);
+      const avatars = ctx.avatarsEnabled === true ? createAvatarResolver(ctx) : undefined;
       const fetched = await fetchOneStatus(ctx, credential, base, raw);
       if (fetched.kind === 'deleted') return { kind: 'deleted' };
       if (fetched.kind === 'unavailable') return { kind: 'unavailable' };
       const status = fetched.status;
       const accountHost = hostFromIdentity(identity, instanceHost);
-      const avatar = isOwnAccount(status.account, accountHost, identity)
-        ? undefined
-        : await avatars.resolve(status.account);
+      const avatar =
+        avatars === undefined || isOwnAccount(status.account, accountHost, identity)
+          ? undefined
+          : await avatars.resolve(status.account);
       if (status.in_reply_to_id === undefined || status.in_reply_to_id === null) {
         return {
           kind: 'ok',
@@ -461,41 +463,20 @@ export function mastodonExtension(
       descriptor: string,
       _credential: string,
     ): Promise<DeferredAvatarResult> {
+      if (ctx.avatarsEnabled !== true) return { kind: 'unavailable' };
       const url = absolutePublicHttpUrl(descriptor);
       if (url === undefined) return { kind: 'unavailable' };
       // A public avatar URL: no authorization header and no credential in the
       // URL. Only the injected client is used.
-      const response = await ctx.fetch(url, { signal: ctx.signal });
-      if (response.status === 404 || response.status === 410) return { kind: 'unavailable' };
-      if (
-        response.status === 408 ||
-        response.status === 425 ||
-        response.status === 429 ||
-        response.status >= 500
-      ) {
+      const outcome = await fetchAvatarBytes(ctx, url, {
+        operation: 'Mastodon avatar download',
+      });
+      if (outcome.kind === 'transient') {
         // Thrown so the core retries with its durable backoff.
-        throw new SiloError(
-          `Mastodon avatar download answered ${response.status}`,
-          response.status,
-          retryAfterMs(response.headers.get('retry-after')),
-        );
+        throw outcome.error;
       }
-      if (!response.ok) return { kind: 'unavailable' };
-      if (responseOversized(response)) return { kind: 'unavailable' };
-      let bytes: Uint8Array;
-      try {
-        bytes = new Uint8Array(await response.arrayBuffer());
-      } catch (error) {
-        // A failed body read is a transport failure the core should retry.
-        throw new SiloError(`Mastodon avatar download failed: ${errorMessage(error)}`, 0);
-      }
-      if (bytes.byteLength > AVATAR_MAX_BYTES) return { kind: 'unavailable' };
-      const inspection = inspectAvatarImage(
-        bytes,
-        response.headers.get('content-type') ?? undefined,
-      );
-      if (!inspection.ok) return { kind: 'unavailable' };
-      return { kind: 'bytes', bytes, mediaType: inspection.avatar.mediaType };
+      if (outcome.kind === 'permanent') return { kind: 'unavailable' };
+      return { kind: 'bytes', bytes: outcome.bytes, mediaType: outcome.mediaType };
     },
 
     classify: mastodonClassify,
@@ -630,8 +611,8 @@ export function mastodonAuthorProfile(
   account: MastodonAccount,
   instanceHost: string,
 ): AuthorProfile {
-  const displayName = trimmedSiloText(account.display_name);
-  const acct = trimmedSiloText(account.acct)?.replace(/^@+/, '');
+  const displayName = trimmedText(account.display_name);
+  const acct = trimmedText(account.acct)?.replace(/^@+/, '');
   const handle =
     acct === undefined || acct === ''
       ? undefined
@@ -650,7 +631,7 @@ function withAvatar(profile: AuthorProfile, avatar: AuthorAvatar | undefined): A
 
 /** Absolute http(s) URLs with no embedded user information. */
 function absolutePublicHttpUrl(value: unknown): string | undefined {
-  const trimmed = trimmedSiloText(value);
+  const trimmed = trimmedText(value);
   if (trimmed === undefined) return undefined;
   try {
     const parsed = new URL(trimmed);
@@ -734,7 +715,7 @@ function createAvatarResolver(ctx: ExtensionContext): AvatarResolver {
         })().catch((error: unknown) => {
           ctx.logger.warn('Mastodon avatar lookup failed', {
             account: account.acct,
-            error: errorMessage(error),
+            error: errorText(error),
           });
           return undefined;
         });
@@ -749,61 +730,20 @@ async function downloadAvatarCandidate(
   ctx: ExtensionContext,
   url: string,
 ): Promise<AvatarDownloadOutcome> {
-  let response: Response;
-  try {
-    response = await ctx.fetch(url, { signal: ctx.signal });
-  } catch {
-    return { kind: 'transient' };
+  const outcome = await fetchAvatarBytes(ctx, url, {
+    operation: 'Mastodon avatar download',
+  });
+  if (outcome.kind === 'bytes') {
+    return {
+      kind: 'bytes',
+      avatar: { kind: 'bytes', bytes: outcome.bytes, mediaType: outcome.mediaType },
+    };
   }
-  if (!response.ok) {
-    if (response.status === 404 || response.status === 410) return { kind: 'permanent' };
-    if (
-      response.status === 408 ||
-      response.status === 425 ||
-      response.status === 429 ||
-      response.status >= 500
-    ) {
-      return { kind: 'transient' };
-    }
-    return { kind: 'permanent' };
-  }
-  if (responseOversized(response)) return { kind: 'permanent' };
-  let bytes: Uint8Array;
-  try {
-    bytes = new Uint8Array(await response.arrayBuffer());
-  } catch {
-    return { kind: 'transient' };
-  }
-  if (bytes.byteLength > AVATAR_MAX_BYTES) return { kind: 'permanent' };
-  const inspection = inspectAvatarImage(
-    bytes,
-    response.headers.get('content-type') ?? undefined,
-  );
-  if (!inspection.ok) return { kind: 'permanent' };
-  return {
-    kind: 'bytes',
-    avatar: { kind: 'bytes', bytes, mediaType: inspection.avatar.mediaType },
-  };
-}
-
-/** A safe-fetch truncation marker or a declared length above the avatar ceiling. */
-function responseOversized(response: Response): boolean {
-  if (response.headers.get(RESPONSE_TRUNCATED_HEADER) === '1') return true;
-  const declared = response.headers.get('content-length');
-  if (declared === null) return false;
-  const trimmed = declared.trim();
-  if (!/^\d+$/.test(trimmed)) return false;
-  return Number(trimmed) > AVATAR_MAX_BYTES;
-}
-
-function trimmedSiloText(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed === '' ? undefined : trimmed;
+  return outcome.kind === 'transient' ? { kind: 'transient' } : { kind: 'permanent' };
 }
 
 function absoluteSiloHttpUrl(value: unknown): string | undefined {
-  const trimmed = trimmedSiloText(value);
+  const trimmed = trimmedText(value);
   if (trimmed === undefined) return undefined;
   try {
     const parsed = new URL(trimmed);
@@ -1020,15 +960,6 @@ function mastodonError(response: Response, operation: string): SiloError {
     response.status,
     retryAfterMs(response.headers.get('retry-after')),
   );
-}
-
-function retryAfterMs(header: string | null): number | undefined {
-  if (header === null) return undefined;
-  const trimmed = header.trim();
-  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1_000;
-  const date = Date.parse(trimmed);
-  if (Number.isNaN(date)) return undefined;
-  return Math.max(0, date - Date.now());
 }
 
 async function allOwnStatuses(

@@ -3,6 +3,7 @@ import type { S3ClientConfig } from '@aws-sdk/client-s3';
 
 import type { GuardedFetch, GuardedResponse } from '../delivery/guarded-fetch.ts';
 import type { AvatarMediaType } from './avatar.ts';
+import { scrubCredentialText } from './avatar-redaction.ts';
 import { errorMessage } from './errors.ts';
 
 /**
@@ -37,15 +38,17 @@ export interface AvatarUploader {
   upload(avatar: AvatarUploadInput): Promise<AvatarUploadResult>;
   /**
    * The public URL for a content key, without the configured key prefix. The
-   * shipped S3 store always provides it; injectable uploaders may omit it and
-   * rely on the URL their upload resolves with.
+   * pipeline uses it to recognise an observation whose bytes are already
+   * published, so every uploader can predict the URL its upload produces.
    */
-  publicUrl?(key: string): string;
+  publicUrl(key: string): string;
 }
 
+/** The S3 credentials read from the environment; never part of the JSON file. */
 export interface AvatarStorageCredentials {
   readonly accessKeyId: string;
   readonly secretAccessKey: string;
+  /** Optional; sent as `x-amz-security-token` when present. */
   readonly sessionToken?: string;
 }
 
@@ -308,21 +311,11 @@ export function sanitizedUploadError(
   const rawCode = record['Code'] ?? record['code'] ?? record['name'];
   const code =
     typeof rawCode === 'string' && rawCode !== '' && rawCode !== 'Error' ? rawCode : undefined;
-  let message = errorMessage(error);
-  for (const secret of [
+  let message = scrubCredentialText(errorMessage(error), [
     credentials.accessKeyId,
     credentials.secretAccessKey,
     credentials.sessionToken,
-  ]) {
-    if (typeof secret === 'string' && secret !== '') {
-      message = message.split(secret).join('[redacted]');
-    }
-  }
-  message = message
-    .replace(/authorization\s*[:=]\s*[^\r\n]+/gi, 'authorization: [redacted]')
-    .replace(/Credential=[^,\s]+/gi, 'Credential=[redacted]')
-    .replace(/Signature=[0-9a-f]+/gi, 'Signature=[redacted]');
-  if (message.length > 500) message = `${message.slice(0, 500)}…`;
+  ]);
   if (message === '') {
     message = status === undefined ? 'the storage endpoint did not answer successfully' : 'the storage endpoint refused the upload';
   }

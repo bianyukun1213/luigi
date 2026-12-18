@@ -8,12 +8,18 @@ import { inspectAvatarImage } from './avatar.ts';
 import type { AvatarMediaType } from './avatar.ts';
 import type { AvatarUploader } from './avatar-storage.ts';
 import { AvatarUploadError } from './avatar-storage.ts';
+import { scrubCredentialText } from './avatar-redaction.ts';
 import type { CredentialCipher } from './credential-cipher.ts';
 import { CredentialDecryptionError } from './credential-cipher.ts';
 import { errorMessage } from './errors.ts';
 import type { ExtensionContext, DeferredAvatarResult } from '../extension/interface.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
-import type { AvatarJobRecord, Repository, SiloAccountRecord } from '../repository/interface.ts';
+import type {
+  AvatarJobRecord,
+  InteractionRecord,
+  Repository,
+  SiloAccountRecord,
+} from '../repository/interface.ts';
 import { NoSuchRecordError } from '../repository/errors.ts';
 import type { Sleep } from '../scheduling/poll-scheduler.ts';
 
@@ -62,8 +68,6 @@ export interface RunAvatarJobsOptions {
   readonly clock: Clock;
   readonly logger: Logger;
   readonly signal?: AbortSignal;
-  /** Informed after a successful upload, so a caller can remember the public URL. */
-  readonly onUploaded?: (contentHash: string, url: string) => void;
 }
 
 function emptySummary(): {
@@ -88,7 +92,6 @@ export async function runAvatarJobs(options: RunAvatarJobsOptions): Promise<Avat
     clock,
     logger,
     summary,
-    ...(options.onUploaded === undefined ? {} : { onUploaded: options.onUploaded }),
     ...(options.registry === undefined ? {} : { registry: options.registry }),
     ...(options.credentialCipher === undefined
       ? {}
@@ -118,28 +121,36 @@ interface PassContext {
   readonly clock: Clock;
   readonly logger: Logger;
   readonly summary: ReturnType<typeof emptySummary>;
-  readonly onUploaded?: (contentHash: string, url: string) => void;
   readonly registry?: ExtensionRegistry;
   readonly credentialCipher?: CredentialCipher;
   readonly fetch?: typeof globalThis.fetch;
   readonly signal?: AbortSignal;
 }
 
+interface CurrentJobContext {
+  readonly interaction: InteractionRecord;
+  readonly account: SiloAccountRecord;
+  readonly uploader: AvatarUploader;
+}
+
 /**
- * One attempt at a deferred download. Returns the in-place upload job on a
- * valid image, or undefined when the job was skipped, retried or discarded.
+ * The guard shared by both job kinds: the job must still be the one this pass
+ * listed, its interaction and silo account must still exist, the account must
+ * be usable, the snapshot must still be current, and avatar storage must be
+ * configured. Returns undefined when the caller should stop without doing more
+ * work; the skip or discard has already been counted and logged.
  */
-async function processDownloadJob(
+async function loadCurrentJobContext(
   job: AvatarJobRecord,
   context: PassContext,
-): Promise<AvatarJobRecord | undefined> {
-  const { repo, uploader, clock, logger, summary, registry, credentialCipher } = context;
+): Promise<CurrentJobContext | undefined> {
+  const { repo, uploader, logger, summary } = context;
 
   // The job row must still be the one this pass listed; a replaced or deleted
   // job means the snapshot moved on.
   const current = await repo.getAvatarJob(job.interactionId);
   if (current === undefined || current.id !== job.id) {
-    logger.info('avatar download discarded as stale', {
+    logger.info(`avatar ${job.mode} discarded as stale`, {
       jobId: job.id,
       interactionId: job.interactionId,
       mode: job.mode,
@@ -206,6 +217,22 @@ async function processDownloadJob(
     summary.skipped += 1;
     return undefined;
   }
+
+  return { interaction, account, uploader };
+}
+
+/**
+ * One attempt at a deferred download. Returns the in-place upload job on a
+ * valid image, or undefined when the job was skipped, retried or discarded.
+ */
+async function processDownloadJob(
+  job: AvatarJobRecord,
+  context: PassContext,
+): Promise<AvatarJobRecord | undefined> {
+  const { repo, clock, logger, summary, registry, credentialCipher } = context;
+  const ready = await loadCurrentJobContext(job, context);
+  if (ready === undefined) return undefined;
+  const { interaction, account, uploader } = ready;
 
   if (typeof job.descriptor !== 'string' || job.descriptor.trim() === '') {
     await repo.deleteAvatarJob(job.id);
@@ -287,6 +314,7 @@ async function processDownloadJob(
     fetch: fetchImpl,
     signal: context.signal ?? new AbortController().signal,
     logger,
+    avatarsEnabled: uploader !== undefined,
   };
 
   let result: DeferredAvatarResult;
@@ -547,80 +575,10 @@ async function processUploadJob(
   job: AvatarJobRecord,
   context: PassContext,
 ): Promise<void> {
-  const { repo, uploader, clock, logger, summary, onUploaded } = context;
-
-  // The job row must still be the one this pass listed; a replaced or deleted
-  // job means the snapshot moved on.
-  const current = await repo.getAvatarJob(job.interactionId);
-  if (current === undefined || current.id !== job.id) {
-    logger.info('avatar upload discarded as stale', {
-      jobId: job.id,
-      interactionId: job.interactionId,
-      mode: job.mode,
-      reason: 'the job was replaced or deleted before its attempt started',
-    });
-    summary.discarded += 1;
-    return;
-  }
-
-  const interaction = await repo.getInteraction(job.interactionId);
-  if (interaction === undefined) {
-    // SQLite cascades this; the in-memory store is cleaned up here.
-    await repo.deleteAvatarJob(job.id);
-    logger.warn('avatar permanently discarded', {
-      jobId: job.id,
-      interactionId: job.interactionId,
-      mode: job.mode,
-      reason: 'the interaction no longer exists',
-    });
-    summary.discarded += 1;
-    return;
-  }
-
-  const account = await repo.getSiloAccount(interaction.siloAccountId);
-  if (account === undefined) {
-    await repo.deleteAvatarJob(job.id);
-    logger.warn('avatar permanently discarded', {
-      jobId: job.id,
-      interactionId: job.interactionId,
-      mode: job.mode,
-      reason: 'the silo account no longer exists',
-    });
-    summary.discarded += 1;
-    return;
-  }
-
-  // A disconnected, disabled, or undecryptable account leaves its jobs
-  // untouched for a later connection; the row keeps its attempt state.
-  if (
-    account.disabledAt !== undefined ||
-    account.credentialError !== undefined ||
-    account.credential === ''
-  ) {
-    summary.skipped += 1;
-    return;
-  }
-
-  if (interaction.kind === 'own-post' || interaction.avatarVersion !== job.snapshotVersion) {
-    await repo.deleteAvatarJob(job.id);
-    logger.info('avatar job discarded as stale', {
-      jobId: job.id,
-      interactionId: job.interactionId,
-      mode: job.mode,
-      jobVersion: job.snapshotVersion,
-      currentVersion: interaction.avatarVersion,
-      reason: 'a newer observation superseded this job',
-    });
-    summary.discarded += 1;
-    return;
-  }
-
-  if (uploader === undefined) {
-    // No storage configured means the pipeline creates no jobs; a stray job is
-    // left untouched rather than guessed at.
-    summary.skipped += 1;
-    return;
-  }
+  const { repo, clock, logger, summary } = context;
+  const ready = await loadCurrentJobContext(job, context);
+  if (ready === undefined) return;
+  const { interaction, uploader } = ready;
 
   if (
     job.bytes === undefined ||
@@ -707,7 +665,6 @@ async function processUploadJob(
 
     await repo.updateInteraction({ ...latestInteraction, authorAvatarUrl: result.url });
     await repo.deleteAvatarJob(job.id);
-    onUploaded?.(job.contentHash, result.url);
     summary.succeeded += 1;
     logger.info('avatar upload recovered', {
       jobId: job.id,
@@ -779,19 +736,10 @@ async function processUploadJob(
 
 /** Best-effort scrub of anything credential-shaped from a thrown failure. */
 function sanitizeFailureMessage(error: unknown, secrets: readonly string[] = []): string {
-  let message = error instanceof AvatarUploadError ? error.message : errorMessage(error);
-  const sortedSecrets = secrets
-    .filter((secret) => typeof secret === 'string' && secret !== '')
-    .sort((left, right) => right.length - left.length);
-  for (const secret of sortedSecrets) {
-    message = message.split(secret).join('[redacted]');
-  }
-  message = message
-    .replace(/authorization\s*[:=]\s*[^\r\n]+/gi, 'authorization: [redacted]')
-    .replace(/Bearer\s+[^\s,;]+/gi, 'Bearer [redacted]')
-    .replace(/Credential=[^,\s]+/gi, 'Credential=[redacted]')
-    .replace(/Signature=[0-9a-f]+/gi, 'Signature=[redacted]');
-  if (message.length > 500) message = `${message.slice(0, 500)}…`;
+  const message = scrubCredentialText(
+    error instanceof AvatarUploadError ? error.message : errorMessage(error),
+    secrets,
+  );
   return message === '' ? 'the avatar attempt failed without a message' : message;
 }
 

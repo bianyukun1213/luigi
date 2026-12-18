@@ -46,6 +46,7 @@ import {
 } from './telegram.ts';
 import type {
   TelegramChat,
+  TelegramChatPhoto,
   TelegramMessage,
   TelegramMessageEntity,
   TelegramPhotoSize,
@@ -119,6 +120,8 @@ interface FakeTelegramState {
   };
   /** `getUserProfilePhotos` result per user id. Missing users have no photo. */
   photosByUser: Record<string, TelegramPhotoSize[][]>;
+  /** `getChat` result photo per chat id; a missing entry answers ChatFullInfo without a photo. */
+  chatPhotos: Record<string, TelegramChatPhoto>;
   /** `getFile` result and downloadable bytes per file id. */
   files: Record<string, FakeTelegramFile>;
   /** A failing binary download, optionally limited to one file path. */
@@ -166,6 +169,7 @@ async function startFakeTelegram(
     updates: [],
     rejectToken: false,
     photosByUser: {},
+    chatPhotos: {},
     files: {},
     ...overrides,
   };
@@ -278,6 +282,29 @@ async function startFakeTelegram(
       });
       return;
     }
+    if (method === 'getChat') {
+      const chatIdText = params.get('chat_id') ?? '';
+      const chatId = Number(chatIdText);
+      if (chatIdText === '' || !Number.isSafeInteger(chatId) || chatId === 0) {
+        respondJson(response, 400, {
+          ok: false,
+          error_code: 400,
+          description: 'Bad Request: chat_id is empty',
+        });
+        return;
+      }
+      const photo = state.chatPhotos[chatIdText];
+      respondJson(response, 200, {
+        ok: true,
+        result: {
+          id: chatId,
+          type: 'channel',
+          title: 'Chat info',
+          ...(photo === undefined ? {} : { photo }),
+        },
+      });
+      return;
+    }
     if (method === 'getFile') {
       const fileId = params.get('file_id') ?? '';
       const file = state.files[fileId];
@@ -316,6 +343,7 @@ function context(): ExtensionContext {
     fetch: globalThis.fetch,
     signal: new AbortController().signal,
     logger: LOGGER,
+    avatarsEnabled: true,
   };
 }
 
@@ -753,19 +781,10 @@ test('comments reach the own site through the pipeline as replies; the bot comme
           entry.reason === "the user's own action",
       ),
   );
-  const allowedMethods = new Set(['getMe', 'getUpdates', 'getUserProfilePhotos', 'getFile']);
-  assert.ok(
-    fake.calls.every((call) => allowedMethods.has(call.method)),
-    'reaction enumeration, history/back-fill, and sending methods are never attempted',
-  );
-  assert.ok(
-    fake.calls.some((call) => call.method === 'getUserProfilePhotos'),
-    'commenter photos are looked up while comments are fetched',
-  );
-  assert.equal(
-    fake.calls.some((call) => call.method === 'getFile'),
-    false,
-    'a commenter with no photo needs no file lookup',
+  assert.deepEqual(
+    [...new Set(fake.calls.map((call) => call.method))].sort(),
+    ['getMe', 'getUpdates'],
+    'without avatar storage the poll performs no photo lookup or file call, and never enumerates reactions or history',
   );
   assert.equal(fake.downloads.length, 0);
   const requestsBeforeStoredRender = fake.calls.length;
@@ -1217,17 +1236,16 @@ function addUserPhoto(
   }
 }
 
-const CHAT_WITH_PHOTO: TelegramChat = {
+const ANNOUNCEMENT_CHAT: TelegramChat = {
   id: -1003333,
   type: 'channel',
   title: ' Announcements ',
   username: 'announce',
-  photo: { big_file_id: 'chat-big', small_file_id: 'chat-small' },
 };
 
 function senderChatCommentMessage(
   id = 601,
-  senderChat: TelegramChat = CHAT_WITH_PHOTO,
+  senderChat: TelegramChat = ANNOUNCEMENT_CHAT,
 ): TelegramMessage {
   return {
     message_id: id,
@@ -1265,6 +1283,7 @@ function recordingContext(fetchImpl: typeof globalThis.fetch = globalThis.fetch)
           warns.push({ message, data });
         },
       },
+      avatarsEnabled: true,
     },
     warns,
   };
@@ -1489,6 +1508,12 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
     bytes: pngBytes(42),
     contentType: 'image/png',
   };
+  // The Bot API Chat object in sender_chat carries no photo; ChatFullInfo from
+  // getChat is where the chat photo file ids really live.
+  fake.state.chatPhotos[String(ANNOUNCEMENT_CHAT.id)] = {
+    big_file_id: 'chat-big',
+    small_file_id: 'chat-small',
+  };
   // CAROL has no photos; 701, 703 and 704 have no photo entries either.
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
   const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
@@ -1562,11 +1587,18 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   assert.deepEqual(Buffer.from(chatJob.bytes ?? []), Buffer.from(chatBytes));
   assert.equal(JSON.stringify(chatJob).includes(TOKEN), false);
   assert.equal(JSON.stringify(chatJob).includes('/file/bot'), false);
-  // The big chat photo was fetched, so the small one was never requested.
+  // The sender chat's ChatFullInfo came from getChat, then the big chat photo
+  // was fetched, so the small one was never requested.
   const fileLookups = fake.calls.filter((call) => call.method === 'getFile');
   assert.deepEqual(
     fileLookups.map((call) => call.params.get('file_id')),
     ['chat-big'],
+  );
+  const chatLookups = fake.calls.filter((call) => call.method === 'getChat');
+  assert.deepEqual(
+    chatLookups.map((call) => call.params.get('chat_id')),
+    [String(ANNOUNCEMENT_CHAT.id)],
+    'only the sender_chat attribution asks getChat for the chat photo',
   );
   assert.deepEqual(
     fake.downloads.map((call) => call.filePath),
@@ -1961,6 +1993,10 @@ test('a transient sender_chat photo failure becomes a credential-free file descr
     bytes: jpegBytes(72),
     contentType: 'image/jpeg',
   };
+  fake.state.chatPhotos[String(ANNOUNCEMENT_CHAT.id)] = {
+    big_file_id: 'chat-big',
+    small_file_id: 'chat-small',
+  };
   fake.state.downloadError = { status: 429, remaining: Number.POSITIVE_INFINITY };
   const extension = localExtension(fake);
   const identity = await extension.deriveIdentity(context(), TOKEN);
@@ -2018,6 +2054,220 @@ test('a transient sender_chat photo failure becomes a credential-free file descr
   );
 });
 
+test('a transient sender_chat getChat failure records a credential-free chat descriptor and the deferred retry re-calls getChat with the rotated token', async (t) => {
+  const photoBytes = jpegBytes(73);
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      { update_id: 102, message: senderChatCommentMessage(602) },
+    ],
+  });
+  fake.state.chatPhotos[String(ANNOUNCEMENT_CHAT.id)] = {
+    big_file_id: 'chat-big',
+    small_file_id: 'chat-small',
+  };
+  fake.state.files['chat-big'] = {
+    filePath: 'photos/chat_big.jpg',
+    bytes: photoBytes,
+    contentType: 'image/jpeg',
+  };
+  fake.state.files['chat-small'] = {
+    filePath: 'photos/chat_small.jpg',
+    bytes: jpegBytes(74),
+    contentType: 'image/jpeg',
+  };
+  fake.state.forcedError = {
+    method: 'getChat',
+    status: 503,
+    remaining: Number.POSITIVE_INFINITY,
+  };
+
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  const extension = localExtension(fake, () => clock.now());
+  registry.register(extension);
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const uploader = new FakeAvatarUploader();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: globalThis.fetch,
+    avatarStorage: uploader,
+    mintOpaqueId: countingIds('opaque'),
+  });
+
+  const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.created, 1);
+  assert.equal(transport.requests.length, 1, 'the comment is delivered while its avatar is pending');
+
+  const interaction = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:602');
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.authorIdentity, 'telegram:channel:-1003333');
+  assert.equal(interaction.authorDisplayName, 'Announcements');
+  assert.equal(interaction.authorHandle, '@announce');
+  assert.equal(interaction.authorProfileUrl, 'https://t.me/announce');
+  assert.equal(interaction.authorAvatarUrl, undefined);
+
+  const pending = await repo.getAvatarJob(interaction.id);
+  assert.ok(pending !== undefined);
+  assert.equal(pending.mode, 'download');
+  assert.equal(pending.attempts, 0);
+  assert.equal(pending.snapshotVersion, 1);
+  assert.equal(pending.bytes, undefined);
+  assert.deepEqual(JSON.parse(pending.descriptor ?? 'null'), {
+    kind: 'chat',
+    chatId: ANNOUNCEMENT_CHAT.id,
+  });
+  const pendingJson = JSON.stringify(pending);
+  assert.equal(pendingJson.includes(TOKEN), false);
+  assert.equal(pendingJson.includes('/bot'), false);
+  assert.equal(pendingJson.includes('file/bot'), false);
+  assert.ok(
+    fake.calls.some(
+      (call) =>
+        call.method === 'getChat' && call.params.get('chat_id') === String(ANNOUNCEMENT_CHAT.id),
+    ),
+    'the poll resolved the sender chat photo through getChat',
+  );
+  assert.equal(
+    fake.calls.some((call) => call.method === 'getFile' || call.method === 'getUserProfilePhotos'),
+    false,
+    'a transient getChat stops before any file lookup',
+  );
+  assert.equal(JSON.stringify(logger.entries).includes(TOKEN), false);
+
+  const storedPage = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(storedPage !== undefined);
+  const before = await pipeline.renderSourcePage(storedPage.opaqueId);
+  assert.ok(before !== undefined);
+  assert.equal(before.html.includes('<img'), false);
+  assert.ok(
+    before.html.includes('<a class="u-url p-name" href="https://t.me/announce">Announcements</a>'),
+  );
+  assert.equal(before.html.includes(TOKEN), false);
+
+  // Reconnect rotates the stored credential; the fake now rejects the old
+  // token, so success proves the deferred operation used the current one and
+  // re-called getChat rather than relying on a stored file id.
+  fake.state.token = ROTATED_TOKEN;
+  fake.state.forcedError.remaining = 0;
+  await pipeline.connectAccount({ extensionId: 'telegram', credential: ROTATED_TOKEN });
+  const callsBeforeRetry = fake.calls.length;
+  const downloadsBeforeRetry = fake.downloads.length;
+  clock.advance(5_000);
+  const recovered = await pipeline.runAvatarJobs();
+  assert.equal(recovered.attempted, 2, 'download then upload in one pass');
+  assert.equal(recovered.succeeded, 1);
+  assert.equal(recovered.failed, 0);
+  assert.equal(uploader.uploads.length, 1);
+  assert.deepEqual(Buffer.from(uploader.uploads[0]!.bytes), Buffer.from(photoBytes));
+  assert.equal(uploader.uploads[0]!.mediaType, 'image/jpeg');
+
+  const retryCalls = fake.calls.slice(callsBeforeRetry);
+  assert.ok(
+    retryCalls.some(
+      (call) =>
+        call.method === 'getChat' && call.params.get('chat_id') === String(ANNOUNCEMENT_CHAT.id),
+    ),
+    'the deferred retry re-called getChat with the current credential',
+  );
+  assert.ok(
+    retryCalls.some(
+      (call) => call.method === 'getFile' && call.params.get('file_id') === 'chat-big',
+    ),
+  );
+  const retryDownloads = fake.downloads.slice(downloadsBeforeRetry);
+  assert.equal(retryDownloads.length, 1);
+  assert.equal(retryDownloads[0]?.token, ROTATED_TOKEN);
+  assert.equal(retryDownloads[0]?.filePath, 'photos/chat_big.jpg');
+
+  const inspection = inspectAvatarImage(photoBytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  const publicUrl = uploader.publicUrl(inspection.avatar.key);
+  const stored = await repo.getInteraction(interaction.id);
+  assert.equal(stored?.authorAvatarUrl, publicUrl);
+  assert.equal(await repo.getAvatarJob(interaction.id), undefined);
+
+  const after = await pipeline.renderSourcePage(storedPage.opaqueId);
+  assert.ok(after !== undefined);
+  assert.notEqual(after.etag, before.etag);
+  assert.ok(after.html.includes(`<img class="u-photo" src="${publicUrl}" alt="">`));
+  assert.equal(after.html.includes(TOKEN), false);
+  assert.equal(after.html.includes(ROTATED_TOKEN), false);
+  assert.equal(transport.requests.length, 1, 'avatar recovery never resends the Webmention');
+
+  const allLogs = JSON.stringify(logger.entries);
+  assert.equal(allLogs.includes(TOKEN), false, 'the old credential never appears in logs');
+  assert.equal(allLogs.includes(ROTATED_TOKEN), false, 'the rotated credential never appears in logs');
+  assert.equal(allLogs.includes('/file/bot'), false, 'no token-bearing Bot API URL appears in logs');
+  assert.equal(allLogs.includes('/bot'), false);
+});
+
+test('a sender_chat with no chat photo leaves the text profile, no avatar, and no retry job', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      { update_id: 102, message: senderChatCommentMessage(603) },
+    ],
+  });
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(localExtension(fake, () => clock.now()));
+  const transport = new ScriptedTransport();
+  const uploader = new FakeAvatarUploader();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger: new CollectingLogger(),
+    fetch: globalThis.fetch,
+    avatarStorage: uploader,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.created, 1);
+  assert.equal(transport.requests.length, 1);
+  const interaction = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:603');
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.authorDisplayName, 'Announcements');
+  assert.equal(interaction.authorHandle, '@announce');
+  assert.equal(interaction.authorProfileUrl, 'https://t.me/announce');
+  assert.equal(interaction.authorAvatarUrl, undefined);
+  assert.equal(await repo.getAvatarJob(interaction.id), undefined, 'no retry job without a photo');
+  assert.ok(
+    fake.calls.some(
+      (call) =>
+        call.method === 'getChat' && call.params.get('chat_id') === String(ANNOUNCEMENT_CHAT.id),
+    ),
+  );
+  assert.equal(fake.calls.some((call) => call.method === 'getFile'), false);
+  const storedPage = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(storedPage !== undefined);
+  const rendered = await pipeline.renderSourcePage(storedPage.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.equal(rendered.html.includes('<img'), false);
+  assert.ok(
+    rendered.html.includes('<a class="u-url p-name" href="https://t.me/announce">Announcements</a>'),
+  );
+  assert.ok(rendered.html.includes('<span class="p-nickname">@announce</span>'));
+});
+
 test('Telegram fetchAvatar re-lists or re-downloads safely from a descriptor, returns unavailable for permanent cases, and throws sanitized errors for transient ones', async (t) => {
   const photoBytes = jpegBytes(91);
   const fake = await startFakeTelegram(t);
@@ -2070,6 +2320,10 @@ test('Telegram fetchAvatar re-lists or re-downloads safely from a descriptor, re
     '{"kind":"user","userId":1.5}',
     '{"kind":"file"}',
     '{"kind":"file","fileId":""}',
+    '{"kind":"chat"}',
+    '{"kind":"chat","chatId":"-1003333"}',
+    '{"kind":"chat","chatId":0}',
+    '{"kind":"chat","chatId":1.5}',
   ]) {
     assert.deepEqual(
       await extension.fetchAvatar!(context(), identity, 'telegram:501', descriptor, TOKEN),
@@ -2252,7 +2506,7 @@ test('a permanently failing or missing Telegram photo leaves the avatar absent w
   assert.equal(allLogs.includes('/file/bot'), false);
 });
 
-test('the shipped registry applies the configured Telegram apiBaseUrl, long-poll timeout, and page size', async (t) => {
+test('the shipped registry applies the configured Telegram apiBaseUrl and ignores unknown Telegram settings', async (t) => {
   const fake = await startFakeTelegram(t);
   const configured = createExtensionRegistry({
     telegram: {
@@ -2269,8 +2523,8 @@ test('the shipped registry applies the configured Telegram apiBaseUrl, long-poll
   const fetched = await extension.fetchItems(context(), identity, TOKEN);
   assert.deepEqual(fetched.items, []);
   const getUpdates = fake.calls.find((call) => call.method === 'getUpdates');
-  assert.equal(getUpdates?.params.get('timeout'), '0');
-  assert.equal(getUpdates?.params.get('limit'), '7');
+  assert.equal(getUpdates?.params.get('timeout'), '10', 'the extension keeps its own long-poll default');
+  assert.equal(getUpdates?.params.get('limit'), '100', 'the extension keeps its own page-size default');
   // The default registry keeps the shipped ids and does not contact the fake.
   const shipped = createExtensionRegistry();
   assert.deepEqual(shipped.ids(), ['mastodon', 'telegram']);
@@ -2335,7 +2589,7 @@ test('a Telegram comment reaches the real S3 PUT through the upload pipeline, re
       listen: '127.0.0.1:0',
       adminToken: 'telegram-avatar-admin-token',
       extensions: {
-        telegram: { apiBaseUrl: fake.server.origin, longPollTimeoutSeconds: 0 },
+        telegram: { apiBaseUrl: fake.server.origin },
       },
       avatarStorage: {
         endpoint: s3.server.origin,
@@ -2454,4 +2708,171 @@ test('a Telegram comment reaches the real S3 PUT through the upload pipeline, re
   }
   assert.equal(allLogs.includes('/file/bot'), false);
   assert.equal(/authorization\s*[:=]\s*AWS4/i.test(allLogs), false);
+});
+
+test('Telegram performs no photo, getChat, getFile or download work without the avatar storage signal, while keeping text profiles', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      { update_id: 102, message: directCommentMessage() },
+      { update_id: 103, message: senderChatCommentMessage(604) },
+    ],
+  });
+  addUserPhoto(fake, 501, [
+    { fileId: 'bob-photo', filePath: 'photos/bob.png', bytes: pngBytes(5) },
+  ]);
+  fake.state.chatPhotos[String(ANNOUNCEMENT_CHAT.id)] = {
+    big_file_id: 'chat-big',
+    small_file_id: 'chat-small',
+  };
+  fake.state.files['chat-big'] = {
+    filePath: 'photos/chat_big.png',
+    bytes: pngBytes(6),
+    contentType: 'image/png',
+  };
+  const extension = localExtension(fake);
+  const identity = await extension.deriveIdentity(context(), TOKEN);
+
+  const callsBefore = fake.calls.length;
+  const disabled: ExtensionContext = {
+    fetch: globalThis.fetch,
+    signal: new AbortController().signal,
+    logger: LOGGER,
+    avatarsEnabled: false,
+  };
+  const fetched = await extension.fetchItems(disabled, identity, TOKEN);
+  const comments = fetched.items.filter((entry) => entry.item.kind === 'comment');
+  assert.equal(comments.length, 2);
+  const profiles = comments.map((entry) => extension.normalize(entry.item, identity).authorProfile);
+  const bobProfile = profiles.find((profile) => profile?.displayName === 'Bob');
+  assert.ok(bobProfile !== undefined);
+  assert.equal(bobProfile.handle, '@bob');
+  assert.equal(bobProfile.profileUrl, 'https://t.me/bob');
+  assert.equal(bobProfile.avatar, undefined, 'no user photo is fetched when storage is absent');
+  const chatProfile = profiles.find((profile) => profile?.displayName === 'Announcements');
+  assert.ok(chatProfile !== undefined);
+  assert.equal(chatProfile.handle, '@announce');
+  assert.equal(chatProfile.profileUrl, 'https://t.me/announce');
+  assert.equal(chatProfile.avatar, undefined, 'no getChat/chat photo work happens when storage is absent');
+  assert.deepEqual(
+    fake.calls.slice(callsBefore).map((call) => call.method),
+    ['getUpdates'],
+    'the poll makes no getUserProfilePhotos, getChat or getFile call',
+  );
+  assert.equal(fake.downloads.length, 0);
+
+  const beforeAbsent = fake.calls.length;
+  const absentSignal: ExtensionContext = {
+    fetch: globalThis.fetch,
+    signal: new AbortController().signal,
+    logger: LOGGER,
+  };
+  const fetchedAbsent = await extension.fetchItems(
+    { ...absentSignal, cursor: fetched.nextCursor },
+    identity,
+    TOKEN,
+  );
+  assert.equal(fetchedAbsent.items.length, 0);
+  assert.deepEqual(
+    fake.calls.slice(beforeAbsent).map((call) => call.method),
+    ['getUpdates'],
+    'an absent flag also disables every avatar call',
+  );
+
+  const deferred = await extension.fetchAvatar!(
+    disabled,
+    identity,
+    'telegram:501',
+    JSON.stringify({ kind: 'user', userId: 501 }),
+    TOKEN,
+  );
+  assert.deepEqual(deferred, { kind: 'unavailable' });
+  assert.equal(fake.downloads.length, 0, 'deferred avatar fetch performs no download without storage');
+});
+
+test('startService without avatarStorage makes no Telegram avatar requests and renders text profiles only', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      { update_id: 102, message: directCommentMessage() },
+    ],
+  });
+  addUserPhoto(fake, 501, [
+    {
+      fileId: 'bob-photo',
+      filePath: 'photos/bob_avatar.png',
+      bytes: pngBytes(7),
+      width: 640,
+      height: 640,
+    },
+  ]);
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-telegram-no-avatar-'));
+  const registry = new ExtensionRegistry();
+  registry.register(localExtension(fake));
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const config = parseConfiguration(
+    JSON.stringify({
+      ownSites: ['own.example'],
+      publicUrl: 'https://luigi.example',
+      dataDir: join(directory, 'data'),
+      listen: '127.0.0.1:0',
+      adminToken: 'telegram-no-avatar-admin-token',
+    }),
+    { baseDir: directory },
+  );
+  const service = await startService({
+    config,
+    credentialCipher: testCredentialCipher(),
+    registry,
+    transport,
+    logger,
+    isAddressAllowed: isLoopbackAddress,
+    lookup: async () => ['127.0.0.1'],
+    requestTimeoutMs: 2_000,
+    random: () => 0.5,
+    idleSleepMs: 15,
+    deliveryIntervalMs: 15,
+    discoveryIntervalMs: 60 * 60 * 1_000,
+  });
+  t.after(async () => {
+    await service.stop();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  assert.equal(service.avatarWorker, undefined, 'no avatar worker starts without storage');
+
+  const account = await service.pipeline.connectAccount({
+    extensionId: 'telegram',
+    credential: TOKEN,
+  });
+  await waitUntil(() => transport.requests.length === 1, 'the comment Webmention to be delivered');
+  const interaction = await service.repository.findInteractionBySiloItem(
+    account.id,
+    'comment:-1002222:501',
+  );
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.authorDisplayName, 'Bob');
+  assert.equal(interaction.authorHandle, '@bob');
+  assert.equal(interaction.authorProfileUrl, 'https://t.me/bob');
+  assert.equal(interaction.authorAvatarUrl, undefined);
+  assert.equal(await service.repository.getAvatarJob(interaction.id), undefined);
+  assert.equal(
+    fake.calls.some((call) =>
+      ['getUserProfilePhotos', 'getFile', 'getChat'].includes(call.method),
+    ),
+    false,
+    'the poll makes no profile photo, chat or file lookup without storage',
+  );
+  assert.equal(fake.downloads.length, 0, 'no avatar file is downloaded without storage');
+  assert.equal(transport.requests.length, 1);
+
+  const storedPage = await service.repository.findSourcePageByInteraction(interaction.id);
+  assert.ok(storedPage !== undefined);
+  const rendered = await service.pipeline.renderSourcePage(storedPage.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(rendered.html.includes('<a class="u-url p-name" href="https://t.me/bob">Bob</a>'));
+  assert.ok(rendered.html.includes('<span class="p-nickname">@bob</span>'));
+  assert.equal(rendered.html.includes('<img'), false);
+  assert.equal(rendered.html.includes('u-photo'), false);
+  assert.equal(rendered.html.includes(TOKEN), false);
 });

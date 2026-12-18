@@ -10,6 +10,9 @@ import { connect as tcpConnect, isIP, type Socket } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 
 import { isPublicAddress } from '../core/address-guard.ts';
+import { RESPONSE_TRUNCATED_HEADER } from '../extension/avatar.ts';
+
+export { RESPONSE_TRUNCATED_HEADER };
 
 /**
  * The HTTP client, where the specification's network-safety rules live once.
@@ -90,13 +93,6 @@ export interface GuardedResponse {
   /** Stop downloading this response. Idempotent, and safe after it has ended. */
   abandon(): void;
 }
-
-/**
- * Set to `1` by the safe-fetch adapter on a response the ceiling truncated, so
- * an extension reading image bytes can treat a partial image as unusable rather
- * than validating a cut-off file.
- */
-export const RESPONSE_TRUNCATED_HEADER = 'x-luigi-response-truncated';
 
 export interface GuardedFetch {
   /** A document, with redirects followed and the address re-checked at each hop. */

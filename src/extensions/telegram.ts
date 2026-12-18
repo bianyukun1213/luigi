@@ -1,7 +1,5 @@
-import { AVATAR_MAX_BYTES, inspectAvatarImage } from '../core/avatar.ts';
-import { errorMessage } from '../core/errors.ts';
-import { RESPONSE_TRUNCATED_HEADER } from '../delivery/extension-fetch.ts';
-import { SiloError, siloItemId } from '../extension/interface.ts';
+import { AVATAR_MAX_BYTES, SiloError, siloItemId } from '../extension/interface.ts';
+import { errorText, fetchAvatarBytes, retryAfterMs, trimmedText } from './avatar-download.ts';
 import type {
   AuthorAvatar,
   AuthorProfile,
@@ -356,17 +354,20 @@ export function telegramExtension(
       }
 
       // Avatars are fetched here, during the fetch phase, through the injected
-      // client. A photo lookup or download failure leaves the item's text
-      // profile intact and never fails the poll.
-      const avatars = createTelegramAvatarResolver(ctx, apiBase, credential, identity);
-      for (const [key, entry] of [...items.entries()]) {
-        if (entry.item.kind !== 'comment') continue;
-        const avatar = await avatars.resolve(entry.item.message);
-        if (avatar !== undefined) {
-          items.set(key, {
-            itemId: entry.itemId,
-            item: { ...entry.item, avatar },
-          });
+      // client, and only when the core says avatar storage is configured. A
+      // photo lookup or download failure leaves the item's text profile intact
+      // and never fails the poll. Text profiles are independent of this flag.
+      if (ctx.avatarsEnabled === true) {
+        const avatars = createTelegramAvatarResolver(ctx, apiBase, credential, identity);
+        for (const [key, entry] of [...items.entries()]) {
+          if (entry.item.kind !== 'comment') continue;
+          const avatar = await avatars.resolve(entry.item.message);
+          if (avatar !== undefined) {
+            items.set(key, {
+              itemId: entry.itemId,
+              item: { ...entry.item, avatar },
+            });
+          }
         }
       }
 
@@ -440,13 +441,16 @@ export function telegramExtension(
     ): Promise<DeferredAvatarResult> {
       void identity;
       void authorIdentity;
+      if (ctx.avatarsEnabled !== true) return { kind: 'unavailable' };
       const parsed = parseTelegramAvatarDescriptor(descriptor);
       if (parsed === undefined) return { kind: 'unavailable' };
       try {
         const attempt =
           parsed.kind === 'user'
             ? await fetchTelegramUserAvatar(ctx, apiBase, credential, parsed.userId)
-            : await fetchTelegramChatPhotoAvatar(ctx, apiBase, credential, [parsed.fileId]);
+            : parsed.kind === 'file'
+              ? await fetchTelegramChatPhotoAvatar(ctx, apiBase, credential, [parsed.fileId])
+              : await fetchTelegramChatAvatar(ctx, apiBase, credential, parsed.chatId);
         if (attempt.kind === 'bytes') {
           return { kind: 'bytes', bytes: attempt.bytes, mediaType: attempt.mediaType };
         }
@@ -457,7 +461,7 @@ export function telegramExtension(
         // Any diagnostic that names a request could carry the token-bearing
         // Bot API URL, so the message is redacted before the core stores it.
         throw new SiloError(
-          `Telegram avatar fetch failed: ${redactSecret(errorMessage(error), credential)}`,
+          `Telegram avatar fetch failed: ${redactSecret(errorText(error), credential)}`,
           503,
         );
       }
@@ -1027,12 +1031,15 @@ export function telegramAuthorProfile(message: TelegramMessage): AuthorProfile {
 
 /**
  * A credential-free, extension-owned retry value. It names only what the
- * deferred lookup needs: a sender user id to re-list photos for, or a chat
- * photo file id to ask the Bot API about again. The bot token never enters it.
+ * deferred lookup needs: a sender user id to re-list photos for, a chat photo
+ * file id to ask the Bot API about again, or a sender chat id whose
+ * `getChat` ChatFullInfo must be fetched again for its photo file ids. The bot
+ * token never enters it.
  */
 type TelegramAvatarDescriptor =
   | { readonly kind: 'user'; readonly userId: number }
-  | { readonly kind: 'file'; readonly fileId: string };
+  | { readonly kind: 'file'; readonly fileId: string }
+  | { readonly kind: 'chat'; readonly chatId: number };
 
 function telegramUserAvatarDescriptor(userId: number): string {
   return JSON.stringify({ kind: 'user', userId });
@@ -1040,6 +1047,10 @@ function telegramUserAvatarDescriptor(userId: number): string {
 
 function telegramFileAvatarDescriptor(fileId: string): string {
   return JSON.stringify({ kind: 'file', fileId });
+}
+
+function telegramChatAvatarDescriptor(chatId: number): string {
+  return JSON.stringify({ kind: 'chat', chatId });
 }
 
 function parseTelegramAvatarDescriptor(raw: string): TelegramAvatarDescriptor | undefined {
@@ -1060,6 +1071,10 @@ function parseTelegramAvatarDescriptor(raw: string): TelegramAvatarDescriptor | 
     return typeof fileId === 'string' && fileId.trim() !== ''
       ? { kind: 'file', fileId }
       : undefined;
+  }
+  if (parsed['kind'] === 'chat') {
+    const chatId = parsed['chatId'];
+    return isSafeInteger(chatId) && chatId !== 0 ? { kind: 'chat', chatId } : undefined;
   }
   return undefined;
 }
@@ -1171,55 +1186,16 @@ async function fetchTelegramFileCandidate(
   if (filePath === undefined) return { kind: 'permanent' };
 
   const downloadUrl = `${apiBase}/file/bot${credential}/${filePath.replace(/^\/+/, '')}`;
-  let response: Response;
-  try {
-    response = await ctx.fetch(downloadUrl, { signal: ctx.signal });
-  } catch (error) {
-    return {
-      kind: 'transient',
-      error: new SiloError(
-        `Telegram avatar download failed: ${redactSecret(errorMessage(error), credential)}`,
-        503,
-      ),
-    };
+  const outcome = await fetchAvatarBytes(ctx, downloadUrl, {
+    operation: 'Telegram avatar download',
+    transientStatus: (status) => status !== 400 && status !== 404 && status !== 410,
+    redact: (text) => redactSecret(text, credential),
+  });
+  if (outcome.kind === 'bytes') {
+    return { kind: 'bytes', bytes: outcome.bytes, mediaType: outcome.mediaType };
   }
-  if (!response.ok) {
-    if (
-      response.status === 400 ||
-      response.status === 404 ||
-      response.status === 410
-    ) {
-      return { kind: 'permanent' };
-    }
-    return {
-      kind: 'transient',
-      error: new SiloError(
-        `Telegram avatar download answered ${response.status}`,
-        response.status,
-        retryAfterHeaderMs(response.headers.get('retry-after')),
-      ),
-    };
-  }
-  if (responseOversized(response)) return { kind: 'permanent' };
-  let bytes: Uint8Array;
-  try {
-    bytes = new Uint8Array(await response.arrayBuffer());
-  } catch (error) {
-    return {
-      kind: 'transient',
-      error: new SiloError(
-        `Telegram avatar download failed: ${redactSecret(errorMessage(error), credential)}`,
-        503,
-      ),
-    };
-  }
-  if (bytes.byteLength > AVATAR_MAX_BYTES) return { kind: 'permanent' };
-  const inspection = inspectAvatarImage(
-    bytes,
-    response.headers.get('content-type') ?? undefined,
-  );
-  if (!inspection.ok) return { kind: 'permanent' };
-  return { kind: 'bytes', bytes, mediaType: inspection.avatar.mediaType };
+  if (outcome.kind === 'permanent') return { kind: 'permanent' };
+  return { kind: 'transient', error: outcome.error };
 }
 
 /** List a user's current profile photo, then try its sizes largest first. */
@@ -1309,6 +1285,58 @@ async function fetchTelegramChatPhotoAvatar(
     : { kind: 'absent' };
 }
 
+/**
+ * Ask the Bot API for a sender chat's ChatFullInfo and download its photo.
+ * The Bot API Chat object embedded in `sender_chat` has no photo field, so
+ * `getChat` is the authoritative source. A transient getChat failure is
+ * retried later through a credential-free chat descriptor, which calls
+ * `getChat` again with the account's then-current credential.
+ */
+async function fetchTelegramChatAvatar(
+  ctx: ExtensionContext,
+  apiBase: string,
+  credential: string,
+  chatId: number,
+): Promise<TelegramAvatarAttempt> {
+  const descriptor = telegramChatAvatarDescriptor(chatId);
+  let chat: unknown;
+  try {
+    chat = await telegramCall(ctx, apiBase, credential, 'getChat', { chat_id: chatId });
+  } catch (error) {
+    return avatarFailureIsPermanent(error)
+      ? { kind: 'absent' }
+      : { kind: 'transient', descriptor, error };
+  }
+  if (!isRecord(chat)) {
+    return {
+      kind: 'transient',
+      descriptor,
+      error: new SiloError('Telegram getChat returned a malformed response', 502),
+    };
+  }
+  const fileIds = telegramChatPhotoFileIds(chat['photo']);
+  if (fileIds.length === 0) return { kind: 'absent' };
+  return fetchTelegramChatPhotoAvatar(ctx, apiBase, credential, fileIds);
+}
+
+/**
+ * A Chat object embedded in a message normally carries no photo. If a server
+ * includes one on the sender_chat object (or the message's chat is that same
+ * chat), use its file ids; otherwise the caller asks `getChat` for the
+ * ChatFullInfo photo.
+ */
+function embeddedSenderChatPhotoIds(
+  message: TelegramMessage,
+  senderChat: TelegramChat,
+  chatId: number,
+): string[] {
+  const senderPhoto = telegramChatPhotoFileIds(senderChat.photo);
+  if (senderPhoto.length > 0) return senderPhoto;
+  return isRecord(message.chat) && message.chat.id === chatId
+    ? telegramChatPhotoFileIds(message.chat.photo)
+    : [];
+}
+
 interface TelegramAvatarResolver {
   resolve(message: TelegramMessage): Promise<AuthorAvatar | undefined>;
 }
@@ -1338,7 +1366,7 @@ function createTelegramAvatarResolver(
     } catch (error) {
       ctx.logger.warn('Telegram avatar lookup failed', {
         subject,
-        error: redactSecret(errorMessage(error), credential),
+        error: redactSecret(errorText(error), credential),
       });
       return undefined;
     }
@@ -1373,17 +1401,19 @@ function createTelegramAvatarResolver(
       const senderChat = message.sender_chat;
       if (isRecord(senderChat) && isSafeInteger(senderChat.id)) {
         const chatId = senderChat.id;
-        const fileIds = telegramChatPhotoFileIds(
-          isRecord(senderChat) ? senderChat.photo : undefined,
+        const embedded = embeddedSenderChatPhotoIds(
+          message,
+          senderChat as unknown as TelegramChat,
+          chatId,
         );
-        const key = `${chatId}:${fileIds.join(',')}`;
+        const key = String(chatId);
         let pending = byChatPhoto.get(key);
         if (pending === undefined) {
           pending = toAvatar(
             `chat:${chatId}`,
-            fileIds.length === 0
-              ? Promise.resolve({ kind: 'absent' } as const)
-              : fetchTelegramChatPhotoAvatar(ctx, apiBase, credential, fileIds),
+            embedded.length > 0
+              ? fetchTelegramChatPhotoAvatar(ctx, apiBase, credential, embedded)
+              : fetchTelegramChatAvatar(ctx, apiBase, credential, chatId),
           );
           byChatPhoto.set(key, pending);
         }
@@ -1392,22 +1422,6 @@ function createTelegramAvatarResolver(
       return Promise.resolve(undefined);
     },
   };
-}
-
-/** A safe-fetch truncation marker or a declared length above the avatar ceiling. */
-function responseOversized(response: Response): boolean {
-  if (response.headers.get(RESPONSE_TRUNCATED_HEADER) === '1') return true;
-  const declared = response.headers.get('content-length');
-  if (declared === null) return false;
-  const trimmed = declared.trim();
-  if (!/^\d+$/.test(trimmed)) return false;
-  return Number(trimmed) > AVATAR_MAX_BYTES;
-}
-
-function trimmedText(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed === '' ? undefined : trimmed;
 }
 
 // -- cursor serialization -----------------------------------------------------
@@ -1537,7 +1551,7 @@ async function telegramCall(
   ctx: ExtensionContext,
   apiBase: string,
   credential: string,
-  method: 'getMe' | 'getUpdates' | 'getUserProfilePhotos' | 'getFile',
+  method: 'getMe' | 'getUpdates' | 'getUserProfilePhotos' | 'getFile' | 'getChat',
   params: Readonly<Record<string, string | number>> = {},
 ): Promise<unknown> {
   if (!/^[A-Za-z0-9_.:-]+$/.test(credential)) {
@@ -1571,7 +1585,7 @@ async function telegramCall(
     throw new SiloError(
       `Telegram ${method} returned a non-JSON response (HTTP ${response.status})`,
       response.ok ? 502 : response.status,
-      retryAfterHeaderMs(response.headers.get('retry-after')),
+      retryAfterMs(response.headers.get('retry-after')),
     );
   }
   if (!isRecord(payload)) {
@@ -1600,18 +1614,10 @@ async function telegramCall(
     throw new SiloError(
       `Telegram ${method} answered ${code}${description}`,
       code,
-      retryFromBody ?? retryAfterHeaderMs(response.headers.get('retry-after')),
+      retryFromBody ?? retryAfterMs(response.headers.get('retry-after')),
     );
   }
   return payload['result'];
-}
-
-function retryAfterHeaderMs(header: string | null): number | undefined {
-  if (header === null) return undefined;
-  const trimmed = header.trim();
-  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1_000;
-  const date = Date.parse(trimmed);
-  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
 }
 
 function redactSecret(text: string, secret: string): string {

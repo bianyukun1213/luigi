@@ -506,8 +506,16 @@ test('Mastodon canonicalizes status URLs for the authenticated instance only', (
 
 const LOGGER = { debug(): void {}, warn(): void {} };
 
-function context(fetchImpl: typeof globalThis.fetch = globalThis.fetch): ExtensionContext {
-  return { fetch: fetchImpl, signal: new AbortController().signal, logger: LOGGER };
+function context(
+  fetchImpl: typeof globalThis.fetch = globalThis.fetch,
+  avatarsEnabled = true,
+): ExtensionContext {
+  return {
+    fetch: fetchImpl,
+    signal: new AbortController().signal,
+    logger: LOGGER,
+    avatarsEnabled,
+  };
 }
 
 interface FakeMastodonState {
@@ -1727,6 +1735,7 @@ function recordingContext(
           warns.push({ message, data });
         },
       },
+      avatarsEnabled: true,
     },
     warns,
   };
@@ -2016,6 +2025,7 @@ test('Mastodon fetchAvatar uses the injected client without credentials, returni
     fetch: fetched.fetch,
     signal: controller.signal,
     logger: LOGGER,
+    avatarsEnabled: true,
   };
   const credential = 'current-credential-value';
   const descriptor = `https://instance.example${successPath}`;
@@ -2063,6 +2073,7 @@ test('Mastodon fetchAvatar uses the injected client without credentials, returni
       fetch: scenarioFetch.fetch,
       signal: new AbortController().signal,
       logger: LOGGER,
+      avatarsEnabled: true,
     };
     const outcome = await extension.fetchAvatar!(
       scenarioCtx,
@@ -2101,6 +2112,7 @@ test('Mastodon fetchAvatar uses the injected client without credentials, returni
       fetch: scenarioFetch.fetch,
       signal: new AbortController().signal,
       logger: LOGGER,
+      avatarsEnabled: true,
     };
     await assert.rejects(
       () =>
@@ -2132,6 +2144,7 @@ test('Mastodon fetchAvatar uses the injected client without credentials, returni
     fetch: neverFetched.fetch,
     signal: new AbortController().signal,
     logger: LOGGER,
+    avatarsEnabled: true,
   };
   for (const invalidDescriptor of [
     '',
@@ -2362,4 +2375,110 @@ test('a transient Mastodon avatar failure records a retry descriptor; the durabl
   const allLogs = JSON.stringify(logger.entries);
   assert.equal(allLogs.includes(fake.state.token), false, 'the account credential never appears in logs');
   assert.equal(allLogs.includes('authorization'), false, 'no authorization header appears in logs');
+});
+
+test('Mastodon performs no avatar network work when the context has no avatar storage signal, while keeping the text profile', async (t) => {
+  const fake = await startFakeMastodon(t);
+  installDaveReply(fake);
+  const ext = localExtension(fake);
+  const identity = await localIdentity(fake, ext);
+  const avatarRequests = (): string[] =>
+    fake.server.requests
+      .map((request) => new URL(request.path, fake.server.origin).pathname)
+      .filter((path) => path.startsWith('/avatars/'));
+
+  const beforeFalse = avatarRequests().length;
+  const disabled = context(globalThis.fetch, false);
+  const fetched = await ext.fetchItems(disabled, identity, fake.state.token);
+  const profile = avatarOf(fetched, ext, identity);
+  assert.equal(profile?.displayName, 'Dave D.');
+  assert.equal(profile?.handle, `@dave@${new URL(fake.server.origin).host}`);
+  assert.equal(profile?.profileUrl, 'https://instance.example/@dave');
+  assert.equal(profile?.avatar, undefined, 'no avatar candidate is downloaded when storage is absent');
+  assert.equal(avatarRequests().length, beforeFalse, 'no avatar HTTP traffic while avatars are disabled');
+
+  const beforeAbsent = avatarRequests().length;
+  const absentSignal: ExtensionContext = {
+    fetch: globalThis.fetch,
+    signal: new AbortController().signal,
+    logger: LOGGER,
+  };
+  const fetchedAbsent = await ext.fetchItems(absentSignal, identity, fake.state.token);
+  const absentProfile = avatarOf(fetchedAbsent, ext, identity);
+  assert.equal(absentProfile?.displayName, 'Dave D.');
+  assert.equal(absentProfile?.avatar, undefined, 'an absent flag also disables avatar work');
+  assert.equal(avatarRequests().length, beforeAbsent);
+
+  const fetchedItem = await ext.fetchItem(disabled, identity, siloItemId('301'), fake.state.token);
+  assert.equal(fetchedItem.kind, 'ok');
+  if (fetchedItem.kind === 'ok') {
+    const normalized = ext.normalize(fetchedItem.item, identity);
+    assert.equal(normalized.authorProfile?.displayName, 'Dave D.');
+    assert.equal(normalized.authorProfile?.handle, `@dave@${new URL(fake.server.origin).host}`);
+    assert.equal(normalized.authorProfile?.avatar, undefined);
+  }
+  assert.equal(avatarRequests().length, beforeAbsent, 'fetchItem skips avatar downloads too');
+
+  const routed = routedFetch({});
+  const deferred = await ext.fetchAvatar!(
+    context(routed.fetch, false),
+    identity,
+    '@dave@instance.example',
+    'https://instance.example/avatars/dave.png',
+    fake.state.token,
+  );
+  assert.deepEqual(deferred, { kind: 'unavailable' });
+  assert.equal(routed.calls.length, 0, 'deferred avatar fetch makes no request without storage');
+});
+
+test('the pipeline performs no Mastodon avatar download without avatarStorage and still renders the text profile', async (t) => {
+  const fake = await startFakeMastodon(t);
+  installDaveReply(fake);
+  const ext = localExtension(fake);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger: new CollectingLogger(),
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.created, 1);
+  assert.equal(transport.requests.length, 1);
+  const interaction = await repo.findInteractionBySiloItem(account.id, '301');
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.authorDisplayName, 'Dave D.');
+  assert.equal(interaction.authorHandle, `@dave@${new URL(fake.server.origin).host}`);
+  assert.equal(interaction.authorProfileUrl, 'https://instance.example/@dave');
+  assert.equal(interaction.authorAvatarUrl, undefined);
+  assert.equal(await repo.getAvatarJob(interaction.id), undefined, 'no avatar job without storage');
+  assert.equal(
+    fake.server.requests.some((request) =>
+      new URL(request.path, fake.server.origin).pathname.startsWith('/avatars/'),
+    ),
+    false,
+    'no avatar HTTP request is made without storage',
+  );
+  const page = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  const rendered = await pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(rendered.html.includes('Dave D.'));
+  assert.ok(rendered.html.includes('href="https://instance.example/@dave"'));
+  assert.equal(rendered.html.includes('<img'), false);
+  assert.equal(rendered.html.includes('u-photo'), false);
 });

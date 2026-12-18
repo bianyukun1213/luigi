@@ -55,7 +55,7 @@ The extension declares `minMs` and `maxMs`. The core owns the policy inside them
 
 ### Services are injected, never constructed
 
-The extension receives `fetch`, an abort signal, and a logger. The instrumented `fetch` is where rate limiting, timeouts, and the safe-transport rules live — including the Webmention specification's requirement that a sender not be usable to reach internal addresses. An extension that held its own HTTP client would have a way around all of it.
+The extension receives `fetch`, an abort signal, a logger, and an optional `avatarsEnabled` flag that is true only when the core has avatar storage configured. The instrumented `fetch` is where rate limiting, timeouts, and the safe-transport rules live — including the Webmention specification's requirement that a sender not be usable to reach internal addresses. An extension that held its own HTTP client would have a way around all of it.
 
 ### Author profiles and deferred avatars are optional
 
@@ -65,9 +65,12 @@ an optional avatar. The avatar is either candidate image bytes already
 downloaded during `fetchItems` or `fetchItem` through the injected `fetch`, or a
 small extension-owned retry descriptor. Normalization stays pure and
 synchronous; network work to obtain profile text or image bytes belongs to the
-fetch methods, which carry the result on the item. Every profile value is
-untrusted silo text that the core escapes when rendering, and an absent or
-empty value falls back to the next source-page rule.
+fetch methods, which carry the result on the item. Avatar network work happens
+only while `ctx.avatarsEnabled` is true; when the flag is absent or false the
+extension skips candidate downloads and photo, chat or file lookups while still
+supplying the text profile. Every profile value is untrusted silo text that the
+core escapes when rendering, and an absent or empty value falls back to the
+next source-page rule.
 
 An extension may implement the optional
 `fetchAvatar(ctx, identity, authorIdentity, descriptor, credential)` method.
@@ -77,7 +80,8 @@ returns candidate bytes or a permanent `unavailable` result. A thrown error is
 transient and retried with backoff. A descriptor is extension-owned and small:
 it may name a public URL or a silo-native user or file identifier, and must
 never contain a bearer credential, bot token or token-bearing URL. The core,
-never the extension, validates the media magic bytes and 1 MiB ceiling, hashes
+never the extension, validates the media magic bytes and the 1 MiB ceiling (an
+image of at most 1 MiB is accepted), hashes
 the bytes, uploads them, forms the public avatar URL and stores snapshots and
 durable jobs. An extension that supplies no profile, no avatar, or no
 deferred-avatar operation remains valid; the source page renders the author

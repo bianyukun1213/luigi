@@ -50,13 +50,5 @@ function telegramSettings(value: unknown): TelegramExtensionOptions {
   const record = value as Record<string, unknown>;
   const string = (name: string): string | undefined =>
     typeof record[name] === 'string' ? record[name] : undefined;
-  const number = (name: string): number | undefined =>
-    typeof record[name] === 'number' && Number.isFinite(record[name])
-      ? (record[name] as number)
-      : undefined;
-  return {
-    apiBaseUrl: string('apiBaseUrl'),
-    longPollTimeoutSeconds: number('longPollTimeoutSeconds'),
-    pageSize: number('pageSize'),
-  };
+  return { apiBaseUrl: string('apiBaseUrl') };
 }
