@@ -9,7 +9,6 @@ import type {
   Repository,
   SiloAccountRecord,
   SourcePageRecord,
-  UserRecord,
 } from '../repository/interface.ts';
 import type { FakeExtension, FakeItem } from './fake-extension.ts';
 import { fakeExtension } from './fake-extension.ts';
@@ -17,9 +16,9 @@ import type { RecordingLog } from './recording-log.ts';
 import { CollectingLogger, FakeClock, ScriptedTransport, stubFetch } from './test-doubles.ts';
 
 /**
- * The whole pipeline, in process, with no network: a user with verified own
- * sites, a connected silo account, a fixture extension, and a scripted
- * transport. Ticket 12's local demonstration runs on the same pieces.
+ * The whole pipeline, in process, with no network: a supplied own-site set, a
+ * connected silo account, a fixture extension, and a scripted transport. The
+ * local demonstration runs on the same pieces.
  */
 
 export const BASE_URL = 'https://luigi.example';
@@ -27,7 +26,7 @@ export const DEFAULT_OWN_DOMAINS = ['own.example'];
 
 export interface WalkthroughOptions {
   readonly items?: readonly FakeItem[];
-  readonly ownDomains?: readonly string[];
+  readonly ownSites?: readonly string[];
   readonly identity?: SiloIdentity;
   readonly nextCursor?: string;
   readonly extensionId?: string;
@@ -52,7 +51,6 @@ export interface Walkthrough {
   readonly registry: ExtensionRegistry;
   readonly extension: FakeExtension;
   readonly log: RecordingLog;
-  readonly user: UserRecord;
   readonly account: SiloAccountRecord;
   readonly clock: FakeClock;
   readonly transport: DeliveryTransport;
@@ -144,19 +142,14 @@ export async function walkthrough(options: WalkthroughOptions = {}): Promise<Wal
     registry,
     transport,
     baseUrl,
+    ownSites: options.ownSites ?? DEFAULT_OWN_DOMAINS,
     clock,
     logger,
     mintOpaqueId: options.mintOpaqueId ?? countingIds('opaque'),
     fetch: options.fetch ?? stubFetch(),
   });
 
-  const user = await repo.createUser({ meUrl: 'https://own.example/' });
-  for (const domain of options.ownDomains ?? DEFAULT_OWN_DOMAINS) {
-    await repo.addOwnSite(user.id, domain, clock.now());
-  }
-
   const account = await pipeline.connectAccount({
-    userId: user.id,
     extensionId: extension.id,
     credential: options.credential ?? 'a-credential',
   });
@@ -166,7 +159,6 @@ export async function walkthrough(options: WalkthroughOptions = {}): Promise<Wal
     registry,
     extension,
     log: extension.log,
-    user,
     account,
     clock,
     transport,

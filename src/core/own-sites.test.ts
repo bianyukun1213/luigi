@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { canonicalDomain, domainOf, isOwnSiteUrl, ownDomainsFrom } from './own-sites.ts';
 
-test('a URL is on an own site when its hostname is a verified domain', () => {
+test('a URL is on an own site when its hostname is a configured domain', () => {
   const own = ownDomainsFrom(['own.example']);
 
   assert.equal(isOwnSiteUrl('https://own.example/post/1', own), true);
@@ -11,7 +11,7 @@ test('a URL is on an own site when its hostname is a verified domain', () => {
   assert.equal(isOwnSiteUrl('https://own.example:8443/post', own), true, 'the same host');
 });
 
-test('a subdomain is not the verified domain', () => {
+test('a subdomain is not the configured domain', () => {
   const own = ownDomainsFrom(['own.example']);
 
   assert.equal(isOwnSiteUrl('https://blog.own.example/post', own), false);
@@ -36,7 +36,7 @@ test('a domain is canonicalized however it was written', () => {
   assert.equal(canonicalDomain('   '), null);
 });
 
-test('the verified set is canonical, so an oddly written domain still matches', () => {
+test('the configured set is canonical, so an oddly written domain still matches', () => {
   const own = ownDomainsFrom(['https://Own.Example/', 'second.example.', 'own.example']);
 
   assert.deepEqual([...own].sort(), ['own.example', 'second.example']);

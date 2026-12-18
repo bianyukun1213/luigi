@@ -11,7 +11,7 @@ import type { Logger } from '../core/logger.ts';
 export interface DeliveryRequest {
   /** The URL `luigi` serves, and the Webmention's `source`. */
   readonly source: string;
-  /** A URL on one of the user's verified own sites, and the Webmention's `target`. */
+  /** A URL on one of the user's configured own sites, and the Webmention's `target`. */
   readonly target: string;
 }
 

@@ -9,28 +9,15 @@ import type { InteractionKind } from '../core/interaction-types.ts';
  * a client/server database later would otherwise change every call site.
  *
  * Uniqueness constraints are part of the contract, not an implementation
- * detail: the pipeline relies on `(silo account, silo item id)` and
+ * detail: the pipeline relies on `(extension, identity account)` being unique
+ * globally, on `(silo account, silo item id)` and
  * `(source page, target url)` being unique, on one source page per interaction,
  * and on a source page's opaque identifier being unique. Silently accepting a
  * second row is how a duplicate mention starts.
  */
 
-export interface UserRecord {
-  readonly id: string;
-  /** The user's `me` URL, as returned by IndieAuth. */
-  readonly meUrl: string;
-  readonly createdAt: Date;
-}
-
-export interface OwnSiteRecord {
-  readonly userId: string;
-  readonly domain: string;
-  readonly verifiedAt: Date;
-}
-
 export interface SiloAccountRecord {
   readonly id: string;
-  readonly userId: string;
   readonly extensionId: string;
   /** Derived once, when the credential was connected. */
   readonly identity: SiloIdentity;
@@ -60,7 +47,6 @@ export interface SiloAccountRecord {
 
 export interface InteractionRecord {
   readonly id: string;
-  readonly userId: string;
   readonly siloAccountId: string;
   /** The extension's stable id for the silo item. Unique with the account. */
   readonly siloItemId: string;
@@ -90,7 +76,6 @@ export type SourcePageState = (typeof SOURCE_PAGE_STATES)[number];
 
 export interface SourcePageRecord {
   readonly id: string;
-  readonly userId: string;
   readonly interactionId: string;
   /** The permanent URL segment. Minted once; never derived. */
   readonly opaqueId: string;
@@ -110,7 +95,6 @@ export type DeliveryState = (typeof DELIVERY_STATES)[number];
 
 export interface TargetRecord {
   readonly id: string;
-  readonly userId: string;
   readonly sourcePageId: string;
   /** Byte-identical to the link the silo published. */
   readonly targetUrl: string;
@@ -134,24 +118,16 @@ export interface TargetRecord {
  * mint, so nothing outside storage invents an identifier for a record; the one
  * identifier the core does own is the source page's public `opaqueId`.
  */
-export type NewUser = Omit<UserRecord, 'id' | 'createdAt'>;
 export type NewSiloAccount = Omit<SiloAccountRecord, 'id' | 'createdAt'>;
 export type NewInteraction = Omit<InteractionRecord, 'id' | 'createdAt' | 'updatedAt'>;
 export type NewSourcePage = Omit<SourcePageRecord, 'id' | 'createdAt' | 'updatedAt'>;
 export type NewTarget = Omit<TargetRecord, 'id' | 'createdAt' | 'updatedAt'>;
 
 export interface Repository {
-  // Users and the domains they have proven they own.
-  createUser(user: NewUser): Promise<UserRecord>;
-  getUser(id: string): Promise<UserRecord | undefined>;
-  addOwnSite(userId: string, domain: string, verifiedAt: Date): Promise<OwnSiteRecord>;
-  listOwnSites(userId: string): Promise<OwnSiteRecord[]>;
-  removeOwnSite(userId: string, domain: string): Promise<void>;
-
   // Silo accounts.
   createSiloAccount(account: NewSiloAccount): Promise<SiloAccountRecord>;
   getSiloAccount(id: string): Promise<SiloAccountRecord | undefined>;
-  listSiloAccounts(userId?: string): Promise<SiloAccountRecord[]>;
+  listSiloAccounts(): Promise<SiloAccountRecord[]>;
   updateSiloAccount(account: SiloAccountRecord): Promise<void>;
 
   // Interactions.

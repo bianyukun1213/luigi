@@ -52,7 +52,7 @@ async function pollAgainst(
   const w = await walkthrough({
     items: [item({ id: 'like-1', classified: 'like-of', links: [link(`${origin}/post/1`)] })],
     transport: instance,
-    ownDomains: [new URL(origin).host],
+    ownSites: [new URL(origin).host],
   });
 
   const poll = await withDeadline(w.pipeline.recordPoll(w.account.id));

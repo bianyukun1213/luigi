@@ -18,13 +18,10 @@ import type {
   NewSiloAccount,
   NewSourcePage,
   NewTarget,
-  NewUser,
-  OwnSiteRecord,
   Repository,
   SiloAccountRecord,
   SourcePageRecord,
   TargetRecord,
-  UserRecord,
 } from './interface.ts';
 import type { Migration } from './migrations.ts';
 import { SCHEMA_MIGRATIONS, migrate } from './migrations.ts';
@@ -104,6 +101,12 @@ export class SqliteRepository implements Repository {
 
     this.#db = new DatabaseSync(this.databaseFile);
     try {
+      if (hasLegacyMultiUserSchema(this.#db)) {
+        throw new Error(
+          'this database was created by the multi-user luigi build and has no upgrade path; ' +
+            'delete the data directory and start again',
+        );
+      }
       this.#configure();
       this.schemaVersion = migrate(
         this.#db,
@@ -139,68 +142,21 @@ export class SqliteRepository implements Repository {
     this.#db.close();
   }
 
-  // -- users and own sites ---------------------------------------------------
-
-  async createUser(user: NewUser): Promise<UserRecord> {
-    return this.#write(() => {
-      const id = this.#newId();
-      this.#db
-        .prepare('INSERT INTO users (id, me_url, created_at) VALUES (?, ?, ?)')
-        .run(id, user.meUrl, toEpoch(this.#clock.now()));
-      return this.#must(this.#readUser(id), 'user', id);
-    });
-  }
-
-  async getUser(id: string): Promise<UserRecord | undefined> {
-    return this.#readUser(id);
-  }
-
-  async addOwnSite(userId: string, domain: string, verifiedAt: Date): Promise<OwnSiteRecord> {
-    return this.#write(() => {
-      this.#requireUser(userId);
-      try {
-        this.#db
-          .prepare('INSERT INTO own_sites (user_id, domain, verified_at) VALUES (?, ?, ?)')
-          .run(userId, domain, toEpoch(verifiedAt));
-      } catch (error) {
-        if (!isUniqueViolationOn(error, 'own_sites.user_id, own_sites.domain')) {
-          throw error;
-        }
-        throw new UniqueViolationError('own site', `${domain} for ${userId}`);
-      }
-      return this.#must(this.#readOwnSite(userId, domain), 'own site', `${domain} for ${userId}`);
-    });
-  }
-
-  async listOwnSites(userId: string): Promise<OwnSiteRecord[]> {
-    return this.#all('SELECT * FROM own_sites WHERE user_id = ? ORDER BY rowid', userId).map(
-      toOwnSite,
-    );
-  }
-
-  async removeOwnSite(userId: string, domain: string): Promise<void> {
-    await this.#write(() => {
-      this.#db.prepare('DELETE FROM own_sites WHERE user_id = ? AND domain = ?').run(userId, domain);
-    });
-  }
-
   // -- silo accounts ---------------------------------------------------------
 
   async createSiloAccount(account: NewSiloAccount): Promise<SiloAccountRecord> {
     return this.#write(() => {
-      this.#requireUser(account.userId);
       const id = this.#newId();
       try {
         this.#db
           .prepare(
             `INSERT INTO silo_accounts
-               (id, user_id, extension_id, identity_account, identity_json, credential,
+               (id, extension_id, identity_account, identity_json, credential,
                 cursor, last_polled_at, next_poll_at, poll_interval_ms, disabled_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
-            account.userId,
             account.extensionId,
             account.identity.accountId,
             bindJson(account.identity),
@@ -216,7 +172,7 @@ export class SqliteRepository implements Repository {
         if (
           !isUniqueViolationOn(
             error,
-            'silo_accounts.user_id, silo_accounts.extension_id, silo_accounts.identity_account',
+            'silo_accounts.extension_id, silo_accounts.identity_account',
           )
         ) {
           throw error;
@@ -234,12 +190,8 @@ export class SqliteRepository implements Repository {
     return this.#readSiloAccount(id);
   }
 
-  async listSiloAccounts(userId?: string): Promise<SiloAccountRecord[]> {
-    const rows =
-      userId === undefined
-        ? this.#all('SELECT * FROM silo_accounts ORDER BY rowid')
-        : this.#all('SELECT * FROM silo_accounts WHERE user_id = ? ORDER BY rowid', userId);
-    return rows.map(toSiloAccount);
+  async listSiloAccounts(): Promise<SiloAccountRecord[]> {
+    return this.#all('SELECT * FROM silo_accounts ORDER BY rowid').map(toSiloAccount);
   }
 
   async updateSiloAccount(account: SiloAccountRecord): Promise<void> {
@@ -247,13 +199,12 @@ export class SqliteRepository implements Repository {
       const result = this.#db
         .prepare(
           `UPDATE silo_accounts SET
-             user_id = ?, extension_id = ?, identity_account = ?, identity_json = ?,
+             extension_id = ?, identity_account = ?, identity_json = ?,
              credential = ?, cursor = ?, last_polled_at = ?, next_poll_at = ?,
              poll_interval_ms = ?, disabled_at = ?
            WHERE id = ?`,
         )
         .run(
-          account.userId,
           account.extensionId,
           account.identity.accountId,
           bindJson(account.identity),
@@ -279,13 +230,12 @@ export class SqliteRepository implements Repository {
         this.#db
           .prepare(
             `INSERT INTO interactions
-               (id, user_id, silo_account_id, silo_item_id, kind, author_identity, body,
+               (id, silo_account_id, silo_item_id, kind, author_identity, body,
                 silo_url, published_at, links_json, content_hash, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
-            interaction.userId,
             interaction.siloAccountId,
             interaction.siloItemId,
             interaction.kind,
@@ -339,13 +289,12 @@ export class SqliteRepository implements Repository {
       const result = this.#db
         .prepare(
           `UPDATE interactions SET
-             user_id = ?, silo_account_id = ?, silo_item_id = ?, kind = ?, author_identity = ?,
+             silo_account_id = ?, silo_item_id = ?, kind = ?, author_identity = ?,
              body = ?, silo_url = ?, published_at = ?, links_json = ?, content_hash = ?,
              updated_at = ?
            WHERE id = ?`,
         )
         .run(
-          interaction.userId,
           interaction.siloAccountId,
           interaction.siloItemId,
           interaction.kind,
@@ -374,10 +323,10 @@ export class SqliteRepository implements Repository {
         this.#db
           .prepare(
             `INSERT INTO source_pages
-               (id, user_id, interaction_id, opaque_id, state, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+               (id, interaction_id, opaque_id, state, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
           )
-          .run(id, page.userId, page.interactionId, page.opaqueId, page.state, now, now);
+          .run(id, page.interactionId, page.opaqueId, page.state, now, now);
       } catch (error) {
         // Two constraints guard this table, and they mean different things: one
         // page per interaction, and one page per opaque identifier.
@@ -412,11 +361,10 @@ export class SqliteRepository implements Repository {
       const result = this.#db
         .prepare(
           `UPDATE source_pages SET
-             user_id = ?, interaction_id = ?, opaque_id = ?, state = ?, updated_at = ?
+             interaction_id = ?, opaque_id = ?, state = ?, updated_at = ?
            WHERE id = ?`,
         )
         .run(
-          page.userId,
           page.interactionId,
           page.opaqueId,
           page.state,
@@ -437,14 +385,13 @@ export class SqliteRepository implements Repository {
         this.#db
           .prepare(
             `INSERT INTO targets
-               (id, user_id, source_page_id, target_url, state, attempts, last_attempt_at,
+               (id, source_page_id, target_url, state, attempts, last_attempt_at,
                 endpoint, status_code, status_url, last_reason, last_error, next_attempt_at,
                 created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
-            target.userId,
             target.sourcePageId,
             target.targetUrl,
             target.state,
@@ -492,13 +439,12 @@ export class SqliteRepository implements Repository {
       const result = this.#db
         .prepare(
           `UPDATE targets SET
-             user_id = ?, source_page_id = ?, target_url = ?, state = ?, attempts = ?,
+             source_page_id = ?, target_url = ?, state = ?, attempts = ?,
              last_attempt_at = ?, endpoint = ?, status_code = ?, status_url = ?, last_reason = ?,
              last_error = ?, next_attempt_at = ?, updated_at = ?
            WHERE id = ?`,
         )
         .run(
-          target.userId,
           target.sourcePageId,
           target.targetUrl,
           target.state,
@@ -554,20 +500,6 @@ export class SqliteRepository implements Repository {
     return this.#db.prepare(sql).all(...params);
   }
 
-  #readUser(id: string): UserRecord | undefined {
-    const row = this.#one('SELECT * FROM users WHERE id = ?', id);
-    return row === undefined ? undefined : toUser(row);
-  }
-
-  #readOwnSite(userId: string, domain: string): OwnSiteRecord | undefined {
-    const row = this.#one(
-      'SELECT * FROM own_sites WHERE user_id = ? AND domain = ?',
-      userId,
-      domain,
-    );
-    return row === undefined ? undefined : toOwnSite(row);
-  }
-
   #readSiloAccount(id: string): SiloAccountRecord | undefined {
     const row = this.#one('SELECT * FROM silo_accounts WHERE id = ?', id);
     return row === undefined ? undefined : toSiloAccount(row);
@@ -596,44 +528,18 @@ export class SqliteRepository implements Repository {
     return record;
   }
 
-  /**
-   * The foreign key would catch this too. Checking first is what lets the
-   * failure say which user was missing, matching the in-memory implementation.
-   */
-  #requireUser(userId: string): void {
-    if (this.#readUser(userId) === undefined) {
-      throw new NoSuchRecordError('user', userId);
-    }
-  }
 }
 
 // -- rows to records ---------------------------------------------------------
 
-function toUser(row: Row): UserRecord {
-  return {
-    id: textAt(row, 'id'),
-    meUrl: textAt(row, 'me_url'),
-    createdAt: instantAt(row, 'created_at'),
-  };
-}
-
-function toOwnSite(row: Row): OwnSiteRecord {
-  return {
-    userId: textAt(row, 'user_id'),
-    domain: textAt(row, 'domain'),
-    verifiedAt: instantAt(row, 'verified_at'),
-  };
-}
-
 /**
  * `identity_account` is derived from the identity object: it exists so the
- * uniqueness of one account per user and silo identity is enforced by the
+ * uniqueness of one account per extension and silo identity is enforced by the
  * database.
  */
 function toSiloAccount(row: Row): SiloAccountRecord {
   return {
     id: textAt(row, 'id'),
-    userId: textAt(row, 'user_id'),
     extensionId: textAt(row, 'extension_id'),
     identity: jsonAt<SiloIdentity>(row, 'identity_json'),
     credential: textAt(row, 'credential'),
@@ -649,7 +555,6 @@ function toSiloAccount(row: Row): SiloAccountRecord {
 function toInteraction(row: Row): InteractionRecord {
   return {
     id: textAt(row, 'id'),
-    userId: textAt(row, 'user_id'),
     siloAccountId: textAt(row, 'silo_account_id'),
     siloItemId: textAt(row, 'silo_item_id'),
     kind: oneOfAt(row, 'kind', INTERACTION_KINDS),
@@ -667,7 +572,6 @@ function toInteraction(row: Row): InteractionRecord {
 function toSourcePage(row: Row): SourcePageRecord {
   return {
     id: textAt(row, 'id'),
-    userId: textAt(row, 'user_id'),
     interactionId: textAt(row, 'interaction_id'),
     opaqueId: textAt(row, 'opaque_id'),
     state: oneOfAt(row, 'state', SOURCE_PAGE_STATES),
@@ -679,7 +583,6 @@ function toSourcePage(row: Row): SourcePageRecord {
 function toTarget(row: Row): TargetRecord {
   return {
     id: textAt(row, 'id'),
-    userId: textAt(row, 'user_id'),
     sourcePageId: textAt(row, 'source_page_id'),
     targetUrl: textAt(row, 'target_url'),
     state: oneOfAt(row, 'state', DELIVERY_STATES),
@@ -697,6 +600,22 @@ function toTarget(row: Row): TargetRecord {
 }
 
 // -- errors ------------------------------------------------------------------
+
+/** Tables or columns that only the pre-release multi-user schema carried. */
+function hasLegacyMultiUserSchema(db: DatabaseSync): boolean {
+  const rows = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'own_sites')",
+    )
+    .all();
+  if (rows.length > 0) {
+    return true;
+  }
+  return db
+    .prepare('PRAGMA table_info(silo_accounts)')
+    .all()
+    .some((column) => column['name'] === 'user_id');
+}
 
 /** True when SQLite refused the statement because `columns` is already taken. */
 function isUniqueViolationOn(error: unknown, columns: string): boolean {

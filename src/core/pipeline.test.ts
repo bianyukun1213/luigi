@@ -168,6 +168,42 @@ test('links that point only at other people sites produce no target and send not
   assert.deepEqual(await w.repo.listTargets(page.id), []);
 });
 
+test('targets and the rendered page follow the own-site set the pipeline is given', async () => {
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({
+    ownSites: ['https://Own.Example/', 'second.example.'],
+    transport,
+    items: [
+      item({
+        id: 'reply-1',
+        classified: 'in-reply-to',
+        links: [
+          link(`${OWN}/post/1`),
+          link('https://second.example/post/2'),
+          link('https://blog.own.example/post/3'),
+          link(`${FRIEND}/post/4`),
+        ],
+      }),
+    ],
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+
+  assert.deepEqual(
+    poll.targetsCreated.map((target) => target.targetUrl),
+    [`${OWN}/post/1`, 'https://second.example/post/2'],
+    'the supplied domains are canonicalized, and a subdomain is never inherited',
+  );
+
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(rendered.html.includes(`${OWN}/post/1`));
+  assert.ok(rendered.html.includes('https://second.example/post/2'));
+  assert.equal(rendered.html.includes('blog.own.example'), false);
+  assert.equal(rendered.html.includes(`${FRIEND}/post/4`), false);
+});
+
 test('an interaction naming the user own site produces one target per distinct URL', async () => {
   const transport = new ScriptedTransport();
   const w = await walkthrough({
@@ -443,7 +479,6 @@ test('reconnecting an account re-enables it and lets the next poll be prompt aga
   });
 
   const reconnected = await w.pipeline.connectAccount({
-    userId: w.user.id,
     extensionId: w.account.extensionId,
     credential: 'a-fresh-credential',
   });
@@ -453,6 +488,5 @@ test('reconnecting an account re-enables it and lets the next poll be prompt aga
   assert.equal(reconnected.disabledAt, undefined);
   assert.equal(reconnected.nextPollAt, undefined, 'which makes it due at once');
   assert.equal(reconnected.pollIntervalMs, undefined);
-  assert.deepEqual(await w.repo.listSiloAccounts(w.user.id), [reconnected]);
+  assert.deepEqual(await w.repo.listSiloAccounts(), [reconnected]);
 });
-

@@ -8,14 +8,11 @@ import type {
   NewSiloAccount,
   NewSourcePage,
   NewTarget,
-  NewUser,
-  OwnSiteRecord,
   InteractionRecord,
   Repository,
   SiloAccountRecord,
   SourcePageRecord,
   TargetRecord,
-  UserRecord,
 } from './interface.ts';
 
 export interface InMemoryRepositoryOptions {
@@ -39,8 +36,6 @@ export class InMemoryRepository implements Repository {
   readonly #newId: () => string;
   readonly #clock: Clock;
 
-  readonly #users = new Map<string, UserRecord>();
-  readonly #ownSites = new Map<string, OwnSiteRecord>();
   readonly #accounts = new Map<string, SiloAccountRecord>();
   readonly #interactions = new Map<string, InteractionRecord>();
   readonly #interactionBySiloItem = new Map<string, string>();
@@ -55,46 +50,11 @@ export class InMemoryRepository implements Repository {
     this.#clock = options.clock ?? systemClock;
   }
 
-  // -- users and own sites ---------------------------------------------------
-
-  async createUser(user: NewUser): Promise<UserRecord> {
-    const record: UserRecord = { ...copy(user), id: this.#newId(), createdAt: this.#clock.now() };
-    this.#users.set(record.id, record);
-    return copy(record);
-  }
-
-  async getUser(id: string): Promise<UserRecord | undefined> {
-    return this.#maybe(this.#users.get(id));
-  }
-
-  async addOwnSite(userId: string, domain: string, verifiedAt: Date): Promise<OwnSiteRecord> {
-    this.#requireUser(userId);
-    const key = userId + SEP + domain;
-    if (this.#ownSites.has(key)) {
-      throw new UniqueViolationError('own site', `${domain} for ${userId}`);
-    }
-    const record: OwnSiteRecord = { userId, domain, verifiedAt: copy(verifiedAt) };
-    this.#ownSites.set(key, record);
-    return copy(record);
-  }
-
-  async listOwnSites(userId: string): Promise<OwnSiteRecord[]> {
-    return [...this.#ownSites.values()]
-      .filter((site) => site.userId === userId)
-      .map((site) => copy(site));
-  }
-
-  async removeOwnSite(userId: string, domain: string): Promise<void> {
-    this.#ownSites.delete(userId + SEP + domain);
-  }
-
   // -- silo accounts ---------------------------------------------------------
 
   async createSiloAccount(account: NewSiloAccount): Promise<SiloAccountRecord> {
-    this.#requireUser(account.userId);
     for (const existing of this.#accounts.values()) {
       if (
-        existing.userId === account.userId &&
         existing.extensionId === account.extensionId &&
         existing.identity.accountId === account.identity.accountId
       ) {
@@ -113,10 +73,8 @@ export class InMemoryRepository implements Repository {
     return this.#maybe(this.#accounts.get(id));
   }
 
-  async listSiloAccounts(userId?: string): Promise<SiloAccountRecord[]> {
-    return [...this.#accounts.values()]
-      .filter((account) => userId === undefined || account.userId === userId)
-      .map((account) => copy(account));
+  async listSiloAccounts(): Promise<SiloAccountRecord[]> {
+    return [...this.#accounts.values()].map((account) => copy(account));
   }
 
   async updateSiloAccount(account: SiloAccountRecord): Promise<void> {
@@ -274,8 +232,4 @@ export class InMemoryRepository implements Repository {
     }
   }
 
-  #requireUser(userId: string): void {
-    this.#require(this.#users, userId, 'user');
-  }
 }
-

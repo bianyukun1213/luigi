@@ -254,7 +254,6 @@ test('a credential the silo rejects disables the account instead of retrying it 
 test('two accounts with the same bounds are not given the same next run', async () => {
   const w = await walkthrough({ extension: fakeExtension({ pollBounds: FAST }) });
   const second = await w.repo.createSiloAccount({
-    userId: w.user.id,
     extensionId: 'fake',
     identity: { accountId: '@carol@fake.example', displayName: 'Carol' },
     credential: 'another-credential',

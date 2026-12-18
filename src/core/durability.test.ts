@@ -14,7 +14,7 @@ import { defaultDeliveryBackoff } from '../delivery/delivery.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { BASE_URL, countingIds, item, link } from '../fixtures/harness.ts';
+import { BASE_URL, DEFAULT_OWN_DOMAINS, countingIds, item, link } from '../fixtures/harness.ts';
 import type { OutcomeScript } from '../fixtures/test-doubles.ts';
 import {
   CollectingLogger,
@@ -31,7 +31,6 @@ import type {
   SiloAccountRecord,
   SourcePageRecord,
   TargetRecord,
-  UserRecord,
 } from '../repository/interface.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
@@ -86,7 +85,7 @@ interface BootOptions {
   readonly nextCursor?: string;
   readonly script?: OutcomeScript;
   /** What the previous boot left behind, so this one adopts it. */
-  readonly seed?: { readonly user: UserRecord; readonly account: SiloAccountRecord };
+  readonly seed?: { readonly account: SiloAccountRecord };
 }
 
 interface Boot {
@@ -94,13 +93,12 @@ interface Boot {
   readonly registry: ExtensionRegistry;
   readonly extension: FakeExtension;
   readonly transport: ScriptedTransport;
-  readonly user: UserRecord;
   readonly account: SiloAccountRecord;
 }
 
 /**
  * One start of the process: a fresh pipeline and fixture extension over storage
- * that may already hold a user, an account, and a cursor.
+ * that may already hold an account and a cursor.
  */
 async function boot(repo: Repository, clock: Clock, options: BootOptions = {}): Promise<Boot> {
   const registry = new ExtensionRegistry();
@@ -118,6 +116,7 @@ async function boot(repo: Repository, clock: Clock, options: BootOptions = {}): 
     registry,
     transport,
     baseUrl: BASE_URL,
+    ownSites: DEFAULT_OWN_DOMAINS,
     clock,
     logger,
     mintOpaqueId: countingIds('opaque'),
@@ -128,17 +127,14 @@ async function boot(repo: Repository, clock: Clock, options: BootOptions = {}): 
     const account = await repo.getSiloAccount(options.seed.account.id);
     assert.ok(account !== undefined, 'the silo account is still connected after a restart');
     assert.deepEqual(account.identity, options.seed.account.identity, 'its identity is unchanged');
-    return { pipeline, registry, extension, transport, user: options.seed.user, account };
+    return { pipeline, registry, extension, transport, account };
   }
 
-  const user = await repo.createUser({ meUrl: `${OWN}/` });
-  await repo.addOwnSite(user.id, 'own.example', clock.now());
   const account = await pipeline.connectAccount({
-    userId: user.id,
     extensionId: 'fake',
     credential: 'a-credential',
   });
-  return { pipeline, registry, extension, transport, user, account };
+  return { pipeline, registry, extension, transport, account };
 }
 
 /** A scheduler over one boot, polling through that boot's pipeline. */
@@ -174,7 +170,6 @@ function cursorsHandedTo(extension: FakeExtension): (string | null)[] {
 }
 
 interface KilledWriter {
-  readonly userId: string;
   readonly targetId: string;
 }
 
@@ -241,15 +236,12 @@ const [dataDirectory, markerFile] = process.argv.slice(2);
 let next = 0;
 const repo = new SqliteRepository({ dataDirectory, newId: () => \`child-\${(next += 1)}\` });
 
-const user = await repo.createUser({ meUrl: 'https://child.example/' });
 const account = await repo.createSiloAccount({
-  userId: user.id,
   extensionId: 'fake',
   identity: { accountId: '@child@fake.example', displayName: 'Child' },
   credential: 'a-credential',
 });
 const interaction = await repo.createInteraction({
-  userId: user.id,
   siloAccountId: account.id,
   siloItemId: 'like-child',
   kind: 'like-of',
@@ -260,20 +252,18 @@ const interaction = await repo.createInteraction({
   contentHash: 'hash-child',
 });
 const page = await repo.createSourcePage({
-  userId: user.id,
   interactionId: interaction.id,
   opaqueId: 'opaque-child',
   state: 'live',
 });
 const target = await repo.createTarget({
-  userId: user.id,
   sourcePageId: page.id,
   targetUrl: 'https://own.example/post/9',
   state: 'unsent',
   attempts: 0,
 });
 
-writeFileSync(markerFile, JSON.stringify({ userId: user.id, targetId: target.id }));
+writeFileSync(markerFile, JSON.stringify({ targetId: target.id }));
 setInterval(() => {}, 1000);
 `;
 }
@@ -317,7 +307,7 @@ test('a restart leaves the source page at its URL and every target row in its de
   const second = await boot(after, clock, {
     items,
     nextCursor: 'cursor-1',
-    seed: { user: first.user, account: first.account },
+    seed: { account: first.account },
   });
 
   const pageAfter = await after.findSourcePageByOpaqueId(page.opaqueId);
@@ -357,7 +347,12 @@ test('a process killed with the database still open leaves every committed row b
   const killed = await killAWriter(storage.dataDirectory, t);
 
   const after = storage.open(clock);
-  assert.ok(await after.getUser(killed.userId), "the killed process's last commit survived");
+  assert.ok(
+    (await after.listSiloAccounts()).some(
+      (account) => account.identity.accountId === '@child@fake.example',
+    ),
+    "the killed process's account commit survived",
+  );
   assert.ok(await after.getTarget(killed.targetId), 'including the row it wrote last');
   assert.deepEqual(
     await after.listInteractions(first.account.id),
@@ -368,7 +363,7 @@ test('a process killed with the database still open leaves every committed row b
 
   const rendered = await boot(after, clock, {
     items,
-    seed: { user: first.user, account: first.account },
+    seed: { account: first.account },
   }).then((restarted) => restarted.pipeline.renderSourcePage(page.opaqueId));
   assert.ok(rendered !== undefined, 'the source page still renders after the kill');
   assert.equal(rendered.state, 'live');
@@ -397,7 +392,7 @@ test('the next poll after a restart resumes from the persisted cursor and record
   const second = await boot(after, clock, {
     items,
     nextCursor: 'cursor-2',
-    seed: { user: first.user, account: first.account },
+    seed: { account: first.account },
   });
   const secondPoll = await second.pipeline.recordPoll(second.account.id);
 
@@ -447,7 +442,7 @@ test('the poll cadence a restart resumes is the one the store already holds', as
   const second = await boot(after, clock, {
     items,
     nextCursor: 'cursor-1',
-    seed: { user: first.user, account: first.account },
+    seed: { account: first.account },
   });
   const restarted = schedulerFor(second, after, clock);
 
@@ -505,7 +500,7 @@ test('a target in error waits out its back-off, and a failed one is left for a h
     items,
     nextCursor: 'cursor-1',
     script,
-    seed: { user: first.user, account: first.account },
+    seed: { account: first.account },
   });
 
   const notYetDue = await second.pipeline.deliverPending();
@@ -590,7 +585,7 @@ async function observe(repo: Repository, clock: Clock, items: readonly FakeItem[
       minted: poll.sourcePagesMinted.map((page) => page.opaqueId),
       createdTargets: poll.targetsCreated.map((target) => [target.targetUrl, target.state]),
     },
-    ownSites: await repo.listOwnSites(started.user.id),
+    ownSites: [...DEFAULT_OWN_DOMAINS],
     interactions: await repo.listInteractions(started.account.id),
     pages,
     targets: await targetsOf(repo, started.account.id),

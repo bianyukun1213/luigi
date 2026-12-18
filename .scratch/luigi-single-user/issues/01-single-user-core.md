@@ -6,12 +6,12 @@ This is the one wide refactor in the set: a mechanical change across record type
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] No record type, repository method, or schema table or column carries a user or owner id; the user-record and own-site repository methods are gone.
-- [ ] Connecting an account takes the extension id and the credential; listing silo accounts returns them all; silo-account uniqueness is on extension plus identity account id, interaction uniqueness on silo account plus silo item id, target uniqueness on source page plus target URL.
-- [ ] The pipeline computes targets and renders source pages from the own-site set it is given; a URL outside that set produces no target.
-- [ ] Every existing pipeline, scheduler, delivery, SQLite, and durability behaviour still passes with the single-user shapes; the durability check still restarts a real process against a real database.
-- [ ] A fresh database created by the rewritten initial migration has only the silo accounts, interactions, source pages, and targets tables with their indexes; no path from the old multi-user schema exists.
-- [ ] The in-memory repository still enforces the same uniqueness constraints as SQLite.
-- [ ] No user object needs to exist before an account is connected or polled.
+- [x] No record type, repository method, or schema table or column carries a user or owner id; the user-record and own-site repository methods are gone.
+- [x] Connecting an account takes the extension id and the credential; listing silo accounts returns them all; silo-account uniqueness is on extension plus identity account id, interaction uniqueness on silo account plus silo item id, target uniqueness on source page plus target URL.
+- [x] The pipeline computes targets and renders source pages from the own-site set it is given; a URL outside that set produces no target.
+- [x] Every existing pipeline, scheduler, delivery, SQLite, and durability behaviour still passes with the single-user shapes; the durability check still restarts a real process against a real database.
+- [x] A fresh database created by the rewritten initial migration has only the silo accounts, interactions, source pages, and targets tables with their indexes; no path from the old multi-user schema exists.
+- [x] The in-memory repository still enforces the same uniqueness constraints as SQLite.
+- [x] No user object needs to exist before an account is connected or polled.

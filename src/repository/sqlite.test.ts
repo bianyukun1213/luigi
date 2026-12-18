@@ -8,16 +8,10 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { countingIds } from '../fixtures/harness.ts';
 import { INTERACTION_KINDS } from '../core/interaction-types.ts';
-import type {
-  InteractionRecord,
-  Repository,
-  SiloAccountRecord,
-  UserRecord,
-} from './interface.ts';
+import type { InteractionRecord, Repository } from './interface.ts';
 import { DELIVERY_STATES } from './interface.ts';
 import { InMemoryRepository } from './memory.ts';
-import type { Migration } from './migrations.ts';
-import { LATEST_SCHEMA_VERSION, SCHEMA_MIGRATIONS, migrate } from './migrations.ts';
+import { LATEST_SCHEMA_VERSION } from './migrations.ts';
 import type { SqliteRepositoryOptions } from './sqlite.ts';
 import { DEFAULT_DATABASE_FILE, SqliteRepository } from './sqlite.ts';
 
@@ -79,8 +73,12 @@ test('an empty data directory gets its schema, and is usable straight away', asy
   assert.equal(repo.schemaVersion, LATEST_SCHEMA_VERSION);
   assert.ok(existsSync(repo.databaseFile), 'the database file is there');
 
-  const user = await repo.createUser({ meUrl: `${OWN}/` });
-  assert.deepEqual(await repo.getUser(user.id), user);
+  const account = await repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
+    credential: 'a-credential',
+  });
+  assert.deepEqual(await repo.getSiloAccount(account.id), account);
 
   assert.ok(
     existsSync(`${repo.databaseFile}-wal`),
@@ -88,130 +86,113 @@ test('an empty data directory gets its schema, and is usable straight away', asy
   );
 });
 
-test('a database at an older schema is migrated, and its rows stay readable', async (t) => {
-  const { dataDirectory, open } = storage(t);
-  const at = new Date('2026-01-01T00:00:00.000Z');
+test('a fresh database holds only the single-user tables, with no user or owner column', async (t) => {
+  const { open } = storage(t);
+  const repo = open();
 
-  // A database as the build before the newest migration left it. Its rows are
-  // written by hand rather than by this repository, because this repository
-  // writes columns that did not exist then — which is the situation being tested.
-  const user: UserRecord = { id: 'rec-1', meUrl: `${OWN}/`, createdAt: at };
-  const account: SiloAccountRecord = {
-    id: 'rec-2',
-    userId: user.id,
-    extensionId: 'fake',
-    identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
-    credential: 'a-credential',
-    cursor: 'c-1',
-    // Named although they are absent: the row mapper always produces every
-    // optional field, so this is the shape a record comes back in.
-    lastPolledAt: undefined,
-    nextPollAt: undefined,
-    pollIntervalMs: undefined,
-    disabledAt: undefined,
-    createdAt: at,
-  };
-  writeVersionOneDatabase(dataDirectory, user, account);
+  const tables = schemaObjectNames(repo.databaseFile, 'table');
+  assert.deepEqual(tables, ['interactions', 'silo_accounts', 'source_pages', 'targets']);
 
-  const upgraded = open();
+  for (const table of tables) {
+    const columns = withRawDatabase(repo.databaseFile, (db) =>
+      db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .map((row) => String(row['name'])),
+    );
+    assert.equal(columns.includes('user_id'), false, `${table} carries no user id`);
+    assert.equal(
+      columns.some((name) => name === 'user' || name === 'owner_id' || name === 'owner'),
+      false,
+      `${table} carries no owner`,
+    );
+  }
 
-  assert.equal(upgraded.schemaVersion, LATEST_SCHEMA_VERSION, 'the marker moved forward');
-  assert.deepEqual(await upgraded.getUser(user.id), user);
-  assert.deepEqual(
-    await upgraded.getSiloAccount(account.id),
-    account,
-    'an account from before there was a scheduler has no schedule, which reads as due',
-  );
-
-  const interaction = await upgraded.createInteraction({
-    userId: user.id,
-    siloAccountId: account.id,
-    siloItemId: 'like-1',
-    kind: 'like-of',
-    authorIdentity: '@bob@fake.example',
-    body: 'What a lovely post.',
-    siloUrl: 'https://fake.example/@bob/1',
-    publishedAt: new Date('2025-12-31T00:00:00.000Z'),
-    links: [{ url: `${OWN}/post/1`, role: 'reply-to' }],
-    contentHash: 'hash-1',
-  });
-  const page = await upgraded.createSourcePage({
-    userId: user.id,
-    interactionId: interaction.id,
-    opaqueId: 'opaque-1',
-    state: 'live',
-  });
-  const target = await upgraded.createTarget({
-    userId: user.id,
-    sourcePageId: page.id,
-    targetUrl: `${OWN}/post/1`,
-    state: 'unsent',
-    attempts: 0,
-  });
-
-  assert.deepEqual(await upgraded.getInteraction(interaction.id), interaction);
-  assert.deepEqual(await upgraded.getSourcePage(page.id), page);
-  assert.deepEqual(await upgraded.getTarget(target.id), target);
-  assert.deepEqual(
-    await upgraded.findSourcePageByOpaqueId('opaque-1'),
-    page,
-    'the source page is still served at the same URL',
-  );
-  assert.deepEqual(await upgraded.listTargets(page.id), [target]);
+  const indexes = schemaObjectNames(repo.databaseFile, 'index');
+  assert.deepEqual(indexes, [
+    'interactions_account',
+    'interactions_silo_item',
+    'silo_accounts_identity',
+    'targets_due',
+    'targets_pair',
+  ]);
 });
 
-/**
- * Leave a data directory as version 1 left it: the schema from that migration's
- * own statements, and the rows those statements allowed.
- */
-function writeVersionOneDatabase(
-  dataDirectory: string,
-  user: UserRecord,
-  account: SiloAccountRecord,
-): void {
+test('a database left by the multi-user schema is refused until its operator deletes it', async (t) => {
+  const { dataDirectory, open } = storage(t);
+  writeLegacyMultiUserDatabase(dataDirectory);
+
+  assert.throws(() => open(), /multi-user[\s\S]*delete the data directory/);
+
+  const tables = schemaObjectNames(join(dataDirectory, DEFAULT_DATABASE_FILE), 'table');
+  assert.deepEqual(tables, ['own_sites', 'silo_accounts', 'users'], 'the old schema is untouched');
+
+  rmSync(dataDirectory, { recursive: true, force: true });
+  const recreated = open();
+  assert.equal(recreated.schemaVersion, LATEST_SCHEMA_VERSION);
+});
+
+/** The tables or indexes a database file holds, without the SQLite internals. */
+function schemaObjectNames(file: string, type: 'table' | 'index'): string[] {
+  return withRawDatabase(file, (db) =>
+    db
+      .prepare(
+        `SELECT name FROM sqlite_master
+          WHERE type = ? AND name NOT LIKE 'sqlite_%'
+          ORDER BY name`,
+      )
+      .all(type)
+      .map((row) => String(row['name'])),
+  );
+}
+
+/** Leave a data directory as the pre-release multi-user build left it. */
+function writeLegacyMultiUserDatabase(dataDirectory: string): void {
   mkdirSync(dataDirectory, { recursive: true });
   withRawDatabase(join(dataDirectory, DEFAULT_DATABASE_FILE), (db) => {
-    migrate(db, [SCHEMA_MIGRATIONS[0] as Migration]);
-    db.prepare('INSERT INTO users (id, me_url, created_at) VALUES (?, ?, ?)').run(
-      user.id,
-      user.meUrl,
-      user.createdAt.getTime(),
-    );
-    db.prepare('INSERT INTO own_sites (user_id, domain, verified_at) VALUES (?, ?, ?)').run(
-      user.id,
-      'own.example',
-      user.createdAt.getTime(),
-    );
-    db.prepare(
-      `INSERT INTO silo_accounts
-         (id, user_id, extension_id, identity_account, identity_json, credential,
-          cursor, last_polled_at, disabled_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      account.id,
-      account.userId,
-      account.extensionId,
-      account.identity.accountId,
-      JSON.stringify(account.identity),
-      account.credential,
-      account.cursor ?? null,
-      null,
-      null,
-      account.createdAt.getTime(),
-    );
+    db.exec(`
+      CREATE TABLE users (
+        id         TEXT PRIMARY KEY,
+        me_url     TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE own_sites (
+        user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        domain      TEXT NOT NULL,
+        verified_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, domain)
+      ) STRICT;
+      CREATE TABLE silo_accounts (
+        id               TEXT PRIMARY KEY,
+        user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        extension_id     TEXT NOT NULL,
+        identity_account TEXT NOT NULL,
+        identity_json    TEXT NOT NULL,
+        credential       TEXT NOT NULL,
+        cursor           TEXT,
+        last_polled_at   INTEGER,
+        disabled_at      INTEGER,
+        created_at       INTEGER NOT NULL
+      ) STRICT;
+      PRAGMA user_version = 1;
+    `);
   });
 }
 
 test('opening a database that is already current changes nothing', async (t) => {
   const { open } = storage(t);
   const first = open();
-  const user = await first.createUser({ meUrl: `${OWN}/` });
+  const account = await first.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
+    credential: 'a-credential',
+  });
   await first.close();
 
   const second = open();
 
   assert.equal(second.schemaVersion, LATEST_SCHEMA_VERSION);
-  assert.deepEqual(await second.getUser(user.id), user);
+  assert.deepEqual(await second.getSiloAccount(account.id), account);
 });
 
 test('a database from a newer build is refused, and left alone', async (t) => {
@@ -233,9 +214,7 @@ test('the schema accepts every interaction kind and delivery state the core decl
   const { open } = storage(t);
   const repo = open();
 
-  const user = await repo.createUser({ meUrl: `${OWN}/` });
   const account = await repo.createSiloAccount({
-    userId: user.id,
     extensionId: 'fake',
     identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
     credential: 'a-credential',
@@ -247,7 +226,6 @@ test('the schema accepts every interaction kind and delivery state the core decl
   for (const kind of INTERACTION_KINDS) {
     recorded.push(
       await repo.createInteraction({
-        userId: user.id,
         siloAccountId: account.id,
         siloItemId: `item-${kind}`,
         kind,
@@ -264,7 +242,6 @@ test('the schema accepts every interaction kind and delivery state the core decl
   const first = recorded[0];
   assert.ok(first !== undefined);
   const page = await repo.createSourcePage({
-    userId: user.id,
     interactionId: first.id,
     opaqueId: 'opaque-1',
     state: 'live',
@@ -272,7 +249,6 @@ test('the schema accepts every interaction kind and delivery state the core decl
   assert.equal((await repo.getSourcePage(page.id))?.state, 'live');
   for (const state of DELIVERY_STATES) {
     await repo.createTarget({
-      userId: user.id,
       sourcePageId: page.id,
       targetUrl: `${OWN}/post/${state}`,
       state,
@@ -300,9 +276,8 @@ test('both implementations refuse the same duplicates, for the same stated reaso
   // what has to agree.
   const words = (message: string): string => message.replaceAll(/rec-\d+/g, 'rec-N');
   assert.deepEqual(overSqlite.map(words), overMemory.map(words));
-  assert.equal(overSqlite.length, 6, 'every constraint was actually reached');
+  assert.equal(overSqlite.length, 5, 'every constraint was actually reached');
   for (const [index, constraint] of [
-    'own site',
     'silo account',
     'interaction for silo item',
     'source page for interaction',
@@ -344,22 +319,16 @@ async function refusals(repo: Repository): Promise<string[]> {
     contentHash: 'hash-1',
   } as const;
 
-  const user = await repo.createUser({ meUrl: `${OWN}/` });
-  await repo.addOwnSite(user.id, 'own.example', now);
-  results.push(await message(() => repo.addOwnSite(user.id, 'own.example', now)));
-
-  const account = await repo.createSiloAccount({ userId: user.id, ...accountFields });
-  results.push(await message(() => repo.createSiloAccount({ userId: user.id, ...accountFields })));
+  const account = await repo.createSiloAccount(accountFields);
+  results.push(await message(() => repo.createSiloAccount(accountFields)));
 
   const interaction = await repo.createInteraction({
-    userId: user.id,
     siloAccountId: account.id,
     ...interactionFields,
   });
   results.push(
     await message(() =>
       repo.createInteraction({
-        userId: user.id,
         siloAccountId: account.id,
         ...interactionFields,
       }),
@@ -367,7 +336,6 @@ async function refusals(repo: Repository): Promise<string[]> {
   );
 
   await repo.createSourcePage({
-    userId: user.id,
     interactionId: interaction.id,
     opaqueId: 'opaque-1',
     state: 'live',
@@ -375,7 +343,6 @@ async function refusals(repo: Repository): Promise<string[]> {
   results.push(
     await message(() =>
       repo.createSourcePage({
-        userId: user.id,
         interactionId: interaction.id,
         opaqueId: 'opaque-2',
         state: 'live',
@@ -384,7 +351,6 @@ async function refusals(repo: Repository): Promise<string[]> {
   );
 
   const other = await repo.createInteraction({
-    userId: user.id,
     siloAccountId: account.id,
     ...interactionFields,
     siloItemId: 'like-2',
@@ -392,7 +358,6 @@ async function refusals(repo: Repository): Promise<string[]> {
   results.push(
     await message(() =>
       repo.createSourcePage({
-        userId: user.id,
         interactionId: other.id,
         opaqueId: 'opaque-1',
         state: 'live',
@@ -404,13 +369,12 @@ async function refusals(repo: Repository): Promise<string[]> {
   assert.ok(page !== undefined);
   const targetFields = { sourcePageId: page.id, state: 'unsent', attempts: 0 } as const;
   await repo.createTarget({
-    userId: user.id,
     ...targetFields,
     targetUrl: `${OWN}/post/1`,
   });
   results.push(
     await message(() =>
-      repo.createTarget({ userId: user.id, ...targetFields, targetUrl: `${OWN}/post/1` }),
+      repo.createTarget({ ...targetFields, targetUrl: `${OWN}/post/1` }),
     ),
   );
 
@@ -421,18 +385,14 @@ test('two writes issued at the same time both commit', async (t) => {
   const { open } = storage(t);
   const repo = open();
 
-  const user = await repo.createUser({ meUrl: `${OWN}/` });
   const account = await repo.createSiloAccount({
-    userId: user.id,
     extensionId: 'fake',
     identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
     credential: 'a-credential',
   });
   const page = await repo.createSourcePage({
-    userId: user.id,
     interactionId: (
       await repo.createInteraction({
-        userId: user.id,
         siloAccountId: account.id,
         siloItemId: 'reply-1',
         kind: 'in-reply-to',
@@ -449,14 +409,12 @@ test('two writes issued at the same time both commit', async (t) => {
 
   const [one, two] = await Promise.all([
     repo.createTarget({
-      userId: user.id,
       sourcePageId: page.id,
       targetUrl: `${OWN}/post/1`,
       state: 'unsent',
       attempts: 0,
     }),
     repo.createTarget({
-      userId: user.id,
       sourcePageId: page.id,
       targetUrl: `${OWN}/post/2`,
       state: 'unsent',
@@ -470,6 +428,46 @@ test('two writes issued at the same time both commit', async (t) => {
     [`${OWN}/post/1`, `${OWN}/post/2`],
     'both committed, in submission order, with no lock error',
   );
+});
+
+test('silo account uniqueness is global on extension and identity account', async (t) => {
+  const { open } = storage(t);
+  const sqlite = open();
+  const memory = new InMemoryRepository({ newId: countingIds('rec') });
+
+  for (const repo of [sqlite, memory]) {
+    const alice = { accountId: '@alice@fake.example', displayName: 'Alice' };
+    const first = await repo.createSiloAccount({
+      extensionId: 'fake',
+      identity: alice,
+      credential: 'one',
+    });
+    const anotherIdentity = await repo.createSiloAccount({
+      extensionId: 'fake',
+      identity: { accountId: '@bob@fake.example', displayName: 'Bob' },
+      credential: 'two',
+    });
+    const anotherExtension = await repo.createSiloAccount({
+      extensionId: 'other',
+      identity: alice,
+      credential: 'three',
+    });
+
+    const all = await repo.listSiloAccounts();
+    assert.equal(all.length, 3, 'one instance holds accounts on several extensions');
+    assert.equal(new Set([first.id, anotherIdentity.id, anotherExtension.id]).size, 3);
+
+    await assert.rejects(
+      () =>
+        repo.createSiloAccount({
+          extensionId: 'fake',
+          identity: alice,
+          credential: 'again',
+        }),
+      /silo account already recorded: fake @alice@fake\.example/,
+      'the same identity on the same extension is one account',
+    );
+  }
 });
 
 /** Move the marker to a version this build does not know, as a newer build would. */

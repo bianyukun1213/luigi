@@ -14,6 +14,11 @@ import { inTransaction } from './sqlite-transaction.ts';
  * databases created afterwards. The closed vocabularies are therefore spelled
  * out in full below: adding a value is a schema change, and a schema change is a
  * new migration.
+ *
+ * This is the pre-release fresh schema: the earlier multi-user migrations were
+ * dropped rather than carried forward, so there is no upgrade path from a
+ * multi-user database. Such a database is refused and its operator deletes the
+ * data directory to start again (ADR-0009).
  */
 
 export interface Migration {
@@ -36,40 +41,26 @@ export interface Migration {
 export const SCHEMA_MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
-    name: 'initial schema',
+    name: 'single-user initial schema',
     statements: [
-      `CREATE TABLE users (
-         id         TEXT PRIMARY KEY,
-         me_url     TEXT NOT NULL,
-         created_at INTEGER NOT NULL
-       ) STRICT`,
-
-      `CREATE TABLE own_sites (
-         user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-         domain      TEXT NOT NULL,
-         verified_at INTEGER NOT NULL,
-         PRIMARY KEY (user_id, domain)
-       ) STRICT`,
-
       `CREATE TABLE silo_accounts (
          id               TEXT PRIMARY KEY,
-         user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
          extension_id     TEXT NOT NULL,
          identity_account TEXT NOT NULL,
          identity_json    TEXT NOT NULL,
          credential       TEXT NOT NULL,
          cursor           TEXT,
          last_polled_at   INTEGER,
+         next_poll_at     INTEGER,
+         poll_interval_ms INTEGER,
          disabled_at      INTEGER,
          created_at       INTEGER NOT NULL
        ) STRICT`,
       `CREATE UNIQUE INDEX silo_accounts_identity
-         ON silo_accounts (user_id, extension_id, identity_account)`,
-      `CREATE INDEX silo_accounts_user ON silo_accounts (user_id)`,
+         ON silo_accounts (extension_id, identity_account)`,
 
       `CREATE TABLE interactions (
          id              TEXT PRIMARY KEY,
-         user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
          silo_account_id TEXT NOT NULL REFERENCES silo_accounts(id) ON DELETE CASCADE,
          silo_item_id    TEXT NOT NULL,
          kind            TEXT NOT NULL CHECK (kind IN (
@@ -91,7 +82,6 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
 
       `CREATE TABLE source_pages (
          id             TEXT PRIMARY KEY,
-         user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
          interaction_id TEXT NOT NULL UNIQUE REFERENCES interactions(id) ON DELETE CASCADE,
          opaque_id      TEXT NOT NULL UNIQUE,
          state          TEXT NOT NULL CHECK (state IN ('live', 'tombstone')),
@@ -101,7 +91,6 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
 
       `CREATE TABLE targets (
          id              TEXT PRIMARY KEY,
-         user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
          source_page_id  TEXT NOT NULL REFERENCES source_pages(id) ON DELETE CASCADE,
          target_url      TEXT NOT NULL,
          state           TEXT NOT NULL CHECK (state IN (
@@ -119,25 +108,9 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
          updated_at      INTEGER NOT NULL
        ) STRICT`,
       `CREATE UNIQUE INDEX targets_pair ON targets (source_page_id, target_url)`,
-    ],
-  },
-  {
-    version: 2,
-    name: 'index the targets awaiting delivery',
-    statements: [
       // The delivery loop asks this question on every tick, and the answer is a
       // shrinking minority of a table that only grows.
       `CREATE INDEX targets_due ON targets (state, next_attempt_at)`,
-    ],
-  },
-  {
-    version: 3,
-    name: 'persist the poll schedule on the silo account',
-    statements: [
-      // Added rather than backfilled: an account with no schedule is due, which
-      // is exactly right for one that existed before there was a scheduler.
-      `ALTER TABLE silo_accounts ADD COLUMN next_poll_at INTEGER`,
-      `ALTER TABLE silo_accounts ADD COLUMN poll_interval_ms INTEGER`,
     ],
   },
 ];

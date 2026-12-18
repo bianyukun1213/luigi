@@ -1,18 +1,18 @@
 /**
  * The user's own sites.
  *
- * Acceptance is at the domain level (ADR-0005): a URL is on a verified own site
- * when its hostname is exactly a domain the user has proven. Subdomains are not
- * inherited, because subdomains are frequently hosted by third parties, and
- * treating them as the user's own would widen the target set to URLs the user
- * does not control.
+ * Acceptance is at the domain level (ADR-0010): a URL is on an own site when
+ * its hostname is exactly a configured domain. Subdomains are not inherited,
+ * because subdomains are frequently hosted by third parties, and treating them
+ * as the user's own would widen the target set to URLs the user does not
+ * control.
  *
  * Target computation refuses anything else, so a misconfiguration cannot make
  * `luigi` send unsolicited mentions to a stranger.
  */
 
 /**
- * A set of verified domains, every member a canonical bare hostname.
+ * A set of configured domains, every member a canonical bare hostname.
  *
  * Target computation compares hostnames exactly, so the canonicalization has to
  * happen once when the set is built rather than on every comparison.
@@ -48,7 +48,7 @@ export function canonicalDomain(value: string): string | null {
   return domainOf(withScheme);
 }
 
-/** The verified domains, canonicalized. Anything unusable is dropped. */
+/** The configured domains, canonicalized. Anything unusable is dropped. */
 export function ownDomainsFrom(domains: Iterable<string>): OwnDomains {
   const canonical = new Set<string>();
   for (const domain of domains) {
@@ -60,7 +60,7 @@ export function ownDomainsFrom(domains: Iterable<string>): OwnDomains {
   return canonical;
 }
 
-/** Whether `url` sits on one of the user's verified own sites. */
+/** Whether `url` sits on one of the user's configured own sites. */
 export function isOwnSiteUrl(url: string, ownDomains: OwnDomains): boolean {
   const domain = domainOf(url);
   return domain !== null && ownDomains.has(domain);

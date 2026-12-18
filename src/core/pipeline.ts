@@ -1,4 +1,4 @@
-﻿import type { DeliveryRunSummary } from '../delivery/delivery.ts';
+import type { DeliveryRunSummary } from '../delivery/delivery.ts';
 import { DeliveryService } from '../delivery/delivery.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
 import type { ExtensionContext, NormalizedInteraction } from '../extension/interface.ts';
@@ -54,7 +54,6 @@ export interface RenderedSourcePage {
 }
 
 export interface ConnectAccountInput {
-  readonly userId: string;
   readonly extensionId: string;
   readonly credential: string;
 }
@@ -64,6 +63,11 @@ export interface PipelineOptions extends CoreServices {
   readonly transport: DeliveryTransport;
   /** The origin `luigi` is served from, e.g. `https://luigi.example`. */
   readonly baseUrl: string;
+  /**
+   * The domains the user configured as their own. Canonicalized once here; the
+   * repository keeps no own-site records (ADR-0010).
+   */
+  readonly ownSites: Iterable<string>;
   readonly mintOpaqueId?: OpaqueIdFactory;
   /** The instrumented client handed to extensions. Ticket 03 wires the real one. */
   readonly fetch?: typeof globalThis.fetch;
@@ -99,6 +103,7 @@ export class Pipeline {
   readonly #fetch: typeof globalThis.fetch;
   readonly #signal: AbortSignal;
   readonly #baseUrl: string;
+  readonly #ownDomains: OwnDomains;
 
   constructor(options: PipelineOptions) {
     this.#repo = options.repo;
@@ -109,6 +114,7 @@ export class Pipeline {
     this.#fetch = options.fetch ?? uninstrumentedFetch;
     this.#signal = options.signal ?? new AbortController().signal;
     this.#baseUrl = options.baseUrl;
+    this.#ownDomains = ownDomainsFrom(options.ownSites);
     this.#delivery = new DeliveryService({
       repo: options.repo,
       transport: options.transport,
@@ -129,7 +135,7 @@ export class Pipeline {
     const extension = this.#extension(input.extensionId);
     const identity = await extension.deriveIdentity(this.#extensionContext(), input.credential);
 
-    const existing = (await this.#repo.listSiloAccounts(input.userId)).find(
+    const existing = (await this.#repo.listSiloAccounts()).find(
       (account) =>
         account.extensionId === input.extensionId &&
         account.identity.accountId === identity.accountId,
@@ -151,7 +157,6 @@ export class Pipeline {
     }
 
     return this.#repo.createSiloAccount({
-      userId: input.userId,
       extensionId: input.extensionId,
       identity,
       credential: input.credential,
@@ -160,8 +165,8 @@ export class Pipeline {
 
   /**
    * Read the account once: classify every item, record what is propagatable,
-   * mint a source page per interaction, compute its targets against the user's
-   * verified own sites, then attempt whatever is awaiting delivery.
+   * mint a source page per interaction, compute its targets against the
+   * configured own sites, then attempt whatever is awaiting delivery.
    */
   async recordPoll(siloAccountId: string): Promise<PollResult> {
     const account = await this.#repo.getSiloAccount(siloAccountId);
@@ -176,7 +181,6 @@ export class Pipeline {
       account.identity,
     );
 
-    const ownDomains = await this.#ownDomains(account.userId);
     const sourcePagesMinted: SourcePageRecord[] = [];
     const targetsCreated: TargetRecord[] = [];
     let ownPosts = 0;
@@ -207,7 +211,7 @@ export class Pipeline {
       if (classification === 'own-post') {
         // Stored so the poll does not re-derive it, but it never becomes a
         // Webmention: an own post is what interactions are found on.
-        await this.#recordItem(account, fetchedItem.itemId, classification, normalized, ownDomains);
+        await this.#recordItem(account, fetchedItem.itemId, classification, normalized);
         ownPosts += 1;
         continue;
       }
@@ -227,7 +231,6 @@ export class Pipeline {
         fetchedItem.itemId,
         classification,
         normalized,
-        ownDomains,
       );
       if (recorded.outcome === 'created') created += 1;
       else if (recorded.outcome === 'updated') updated += 1;
@@ -279,7 +282,6 @@ export class Pipeline {
       throw new Error(`source page ${page.id} serves an own post, which is never propagatable`);
     }
 
-    const ownDomains = await this.#ownDomains(page.userId);
     const view: SourcePageView = {
       sourceUrl: this.sourceUrl(page.opaqueId),
       kind: interaction.kind,
@@ -287,7 +289,7 @@ export class Pipeline {
       authorIdentity: interaction.authorIdentity,
       siloUrl: interaction.siloUrl,
       publishedAt: interaction.publishedAt,
-      targetUrls: computeTargets(interaction.links, ownDomains).map((target) => target.url),
+      targetUrls: computeTargets(interaction.links, this.#ownDomains).map((target) => target.url),
       state: page.state,
     };
 
@@ -307,7 +309,6 @@ export class Pipeline {
     siloItemId: string,
     kind: InteractionKind,
     normalized: NormalizedInteraction,
-    ownDomains: OwnDomains,
   ): Promise<RecordOutcome> {
     const hash = contentHash({
       kind,
@@ -324,7 +325,6 @@ export class Pipeline {
     }
 
     const fields = {
-      userId: account.userId,
       siloAccountId: account.id,
       siloItemId,
       kind,
@@ -355,7 +355,6 @@ export class Pipeline {
       // Minted even when the target set is empty: the URL is permanent, so
       // waiting for a target would change a URL a receiver may already have seen.
       page = await this.#repo.createSourcePage({
-        userId: account.userId,
         interactionId: interaction.id,
         opaqueId: this.#mintOpaqueId(),
         state: 'live',
@@ -364,14 +363,13 @@ export class Pipeline {
     }
 
     const targets: TargetRecord[] = [];
-    for (const target of computeTargets(normalized.links, ownDomains)) {
+    for (const target of computeTargets(normalized.links, this.#ownDomains)) {
       const already = await this.#repo.findTarget(page.id, target.url);
       if (already === undefined) {
         // A target row is never removed while its source page lives: it is the
         // record of what was previously notified.
         targets.push(
           await this.#repo.createTarget({
-            userId: account.userId,
             sourcePageId: page.id,
             targetUrl: target.url,
             state: 'unsent',
@@ -386,11 +384,6 @@ export class Pipeline {
       page: minted,
       targets,
     };
-  }
-
-  async #ownDomains(userId: string): Promise<OwnDomains> {
-    const sites = await this.#repo.listOwnSites(userId);
-    return ownDomainsFrom(sites.map((site) => site.domain));
   }
 
   #extension(id: string): AnyExtension {
@@ -425,4 +418,3 @@ function propagationRefusal(
   }
   return null;
 }
-
