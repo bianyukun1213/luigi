@@ -6,6 +6,10 @@ import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import type { Pipeline } from '../core/pipeline.ts';
 import { TargetNotResendableError } from '../core/pipeline.ts';
+import {
+  MappingImportError,
+  parseMappingImportDocument,
+} from '../core/syndication-mappings.ts';
 import type { CredentialFlow } from '../extension/interface.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
@@ -275,6 +279,26 @@ export class AdminSurface {
         interaction === undefined ? '/admin/interactions' : interactionPath(interaction.id);
       response.writeHead(303, { location, 'content-length': '0' });
       response.end();
+      return;
+    }
+
+    if (pathname === '/admin/api/mappings/import') {
+      if (method !== 'POST') {
+        methodNotAllowed(response, method, 'POST');
+        return;
+      }
+      const body = await readJsonBody(request);
+      let mappings;
+      try {
+        mappings = parseMappingImportDocument(body);
+      } catch (error) {
+        if (error instanceof MappingImportError) {
+          throw new HttpRequestError(400, error.message);
+        }
+        throw error;
+      }
+      const imported = await this.#pipeline.importSyndicationMappings(mappings);
+      sendJson(response, method, 200, { imported: imported.length, mappings: imported });
       return;
     }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import {
 import { ENCRYPTION_KEY_ENV } from './core/credential-cipher.ts';
 import { errorMessage } from './core/errors.ts';
 import type { Logger } from './core/logger.ts';
+import { parseMappingImportText } from './core/syndication-mappings.ts';
 import type { ConfiguredServiceOptions } from './service/service.ts';
 import { startConfiguredService } from './service/service.ts';
 import type { ConfiguredService } from './service/service.ts';
@@ -79,6 +80,9 @@ const HELP = [
   '  disconnect <account> [--config <path>]',
   '                                      delete an account credential and stop polling it',
   '  link [--config <path>]              print the management link for the web UI',
+  '  import-mappings <file> [--config <path>]',
+  '                                      import a local JSON batch of',
+  '                                      {siloUrl, ownSiteUrl} syndication mappings',
   '',
   `  --config, -c defaults to ./${DEFAULT_CONFIG_PATH}`,
   `The single required environment variable for serve is ${ENCRYPTION_KEY_ENV}.`,
@@ -209,6 +213,22 @@ export async function runCli(
         throw new CliUsageError(`unexpected argument for link: ${positionals[0]}`);
       }
       return await runLink(configPath, stdout, dependencies);
+    }
+    if (command === 'mappings') {
+      const subcommand = positionals.shift();
+      if (subcommand !== 'import') {
+        throw new CliUsageError('mappings requires a subcommand: import <file>');
+      }
+      command = 'import-mappings';
+    }
+    if (command === 'import-mappings') {
+      return await runImportMappings(
+        positionals,
+        configPath,
+        cwd,
+        stdout,
+        dependencies,
+      );
     }
 
     throw new CliUsageError(`unknown command: ${command}\n\n${HELP}`);
@@ -389,6 +409,41 @@ async function runLink(
   const config = loadConfiguration(configPath);
   const token = encodeURIComponent(config.adminToken);
   stdout(`${context.baseUrl}/admin?token=${token}\n`);
+  return 0;
+}
+
+async function runImportMappings(
+  positionals: readonly string[],
+  configPath: string,
+  cwd: string,
+  stdout: (text: string) => void,
+  dependencies: CliDependencies,
+): Promise<number> {
+  const file = positionals[0];
+  if (file === undefined || file === '') {
+    throw new CliUsageError('import-mappings requires a local file: luigi import-mappings <file>');
+  }
+  if (positionals.length > 1) {
+    throw new CliUsageError(`unexpected argument for import-mappings: ${positionals[1]}`);
+  }
+  const filePath = resolve(cwd, file);
+  let text: string;
+  try {
+    text = readFileSync(filePath, 'utf8');
+  } catch (error) {
+    throw new Error(`cannot read mappings file ${filePath}: ${errorMessage(error)}`);
+  }
+  // Validate the whole local batch before asking the service to write any of
+  // it. The admin route validates again, so a direct API client cannot bypass
+  // the same rule.
+  const mappings = parseMappingImportText(text);
+  const context = adminContext(configPath, stdout, dependencies);
+  await requireService(context);
+  const imported = (await context.client.request('POST', '/admin/api/mappings/import', {
+    mappings,
+  })) as { imported?: unknown };
+  const count = typeof imported.imported === 'number' ? imported.imported : mappings.length;
+  stdout(`imported ${count} syndication mapping${count === 1 ? '' : 's'}\n`);
   return 0;
 }
 

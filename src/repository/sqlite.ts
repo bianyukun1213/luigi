@@ -14,23 +14,28 @@ import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import { DELIVERY_STATES, SOURCE_PAGE_STATES } from './interface.ts';
 import type {
   InteractionRecord,
+  ListSyndicationMappingsOptions,
   NewInteraction,
   NewSiloAccount,
   NewSourcePage,
+  NewSyndicationMapping,
   NewTarget,
   Repository,
   SiloAccountRecord,
   SourcePageRecord,
+  SyndicationMappingRecord,
   TargetRecord,
 } from './interface.ts';
 import type { Migration } from './migrations.ts';
 import { SCHEMA_MIGRATIONS, migrate } from './migrations.ts';
 import type { Row } from './sqlite-values.ts';
 import {
+  bindBoolean,
   bindInstant,
   bindInteger,
   bindJson,
   bindText,
+  booleanAt,
   instantAt,
   integerAt,
   jsonAt,
@@ -479,6 +484,113 @@ export class SqliteRepository implements Repository {
     ).map(toTarget);
   }
 
+  // -- syndication mappings --------------------------------------------------
+
+  async upsertSyndicationMapping(
+    mapping: NewSyndicationMapping,
+  ): Promise<SyndicationMappingRecord> {
+    return this.#write(() => {
+      const manual = mapping.manual === true;
+      const discovered = mapping.discovered === true;
+      if (!manual && !discovered) {
+        throw new Error(
+          `a syndication mapping must be claimed manually or by discovery: ${mapping.siloUrl} -> ${mapping.ownSiteUrl}`,
+        );
+      }
+      const existing = this.#one(
+        'SELECT * FROM syndication_mappings WHERE silo_url = ? AND own_site_url = ?',
+        mapping.siloUrl,
+        mapping.ownSiteUrl,
+      );
+      if (existing !== undefined) {
+        const record = toSyndicationMapping(existing);
+        const next: SyndicationMappingRecord = {
+          ...record,
+          manual: record.manual || manual,
+          discovered: record.discovered || discovered,
+          updatedAt: this.#clock.now(),
+        };
+        this.#db
+          .prepare(
+            `UPDATE syndication_mappings
+                SET manual = ?, discovered = ?, updated_at = ?
+              WHERE id = ?`,
+          )
+          .run(
+            bindBoolean(next.manual),
+            bindBoolean(next.discovered),
+            toEpoch(next.updatedAt),
+            next.id,
+          );
+        return next;
+      }
+      const id = this.#newId();
+      const now = this.#clock.now();
+      this.#db
+        .prepare(
+          `INSERT INTO syndication_mappings
+             (id, silo_url, own_site_url, manual, discovered, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          mapping.siloUrl,
+          mapping.ownSiteUrl,
+          bindBoolean(manual),
+          bindBoolean(discovered),
+          toEpoch(now),
+          toEpoch(now),
+        );
+      return this.#must(this.#readSyndicationMapping(id), 'syndication mapping', id);
+    });
+  }
+
+  async listSyndicationMappings(
+    options: ListSyndicationMappingsOptions = {},
+  ): Promise<SyndicationMappingRecord[]> {
+    const where = options.activeOnly === true ? ' WHERE manual = 1 OR discovered = 1' : '';
+    return this.#all(`SELECT * FROM syndication_mappings${where} ORDER BY rowid`).map(
+      toSyndicationMapping,
+    );
+  }
+
+  async syncDiscoveredSyndicationMappings(
+    ownSiteUrl: string,
+    siloUrls: readonly string[],
+  ): Promise<void> {
+    await this.#write(() => {
+      const now = toEpoch(this.#clock.now());
+      const wanted = [...new Set(siloUrls)];
+      const wantedSet = new Set(wanted);
+      const existing = this.#all(
+        'SELECT * FROM syndication_mappings WHERE own_site_url = ? ORDER BY rowid',
+        ownSiteUrl,
+      ).map(toSyndicationMapping);
+      const present = new Set(existing.map((mapping) => mapping.siloUrl));
+
+      for (const mapping of existing) {
+        const discovered = wantedSet.has(mapping.siloUrl);
+        if (mapping.discovered !== discovered) {
+          this.#db
+            .prepare(
+              'UPDATE syndication_mappings SET discovered = ?, updated_at = ? WHERE id = ?',
+            )
+            .run(bindBoolean(discovered), now, mapping.id);
+        }
+      }
+      for (const siloUrl of wanted) {
+        if (present.has(siloUrl)) continue;
+        this.#db
+          .prepare(
+            `INSERT INTO syndication_mappings
+               (id, silo_url, own_site_url, manual, discovered, created_at, updated_at)
+             VALUES (?, ?, ?, 0, 1, ?, ?)`,
+          )
+          .run(this.#newId(), siloUrl, ownSiteUrl, now, now);
+      }
+    });
+  }
+
   // -- internals -------------------------------------------------------------
 
   #configure(): void {
@@ -524,6 +636,11 @@ export class SqliteRepository implements Repository {
   #readTarget(id: string): TargetRecord | undefined {
     const row = this.#one('SELECT * FROM targets WHERE id = ?', id);
     return row === undefined ? undefined : toTarget(row);
+  }
+
+  #readSyndicationMapping(id: string): SyndicationMappingRecord | undefined {
+    const row = this.#one('SELECT * FROM syndication_mappings WHERE id = ?', id);
+    return row === undefined ? undefined : toSyndicationMapping(row);
   }
 
   /** A just-written record, which is absent only if the write did not land. */
@@ -602,6 +719,18 @@ function toTarget(row: Row): TargetRecord {
     lastReason: optionalTextAt(row, 'last_reason'),
     lastError: optionalTextAt(row, 'last_error'),
     nextAttemptAt: optionalInstantAt(row, 'next_attempt_at'),
+    createdAt: instantAt(row, 'created_at'),
+    updatedAt: instantAt(row, 'updated_at'),
+  };
+}
+
+function toSyndicationMapping(row: Row): SyndicationMappingRecord {
+  return {
+    id: textAt(row, 'id'),
+    siloUrl: textAt(row, 'silo_url'),
+    ownSiteUrl: textAt(row, 'own_site_url'),
+    manual: booleanAt(row, 'manual'),
+    discovered: booleanAt(row, 'discovered'),
     createdAt: instantAt(row, 'created_at'),
     updatedAt: instantAt(row, 'updated_at'),
   };

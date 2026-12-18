@@ -123,6 +123,30 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
     name: 'silo account disabled reason',
     statements: [`ALTER TABLE silo_accounts ADD COLUMN disabled_reason TEXT`],
   },
+  {
+    version: 4,
+    name: 'syndication mappings',
+    statements: [
+      // One row per (silo copy, own-site post) pair. `manual` and `discovered`
+      // are independent claims: keeping both lets a manual import and a
+      // found mapping for the same pair be one row, and lets discovery retract
+      // only its own claim without destroying the record.
+      `CREATE TABLE syndication_mappings (
+         id           TEXT PRIMARY KEY,
+         silo_url     TEXT NOT NULL,
+         own_site_url TEXT NOT NULL,
+         manual       INTEGER NOT NULL CHECK (manual IN (0, 1)),
+         discovered   INTEGER NOT NULL CHECK (discovered IN (0, 1)),
+         created_at   INTEGER NOT NULL,
+         updated_at   INTEGER NOT NULL
+       ) STRICT`,
+      `CREATE UNIQUE INDEX syndication_mappings_pair
+         ON syndication_mappings (silo_url, own_site_url)`,
+      // Discovery retracts the mappings for one own-site post by URL.
+      `CREATE INDEX syndication_mappings_own_site
+         ON syndication_mappings (own_site_url)`,
+    ],
+  },
 ];
 
 /** The newest schema version this build knows how to produce. */

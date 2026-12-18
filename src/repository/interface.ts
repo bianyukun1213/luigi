@@ -126,6 +126,47 @@ export interface TargetRecord {
 }
 
 /**
+ * A syndication mapping: one copied post on a silo and the user's own-site
+ * post it syndicates.
+ *
+ * A mapping is active while at least one claim says so. `manual` is the
+ * operator's hand import and stays until the operator changes it; `discovered`
+ * is the latest reading of the own-site post and a later reading may retract
+ * it. Keeping both claims on the one row is what makes a manual import and a
+ * discovered mapping for the same pair one mapping rather than two, and what
+ * keeps a manual mapping active when discovery no longer sees its link.
+ */
+export interface SyndicationMappingRecord {
+  readonly id: string;
+  /** The URL of the copied post on the silo, byte-identical to what was stored. */
+  readonly siloUrl: string;
+  /** The URL of the user's own-site post the copy syndicates, byte-identical. */
+  readonly ownSiteUrl: string;
+  readonly manual: boolean;
+  readonly discovered: boolean;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+/** One claim on a mapping. At least one of `manual` and `discovered` is true. */
+export interface NewSyndicationMapping {
+  readonly siloUrl: string;
+  readonly ownSiteUrl: string;
+  readonly manual?: boolean;
+  readonly discovered?: boolean;
+}
+
+export interface ListSyndicationMappingsOptions {
+  /** Return only mappings with a live claim (`manual` or `discovered`). */
+  readonly activeOnly?: boolean;
+}
+
+/** Whether a mapping is currently used by target computation. */
+export function isActiveSyndicationMapping(mapping: SyndicationMappingRecord): boolean {
+  return mapping.manual || mapping.discovered;
+}
+
+/**
  * Inputs to `create*`. Internal ids and timestamps are the repository's to
  * mint, so nothing outside storage invents an identifier for a record; the one
  * identifier the core does own is the source page's public `opaqueId`.
@@ -171,4 +212,25 @@ export interface Repository {
    * delivery service; this is only the query.
    */
   listTargetsAwaitingDelivery(now: Date): Promise<TargetRecord[]>;
+
+  // Syndication mappings.
+  /**
+   * Record a claim on `(siloUrl, ownSiteUrl)`. The pair is unique: a second
+   * claim (from either route) updates the one row by adding its claim, never a
+   * second row. A retracted mapping is reactivated by a fresh claim.
+   */
+  upsertSyndicationMapping(mapping: NewSyndicationMapping): Promise<SyndicationMappingRecord>;
+  listSyndicationMappings(
+    options?: ListSyndicationMappingsOptions,
+  ): Promise<SyndicationMappingRecord[]>;
+  /**
+   * Replace the discovered claims for one own-site post with `siloUrls`: each
+   * listed copy is an active discovered mapping, and a previously discovered
+   * mapping for this post that is no longer listed loses only its discovered
+   * claim. Records (and manual claims) are never deleted by this.
+   */
+  syncDiscoveredSyndicationMappings(
+    ownSiteUrl: string,
+    siloUrls: readonly string[],
+  ): Promise<void>;
 }

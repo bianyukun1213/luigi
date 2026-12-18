@@ -14,6 +14,7 @@ import type {
   Repository,
   SiloAccountRecord,
   SourcePageRecord,
+  SyndicationMappingRecord,
   TargetRecord,
 } from '../repository/interface.ts';
 import type { Clock } from './clock.ts';
@@ -33,6 +34,8 @@ import { ownDomainsFrom } from './own-sites.ts';
 import type { CoreServices } from './services.ts';
 import type { SourcePageView } from './source-page.ts';
 import { renderSourcePage, renderUnavailableSourcePage, sourcePageEtag } from './source-page.ts';
+import type { MappingPair } from './syndication-mappings.ts';
+import type { ComputedTarget } from './targets.ts';
 import { computeTargets } from './targets.ts';
 
 export const HTML_CONTENT_TYPE = 'text/html; charset=utf-8';
@@ -127,6 +130,12 @@ interface RecordOutcome {
   /** The page, when this poll minted one. */
   readonly page?: SourcePageRecord;
   readonly targets: readonly TargetRecord[];
+}
+
+/** Everything target computation needs beyond the interaction itself. */
+interface TargetContext {
+  readonly mappings: readonly SyndicationMappingRecord[];
+  readonly canonicalizeSiloUrl?: (url: string) => string | null;
 }
 
 /**
@@ -261,6 +270,50 @@ export class Pipeline {
   }
 
   /**
+   * Import syndication mappings by hand: one manual claim per distinct
+   * `(siloUrl, ownSiteUrl)` pair. A pair already claimed by discovery stays
+   * the one mapping row, now with a manual claim too. Existing interactions
+   * are re-targeted against the new mapping set, so a mapping imported after
+   * an interaction was recorded still reaches it.
+   */
+  async importSyndicationMappings(
+    pairs: readonly MappingPair[],
+  ): Promise<SyndicationMappingRecord[]> {
+    const seen = new Set<string>();
+    const saved: SyndicationMappingRecord[] = [];
+    for (const pair of pairs) {
+      const key = `${pair.siloUrl}\u0000${pair.ownSiteUrl}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      saved.push(
+        await this.#repo.upsertSyndicationMapping({
+          siloUrl: pair.siloUrl,
+          ownSiteUrl: pair.ownSiteUrl,
+          manual: true,
+        }),
+      );
+    }
+    await this.#refreshTargetsForExistingInteractions();
+    await this.deliverPending();
+    return saved;
+  }
+
+  /**
+   * Record what a discovery read of one own-site post found: each listed silo
+   * copy is an active discovered mapping; a previously discovered mapping for
+   * this post that is no longer listed loses that claim and stops being used.
+   * Existing mapping, interaction, and target records are never deleted.
+   */
+  async syncDiscoveredSyndicationMappings(
+    ownSiteUrl: string,
+    siloUrls: readonly string[],
+  ): Promise<void> {
+    await this.#repo.syncDiscoveredSyndicationMappings(ownSiteUrl, siloUrls);
+    await this.#refreshTargetsForExistingInteractions();
+    await this.deliverPending();
+  }
+
+  /**
    * Read the account once: classify every item, record what is propagatable,
    * mint a source page per interaction, compute its targets against the
    * configured own sites, then attempt whatever is awaiting delivery.
@@ -279,6 +332,10 @@ export class Pipeline {
       account.identity,
       credential,
     );
+    const targetContext: TargetContext = {
+      mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
+      canonicalizeSiloUrl: this.#canonicalizeFor(account),
+    };
 
     const sourcePagesMinted: SourcePageRecord[] = [];
     const targetsCreated: TargetRecord[] = [];
@@ -310,7 +367,13 @@ export class Pipeline {
       if (classification === 'own-post') {
         // Stored so the poll does not re-derive it, but it never becomes a
         // Webmention: an own post is what interactions are found on.
-        await this.#recordItem(account, fetchedItem.itemId, classification, normalized);
+        await this.#recordItem(
+          account,
+          fetchedItem.itemId,
+          classification,
+          normalized,
+          targetContext,
+        );
         this.#forgetExamined(account.id, fetchedItem.itemId);
         ownPosts += 1;
         continue;
@@ -340,6 +403,7 @@ export class Pipeline {
         fetchedItem.itemId,
         classification,
         normalized,
+        targetContext,
       );
       this.#forgetExamined(account.id, fetchedItem.itemId);
       if (recorded.outcome === 'created') created += 1;
@@ -435,10 +499,15 @@ export class Pipeline {
       html: renderUnavailableSourcePage(sourceUrl),
     });
 
+    const account = await this.#repo.getSiloAccount(interaction.siloAccountId);
+    const extension =
+      account === undefined ? undefined : this.#registry.get(account.extensionId);
+    const targetContext: TargetContext = {
+      mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
+      ...(account === undefined ? {} : { canonicalizeSiloUrl: this.#canonicalizeFor(account) }),
+    };
+
     if (page.state === 'live') {
-      const account = await this.#repo.getSiloAccount(interaction.siloAccountId);
-      const extension =
-        account === undefined ? undefined : this.#registry.get(account.extensionId);
       // A disconnected, disabled, or unreadable account cannot be asked about
       // the subject. Its permanent page still serves the last stored snapshot,
       // which is the promise the URL makes for the interaction's lifetime.
@@ -504,8 +573,11 @@ export class Pipeline {
                   interaction.siloItemId,
                   classification,
                   normalized,
+                  targetContext,
                 );
-                if (recorded.outcome === 'updated') await this.deliverPending();
+                if (recorded.outcome === 'updated' || recorded.targets.length > 0) {
+                  await this.deliverPending();
+                }
               }
             }
           }
@@ -516,7 +588,7 @@ export class Pipeline {
     const currentPage = (await this.#repo.getSourcePage(page.id)) ?? page;
     const currentInteraction =
       (await this.#repo.getInteraction(page.interactionId)) ?? interaction;
-    return this.#renderStoredSourcePage(currentPage, currentInteraction);
+    return this.#renderStoredSourcePage(currentPage, currentInteraction, targetContext);
   }
 
   // -- internals -------------------------------------------------------------
@@ -583,6 +655,7 @@ export class Pipeline {
   #renderStoredSourcePage(
     page: SourcePageRecord,
     interaction: InteractionRecord,
+    targetContext: TargetContext,
   ): RenderedSourcePage {
     if (interaction.kind === 'own-post') {
       throw new Error(`source page ${page.id} serves an own post, which is never propagatable`);
@@ -595,7 +668,11 @@ export class Pipeline {
       authorIdentity: interaction.authorIdentity,
       siloUrl: interaction.siloUrl,
       publishedAt: interaction.publishedAt,
-      targetUrls: computeTargets(interaction.links, this.#ownDomains).map((target) => target.url),
+      targetUrls: computeTargets(interaction.links, this.#ownDomains, {
+        siloUrl: interaction.siloUrl,
+        mappings: targetContext.mappings,
+        canonicalizeSiloUrl: targetContext.canonicalizeSiloUrl,
+      }).map((target) => target.url),
       state: page.state,
     };
     const html = renderSourcePage(view);
@@ -616,6 +693,7 @@ export class Pipeline {
     siloItemId: string,
     kind: InteractionKind,
     normalized: NormalizedInteraction,
+    targetContext: TargetContext,
   ): Promise<RecordOutcome> {
     const hash = contentHash({
       kind,
@@ -627,9 +705,7 @@ export class Pipeline {
     });
 
     const existing = await this.#repo.findInteractionBySiloItem(account.id, siloItemId);
-    if (existing !== undefined && existing.contentHash === hash) {
-      return { outcome: 'unchanged', targets: [] };
-    }
+    const unchanged = existing !== undefined && existing.contentHash === hash;
 
     const fields = {
       siloAccountId: account.id,
@@ -653,10 +729,13 @@ export class Pipeline {
         : { ...existing, ...fields };
 
     if (kind === 'own-post') {
-      if (existing !== undefined) {
+      if (existing !== undefined && !unchanged) {
         await this.#repo.updateInteraction(interaction);
       }
-      return { outcome: existing === undefined ? 'created' : 'updated', targets: [] };
+      return {
+        outcome: existing === undefined ? 'created' : unchanged ? 'unchanged' : 'updated',
+        targets: [],
+      };
     }
 
     let page = await this.#repo.findSourcePageByInteraction(interaction.id);
@@ -673,24 +752,17 @@ export class Pipeline {
     }
 
     const existingTargets = await this.#repo.listTargets(page.id);
-    const knownUrls = new Set(existingTargets.map((target) => target.targetUrl));
-    const targets: TargetRecord[] = [];
-    for (const target of computeTargets(normalized.links, this.#ownDomains)) {
-      if (!knownUrls.has(target.url)) {
-        // A target row is never removed while its source page lives: it is the
-        // record of what was previously notified.
-        const created = await this.#repo.createTarget({
-          sourcePageId: page.id,
-          targetUrl: target.url,
-          state: 'unsent',
-          attempts: 0,
-        });
-        targets.push(created);
-        knownUrls.add(target.url);
-      }
-    }
+    // Target computation consults the current active mappings even when the
+    // interaction is unchanged: a mapping imported or discovered after the
+    // interaction was recorded must still add its target row.
+    const computed = computeTargets(normalized.links, this.#ownDomains, {
+      siloUrl: normalized.siloUrl,
+      mappings: targetContext.mappings,
+      canonicalizeSiloUrl: targetContext.canonicalizeSiloUrl,
+    });
+    const targets = await this.#createMissingTargets(page.id, computed, existingTargets);
 
-    if (existing !== undefined) {
+    if (existing !== undefined && !unchanged) {
       // An edit is a new notification to every target this page ever had:
       // ones still linked, ones removed by the edit, and ones whose previous
       // attempt was skipped or failed. The attempt history stays on the row.
@@ -702,10 +774,74 @@ export class Pipeline {
     }
 
     return {
-      outcome: existing === undefined ? 'created' : 'updated',
+      outcome: existing === undefined ? 'created' : unchanged ? 'unchanged' : 'updated',
       page: minted,
       targets,
     };
+  }
+
+  /**
+   * After the mapping table changes, create any target row the new active
+   * mappings reach from an interaction already on record. Existing target rows
+   * are left alone: they are the record of what was previously notified, and a
+   * mapping that disappeared must not delete them. A newly created target row
+   * is `unsent` and is delivered by the caller's pending run.
+   */
+  async #refreshTargetsForExistingInteractions(): Promise<void> {
+    const mappings = await this.#repo.listSyndicationMappings({ activeOnly: true });
+    for (const account of await this.#repo.listSiloAccounts()) {
+      const canonicalizeSiloUrl = this.#canonicalizeFor(account);
+      for (const interaction of await this.#repo.listInteractions(account.id)) {
+        if (interaction.kind === 'own-post') continue;
+        const page = await this.#repo.findSourcePageByInteraction(interaction.id);
+        if (page === undefined || page.state !== 'live') continue;
+        const computed = computeTargets(interaction.links, this.#ownDomains, {
+          siloUrl: interaction.siloUrl,
+          mappings,
+          canonicalizeSiloUrl,
+        });
+        await this.#createMissingTargets(
+          page.id,
+          computed,
+          await this.#repo.listTargets(page.id),
+        );
+      }
+    }
+  }
+
+  /**
+   * Create the target rows a source page does not have yet. A target row is
+   * never removed while its source page lives: it is the record of what was
+   * previously notified, including a URL the current links no longer reach.
+   */
+  async #createMissingTargets(
+    sourcePageId: string,
+    computed: readonly ComputedTarget[],
+    existingTargets: readonly TargetRecord[],
+  ): Promise<TargetRecord[]> {
+    const knownUrls = new Set(existingTargets.map((target) => target.targetUrl));
+    const created: TargetRecord[] = [];
+    for (const target of computed) {
+      if (knownUrls.has(target.url)) continue;
+      const record = await this.#repo.createTarget({
+        sourcePageId,
+        targetUrl: target.url,
+        state: 'unsent',
+        attempts: 0,
+      });
+      created.push(record);
+      knownUrls.add(target.url);
+    }
+    return created;
+  }
+
+  /** The extension's canonicalizer bound to this account's identity. */
+  #canonicalizeFor(
+    account: SiloAccountRecord,
+  ): ((url: string) => string | null) | undefined {
+    const extension = this.#registry.get(account.extensionId);
+    if (extension === undefined) return undefined;
+    return (url) => extension.canonicalizeSiloUrl(url, account.identity);
   }
 
   #extension(id: string): AnyExtension {

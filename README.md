@@ -133,6 +133,7 @@ configuration file and send the token in the `Authorization` header:
 node src/cli.ts link --config ./luigi.config.json
 node src/cli.ts connect <extension> --config ./luigi.config.json
 node src/cli.ts disconnect <account-id-or-identity> --config ./luigi.config.json
+node src/cli.ts import-mappings ./mappings.json --config ./luigi.config.json
 ```
 
 `connect` follows the extension's declared credential flow. A redirect flow
@@ -142,6 +143,40 @@ label, hint, and registration URL before reading the token from standard
 input. `disconnect` deletes the stored credential and stops polling that
 account. With the service stopped, these commands exit non-zero and say the
 service is not running.
+
+### Syndication mappings
+
+A syndication mapping pairs a copied post on a silo (`siloUrl`) with the
+own-site post it syndicates (`ownSiteUrl`). Target computation uses the active
+mappings, so a like or boost on a mapped copy becomes a Webmention to the
+mapped own-site post even when the interaction itself links nowhere on your own
+sites. A mapping whose `ownSiteUrl` is not on a configured own site is stored
+but never becomes a target.
+
+A manual import is a local JSON file, either an object with a `mappings` array
+or a bare array of `{ "siloUrl": "...", "ownSiteUrl": "..." }` entries; both
+URLs must be absolute `http(s)` URLs:
+
+```json
+{
+  "mappings": [
+    {
+      "siloUrl": "https://mastodon.example/@you/123",
+      "ownSiteUrl": "https://example.com/posts/hello/"
+    }
+  ]
+}
+```
+
+`luigi import-mappings <file>` is a client of the running service: it sends the
+batch over the authenticated loopback admin API, and the service writes the
+mappings (and retargets existing interactions) in its one process. A malformed
+file or entry is reported naming its position and field, and imports nothing.
+Duplicate pairs within a batch or across repeated imports collapse to one
+mapping per pair. A manually imported mapping and a discovered mapping for the
+same pair are one record; when discovery stops seeing its link the discovered
+claim is retracted and stops being used, while manual claims stay active and
+existing records are kept.
 
 ## Credentials
 

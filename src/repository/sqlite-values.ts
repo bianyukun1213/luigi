@@ -54,6 +54,15 @@ export function optionalIntegerAt(row: Row, column: string): number | undefined 
   return integerOrUndefined(value(row, column), column);
 }
 
+/** A column holding SQLite's 0 or 1 as a JavaScript boolean. */
+export function booleanAt(row: Row, column: string): boolean {
+  const held = value(row, column);
+  if (held === 0 || held === 1) {
+    return held === 1;
+  }
+  throw new Error(`column ${column} holds ${describe(held)}, not a 0/1 boolean`);
+}
+
 function integerOrUndefined(held: unknown, column: string): number | undefined {
   if (held === null || held === undefined) {
     return undefined;
@@ -114,6 +123,10 @@ export function bindInstant(held: Date | undefined): number | null {
 
 export function bindInteger(held: number | undefined): number | null {
   return held ?? null;
+}
+
+export function bindBoolean(held: boolean): number {
+  return held ? 1 : 0;
 }
 
 export function bindJson(held: unknown): string {

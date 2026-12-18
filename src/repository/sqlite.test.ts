@@ -91,7 +91,13 @@ test('a fresh database holds only the single-user tables, with no user or owner 
   const repo = open();
 
   const tables = schemaObjectNames(repo.databaseFile, 'table');
-  assert.deepEqual(tables, ['interactions', 'silo_accounts', 'source_pages', 'targets']);
+  assert.deepEqual(tables, [
+    'interactions',
+    'silo_accounts',
+    'source_pages',
+    'syndication_mappings',
+    'targets',
+  ]);
 
   for (const table of tables) {
     const columns = withRawDatabase(repo.databaseFile, (db) =>
@@ -113,6 +119,8 @@ test('a fresh database holds only the single-user tables, with no user or owner 
     'interactions_account',
     'interactions_silo_item',
     'silo_accounts_identity',
+    'syndication_mappings_own_site',
+    'syndication_mappings_pair',
     'targets_due',
     'targets_pair',
   ]);

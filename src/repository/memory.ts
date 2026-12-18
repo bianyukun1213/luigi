@@ -7,13 +7,17 @@ import type {
   NewInteraction,
   NewSiloAccount,
   NewSourcePage,
+  NewSyndicationMapping,
   NewTarget,
   InteractionRecord,
+  ListSyndicationMappingsOptions,
   Repository,
   SiloAccountRecord,
   SourcePageRecord,
+  SyndicationMappingRecord,
   TargetRecord,
 } from './interface.ts';
+import { isActiveSyndicationMapping } from './interface.ts';
 
 export interface InMemoryRepositoryOptions {
   readonly newId?: () => string;
@@ -44,6 +48,8 @@ export class InMemoryRepository implements Repository {
   readonly #sourcePageByOpaqueId = new Map<string, string>();
   readonly #targets = new Map<string, TargetRecord>();
   readonly #targetByUrl = new Map<string, string>();
+  readonly #syndicationMappings = new Map<string, SyndicationMappingRecord>();
+  readonly #syndicationMappingByPair = new Map<string, string>();
 
   constructor(options: InMemoryRepositoryOptions = {}) {
     this.#newId = options.newId ?? (() => randomUUID());
@@ -218,6 +224,99 @@ export class InMemoryRepository implements Repository {
             (target.nextAttemptAt === undefined || target.nextAttemptAt.getTime() <= at)),
       )
       .map((target) => copy(target));
+  }
+
+  // -- syndication mappings --------------------------------------------------
+
+  async upsertSyndicationMapping(
+    mapping: NewSyndicationMapping,
+  ): Promise<SyndicationMappingRecord> {
+    const manual = mapping.manual === true;
+    const discovered = mapping.discovered === true;
+    if (!manual && !discovered) {
+      throw new Error(
+        `a syndication mapping must be claimed manually or by discovery: ${mapping.siloUrl} -> ${mapping.ownSiteUrl}`,
+      );
+    }
+    const key = mapping.siloUrl + SEP + mapping.ownSiteUrl;
+    const existingId = this.#syndicationMappingByPair.get(key);
+    if (existingId !== undefined) {
+      const existing = this.#syndicationMappings.get(existingId);
+      if (existing === undefined) {
+        throw new Error(`syndication mapping index is inconsistent for ${mapping.siloUrl}`);
+      }
+      const next: SyndicationMappingRecord = {
+        ...existing,
+        manual: existing.manual || manual,
+        discovered: existing.discovered || discovered,
+        updatedAt: this.#clock.now(),
+      };
+      this.#syndicationMappings.set(next.id, next);
+      return copy(next);
+    }
+    const now = this.#clock.now();
+    const record: SyndicationMappingRecord = {
+      id: this.#newId(),
+      siloUrl: mapping.siloUrl,
+      ownSiteUrl: mapping.ownSiteUrl,
+      manual,
+      discovered,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.#syndicationMappings.set(record.id, record);
+    this.#syndicationMappingByPair.set(key, record.id);
+    return copy(record);
+  }
+
+  async listSyndicationMappings(
+    options: ListSyndicationMappingsOptions = {},
+  ): Promise<SyndicationMappingRecord[]> {
+    return [...this.#syndicationMappings.values()]
+      .filter((mapping) => options.activeOnly !== true || isActiveSyndicationMapping(mapping))
+      .map((mapping) => copy(mapping));
+  }
+
+  async syncDiscoveredSyndicationMappings(
+    ownSiteUrl: string,
+    siloUrls: readonly string[],
+  ): Promise<void> {
+    const wanted = [...new Set(siloUrls)];
+    const wantedSet = new Set(wanted);
+    const now = this.#clock.now();
+    const forPost = [...this.#syndicationMappings.values()].filter(
+      (mapping) => mapping.ownSiteUrl === ownSiteUrl,
+    );
+    const present = new Set(forPost.map((mapping) => mapping.siloUrl));
+
+    // Compute every change before committing any, so a failure leaves no
+    // partial discovery read in the in-memory store either.
+    const updates: SyndicationMappingRecord[] = [];
+    for (const mapping of forPost) {
+      const discovered = wantedSet.has(mapping.siloUrl);
+      if (mapping.discovered !== discovered) {
+        updates.push({ ...mapping, discovered, updatedAt: now });
+      }
+    }
+    const additions: SyndicationMappingRecord[] = wanted
+      .filter((siloUrl) => !present.has(siloUrl))
+      .map((siloUrl) => ({
+        id: this.#newId(),
+        siloUrl,
+        ownSiteUrl,
+        manual: false,
+        discovered: true,
+        createdAt: now,
+        updatedAt: now,
+      }));
+
+    for (const record of updates) {
+      this.#syndicationMappings.set(record.id, record);
+    }
+    for (const record of additions) {
+      this.#syndicationMappings.set(record.id, record);
+      this.#syndicationMappingByPair.set(record.siloUrl + SEP + record.ownSiteUrl, record.id);
+    }
   }
 
   // -- internals -------------------------------------------------------------

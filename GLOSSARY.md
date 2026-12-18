@@ -62,6 +62,9 @@ _Avoid_: original, source post
 **boost**: Mastodon's and Bluesky's term for reshaping someone else's post into one's own timeline. Maps to the `repost-of` interaction type.
 _Avoid_: retweet, share, reblog
 
+**syndication mapping**: A persisted pair of a copied post URL on a silo and the URL of the user's own-site post it syndicates. Target computation consults active mappings so an interaction on the copy reaches the own-site post. A mapping is active while a manual import or a discovery reading claims it.
+_Avoid_: link map, alias, original link
+
 ## Terms pinned against prior-art overload
 
 Each of these was overloaded in the prior art this project draws on. The middle column is the only permitted meaning.

@@ -93,3 +93,163 @@ test('the interaction subject comes first, whichever order the silo listed it in
     ['reply-to', 'quoted-post', 'mentioned'],
   );
 });
+
+test('a mapping from the interaction silo URL produces its own-site post as a target', () => {
+  const targets = computeTargets([], OWN, {
+    siloUrl: 'https://social.example/@alice/copy-1',
+    mappings: [
+      {
+        siloUrl: 'https://social.example/@alice/copy-1',
+        ownSiteUrl: 'https://own.example/posts/1',
+      },
+    ],
+  });
+
+  assert.deepEqual(targets, [{ url: 'https://own.example/posts/1', role: 'reply-to' }]);
+});
+
+test('a mapping on a subject link URL produces its own-site post, with the link role', () => {
+  const targets = computeTargets(
+    [link('https://social.example/@alice/copy-1', 'reply-to')],
+    OWN,
+    {
+      mappings: [
+        {
+          siloUrl: 'https://social.example/@alice/copy-1',
+          ownSiteUrl: 'https://own.example/posts/1',
+        },
+      ],
+    },
+  );
+
+  assert.deepEqual(targets, [{ url: 'https://own.example/posts/1', role: 'reply-to' }]);
+});
+
+test('merely mentioning or quoting a mapped copy in the body does not turn it into a target', () => {
+  for (const role of ['in-body', 'mentioned', 'card'] as const) {
+    assert.deepEqual(
+      computeTargets([link('https://social.example/@alice/copy-1', role)], OWN, {
+        mappings: [
+          {
+            siloUrl: 'https://social.example/@alice/copy-1',
+            ownSiteUrl: 'https://own.example/posts/1',
+          },
+        ],
+      }),
+      [],
+      `${role} is a citation, not an interaction about the copy`,
+    );
+  }
+});
+
+test('a mapping to a URL outside the configured own sites never produces a target', () => {
+  const targets = computeTargets([], OWN, {
+    siloUrl: 'https://social.example/@alice/copy-1',
+    mappings: [
+      {
+        siloUrl: 'https://social.example/@alice/copy-1',
+        ownSiteUrl: 'https://stranger.example/posts/1',
+      },
+      {
+        siloUrl: 'https://social.example/@alice/copy-1',
+        ownSiteUrl: 'https://blog.own.example/posts/1',
+      },
+    ],
+  });
+
+  assert.deepEqual(targets, []);
+});
+
+test('a mapping can match through the extension canonicalizer when the URLs are spelled differently', () => {
+  const canonicalizeSiloUrl = (url: string): string | null => {
+    if (url.startsWith('https://social.example/@alice/')) return url.split('/').at(-1) ?? null;
+    if (url.startsWith('https://mirror.example/statuses/')) return url.split('/').at(-1) ?? null;
+    if (url === 'https://social.example/copy/1') return 'copy-1';
+    return null;
+  };
+  const targets = computeTargets(
+    [link('https://social.example/copy/1', 'in-body')],
+    OWN,
+    {
+      siloUrl: 'https://social.example/@alice/copy-1',
+      mappings: [
+        {
+          siloUrl: 'https://mirror.example/statuses/copy-1',
+          ownSiteUrl: 'https://own.example/posts/1',
+        },
+      ],
+      canonicalizeSiloUrl,
+    },
+  );
+
+  assert.deepEqual(targets, [{ url: 'https://own.example/posts/1', role: 'reply-to' }]);
+});
+
+test('a mapped target and a direct link to the same own-site URL resolve to one target', () => {
+  const targets = computeTargets([link('https://own.example/posts/1', 'mentioned')], OWN, {
+    siloUrl: 'https://social.example/@alice/copy-1',
+    mappings: [
+      {
+        siloUrl: 'https://social.example/@alice/copy-1',
+        ownSiteUrl: 'https://own.example/posts/1',
+      },
+    ],
+  });
+
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0]?.url, 'https://own.example/posts/1');
+});
+
+test('a mapped target ranks ahead of a secondary own-site link and an explicit reply-to link outranks a mapped quote', () => {
+  const mapped = computeTargets(
+    [link('https://own.example/aside', 'in-body')],
+    OWN,
+    {
+      siloUrl: 'https://social.example/@alice/copy-1',
+      mappings: [
+        {
+          siloUrl: 'https://social.example/@alice/copy-1',
+          ownSiteUrl: 'https://own.example/posts/1',
+        },
+      ],
+    },
+  );
+  assert.deepEqual(
+    mapped.map((target) => target.url),
+    ['https://own.example/posts/1', 'https://own.example/aside'],
+  );
+
+  const reply = computeTargets(
+    [
+      link('https://own.example/posts/direct-reply', 'reply-to'),
+      link('https://social.example/@alice/copy-1', 'quoted-post'),
+    ],
+    OWN,
+    {
+      mappings: [
+        {
+          siloUrl: 'https://social.example/@alice/copy-1',
+          ownSiteUrl: 'https://own.example/posts/mapped',
+        },
+      ],
+    },
+  );
+  assert.deepEqual(
+    reply.map((target) => target.role),
+    ['reply-to', 'quoted-post'],
+  );
+  assert.equal(reply[0]?.url, 'https://own.example/posts/direct-reply');
+
+  assert.deepEqual(
+    computeTargets([link('https://social.example/@alice/copy-1', 'in-body')], OWN, {
+      siloUrl: 'https://social.example/@alice/copy-1',
+      mappings: [
+        {
+          siloUrl: 'https://social.example/@alice/copy-other',
+          ownSiteUrl: 'https://own.example/posts/1',
+        },
+      ],
+    }),
+    [],
+  );
+});

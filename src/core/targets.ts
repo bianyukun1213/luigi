@@ -1,4 +1,4 @@
-﻿import type { LinkRef, LinkRole } from '../extension/interface.ts';
+import type { LinkRef, LinkRole } from '../extension/interface.ts';
 import type { OwnDomains } from './own-sites.ts';
 import { isOwnSiteUrl } from './own-sites.ts';
 
@@ -25,8 +25,37 @@ export interface ComputedTarget {
 }
 
 /**
+ * One active syndication mapping, reduced to what target computation needs.
+ * The mapping's own-site URL is filtered through the configured own-site
+ * domains here as well as at import time, so a mapping that points elsewhere
+ * can never become a target (ADR-0010).
+ */
+export interface TargetMapping {
+  readonly siloUrl: string;
+  readonly ownSiteUrl: string;
+}
+
+export interface TargetOptions {
+  /**
+   * Where the interaction happened on the silo. For a like or a boost this is
+   * the copied post, so a mapping from it adds the own-site post it syndicates.
+   */
+  readonly siloUrl?: string;
+  /** The active syndication mappings to consult. */
+  readonly mappings?: readonly TargetMapping[];
+  /**
+   * The extension's canonicalizer for a silo URL. Two URLs that name the same
+   * silo item through different spellings compare equal; URLs this silo does
+   * not recognize compare byte for byte instead.
+   */
+  readonly canonicalizeSiloUrl?: (url: string) => string | null;
+}
+
+/**
  * The URLs a Webmention will be sent to: every link that lands on one of the
- * user's own sites, one entry per distinct URL, ordered so the interaction's
+ * user's own sites and every own-site post an active syndication mapping
+ * reaches from the interaction's silo URL or from a subject link (a reply-to
+ * or quoted-post). One entry per distinct URL, ordered so the interaction's
  * subject comes first.
  *
  * A URL is never rewritten here. It is stored and rendered exactly as the silo
@@ -36,20 +65,73 @@ export interface ComputedTarget {
 export function computeTargets(
   links: readonly LinkRef[],
   ownDomains: OwnDomains,
+  options: TargetOptions = {},
 ): ComputedTarget[] {
-  const byUrl = new Map<string, ComputedTarget>();
-
+  const directByUrl = new Map<string, ComputedTarget>();
   for (const link of links) {
     if (!isOwnSiteUrl(link.url, ownDomains)) {
       continue;
     }
-    const existing = byUrl.get(link.url);
+    const existing = directByUrl.get(link.url);
     if (existing === undefined || ROLE_PRIORITY[link.role] < ROLE_PRIORITY[existing.role]) {
-      byUrl.set(link.url, { url: link.url, role: link.role });
+      directByUrl.set(link.url, { url: link.url, role: link.role });
     }
   }
 
-  return [...byUrl.values()].sort((a, b) => {
+  // What this interaction is about on the silo: where it happened (for a like
+  // or boost, the copied post) plus a link it replies to or quotes (another
+  // silo's spelling of the same relationship). A mention, card, or in-body
+  // citation points at the post without being about it, so it does not consult
+  // the mapping table; its own-site links still count as direct targets.
+  const mappings = options.mappings ?? [];
+  const mappedByUrl = new Map<string, ComputedTarget>();
+  if (mappings.length > 0) {
+    const triggerRoleByKey = new Map<string, LinkRole>();
+    const noteTrigger = (url: string, role: LinkRole): void => {
+      if (role !== 'reply-to' && role !== 'quoted-post') return;
+      const key = siloUrlKey(url, options.canonicalizeSiloUrl);
+      const existing = triggerRoleByKey.get(key);
+      if (existing === undefined || ROLE_PRIORITY[role] < ROLE_PRIORITY[existing]) {
+        triggerRoleByKey.set(key, role);
+      }
+    };
+    if (options.siloUrl !== undefined) {
+      noteTrigger(options.siloUrl, 'reply-to');
+    }
+    for (const link of links) {
+      noteTrigger(link.url, link.role);
+    }
+
+    for (const mapping of mappings) {
+      if (!isOwnSiteUrl(mapping.ownSiteUrl, ownDomains)) {
+        continue;
+      }
+      const triggerRole = triggerRoleByKey.get(
+        siloUrlKey(mapping.siloUrl, options.canonicalizeSiloUrl),
+      );
+      if (triggerRole === undefined) {
+        continue;
+      }
+      const direct = directByUrl.get(mapping.ownSiteUrl);
+      const role =
+        direct !== undefined && ROLE_PRIORITY[direct.role] < ROLE_PRIORITY[triggerRole]
+          ? direct.role
+          : triggerRole;
+      const existing = mappedByUrl.get(mapping.ownSiteUrl);
+      if (existing === undefined || ROLE_PRIORITY[role] < ROLE_PRIORITY[existing.role]) {
+        mappedByUrl.set(mapping.ownSiteUrl, { url: mapping.ownSiteUrl, role });
+      }
+    }
+  }
+
+  const targets = new Map<string, ComputedTarget>();
+  for (const target of [...mappedByUrl.values(), ...directByUrl.values()]) {
+    const existing = targets.get(target.url);
+    if (existing === undefined || ROLE_PRIORITY[target.role] < ROLE_PRIORITY[existing.role]) {
+      targets.set(target.url, target);
+    }
+  }
+  return [...targets.values()].sort((a, b) => {
     const byRole = ROLE_PRIORITY[a.role] - ROLE_PRIORITY[b.role];
     if (byRole !== 0) {
       return byRole;
@@ -60,3 +142,18 @@ export function computeTargets(
   });
 }
 
+/**
+ * The key under which a silo URL is compared with a mapping's silo URL. A
+ * canonical silo item id is preferred when the extension recognizes the URL;
+ * the raw URL is its own key, so an extension with no canonicalizer (or a URL
+ * on another instance) still matches an exactly equal mapping.
+ */
+function siloUrlKey(url: string, canonicalize?: (url: string) => string | null): string {
+  if (canonicalize !== undefined) {
+    const canonical = canonicalize(url);
+    if (canonical !== null && canonical !== '') {
+      return `silo:${canonical}`;
+    }
+  }
+  return `url:${url}`;
+}
