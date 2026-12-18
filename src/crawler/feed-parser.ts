@@ -17,6 +17,12 @@ export interface FeedDocumentInput {
   readonly body: string;
   readonly contentType?: string;
   readonly linkHeader?: string;
+  /**
+   * Set when this is an entry's permalink page. The parser then selects only
+   * that entry's u-syndication (plus the page's rel=syndication) instead of
+   * attributing linked entries on the same page to the requested post.
+   */
+  readonly permalink?: string;
 }
 
 export interface ParsedFeedEntry {
@@ -58,6 +64,13 @@ interface LinkElement {
   readonly inner: string;
 }
 
+interface HtmlEntryFact {
+  readonly urls: readonly string[];
+  readonly syndicationUrls: readonly string[];
+  readonly updatedAt?: string;
+  readonly publishedAt?: string;
+}
+
 interface MutableEntry {
   readonly permalink: string;
   readonly syndication: Set<string>;
@@ -74,7 +87,7 @@ export function parseFeedDocument(input: FeedDocumentInput): ParsedFeedDocument 
   const isHtml =
     contentType.includes('html') || /^(?:<!doctype\s+html|<html\b)/i.test(trimmed);
   if (isHtml) {
-    return parseHtmlDocument(body, input.url, input.linkHeader);
+    return parseHtmlDocument(body, input.url, input.linkHeader, input.permalink);
   }
 
   const isXml =
@@ -87,13 +100,14 @@ export function parseFeedDocument(input: FeedDocumentInput): ParsedFeedDocument 
     return parseXmlDocument(body, input.url, input.linkHeader);
   }
 
-  return parseHtmlDocument(body, input.url, input.linkHeader);
+  return parseHtmlDocument(body, input.url, input.linkHeader, input.permalink);
 }
 
 function parseHtmlDocument(
   body: string,
   url: string,
   linkHeader: string | undefined,
+  requestedPermalink: string | undefined,
 ): ParsedFeedDocument {
   let parsed: Mf2Document;
   try {
@@ -135,37 +149,45 @@ function parseHtmlDocument(
   };
   visit(parsed.items);
 
-  const rawEntries: ParsedFeedEntry[] = [];
-  const pageSyndication = new Set<string>();
-  for (const root of entryRoots) {
+  const entryFacts: HtmlEntryFact[] = entryRoots.map((root) => {
     const properties = root.properties ?? {};
-    const permalink = firstResolved(
-      propertyStrings(properties, 'url'),
-      url,
-      false,
-    );
+    const urls = resolvedValues(propertyStrings(properties, 'url'), url, false);
     const syndicationUrls = resolvedValues(
       propertyStrings(properties, 'syndication'),
       url,
       false,
     );
-    for (const syndication of syndicationUrls) pageSyndication.add(syndication);
+    return {
+      urls,
+      syndicationUrls,
+      updatedAt: firstValue(propertyStrings(properties, 'updated')),
+      publishedAt: firstValue(propertyStrings(properties, 'published')),
+    };
+  });
+
+  const rawEntries: ParsedFeedEntry[] = [];
+  for (const fact of entryFacts) {
+    const permalink = fact.urls[0];
     if (permalink === undefined) continue;
     rawEntries.push({
       permalink,
-      syndicationUrls,
-      ...(firstValue(propertyStrings(properties, 'updated')) === undefined
-        ? {}
-        : { updatedAt: firstValue(propertyStrings(properties, 'updated')) }),
-      ...(firstValue(propertyStrings(properties, 'published')) === undefined
-        ? {}
-        : { publishedAt: firstValue(propertyStrings(properties, 'published')) }),
+      syndicationUrls: fact.syndicationUrls,
+      ...(fact.updatedAt === undefined ? {} : { updatedAt: fact.updatedAt }),
+      ...(fact.publishedAt === undefined ? {} : { publishedAt: fact.publishedAt }),
     });
   }
 
+  const pageSyndication = new Set<string>();
   for (const [relation, urls] of Object.entries(parsed.rels ?? {})) {
     if (!relation.toLowerCase().split(/\s+/).includes('syndication')) continue;
     for (const value of resolvedValues(urls, url, false)) pageSyndication.add(value);
+  }
+  const chosenForPermalink =
+    requestedPermalink === undefined
+      ? entryFacts
+      : matchingEntryFacts(entryFacts, requestedPermalink);
+  for (const fact of chosenForPermalink) {
+    for (const syndication of fact.syndicationUrls) pageSyndication.add(syndication);
   }
 
   const nextFromDocument = firstResolved(nextRelationValues(parsed.rels), url, true);
@@ -194,6 +216,15 @@ function isAlternateFeedType(type: string | undefined): boolean {
     mediaType.includes('feed') ||
     mediaType.includes('xml')
   );
+}
+
+function matchingEntryFacts(
+  facts: readonly HtmlEntryFact[],
+  requestedPermalink: string,
+): readonly HtmlEntryFact[] {
+  const matching = facts.filter((fact) => fact.urls.includes(requestedPermalink));
+  if (matching.length > 0) return matching;
+  return facts.length === 1 ? facts : [];
 }
 
 function parseXmlDocument(
@@ -228,27 +259,8 @@ function parseXmlDocument(
 }
 
 function parseAtomEntry(block: string, base: string): ParsedFeedEntry {
-  const links = findElements(block, 'link');
-  const syndication = new Set<string>();
-  let permalink: string | undefined;
-
-  for (const link of links) {
-    const href = link.attrs.get('href');
-    if (href === undefined) continue;
-    const resolved = resolveHttpUrl(href, base, false);
-    if (resolved === undefined) continue;
-    const relation = (link.attrs.get('rel') ?? '').toLowerCase();
-    if (relation === 'syndication') {
-      syndication.add(resolved);
-    } else if (permalink === undefined && (relation === '' || relation === 'alternate')) {
-      permalink = resolved;
-    }
-  }
-
-  for (const value of findElements(block, 'syndication')) {
-    const resolved = resolveHttpUrl(xmlText(value.inner), base, false);
-    if (resolved !== undefined) syndication.add(resolved);
-  }
+  const { permalink: linkedPermalink, syndication } = scanEntryLinks(block, base, false);
+  let permalink = linkedPermalink;
 
   if (permalink === undefined) {
     const id = xmlText(findFirstElement(block, 'id')?.inner ?? '');
@@ -267,36 +279,8 @@ function parseAtomEntry(block: string, base: string): ParsedFeedEntry {
 }
 
 function parseRssEntry(block: string, base: string): ParsedFeedEntry {
-  const links = findElements(block, 'link');
-  const syndication = new Set<string>();
-  let permalink: string | undefined;
-
-  for (const link of links) {
-    const href = link.attrs.get('href');
-    const relation = (link.attrs.get('rel') ?? '').toLowerCase();
-    if (href !== undefined) {
-      const resolved = resolveHttpUrl(href, base, false);
-      if (resolved === undefined) continue;
-      if (relation === 'syndication') {
-        syndication.add(resolved);
-      } else if (
-        permalink === undefined &&
-        (relation === '' || relation === 'alternate')
-      ) {
-        permalink = resolved;
-      }
-      continue;
-    }
-    const value = resolveHttpUrl(xmlText(link.inner), base, false);
-    if (value !== undefined && relation === '' && permalink === undefined) {
-      permalink = value;
-    }
-  }
-
-  for (const value of findElements(block, 'syndication')) {
-    const resolved = resolveHttpUrl(xmlText(value.inner), base, false);
-    if (resolved !== undefined) syndication.add(resolved);
-  }
+  const { permalink: linkedPermalink, syndication } = scanEntryLinks(block, base, true);
+  let permalink = linkedPermalink;
 
   if (permalink === undefined) {
     const guid = findFirstElement(block, 'guid');
@@ -316,6 +300,43 @@ function parseRssEntry(block: string, base: string): ParsedFeedEntry {
     syndicationUrls: [...syndication],
     ...(updatedAt === undefined ? {} : { updatedAt }),
     ...(publishedAt === undefined ? {} : { publishedAt }),
+  };
+}
+
+function scanEntryLinks(
+  block: string,
+  base: string,
+  allowLinkText: boolean,
+): { readonly permalink?: string; readonly syndication: Set<string> } {
+  const syndication = new Set<string>();
+  let permalink: string | undefined;
+
+  for (const link of findElements(block, 'link')) {
+    const relation = (link.attrs.get('rel') ?? '').toLowerCase();
+    const href = link.attrs.get('href');
+    if (href === undefined) {
+      if (!allowLinkText || relation !== '' || permalink !== undefined) continue;
+      const resolved = resolveHttpUrl(xmlText(link.inner), base, false);
+      if (resolved !== undefined) permalink = resolved;
+      continue;
+    }
+    const resolved = resolveHttpUrl(href, base, false);
+    if (resolved === undefined) continue;
+    if (relation === 'syndication') {
+      syndication.add(resolved);
+    } else if (permalink === undefined && (relation === '' || relation === 'alternate')) {
+      permalink = resolved;
+    }
+  }
+
+  for (const value of findElements(block, 'syndication')) {
+    const resolved = resolveHttpUrl(xmlText(value.inner), base, false);
+    if (resolved !== undefined) syndication.add(resolved);
+  }
+
+  return {
+    ...(permalink === undefined ? {} : { permalink }),
+    syndication,
   };
 }
 

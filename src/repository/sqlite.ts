@@ -617,6 +617,11 @@ export class SqliteRepository implements Repository {
     return this.#all('SELECT * FROM crawled_pages ORDER BY own_site_url').map(toCrawledPage);
   }
 
+  async getCrawledPage(ownSiteUrl: string): Promise<CrawledPageRecord | undefined> {
+    const row = this.#one('SELECT * FROM crawled_pages WHERE own_site_url = ?', ownSiteUrl);
+    return row === undefined ? undefined : toCrawledPage(row);
+  }
+
   async recordCrawledPages(pages: readonly CrawledPageRecord[]): Promise<void> {
     if (pages.length === 0) return;
     await this.#write(() => {

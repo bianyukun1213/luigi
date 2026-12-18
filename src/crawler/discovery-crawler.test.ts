@@ -253,6 +253,37 @@ test('an entry with no syndication link in its feed copy is mapped by fetching i
   assert.deepEqual(permalinkGets(siteFixture.server), ['/posts/fallback']);
 });
 
+test('a permalink fallback reads only the requested entry syndication, not a related entry on the same page', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  siteFixture.page('/feed', feedPage([hEntry(siteFixture.origin, '/posts/mine')]));
+  const other = `${siteFixture.origin}/posts/other`;
+  siteFixture.page(
+    '/posts/mine',
+    '<!doctype html><html><body>' +
+      '<article class="h-entry">' +
+      `<a class="u-url" href="${siteFixture.origin}/posts/mine">mine</a>` +
+      `<a class="u-syndication" href="${COPY_1}">copy</a>` +
+      '</article>' +
+      '<article class="h-entry">' +
+      `<a class="u-url" href="${other}">other</a>` +
+      `<a class="u-syndication" href="${COPY_2}">unrelated copy</a>` +
+      '</article>' +
+      '</body></html>',
+  );
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  await (await crawlerFor(siteFixture, w)).run();
+
+  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
+  assert.equal(mappings.length, 1);
+  assert.equal(mappings[0]?.ownSiteUrl, `${siteFixture.origin}/posts/mine`);
+  assert.equal(mappings[0]?.siloUrl, COPY_1);
+});
+
 test('feed entries are fetched in order of update, then publication', async (t) => {
   const siteFixture = await site(t);
   siteFixture.page(

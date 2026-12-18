@@ -75,6 +75,11 @@ test('both repositories store the discovery schedule and replace a crawled page 
     assert.equal(pages.length, 2);
     assert.equal(pages[1]?.hasSyndication, true);
     assert.deepEqual(pages[1]?.lastExaminedAt, recheckedAt);
+    assert.equal(
+      (await repo.getCrawledPage('https://own.example/posts/b'))?.hasSyndication,
+      true,
+    );
+    assert.equal(await repo.getCrawledPage('https://own.example/posts/missing'), undefined);
 
     if (repo instanceof SqliteRepository) await repo.close();
   }

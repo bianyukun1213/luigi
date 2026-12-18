@@ -18,6 +18,7 @@ import type {
   Repository,
   SiloAccountRecord,
 } from '../repository/interface.ts';
+import { isActiveSyndicationMapping } from '../repository/interface.ts';
 import {
   interactionPath,
   renderAccountsPage,
@@ -219,7 +220,7 @@ export class AdminSurface {
           await this.#examinedViews(),
           {
             totalCount: mappings.length,
-            activeCount: mappings.filter((mapping) => mapping.manual || mapping.discovered).length,
+            activeCount: mappings.filter(isActiveSyndicationMapping).length,
             ...(discovery.lastRunAt === undefined
               ? {}
               : { lastDiscoveryAt: discovery.lastRunAt }),
@@ -336,7 +337,7 @@ export class AdminSurface {
       const discovery = await this.#repository.getDiscoveryState();
       sendJson(response, method, 200, {
         count: mappings.length,
-        activeCount: mappings.filter((mapping) => mapping.manual || mapping.discovered).length,
+        activeCount: mappings.filter(isActiveSyndicationMapping).length,
         lastDiscoveryAt: discovery.lastRunAt?.toISOString() ?? null,
         mappings,
       });

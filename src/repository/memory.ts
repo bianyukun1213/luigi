@@ -346,6 +346,10 @@ export class InMemoryRepository implements Repository {
       );
   }
 
+  async getCrawledPage(ownSiteUrl: string): Promise<CrawledPageRecord | undefined> {
+    return this.#maybe(this.#crawledPages.get(ownSiteUrl));
+  }
+
   async recordCrawledPages(pages: readonly CrawledPageRecord[]): Promise<void> {
     for (const page of pages) {
       this.#crawledPages.set(page.ownSiteUrl, copy(page));

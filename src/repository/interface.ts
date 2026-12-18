@@ -274,6 +274,7 @@ export interface Repository {
 
   // Discovery crawl state.
   listCrawledPages(): Promise<CrawledPageRecord[]>;
+  getCrawledPage(ownSiteUrl: string): Promise<CrawledPageRecord | undefined>;
   /** Insert or replace the crawler's reading for each supplied own-site post. */
   recordCrawledPages(pages: readonly CrawledPageRecord[]): Promise<void>;
   getDiscoveryState(): Promise<DiscoveryStateRecord>;

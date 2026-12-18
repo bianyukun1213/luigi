@@ -8,6 +8,7 @@ import type {
   SyndicationMappingRecord,
   TargetRecord,
 } from '../repository/interface.ts';
+import { isActiveSyndicationMapping } from '../repository/interface.ts';
 
 /**
  * The server-rendered read-only views under `/admin` (ticket 05).
@@ -117,7 +118,7 @@ export function renderMappingsPage(
   mappings: readonly SyndicationMappingRecord[],
   lastDiscoveryAt?: Date,
 ): string {
-  const active = mappings.filter((mapping) => mapping.manual || mapping.discovered).length;
+  const active = mappings.filter(isActiveSyndicationMapping).length;
   const rows =
     mappings.length === 0
       ? '<tr><td colspan="5">No syndication mappings have been discovered or imported yet.</td></tr>'
@@ -128,10 +129,7 @@ export function renderMappingsPage(
       '<p class="intro">Each mapping pairs a copied post on a silo with the own-site post it ' +
       'syndicates. The crawler maintains the discovered claims on its own schedule; a manual ' +
       'import stays active alongside them.</p>' +
-      '<p class="mappings-summary">Mappings: ' +
-      `<span class="mapping-count">${mappings.length}</span> total, ` +
-      `<span class="active-mapping-count">${active}</span> active. ` +
-      `Last discovery run: ${timestamp(lastDiscoveryAt, 'never')}.</p>` +
+      mappingsSummaryLine(mappings.length, active, lastDiscoveryAt) +
       '<table class="mappings">' +
       '<thead><tr><th>Own-site post</th><th>Silo copy</th><th>Manual claim</th>' +
       '<th>Discovered claim</th><th>Updated</th></tr></thead>' +
@@ -142,11 +140,21 @@ export function renderMappingsPage(
 function mappingsSummary(mappings: AdminMappingsSummary): string {
   return (
     '<h2>Syndication mappings</h2>' +
-    '<p class="mappings-summary">Mappings: ' +
-    `<span class="mapping-count">${mappings.totalCount}</span> total, ` +
-    `<span class="active-mapping-count">${mappings.activeCount}</span> active. ` +
-    `Last discovery run: ${timestamp(mappings.lastDiscoveryAt, 'never')}.</p>` +
+    mappingsSummaryLine(mappings.totalCount, mappings.activeCount, mappings.lastDiscoveryAt) +
     '<p><a href="/admin/mappings">View syndication mappings</a></p>'
+  );
+}
+
+function mappingsSummaryLine(
+  totalCount: number,
+  activeCount: number,
+  lastDiscoveryAt: Date | undefined,
+): string {
+  return (
+    '<p class="mappings-summary">Mappings: ' +
+    `<span class="mapping-count">${totalCount}</span> total, ` +
+    `<span class="active-mapping-count">${activeCount}</span> active. ` +
+    `Last discovery run: ${timestamp(lastDiscoveryAt, 'never')}.</p>`
   );
 }
 

@@ -9,7 +9,6 @@ import type {
   CrawledPageRecord,
   DiscoveredSyndicationUpdate,
   Repository,
-  SyndicationMappingRecord,
 } from '../repository/interface.ts';
 import type { ParsedFeedDocument } from './feed-parser.ts';
 import type { FeedDocumentParser } from './worker-feed-parser.ts';
@@ -126,13 +125,17 @@ export class DiscoveryCrawler {
   async #run(parser: FeedDocumentParser): Promise<DiscoveryResult> {
     this.#throwIfAborted();
     const examinedAt = this.#clock.now();
-    const pages = new Map<string, CrawledPageRecord>(
-      (await this.#repository.listCrawledPages()).map((page) => [page.ownSiteUrl, page]),
+    const priorMappingUrls = new Set(
+      (await this.#repository.listSyndicationMappings({ activeOnly: true }))
+        .filter(
+          (mapping) =>
+            mapping.discovered && isOwnSiteUrl(mapping.ownSiteUrl, this.#ownDomains),
+        )
+        .map((mapping) => mapping.ownSiteUrl),
     );
-    const priorMappings = await this.#repository.listSyndicationMappings({ activeOnly: true });
 
     const visitedDocuments = new Set<string>();
-    const seenPermalinks = new Set<string>();
+    const seenMappingUrls = new Set<string>();
     const successfulOwnDomains = new Set<string>();
     const feedQueue: string[] = [];
     const pendingUpdates = new Map<string, PendingUpdate>();
@@ -156,7 +159,6 @@ export class DiscoveryCrawler {
     };
 
     const markPage = (page: CrawledPageRecord): void => {
-      pages.set(page.ownSiteUrl, page);
       pendingPages.set(page.ownSiteUrl, page);
     };
 
@@ -236,6 +238,7 @@ export class DiscoveryCrawler {
 
     const parseDocument = async (
       document: Extract<FetchedDocument, { kind: 'ok' }>,
+      permalink?: string,
     ): Promise<ParsedFeedDocument | undefined> => {
       this.#throwIfAborted();
       try {
@@ -244,6 +247,7 @@ export class DiscoveryCrawler {
           body: document.body,
           ...(document.contentType === undefined ? {} : { contentType: document.contentType }),
           ...(document.linkHeader === undefined ? {} : { linkHeader: document.linkHeader }),
+          ...(permalink === undefined ? {} : { permalink }),
         });
       } catch (error) {
         this.#throwIfAborted();
@@ -265,7 +269,7 @@ export class DiscoveryCrawler {
 
       let siloUrls: string[] = [];
       if (fetched.kind === 'ok') {
-        const parsed = await parseDocument(fetched);
+        const parsed = await parseDocument(fetched, permalink);
         if (parsed === undefined) return;
         siloUrls = cleanSyndicationUrls(parsed.syndicationUrls);
       }
@@ -283,7 +287,7 @@ export class DiscoveryCrawler {
         this.#throwIfAborted();
         const permalink = entry.permalink;
         if (!isOwnSiteUrl(permalink, this.#ownDomains)) continue;
-        seenPermalinks.add(permalink);
+        if (priorMappingUrls.has(permalink)) seenMappingUrls.add(permalink);
         entriesExamined += 1;
         const feedVersion = entryFeedVersion(entry);
 
@@ -300,7 +304,7 @@ export class DiscoveryCrawler {
           continue;
         }
 
-        const prior = pages.get(permalink);
+        const prior = await this.#repository.getCrawledPage(permalink);
         if (
           prior !== undefined &&
           !prior.hasSyndication &&
@@ -371,15 +375,21 @@ export class DiscoveryCrawler {
       // use forever. Only reconcile when its own site's identity page was read
       // successfully this run, and confirm against the permalink rather than
       // treating absence from one feed as removal.
-      await reconcileMissingMappings(
-        priorMappings,
-        pages,
-        seenPermalinks,
-        successfulOwnDomains,
-        this.#ownDomains,
-        examinePermalink,
-        setUpdate,
-      );
+      const reconciled = new Set<string>();
+      for (const ownSiteUrl of priorMappingUrls) {
+        if (seenMappingUrls.has(ownSiteUrl) || reconciled.has(ownSiteUrl)) continue;
+        if (!isOwnSiteUrl(ownSiteUrl, this.#ownDomains)) continue;
+        const domain = domainOf(ownSiteUrl);
+        if (domain === null || !successfulOwnDomains.has(domain)) continue;
+        reconciled.add(ownSiteUrl);
+
+        const prior = await this.#repository.getCrawledPage(ownSiteUrl);
+        if (prior !== undefined && !prior.hasSyndication) {
+          setUpdate(ownSiteUrl, []);
+          continue;
+        }
+        await examinePermalink(ownSiteUrl, prior?.feedVersion);
+      }
       await flush();
     } finally {
       pendingUpdates.clear();
@@ -403,34 +413,6 @@ export class DiscoveryCrawler {
     const error = new Error('the discovery run was aborted');
     error.name = 'AbortError';
     throw error;
-  }
-}
-
-async function reconcileMissingMappings(
-  priorMappings: readonly SyndicationMappingRecord[],
-  pages: ReadonlyMap<string, CrawledPageRecord>,
-  seenPermalinks: ReadonlySet<string>,
-  successfulOwnDomains: ReadonlySet<string>,
-  ownDomains: OwnDomains,
-  examinePermalink: (permalink: string, feedVersion?: string) => Promise<void>,
-  setUpdate: (ownSiteUrl: string, siloUrls: readonly string[]) => void,
-): Promise<void> {
-  const checked = new Set<string>();
-  for (const mapping of priorMappings) {
-    if (!mapping.discovered) continue;
-    const ownSiteUrl = mapping.ownSiteUrl;
-    if (seenPermalinks.has(ownSiteUrl) || checked.has(ownSiteUrl)) continue;
-    if (!isOwnSiteUrl(ownSiteUrl, ownDomains)) continue;
-    const domain = domainOf(ownSiteUrl);
-    if (domain === null || !successfulOwnDomains.has(domain)) continue;
-    checked.add(ownSiteUrl);
-
-    const prior = pages.get(ownSiteUrl);
-    if (prior !== undefined && !prior.hasSyndication) {
-      setUpdate(ownSiteUrl, []);
-      continue;
-    }
-    await examinePermalink(ownSiteUrl, prior?.feedVersion);
   }
 }
 
