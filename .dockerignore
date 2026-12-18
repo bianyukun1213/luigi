@@ -1,0 +1,13 @@
+.git
+.gitignore
+.scratch
+node_modules
+bridgy-main
+docs
+data
+*.db
+*.db-wal
+*.db-shm
+.env
+luigi.config.json
+*.log

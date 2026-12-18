@@ -136,3 +136,7 @@ dist
 .pnp.*
 
 /bridgy-main
+
+# Local Docker configuration and data
+/luigi.config.json
+/data/
