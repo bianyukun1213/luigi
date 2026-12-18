@@ -53,8 +53,9 @@ optional settings are described in the table below.
 | `dataDir` | Required data directory. A relative path is resolved against the configuration file's directory. It is created if absent. |
 | `listen` | Required `host:port` the HTTP listener binds. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the wildcard `0.0.0.0` or `::`. Only the `host:port` syntax is validated. With a wildcard bind, local management links and the OAuth callback use `127.0.0.1` or `::1`. Reachability of the listener is controlled by the deployment network or firewall. |
 | `adminToken` | Required management token for the admin surface. |
-| `extensions` | Optional object keyed by extension id. The built-in `mastodon` extension reads its own `instanceUrl`, `clientId`, and `clientSecret` from this object. |
-| `outboundProxy` | Optional `http://` proxy origin such as `http://proxy:7890`; omit it or set it to `null` to keep direct connections. When present, extension requests (Mastodon API and token exchange, Telegram Bot API) are tunnelled through it with HTTP CONNECT, and the proxy resolves the target hostname. Webmention delivery and own-site discovery keep using the direct guarded client. Only an unauthenticated HTTP proxy origin is accepted; credentials, paths, queries, fragments, HTTPS proxies, and SOCKS proxies fail startup naming `outboundProxy`. |
+| `extensions` | Optional object keyed by extension id. The built-in `mastodon` extension reads its own `instanceUrl`, `clientId`, and `clientSecret` from this object. The `telegram` extension reads optional `apiBaseUrl` (default `https://api.telegram.org`; set a self-hosted Bot API base if needed), `longPollTimeoutSeconds`, and `pageSize`. |
+| `avatarStorage` | Optional S3-compatible avatar storage: required `endpoint`, `bucket`, `publicBaseUrl`; optional `region` (`auto`), `keyPrefix` (`avatars/`), `forcePathStyle` (`false`). Credentials come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and optional `AWS_SESSION_TOKEN`, never from this file. Omit the block to show profile text without avatars. See [Avatar storage in the deployment guide](docs/deployment.md#avatar-storage-optional). |
+| `outboundProxy` | Optional `http://` proxy origin such as `http://proxy:7890`; omit it or set it to `null` to keep direct connections. When present, extension requests (Mastodon API and token exchange, Telegram Bot API and photo downloads) and configured S3 avatar uploads are tunnelled through it with HTTP CONNECT, and the proxy resolves the target hostname. Webmention delivery and own-site discovery keep using the direct guarded client. Only an unauthenticated HTTP proxy origin is accepted; credentials, paths, queries, fragments, HTTPS proxies, and SOCKS proxies fail startup naming `outboundProxy`. |
 
 The configuration is read once at startup; a change takes effect on the next
 restart. Startup validates the configuration and key, takes an exclusive lock on
@@ -161,15 +162,38 @@ from standard input. The derived identity is stored on the silo account; the
 token is encrypted like every other silo credential.
 
 The extension long-polls the Bot API and persists the update offset, so a
-restart resumes from the last confirmed offset. It only calls `getMe` and
-`getUpdates`: the Bot API has no history or back-fill call for a bot and no
-channel-post reaction list, so the extension declares both capabilities
-unsupported. Direct replies to a channel post and replies anywhere in its
-discussion thread become `in-reply-to` Webmentions. A comment authored by the
-bot itself is refused by the core own-action policy and produces no stored
-interaction. Channel post URLs are recognized in both `t.me/<channel>/<id>`
-and private `t.me/c/<channel>/<id>` form, so a syndication mapping can point
-either at the post's own-site link or at the channel post itself.
+restart resumes from the last confirmed offset. It calls `getMe`, `getUpdates`,
+`getUserProfilePhotos`, and `getFile`, then downloads the returned file path
+from the configured Bot API base: the Bot API has no history or back-fill call
+for a bot and no channel-post reaction list, so the extension declares both
+capabilities unsupported. Direct replies to a channel post and replies anywhere
+in its discussion thread become `in-reply-to` Webmentions. A comment authored
+by the bot itself is refused by the core own-action policy and produces no
+stored interaction. Channel post URLs are recognized in both
+`t.me/<channel>/<id>` and private `t.me/c/<channel>/<id>` form, so a
+syndication mapping can point either at the post's own-site link or at the
+channel post itself.
+
+Comments carry the commenter's first and last name, `@username`, and
+`https://t.me/<username>` profile link when Telegram supplies them; a
+`sender_chat` attribution uses the chat title, username and downloadable chat
+photo. The bot token stays in the Bot API URL and configured credential only:
+it is redacted from errors and never appears in source pages, avatar
+descriptors, jobs, or logs. With avatar storage configured, the extension lists
+the commenter's current photo, tries its sizes from largest to smallest, and
+hands the first valid image under 1 MiB to the core. A transient photo lookup
+or download failure leaves the comment recorded and delivered while a durable
+job retries with the account's current credential; a missing or permanently
+invalid photo leaves only the avatar absent. To use a local Bot API server, set
+the optional base:
+
+```json
+{
+  "extensions": {
+    "telegram": { "apiBaseUrl": "http://127.0.0.1:8081" }
+  }
+}
+```
 
 The Bot API keeps undelivered updates for at most 24 hours and exposes no way
 to retrieve an expired update. When a successful poll sees an update-id

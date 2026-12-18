@@ -48,6 +48,48 @@ Every method receives `ctx` (`fetch`, `signal`, `logger`). Use `ctx.fetch` for a
 
 Exercised by: “the reference fixture canonicalizes only URLs on its own application origin”, “the reference fixture poll runs through the shared pipeline with the decrypted credential and its cursor”, “the reference fixture single-item capability is honoured when a source page is rendered”, and “the hostile fixture cannot influence a permanent source-page URL through its identifier encoding”.
 
+### Author profiles and avatars
+
+An extension may enrich the normalized interaction with `authorProfile`:
+
+```ts
+export interface AuthorProfile {
+  readonly displayName?: string; // trimmed; omit when empty
+  readonly handle?: string;      // e.g. "@username"; omit when empty
+  readonly profileUrl?: string;  // absolute http(s) URL from the silo
+  readonly avatar?: AuthorAvatar;
+}
+export type AuthorAvatar =
+  | { readonly kind: 'bytes'; readonly bytes: Uint8Array; readonly mediaType?: string }
+  | { readonly kind: 'descriptor'; readonly descriptor: string };
+```
+
+Every value is untrusted silo text: the core trims and escapes it when rendering. Omit missing values so the source page can fall through display name, handle, then author identity for the visible name and page title. The `authorIdentity` used for own-action detection and matching stays unchanged.
+
+`normalize` must remain pure and synchronous. Download avatar candidate bytes during `fetchItems` or `fetchItem`, using only `ctx.fetch` so the core's timeouts, redirects, response ceiling and address or proxy routing apply, then carry the result on the item into normalization. A temporary download failure can be carried as a small retry descriptor instead of failing the poll or blocking Webmention delivery. A missing, invalid or oversized image leaves only the avatar absent; the text profile remains. Profile data is a per-interaction snapshot, and a profile-only change refreshes the page bytes and ETag without triggering Webmention redelivery.
+
+A descriptor is extension-owned and stored durably with the interaction's avatar job. Keep it small and credential-free: a public URL, or a silo-native user or file identifier the extension can resolve again. Never put a bearer credential, access token, bot token or a token-bearing download URL in a descriptor, job, log entry, error message or page. Errors thrown from fetch or avatar code must be redacted the same way.
+
+To let the core retry a download after the poll finishes, implement the optional method:
+
+```ts
+fetchAvatar?(
+  ctx: ExtensionContext,
+  identity: SiloIdentity,
+  authorIdentity: string,
+  descriptor: string,
+  credential: string,
+): Promise<DeferredAvatarResult>;
+
+export type DeferredAvatarResult =
+  | { readonly kind: 'bytes'; readonly bytes: Uint8Array; readonly mediaType?: string }
+  | { readonly kind: 'unavailable' };
+```
+
+The core calls it with the stored descriptor and the account's current decrypted credential, so a reconnected account uses its fresh credential. Use only the injected `ctx` client. Return candidate bytes, or `{ kind: 'unavailable' }` for a permanently missing or invalid image so the job is discarded. Throw for transient transport, rate-limit or server failures so the core retries with exponential backoff and no attempt cap. Validate or reject a malformed descriptor as `unavailable` without making a request.
+
+The core, not the extension, owns the final rules: it accepts only JPEG, PNG, WebP or GIF verified from the image bytes, enforces the 1 MiB ceiling, computes the SHA-256, uploads to the operator-configured S3-compatible storage, constructs the public avatar URL and stores snapshots. Extensions never see storage settings and never construct a `luigi` URL. An extension with no `authorProfile`, no avatar or no `fetchAvatar` remains valid; its interactions render the existing identity fallback.
+
 ## 4. Register it
 
 Add the extension to `createExtensionRegistry()` in [`src/extensions/index.ts`](../src/extensions/index.ts) when it ships with `luigi`. Tests register fixtures directly:
