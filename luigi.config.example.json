@@ -5,5 +5,13 @@
   "listen": "127.0.0.1:8731",
   "adminToken": "replace-with-a-long-random-token",
   "extensions": {},
-  "outboundProxy": null
+  "outboundProxy": null,
+  "avatarStorage": {
+    "endpoint": "https://account-id.r2.cloudflarestorage.com",
+    "bucket": "luigi-avatars",
+    "publicBaseUrl": "https://avatars.example.com",
+    "region": "auto",
+    "keyPrefix": "avatars/",
+    "forcePathStyle": false
+  }
 }

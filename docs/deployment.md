@@ -130,8 +130,9 @@ top-level settings are read once at startup.
 | `dataDir` | Yes | Non-empty directory path holding the SQLite database. A relative path is resolved against the config file's directory. It is created if absent. One process at a time may hold this directory. |
 | `listen` | Yes | `host:port` for the single HTTP listener. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the unspecified wildcard `0.0.0.0` / `::`. Only the `host:port` syntax and port range are validated. Port `0` asks the operating system for a free port and is useful in tests. A wildcard bind accepts loopback connections; local management links and the OAuth callback use `127.0.0.1` or `::1`. The deployment's firewall, security group, or container network controls which networks can reach the listener. |
 | `adminToken` | Yes | Non-empty management token used verbatim. The CLI sends it in `Authorization: Bearer`; the browser enters with `<admin root>?token=…` (`/admin` or `/luigi/admin`), receives an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
-| `extensions` | No | JSON object keyed by registered extension id. `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`; the Telegram extension needs no config block. Omit the object when there are no per-extension settings. |
-| `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`; omit it or set it to `null` to keep direct connections, as the starter sample does. Port defaults to `80`. Credentials, a path, query, fragment, any other scheme, and port `0` fail startup naming `outboundProxy`. It carries extension traffic only; see [Outbound proxy for silo traffic](#outbound-proxy-for-silo-traffic). |
+| `extensions` | No | JSON object keyed by registered extension id. `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`. `telegram` reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint), `longPollTimeoutSeconds` (0–10) and `pageSize` (1–100). Omit the object when there are no per-extension settings. |
+| `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`; omit it or set it to `null` to keep direct connections, as the starter sample does. Port defaults to `80`. Credentials, a path, query, fragment, any other scheme, and port `0` fail startup naming `outboundProxy`. It carries extension traffic and configured avatar uploads; see [Outbound proxy for silo traffic](#outbound-proxy-for-silo-traffic). |
+| `avatarStorage` | No | Optional S3-compatible store for immutable, content-addressed avatars. Requires `endpoint`, `bucket`, and `publicBaseUrl`; `region` defaults to `auto`, `keyPrefix` to `avatars/`, and `forcePathStyle` to `false`. Credentials come only from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with optional `AWS_SESSION_TOKEN`. Omit the block to disable avatar work while profile text still renders. See [Avatar storage](#avatar-storage-optional). |
 
 Invalid JSON, a missing required setting, an empty `ownSites`, malformed
 `listen` syntax, and an invalid `publicUrl`, `dataDir`, or `adminToken` each
@@ -177,12 +178,77 @@ internal network, especially since proxy credentials are not supported. Scheme
 validation and the per-hop redirect check still run before every tunnel is
 opened.
 
-Only extension traffic is proxied. Webmention endpoint discovery and delivery,
-and the own-site discovery crawler, keep using the direct guarded client. The
-proxy must be able to reach the Mastodon instance and `api.telegram.org`.
+Extension traffic and operator-configured avatar storage uploads use the proxy.
+Webmention endpoint discovery and delivery, and the own-site discovery crawler,
+keep using the direct guarded client. The proxy must be able to reach the
+Mastodon instance, `api.telegram.org` (or the configured Bot API base), and the
+configured `avatarStorage.endpoint` when avatars are enabled.
 Mastodon's authorization page is opened by the user's browser, so that browser
 also needs a route to the instance; the server-side token exchange uses the
 configured proxy.
+
+## Avatar storage (optional)
+
+Author profiles carry display names, handles, profile links and, when
+`avatarStorage` is configured, avatars. The block is optional: when it is
+omitted or `null`, no avatar download or upload is attempted and source pages
+show profile text without an image.
+
+The motivating deployment uploads to Cloudflare R2's S3 endpoint and publishes
+through an EdgeOne cache in front of the bucket:
+
+```json
+{
+  "avatarStorage": {
+    "endpoint": "https://<accountid>.r2.cloudflarestorage.com",
+    "bucket": "luigi-avatars",
+    "publicBaseUrl": "https://bucket-eo.hollisdevhub.com",
+    "region": "auto",
+    "keyPrefix": "avatars/",
+    "forcePathStyle": false
+  }
+}
+```
+
+- `endpoint` is the absolute HTTP(S) upload endpoint; a trailing slash is
+  removed. `bucket` is a non-empty bucket name without whitespace, slashes, or
+  `..`. `publicBaseUrl` is the absolute public origin and optional path that
+  rendered `img.u-photo` URLs use; it rejects credentials, query strings and
+  fragments. Uploads go to the S3 endpoint while page URLs use `publicBaseUrl`,
+  so the cache/origin host can differ from the upload host.
+- `region` defaults to `auto` (the R2 setting), `keyPrefix` defaults to
+  `avatars/`, and `forcePathStyle` defaults to `false` (virtual-host style).
+  Set `forcePathStyle` to `true` for endpoints such as a local MinIO that
+  expect `/bucket/key` paths.
+- Put the S3 credentials in the environment, never in the JSON file:
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are required when the block is
+  present; `AWS_SESSION_TOKEN` is optional. A missing required variable fails
+  startup with a message naming it. A malformed `avatarStorage` setting fails
+  startup naming that setting.
+- No connectivity probe runs at startup. A storage outage does not stop the
+  service from serving existing pages or polling; avatar work is retried by the
+  background loop from five seconds up to thirty minutes, with no attempt cap.
+- `luigi` issues single-object `PUT` requests through the official S3 SDK; it
+  never creates buckets, lists objects, deletes old avatars, or manages cache
+  rules. The bucket must be readable by the public (or fronted by EdgeOne
+  configured to fetch from that bucket origin) for `publicBaseUrl` URLs to
+  resolve. Each object is stored with the validated `Content-Type` and
+  `Cache-Control: public, max-age=31536000, immutable`.
+- Object keys are `<keyPrefix><sha256>.<extension>`, with the extension derived
+  from the magic bytes. Identical avatars share one object; a changed image is a
+  new immutable URL. Old objects stay in place, and content-addressed URLs need
+  no cache purge.
+- Only JPEG, PNG, WebP and GIF bytes under 1 MiB are accepted; HTML, SVG,
+  mislabeled content and oversized images are discarded permanently for that
+  observation.
+
+Telegram uses the Bot API to list a commenter's profile photos, resolves the
+file path with `getFile`, and downloads the bytes from the configured
+`extensions.telegram.apiBaseUrl` (including a local Bot API server). The bot
+token is never written to a source page, avatar descriptor, job, or log entry;
+transient photo lookup or download failures leave the comment recorded and
+delivered, with a durable retry job that later uses the account's current
+credential.
 
 ## Bind, proxy, and admin boundary
 
@@ -340,6 +406,10 @@ The operational events are:
   `syndication mapping reading applied` records discovery's active or retracted
   claims for one own-site post. `applied schema migration` records each
   migration at startup.
+  Avatar work logs `avatar job enqueued`, `avatar download attempted` /
+  `failed` / `recovered`, `avatar upload attempted` / `failed` / `recovered`,
+  and `avatar permanently discarded`, with job, interaction, account, mode,
+  attempt and next-attempt fields and no credentials, tokens or image bytes.
   Unexpected HTTP and background-loop failures are logged with their error.
 
 ## Local demonstration

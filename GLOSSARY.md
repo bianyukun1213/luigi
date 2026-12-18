@@ -47,6 +47,18 @@ _Avoid_: response, activity, reaction, event
 **normalization**: An extension's pure, network-free transformation of one silo-native item into an **interaction**. Pure means the same input always yields the same output, which is what makes it testable in isolation.
 _Avoid_: conversion, mapping, adaptation
 
+**author identity**: An extension's stable comparable key for the author of one **interaction**, used for own-action detection, deduplication and matching. It stays internal; it is never the preferred visible author name.
+_Avoid_: username, display name, author profile
+
+**author profile**: The presentation snapshot an extension supplies for one **interaction**'s author: optional display name, handle, profile URL and avatar, stored per interaction. Missing values fall back in the source page from display name to handle to **author identity**.
+_Avoid_: silo account, account identity
+
+**avatar descriptor**: A small extension-owned retry value stored in an avatar job. It identifies the work still needed to obtain an image, such as a public URL or a silo-native user or file identifier, and never carries a bearer credential, bot token or token-bearing URL.
+_Avoid_: avatar URL, download link
+
+**avatar job**: A durable unit of pending avatar work for one interaction, either waiting for bytes named by an **avatar descriptor** (download) or holding validated image bytes to upload (upload). It carries attempts, the last error and the next attempt time, survives restarts, and is deleted when it completes or a newer observation supersedes it.
+_Avoid_: upload queue entry, thumbnail task
+
 **classification**: The step that decides whether a fetched silo item is a propagatable **interaction**, one of the user's **own posts**, or neither. The outcome that is neither produces no record.
 _Avoid_: filtering, screening, type inference
 
