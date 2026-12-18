@@ -161,6 +161,7 @@ export class Pipeline {
         identity,
         credential,
         disabledAt: undefined,
+        disabledReason: undefined,
         credentialError: undefined,
         // A fresh grant is polled promptly, like a new account: the quickest way
         // to show the user that the connection works is to use it.
@@ -192,6 +193,7 @@ export class Pipeline {
       ...account,
       credential: '',
       disabledAt: account.disabledAt ?? this.#clock.now(),
+      disabledReason: 'the account was disconnected from the CLI',
       credentialError: undefined,
       nextPollAt: undefined,
       pollIntervalMs: undefined,

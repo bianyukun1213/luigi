@@ -4,12 +4,12 @@
 
 **Blocked by:** 04 (cli-accounts)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A first visit to `/admin?token=<valid>` responds with a redirect to the token-free address and a `Set-Cookie` that is `HttpOnly` and `SameSite=Strict`.
-- [ ] Following the redirect with that cookie returns the account list; without the cookie the admin route returns 401.
-- [ ] A wrong token, a missing token, and a wrong cookie each get 401 on admin routes; source pages stay reachable with no token and no cookie.
-- [ ] Rendered pages after the first visit contain the token in no link and no form action.
-- [ ] The account list shows each account's extension, identity, last successful poll, last delivery, and current interval.
-- [ ] An account that is disabled or needs its credential entered again is shown with that reason.
-- [ ] The own-sites view lists exactly the configured `ownSites`, and offers no edit control.
+- [x] A first visit to `/admin?token=<valid>` responds with a redirect to the token-free address and a `Set-Cookie` that is `HttpOnly` and `SameSite=Strict`.
+- [x] Following the redirect with that cookie returns the account list; without the cookie the admin route returns 401.
+- [x] A wrong token, a missing token, and a wrong cookie each get 401 on admin routes; source pages stay reachable with no token and no cookie.
+- [x] Rendered pages after the first visit contain the token in no link and no form action.
+- [x] The account list shows each account's extension, identity, last successful poll, last delivery, and current interval.
+- [x] An account that is disabled or needs its credential entered again is shown with that reason.
+- [x] The own-sites view lists exactly the configured `ownSites`, and offers no edit control.

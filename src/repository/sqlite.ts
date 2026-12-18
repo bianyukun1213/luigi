@@ -153,8 +153,8 @@ export class SqliteRepository implements Repository {
             `INSERT INTO silo_accounts
                (id, extension_id, identity_account, identity_json, credential,
                 cursor, last_polled_at, next_poll_at, poll_interval_ms, disabled_at,
-                credential_error, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                disabled_reason, credential_error, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -167,6 +167,7 @@ export class SqliteRepository implements Repository {
             bindInstant(account.nextPollAt),
             bindInteger(account.pollIntervalMs),
             bindInstant(account.disabledAt),
+            bindText(account.disabledReason),
             bindText(account.credentialError),
             toEpoch(this.#clock.now()),
           );
@@ -203,7 +204,8 @@ export class SqliteRepository implements Repository {
           `UPDATE silo_accounts SET
              extension_id = ?, identity_account = ?, identity_json = ?,
              credential = ?, cursor = ?, last_polled_at = ?, next_poll_at = ?,
-             poll_interval_ms = ?, disabled_at = ?, credential_error = ?
+             poll_interval_ms = ?, disabled_at = ?, disabled_reason = ?,
+             credential_error = ?
            WHERE id = ?`,
         )
         .run(
@@ -216,6 +218,7 @@ export class SqliteRepository implements Repository {
           bindInstant(account.nextPollAt),
           bindInteger(account.pollIntervalMs),
           bindInstant(account.disabledAt),
+          bindText(account.disabledReason),
           bindText(account.credentialError),
           account.id,
         );
@@ -551,6 +554,7 @@ function toSiloAccount(row: Row): SiloAccountRecord {
     nextPollAt: optionalInstantAt(row, 'next_poll_at'),
     pollIntervalMs: optionalIntegerAt(row, 'poll_interval_ms'),
     disabledAt: optionalInstantAt(row, 'disabled_at'),
+    disabledReason: optionalTextAt(row, 'disabled_reason'),
     credentialError: optionalTextAt(row, 'credential_error'),
     createdAt: instantAt(row, 'created_at'),
   };

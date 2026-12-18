@@ -43,6 +43,12 @@ export interface SiloAccountRecord {
   readonly pollIntervalMs?: number;
   readonly disabledAt?: Date;
   /**
+   * Why the account is disabled: the error the extension classified as
+   * disabling, or that the CLI disconnected it. Present with `disabledAt`;
+   * cleared when a fresh credential reconnects the account.
+   */
+  readonly disabledReason?: string;
+  /**
    * The reason the stored credential could not be decrypted under the current
    * key. Present means the credential must be entered again: the account
    * stops being polled until a connect writes a fresh credential and clears it.

@@ -1,5 +1,6 @@
 import type { InteractionType } from './interaction-types.ts';
 import { MF2_MENTION_PROPERTY, MF2_PROPERTY } from './interaction-types.ts';
+import { escapeHtml } from './html.ts';
 
 /**
  * The document served at a Webmention `source` URL.
@@ -29,18 +30,6 @@ export interface SourcePageView {
   /** The currently linked targets, most significant first. Never rewritten. */
   readonly targetUrls: readonly string[];
   readonly state: 'live' | 'tombstone';
-}
-
-const ESCAPES: Readonly<Record<string, string>> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-};
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => ESCAPES[char] ?? char);
 }
 
 function hostOf(url: string): string {

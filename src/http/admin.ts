@@ -7,7 +7,15 @@ import { silentLogger } from '../core/logger.ts';
 import type { Pipeline } from '../core/pipeline.ts';
 import type { CredentialFlow } from '../extension/interface.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
-import type { Repository, SiloAccountRecord } from '../repository/interface.ts';
+import type {
+  DeliveryState,
+  Repository,
+  SiloAccountRecord,
+} from '../repository/interface.ts';
+import { renderAccountsPage, renderOwnSitesPage } from './admin-views.ts';
+import type { AdminAccountView } from './admin-views.ts';
+
+export type { AdminAccountView } from './admin-views.ts';
 
 /**
  * The loopback admin surface (ADR-0012).
@@ -23,19 +31,6 @@ import type { Repository, SiloAccountRecord } from '../repository/interface.ts';
 export const ADMIN_CALLBACK_PATH = '/admin/oauth/callback';
 export const ADMIN_COOKIE_NAME = 'luigi_admin';
 
-export interface AdminAccountView {
-  readonly id: string;
-  readonly extensionId: string;
-  readonly identity: SiloAccountRecord['identity'];
-  readonly lastPolledAt?: Date;
-  readonly nextPollAt?: Date;
-  readonly pollIntervalMs?: number;
-  readonly disabledAt?: Date;
-  readonly credentialError?: string;
-  readonly createdAt: Date;
-  readonly connected: boolean;
-}
-
 export interface AdminExtensionView {
   readonly id: string;
   readonly displayName: string;
@@ -47,6 +42,8 @@ export interface AdminSurfaceOptions {
   readonly repository: Repository;
   readonly registry: ExtensionRegistry;
   readonly token: string;
+  /** The canonical own-site domains from configuration, shown read-only. */
+  readonly ownSites: readonly string[];
   /** The loopback origin the listener is actually reachable at. */
   readonly localBaseUrl: () => string;
   readonly logger?: Logger;
@@ -95,6 +92,7 @@ export class AdminSurface {
   readonly #repository: Repository;
   readonly #registry: ExtensionRegistry;
   readonly #token: string;
+  readonly #ownSites: readonly string[];
   readonly #localBaseUrl: () => string;
   readonly #logger: Logger;
   readonly #onAccountsChanged: (() => void) | undefined;
@@ -106,6 +104,7 @@ export class AdminSurface {
     this.#repository = options.repository;
     this.#registry = options.registry;
     this.#token = options.token;
+    this.#ownSites = options.ownSites;
     this.#localBaseUrl = options.localBaseUrl;
     this.#logger = options.logger ?? silentLogger;
     this.#onAccountsChanged = options.onAccountsChanged;
@@ -186,13 +185,21 @@ export class AdminSurface {
         methodNotAllowed(response, method, 'GET, HEAD');
         return;
       }
-      sendHtml(
-        response,
-        method,
-        200,
-        '<!doctype html><html><head><meta charset="utf-8"><title>luigi admin</title></head>' +
-          '<body><h1>luigi</h1><p>luigi is running.</p></body></html>',
-      );
+      const accounts = await this.#accountViews();
+      const rows = accounts.map((account) => ({
+        ...account,
+        extensionName: this.#registry.get(account.extensionId)?.displayName,
+      }));
+      sendHtml(response, method, 200, renderAccountsPage(rows));
+      return;
+    }
+
+    if (pathname === '/admin/own-sites') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        methodNotAllowed(response, method, 'GET, HEAD');
+        return;
+      }
+      sendHtml(response, method, 200, renderOwnSitesPage(this.#ownSites));
       return;
     }
 
@@ -227,7 +234,7 @@ export class AdminSurface {
 
     if (pathname === '/admin/api/accounts') {
       if (method === 'GET' || method === 'HEAD') {
-        const accounts = (await this.#repository.listSiloAccounts()).map(toAccountView);
+        const accounts = await this.#accountViews();
         sendJson(response, method, 200, { accounts });
         return;
       }
@@ -242,7 +249,7 @@ export class AdminSurface {
         try {
           const account = await this.#pipeline.connectAccount({ extensionId, credential });
           this.#onAccountsChanged?.();
-          sendJson(response, method, 200, { account: toAccountView(account) });
+          sendJson(response, method, 200, { account: await this.#accountView(account) });
         } catch (error) {
           throw new HttpRequestError(502, errorMessage(error));
         }
@@ -298,7 +305,7 @@ export class AdminSurface {
         throw new HttpRequestError(404, `no such silo account: ${id}`);
       }
       this.#onAccountsChanged?.();
-      sendJson(response, method, 200, { account: toAccountView(account) });
+      sendJson(response, method, 200, { account: await this.#accountView(account) });
       return;
     }
 
@@ -412,7 +419,7 @@ export class AdminSurface {
         credential: code,
       });
       flow.status = 'completed';
-      flow.account = toAccountView(account);
+      flow.account = await this.#accountView(account);
       this.#onAccountsChanged?.();
       sendHtml(
         response,
@@ -435,6 +442,19 @@ export class AdminSurface {
   }
 
   // -- authentication -----------------------------------------------------------
+
+  async #accountViews(): Promise<AdminAccountView[]> {
+    const accounts = await this.#repository.listSiloAccounts();
+    const views: AdminAccountView[] = [];
+    for (const account of accounts) {
+      views.push(await this.#accountView(account));
+    }
+    return views;
+  }
+
+  async #accountView(account: SiloAccountRecord): Promise<AdminAccountView> {
+    return toAccountView(account, await findLastDelivery(this.#repository, account.id));
+  }
 
   #isAuthorized(request: IncomingMessage): boolean {
     const header = request.headers.authorization;
@@ -470,15 +490,49 @@ export class AdminSurface {
   }
 }
 
-function toAccountView(account: SiloAccountRecord): AdminAccountView {
+interface LastDelivery {
+  readonly at: Date;
+  readonly state: DeliveryState;
+}
+
+/**
+ * The latest delivery attempt for one account: the newest `lastAttemptAt`
+ * among the targets of the interactions that account produced.
+ */
+async function findLastDelivery(
+  repository: Repository,
+  siloAccountId: string,
+): Promise<LastDelivery | undefined> {
+  let latest: LastDelivery | undefined;
+  for (const interaction of await repository.listInteractions(siloAccountId)) {
+    const page = await repository.findSourcePageByInteraction(interaction.id);
+    if (page === undefined) continue;
+    for (const target of await repository.listTargets(page.id)) {
+      const at = target.lastAttemptAt;
+      if (at === undefined) continue;
+      if (latest === undefined || at.getTime() > latest.at.getTime()) {
+        latest = { at, state: target.state };
+      }
+    }
+  }
+  return latest;
+}
+
+function toAccountView(
+  account: SiloAccountRecord,
+  lastDelivery?: LastDelivery,
+): AdminAccountView {
   return {
     id: account.id,
     extensionId: account.extensionId,
     identity: account.identity,
     lastPolledAt: account.lastPolledAt,
+    lastDeliveryAt: lastDelivery?.at,
+    lastDeliveryState: lastDelivery?.state,
     nextPollAt: account.nextPollAt,
     pollIntervalMs: account.pollIntervalMs,
     disabledAt: account.disabledAt,
+    disabledReason: account.disabledReason,
     credentialError: account.credentialError,
     createdAt: account.createdAt,
     connected:

@@ -118,6 +118,11 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
     name: 'silo account credential error',
     statements: [`ALTER TABLE silo_accounts ADD COLUMN credential_error TEXT`],
   },
+  {
+    version: 3,
+    name: 'silo account disabled reason',
+    statements: [`ALTER TABLE silo_accounts ADD COLUMN disabled_reason TEXT`],
+  },
 ];
 
 /** The newest schema version this build knows how to produce. */

@@ -532,6 +532,7 @@ test('disconnecting deletes the stored credential and stops polling, and reconne
   assert.ok(after !== undefined, 'the account record and its history survive disconnect');
   assert.equal(after.credential, '', 'the stored credential is gone');
   assert.ok(after.disabledAt instanceof Date, 'the account is stopped');
+  assert.match(after.disabledReason ?? '', /disconnected/i, 'and says why it is disabled');
   const fetchCount = extension.log.calls.filter((call) => call.method === 'fetchItems').length;
   await service.scheduler.tick();
   assert.equal(
@@ -547,6 +548,7 @@ test('disconnecting deletes the stored credential and stops polling, and reconne
   assert.equal(reconnected.code, 0, reconnected.stderr);
   const restored = await service.repository.getSiloAccount(account.id);
   assert.equal(restored?.disabledAt, undefined);
+  assert.equal(restored?.disabledReason, undefined);
   assert.equal(testCredentialCipher().decrypt(restored?.credential ?? ''), 'new-token');
   await waitFor(
     () => extension.log.calls.filter((call) => call.method === 'fetchItems').length > fetchCount,

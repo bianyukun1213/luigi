@@ -245,6 +245,7 @@ test('a credential the silo rejects disables the account instead of retrying it 
 
   const account = await accountOf(w);
   assert.ok(account.disabledAt instanceof Date, 'the account records that it was disabled');
+  assert.equal(account.disabledReason, 'token revoked', 'and the error that disabled it');
 
   w.clock.advance(90 * 24 * 3_600_000);
   assert.deepEqual((await scheduler.tick()).runs, [], 'and it is not polled again');

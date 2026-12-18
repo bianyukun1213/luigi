@@ -231,6 +231,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       repository,
       registry,
       token: config.adminToken,
+      ownSites: config.ownSites,
       localBaseUrl: () => localUrl,
       logger,
       onAccountsChanged: () => scheduler?.wake(),

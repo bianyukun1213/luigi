@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import { CredentialDecryptionError } from '../core/credential-cipher.ts';
+import { errorMessage } from '../core/errors.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import type { CoreServices } from '../core/services.ts';
@@ -252,7 +253,7 @@ export class PollScheduler {
       if (disposition === 'disable') {
         // The silo refused the credential: no interval makes this poll succeed,
         // so the account stops being polled until someone connects it again.
-        await this.#update(account, { disabledAt: now });
+        await this.#update(account, { disabledAt: now, disabledReason: errorMessage(error) });
         this.#logger.warn('silo account disabled', {
           siloAccountId: account.id,
           extensionId: extension.id,

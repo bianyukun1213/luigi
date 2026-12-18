@@ -58,6 +58,15 @@ system releases the lock when the holding process exits or is killed.
 Source pages are served from the loopback listener at `/i/<opaqueId>` with no
 token, and the URL rendered in each page is built from `publicUrl`.
 
+The management link printed by `luigi link` opens the read-only admin web UI on
+the loopback listener. The first visit to `/admin?token=…` sets an `HttpOnly`,
+`SameSite=Strict` cookie and redirects to `/admin` with the token removed from
+the address. The accounts view at `/admin` shows each silo account's extension,
+identity, last successful poll, last delivery, current interval, and any
+disabled or credential-re-entry state with its reason. The own-sites view at
+`/admin/own-sites` lists the configured `ownSites`. Accounts and own sites are
+read-only in the browser; connect and disconnect accounts from the CLI.
+
 ```sh
 LUIGI_ENCRYPTION_KEY=<64 hex characters> node src/cli.ts serve --config ./luigi.config.json
 ```
