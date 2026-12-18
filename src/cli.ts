@@ -1,22 +1,29 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-import { DEFAULT_CONFIG_PATH } from './config/configuration.ts';
+import {
+  DEFAULT_CONFIG_PATH,
+  formatListenAddress,
+  loadConfiguration,
+} from './config/configuration.ts';
 import { ENCRYPTION_KEY_ENV } from './core/credential-cipher.ts';
 import { errorMessage } from './core/errors.ts';
 import type { Logger } from './core/logger.ts';
 import type { ConfiguredServiceOptions } from './service/service.ts';
 import { startConfiguredService } from './service/service.ts';
 import type { ConfiguredService } from './service/service.ts';
+import type { CredentialFlow } from './extension/interface.ts';
 
 /**
  * The `luigi` command.
  *
- * Ticket 03 owns `serve`: read one hand-written configuration file, validate
- * the one key, and run the single process until it is stopped. Account
- * commands are added on top of this same entry point by ticket 04.
+ * `serve` is the one long-running process. Every other command is a client of
+ * that process over the loopback admin API: it reads the management token and
+ * listener address from the same hand-written configuration file, sends the
+ * token in the Authorization header, and lets the service process do the work.
  */
 
 export interface CliDependencies {
@@ -26,6 +33,13 @@ export interface CliDependencies {
   readonly stderr?: (text: string) => void;
   /** Abort when a caller (or a test) wants the serving command to stop. */
   readonly signal?: AbortSignal;
+  /**
+   * The stream a paste-token prompt reads from. A string is accepted so a test
+   * can supply a line without owning a stream.
+   */
+  readonly stdin?: NodeJS.ReadableStream | string;
+  /** Defaults to the process's global fetch. */
+  readonly fetch?: typeof globalThis.fetch;
   /** Injectable service seams, used by tests to register fixture extensions. */
   readonly serviceOptions?: Omit<ConfiguredServiceOptions, 'configPath' | 'env'>;
 }
@@ -37,59 +51,115 @@ class CliUsageError extends Error {
   }
 }
 
+class ServiceUnreachableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ServiceUnreachableError';
+  }
+}
+
+class AdminHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'AdminHttpError';
+    this.status = status;
+  }
+}
+
 const HELP = [
   'usage: luigi <command> [options]',
   '',
   'commands:',
-  '  serve [--config <path>]   start the service in this process',
+  '  serve [--config <path>]              start the service in this process',
+  '  connect <extension> [--config <path>]',
+  '                                      connect a silo account through the',
+  "                                      extension's declared credential flow",
+  '  disconnect <account> [--config <path>]',
+  '                                      delete an account credential and stop polling it',
+  '  link [--config <path>]              print the management link for the web UI',
   '',
-  `  --config defaults to ./${DEFAULT_CONFIG_PATH}`,
-  `The single required environment variable is ${ENCRYPTION_KEY_ENV}.`,
+  `  --config, -c defaults to ./${DEFAULT_CONFIG_PATH}`,
+  `The single required environment variable for serve is ${ENCRYPTION_KEY_ENV}.`,
   '',
 ].join('\n');
 
-interface ServeArgs {
+const VALUE_OPTIONS = new Set([
+  '--config',
+  '-c',
+  '--token',
+  '--credential',
+  '--extension',
+  '--account',
+  '--account-id',
+  '--id',
+  '--identity',
+]);
+
+interface ParsedArgs {
+  readonly command: string | undefined;
   readonly configPath: string;
+  readonly positionals: readonly string[];
+  readonly values: ReadonlyMap<string, string>;
   readonly help: boolean;
 }
 
-function parseServeArgs(args: readonly string[]): ServeArgs {
+function parseArgs(argv: readonly string[]): ParsedArgs {
+  let command: string | undefined;
   let configPath = DEFAULT_CONFIG_PATH;
   let help = false;
+  const positionals: string[] = [];
+  const values = new Map<string, string>();
 
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index] as string;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] as string;
     if (arg === '--help' || arg === '-h') {
       help = true;
       continue;
     }
-    if (arg === '--config') {
-      const value = args[index + 1];
-      if (value === undefined || value === '') {
-        throw new CliUsageError('--config requires a configuration file path');
+    if (arg.startsWith('-')) {
+      let name = arg;
+      let value: string | undefined;
+      const equals = arg.indexOf('=');
+      if (equals !== -1) {
+        name = arg.slice(0, equals);
+        value = arg.slice(equals + 1);
       }
-      configPath = value;
-      index += 1;
-      continue;
-    }
-    if (arg.startsWith('--config=')) {
-      const value = arg.slice('--config='.length);
+      if (!VALUE_OPTIONS.has(name)) {
+        throw new CliUsageError(`unknown option: ${arg}`);
+      }
+      if (value === undefined) {
+        value = argv[index + 1];
+        if (value === undefined) {
+          throw new CliUsageError(`${name} requires a value`);
+        }
+        index += 1;
+      }
       if (value === '') {
-        throw new CliUsageError('--config requires a configuration file path');
+        throw new CliUsageError(`${name} requires a value`);
       }
-      configPath = value;
+      if (name === '--config' || name === '-c') {
+        configPath = value;
+      } else {
+        values.set(name.slice(2), value);
+      }
       continue;
     }
-    throw new CliUsageError(`unknown option for serve: ${arg}`);
+    if (command === undefined) {
+      command = arg;
+    } else {
+      positionals.push(arg);
+    }
   }
 
-  return { configPath, help };
+  return { command, configPath, positionals, values, help };
 }
 
 /**
  * Run one command and return the process exit code. `serve` resolves after a
  * SIGINT/SIGTERM (or the injected signal) and a clean shutdown; startup
- * failures return 1 with a message naming what to fix.
+ * failures and failed client commands return 1 with a message naming what to fix.
  */
 export async function runCli(
   argv: readonly string[],
@@ -101,22 +171,49 @@ export async function runCli(
   const stderr = dependencies.stderr ?? ((text: string) => void process.stderr.write(text));
 
   try {
-    const [command, ...args] = argv;
-    if (command === undefined || command === '--help' || command === '-h' || command === 'help') {
+    const parsed = parseArgs(argv);
+    let command = parsed.command;
+    const positionals = [...parsed.positionals];
+    if (parsed.help || command === undefined || command === 'help') {
       stdout(HELP);
       return 0;
     }
-    if (command !== 'serve') {
-      throw new CliUsageError(`unknown command: ${command}\n\n${HELP}`);
+    if (command === 'account' || command === 'accounts') {
+      command = positionals.shift();
+      if (command === undefined) {
+        throw new CliUsageError('accounts requires a subcommand: connect or disconnect');
+      }
     }
 
-    const parsed = parseServeArgs(args);
-    if (parsed.help) {
-      stdout(HELP);
-      return 0;
+    const configPath = resolve(cwd, parsed.configPath);
+
+    if (command === 'serve') {
+      if (positionals.length > 0) {
+        throw new CliUsageError(`unexpected argument for serve: ${positionals[0]}`);
+      }
+      return await runServe(configPath, env, stdout, stderr, dependencies);
     }
 
-    return await runServe(resolve(cwd, parsed.configPath), env, stdout, stderr, dependencies);
+    if (command === 'connect') {
+      return await runConnect(
+        parsed,
+        positionals,
+        configPath,
+        stdout,
+        dependencies,
+      );
+    }
+    if (command === 'disconnect') {
+      return await runDisconnect(parsed, positionals, configPath, stdout, dependencies);
+    }
+    if (command === 'link' || command === 'url' || command === 'admin-link' || command === 'management-link') {
+      if (positionals.length > 0) {
+        throw new CliUsageError(`unexpected argument for link: ${positionals[0]}`);
+      }
+      return await runLink(configPath, stdout, dependencies);
+    }
+
+    throw new CliUsageError(`unknown command: ${command}\n\n${HELP}`);
   } catch (error) {
     stderr(`luigi: ${errorMessage(error)}\n`);
     return 1;
@@ -162,6 +259,416 @@ async function runServe(
     process.off('SIGTERM', onSignal);
     await service?.stop();
   }
+}
+
+// -- admin client commands ----------------------------------------------------
+
+interface AdminExtension {
+  readonly id: string;
+  readonly displayName: string;
+  readonly credentialFlow: CredentialFlow;
+}
+
+interface AdminAccount {
+  readonly id: string;
+  readonly extensionId: string;
+  readonly identity: {
+    readonly accountId: string;
+    readonly displayName: string;
+  };
+  readonly lastPolledAt?: string;
+  readonly nextPollAt?: string;
+  readonly pollIntervalMs?: number;
+  readonly disabledAt?: string;
+  readonly credentialError?: string;
+  readonly createdAt: string;
+  readonly connected: boolean;
+}
+
+interface AdminClientContext {
+  readonly client: AdminClient;
+  readonly baseUrl: string;
+  readonly configPath: string;
+  readonly stdout: (text: string) => void;
+  readonly stdin: NodeJS.ReadableStream | string | undefined;
+  readonly signal: AbortSignal | undefined;
+}
+
+class AdminClient {
+  readonly #baseUrl: string;
+  readonly #token: string;
+  readonly #fetch: typeof globalThis.fetch;
+
+  constructor(baseUrl: string, token: string, fetchImpl: typeof globalThis.fetch) {
+    this.#baseUrl = baseUrl;
+    this.#token = token;
+    this.#fetch = fetchImpl;
+  }
+
+  /** Every request carries the management token in the Authorization header. */
+  async request(method: string, path: string, body?: unknown): Promise<unknown> {
+    let response: Response;
+    try {
+      response = await this.#fetch(`${this.#baseUrl}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${this.#token}`,
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (error) {
+      throw new ServiceUnreachableError(errorMessage(error));
+    }
+    const text = await response.text();
+    let payload: unknown;
+    try {
+      payload = text === '' ? undefined : JSON.parse(text);
+    } catch {
+      payload = undefined;
+    }
+    if (!response.ok) {
+      const message =
+        isRecord(payload) && typeof payload['error'] === 'string'
+          ? payload['error']
+          : text.trim() !== ''
+            ? text.trim()
+            : `HTTP ${response.status}`;
+      throw new AdminHttpError(response.status, message);
+    }
+    return payload;
+  }
+}
+
+function adminContext(
+  configPath: string,
+  stdout: (text: string) => void,
+  dependencies: CliDependencies,
+): AdminClientContext {
+  const config = loadConfiguration(configPath);
+  const baseUrl = `http://${formatListenAddress(config.listen)}`;
+  return {
+    client: new AdminClient(
+      baseUrl,
+      config.adminToken,
+      dependencies.fetch ?? globalThis.fetch,
+    ),
+    baseUrl,
+    configPath,
+    stdout,
+    stdin: dependencies.stdin,
+    signal: dependencies.signal,
+  };
+}
+
+async function requireService(context: AdminClientContext): Promise<void> {
+  try {
+    await context.client.request('GET', '/admin/api/health');
+  } catch (error) {
+    if (error instanceof ServiceUnreachableError) {
+      throw new Error(
+        `the service is not running at ${context.baseUrl} (${error.message}); ` +
+          `start it with \`luigi serve --config ${context.configPath}\``,
+      );
+    }
+    if (error instanceof AdminHttpError) {
+      throw new Error(
+        `the service at ${context.baseUrl} rejected the request (${error.status} ${error.message}); ` +
+          'check adminToken in the configuration file',
+      );
+    }
+    throw error;
+  }
+}
+
+async function runLink(
+  configPath: string,
+  stdout: (text: string) => void,
+  dependencies: CliDependencies,
+): Promise<number> {
+  const context = adminContext(configPath, stdout, dependencies);
+  await requireService(context);
+  const config = loadConfiguration(configPath);
+  const token = encodeURIComponent(config.adminToken);
+  stdout(`${context.baseUrl}/admin?token=${token}\n`);
+  return 0;
+}
+
+async function runConnect(
+  parsed: ParsedArgs,
+  positionals: readonly string[],
+  configPath: string,
+  stdout: (text: string) => void,
+  dependencies: CliDependencies,
+): Promise<number> {
+  const extensionId = parsed.values.get('extension') ?? positionals[0];
+  if (extensionId === undefined || extensionId === '') {
+    throw new CliUsageError('connect requires an extension id: luigi connect <extension>');
+  }
+  if (positionals.length > 1) {
+    throw new CliUsageError(`unexpected argument for connect: ${positionals[1]}`);
+  }
+  if (positionals.length === 1 && parsed.values.get('extension') !== undefined) {
+    throw new CliUsageError(`extension named twice: ${positionals[0]}`);
+  }
+
+  const context = adminContext(configPath, stdout, dependencies);
+  await requireService(context);
+
+  const listed = (await context.client.request('GET', '/admin/api/extensions')) as {
+    extensions: AdminExtension[];
+  };
+  const extension = listed.extensions.find((entry) => entry.id === extensionId);
+  if (extension === undefined) {
+    const available = listed.extensions.map((entry) => entry.id).join(', ');
+    throw new Error(
+      `no extension registered: ${extensionId}` +
+        (available === '' ? '' : ` (available: ${available})`),
+    );
+  }
+
+  const flow = extension.credentialFlow;
+  if (flow.kind === 'redirect') {
+    const started = (await context.client.request(
+      'POST',
+      '/admin/api/connect/redirect',
+      { extensionId: extension.id },
+    )) as {
+      flowId: string;
+      authorizationUrl: string;
+    };
+    stdout(`Open this URL to authorize ${extension.displayName}:\n`);
+    stdout(`${started.authorizationUrl}\n`);
+    const account = await waitForRedirectAccount(context, started.flowId);
+    stdout(`connected ${describeAccount(account)}\n`);
+    return 0;
+  }
+
+  if (flow.kind === 'pasteToken' || flow.kind === 'pasteBotToken') {
+    stdout(`${flow.label}\n`);
+    if (flow.hint !== undefined && flow.hint !== '') {
+      stdout(`${flow.hint}\n`);
+    }
+    if (flow.kind === 'pasteBotToken') {
+      stdout(`${flow.registrationUrl}\n`);
+    }
+    const given = parsed.values.get('token') ?? parsed.values.get('credential');
+    const credential =
+      given ??
+      (await readCredentialLine(`${flow.label}: `, context.stdin, context.stdout));
+    if (credential === '') {
+      throw new Error('no credential was entered');
+    }
+    const connected = (await context.client.request('POST', '/admin/api/accounts', {
+      extensionId: extension.id,
+      credential,
+    })) as { account: AdminAccount };
+    stdout(`connected ${describeAccount(connected.account)}\n`);
+    return 0;
+  }
+
+  throw new Error(`extension ${extension.id} declares an unknown credential flow`);
+}
+
+async function waitForRedirectAccount(
+  context: AdminClientContext,
+  flowId: string,
+): Promise<AdminAccount> {
+  for (;;) {
+    if (context.signal?.aborted === true) {
+      throw new Error('authorization was interrupted');
+    }
+    let update: { status: string; account?: AdminAccount; error?: string };
+    try {
+      update = (await context.client.request(
+        'GET',
+        `/admin/api/connect/redirect/${encodeURIComponent(flowId)}`,
+      )) as { status: string; account?: AdminAccount; error?: string };
+    } catch (error) {
+      if (error instanceof ServiceUnreachableError) {
+        throw new Error(
+          `the service stopped while waiting for authorization at ${context.baseUrl} (${error.message})`,
+        );
+      }
+      throw error;
+    }
+    if (update.status === 'completed' && update.account !== undefined) {
+      return update.account;
+    }
+    if (update.status === 'failed') {
+      throw new Error(update.error ?? 'authorization failed');
+    }
+    await sleepBriefly(context.signal);
+  }
+}
+
+async function sleepBriefly(signal: AbortSignal | undefined): Promise<void> {
+  try {
+    await delay(50, undefined, signal === undefined ? undefined : { signal });
+  } catch {
+    if (signal?.aborted === true) {
+      throw new Error('authorization was interrupted');
+    }
+  }
+}
+
+async function runDisconnect(
+  parsed: ParsedArgs,
+  positionals: readonly string[],
+  configPath: string,
+  stdout: (text: string) => void,
+  dependencies: CliDependencies,
+): Promise<number> {
+  const explicitId =
+    parsed.values.get('account') ??
+    parsed.values.get('account-id') ??
+    parsed.values.get('id');
+  const explicitIdentity = parsed.values.get('identity');
+  const explicitExtension = parsed.values.get('extension');
+  if (
+    positionals.length === 0 &&
+    explicitId === undefined &&
+    explicitIdentity === undefined &&
+    explicitExtension === undefined
+  ) {
+    throw new CliUsageError(
+      'disconnect requires an account: luigi disconnect <account-id|identity>',
+    );
+  }
+  if (positionals.length > 2) {
+    throw new CliUsageError(`unexpected argument for disconnect: ${positionals[2]}`);
+  }
+
+  const context = adminContext(configPath, stdout, dependencies);
+  await requireService(context);
+  const listed = (await context.client.request('GET', '/admin/api/accounts')) as {
+    accounts: AdminAccount[];
+  };
+
+  let matches = listed.accounts;
+  if (explicitId !== undefined) {
+    matches = matches.filter((account) => account.id === explicitId);
+  }
+  if (explicitIdentity !== undefined) {
+    matches = matches.filter((account) => account.identity.accountId === explicitIdentity);
+  }
+  if (explicitExtension !== undefined) {
+    matches = matches.filter((account) => account.extensionId === explicitExtension);
+  }
+  if (positionals.length === 1) {
+    const wanted = positionals[0] as string;
+    matches = matches.filter(
+      (account) =>
+        account.id === wanted ||
+        account.identity.accountId === wanted ||
+        account.extensionId === wanted,
+    );
+  } else if (positionals.length === 2) {
+    const first = positionals[0] as string;
+    const second = positionals[1] as string;
+    matches = matches.filter(
+      (account) =>
+        (account.id === first ||
+          account.extensionId === first ||
+          account.identity.accountId === first) &&
+        (account.id === second || account.identity.accountId === second),
+    );
+  }
+
+  if (matches.length === 0) {
+    throw new Error(
+      'no silo account matches ' +
+        [...positionals, explicitId, explicitIdentity, explicitExtension]
+          .filter((part): part is string => part !== undefined)
+          .join(' '),
+    );
+  }
+  if (matches.length > 1) {
+    const choices = matches
+      .map((account) => `${account.id} (${account.extensionId} ${account.identity.accountId})`)
+      .join(', ');
+    throw new Error(`several silo accounts match; name one explicitly: ${choices}`);
+  }
+
+  const account = matches[0] as AdminAccount;
+  await context.client.request(
+    'DELETE',
+    `/admin/api/accounts/${encodeURIComponent(account.id)}`,
+  );
+  stdout(`disconnected ${describeAccount(account)}\n`);
+  return 0;
+}
+
+function describeAccount(account: AdminAccount): string {
+  return `${account.extensionId} ${account.identity.accountId} (${account.identity.displayName}, account ${account.id})`;
+}
+
+function readCredentialLine(
+  prompt: string,
+  stdin: NodeJS.ReadableStream | string | undefined,
+  stdout: (text: string) => void,
+): Promise<string> {
+  stdout(prompt);
+  if (typeof stdin === 'string') {
+    const newline = stdin.indexOf('\n');
+    const line = (newline === -1 ? stdin : stdin.slice(0, newline)).replace(/\r$/, '');
+    if (line === '') {
+      return Promise.reject(new Error('no credential was provided on stdin'));
+    }
+    return Promise.resolve(line);
+  }
+  if (stdin !== undefined && 'readableEnded' in stdin && stdin.readableEnded) {
+    return Promise.reject(new Error('no credential was provided on stdin'));
+  }
+  const input = stdin ?? process.stdin;
+  return new Promise<string>((resolveLine, reject) => {
+    let buffer = '';
+    let finished = false;
+    const cleanup = (): void => {
+      input.off('data', onData);
+      input.off('end', onEnd);
+      input.off('error', onError);
+      input.pause?.();
+      // A piped stdin left open by the parent would otherwise keep the CLI
+      // process alive after it has read its one line.
+      const releasable = input as NodeJS.ReadableStream & {
+        unref?: () => void;
+        destroy?: () => void;
+      };
+      if (typeof releasable.unref === 'function') {
+        releasable.unref();
+      } else {
+        releasable.destroy?.();
+      }
+    };
+    const finish = (line: string | undefined, error?: Error): void => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      if (error !== undefined) reject(error);
+      else resolveLine(line ?? '');
+    };
+    const onData = (chunk: Buffer | string): void => {
+      buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      const newline = /\r?\n/.exec(buffer);
+      if (newline?.index !== undefined) {
+        finish(buffer.slice(0, newline.index));
+      }
+    };
+    const onEnd = (): void => {
+      if (buffer.length > 0) finish(buffer.replace(/\r$/, ''));
+      else finish(undefined, new Error('no credential was provided on stdin'));
+    };
+    const onError = (error: Error): void => finish(undefined, error);
+    input.on('data', onData);
+    input.once('end', onEnd);
+    input.once('error', onError);
+    input.resume?.();
+  });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function waitForAbort(signal: AbortSignal): Promise<void> {

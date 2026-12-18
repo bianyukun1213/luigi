@@ -18,6 +18,7 @@ import type { ExtensionRegistry } from '../extension/registry.ts';
 import { createExtensionRegistry } from '../extensions/index.ts';
 import type { BoundAddress } from '../http/http-server.ts';
 import { LuigiHttpServer } from '../http/http-server.ts';
+import { AdminSurface } from '../http/admin.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
 import type { Sleep } from '../scheduling/poll-scheduler.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
@@ -224,16 +225,28 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       fetch: extensionFetch,
     });
 
+    let localUrl = `http://${formatListenAddress(config.listen)}`;
+    const admin = new AdminSurface({
+      pipeline,
+      repository,
+      registry,
+      token: config.adminToken,
+      localBaseUrl: () => localUrl,
+      logger,
+      onAccountsChanged: () => scheduler?.wake(),
+    });
     server = new LuigiHttpServer({
       pipeline,
       host: config.listen.host,
       port: config.listen.port,
       logger,
+      admin,
     });
 
     // Bound before polling starts, so the source page a delivery advertises is
     // already fetchable when the receiver verifies it.
     const address = await server.start();
+    localUrl = `http://${formatListenAddress(address)}`;
 
     scheduler = new PollScheduler({
       repo: repository,

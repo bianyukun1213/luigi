@@ -4,14 +4,14 @@
 
 **Blocked by:** 03 (configured-service)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A command prints the management link containing the configured token and the loopback admin base.
-- [ ] Every admin request from the CLI carries the management token in the `Authorization` header; an admin request without it is rejected.
-- [ ] With the service not running, CLI commands exit non-zero with a clear message.
-- [ ] Connecting through a redirect flow prints the authorization URL, completes at the loopback callback of the running service, stores the account with its derived identity, and makes it due to poll immediately.
-- [ ] Connecting through a paste-token or paste-bot-token flow shows the extension's label, hint, and (where declared) registration URL before reading the token.
-- [ ] Connecting an already-known identity stores the new credential, clears any disabled or credential-error state, and resets the schedule so the fresh grant polls promptly.
-- [ ] Disconnecting deletes the stored credential and the account stops being polled; no admin request without the token can do either.
-- [ ] Two accounts on the same extension with different identity account ids can both exist; the same identity connects to one account.
-- [ ] CLI authentication over the loopback listener works from the `Authorization` header alone, with no browser cookie.
+- [x] A command prints the management link containing the configured token and the loopback admin base.
+- [x] Every admin request from the CLI carries the management token in the `Authorization` header; an admin request without it is rejected.
+- [x] With the service not running, CLI commands exit non-zero with a clear message.
+- [x] Connecting through a redirect flow prints the authorization URL, completes at the loopback callback of the running service, stores the account with its derived identity, and makes it due to poll immediately.
+- [x] Connecting through a paste-token or paste-bot-token flow shows the extension's label, hint, and (where declared) registration URL before reading the token.
+- [x] Connecting an already-known identity stores the new credential, clears any disabled or credential-error state, and resets the schedule so the fresh grant polls promptly.
+- [x] Disconnecting deletes the stored credential and the account stops being polled; no admin request without the token can do either.
+- [x] Two accounts on the same extension with different identity account ids can both exist; the same identity connects to one account.
+- [x] CLI authentication over the loopback listener works from the `Authorization` header alone, with no browser cookie.

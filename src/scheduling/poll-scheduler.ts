@@ -105,6 +105,8 @@ export class PollScheduler {
   #stopped: AbortController | undefined;
   #running = false;
   #loop: Promise<void> | undefined;
+  #wakeController: AbortController | undefined;
+  #wakeRequested = false;
 
   constructor(options: PollSchedulerOptions) {
     this.#repo = options.repo;
@@ -157,6 +159,16 @@ export class PollScheduler {
     this.#loop = this.#run(this.#stopped.signal);
   }
 
+  /**
+   * Ask the loop to look at the store now instead of waiting out its current
+   * sleep. Called after an account is connected or disconnected so a fresh
+   * grant becomes due without waiting for the idle ceiling.
+   */
+  wake(): void {
+    this.#wakeRequested = true;
+    this.#wakeController?.abort();
+  }
+
   /** Stop the loop and let any pass already under way finish. */
   async stop(): Promise<void> {
     this.#running = false;
@@ -169,6 +181,7 @@ export class PollScheduler {
 
   async #run(stopping: AbortSignal): Promise<void> {
     while (this.#running) {
+      this.#wakeRequested = false;
       let waitMs = this.#idleSleepMs;
       try {
         waitMs = this.#waitAfter(await this.tick());
@@ -181,7 +194,16 @@ export class PollScheduler {
       if (!this.#running) {
         break;
       }
-      await this.#sleep(waitMs, stopping);
+      if (this.#wakeRequested) {
+        continue;
+      }
+      const wake = new AbortController();
+      this.#wakeController = wake;
+      try {
+        await this.#sleep(waitMs, AbortSignal.any([stopping, wake.signal]));
+      } finally {
+        this.#wakeController = undefined;
+      }
     }
   }
 

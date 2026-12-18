@@ -62,6 +62,24 @@ token, and the URL rendered in each page is built from `publicUrl`.
 LUIGI_ENCRYPTION_KEY=<64 hex characters> node src/cli.ts serve --config ./luigi.config.json
 ```
 
+While the service is running, the other commands are clients of it over the
+loopback admin API. They read `listen` and `adminToken` from the same
+configuration file and send the token in the `Authorization` header:
+
+```sh
+node src/cli.ts link --config ./luigi.config.json
+node src/cli.ts connect <extension> --config ./luigi.config.json
+node src/cli.ts disconnect <account-id-or-identity> --config ./luigi.config.json
+```
+
+`connect` follows the extension's declared credential flow. A redirect flow
+prints the authorization URL and completes on the loopback callback of the
+running service; a paste-token or paste-bot-token flow prints the flow's
+label, hint, and registration URL before reading the token from standard
+input. `disconnect` deletes the stored credential and stops polling that
+account. With the service stopped, these commands exit non-zero and say the
+service is not running.
+
 ## Credentials
 
 `LUIGI_ENCRYPTION_KEY` is the single key silo credentials are encrypted with at

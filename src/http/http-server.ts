@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import type { RenderedSourcePage } from '../core/pipeline.ts';
+import type { AdminSurface } from './admin.ts';
 
 /**
  * The one loopback HTTP listener (ADR-0007, ADR-0012).
@@ -24,6 +25,8 @@ export interface HttpServerOptions {
   readonly host: string;
   readonly port: number;
   readonly logger?: Logger;
+  /** The token-guarded admin surface served on the same listener. */
+  readonly admin?: AdminSurface;
 }
 
 export interface BoundAddress {
@@ -37,6 +40,7 @@ export class LuigiHttpServer {
   readonly #host: string;
   readonly #port: number;
   readonly #logger: Logger;
+  readonly #admin: AdminSurface | undefined;
   #server: Server | undefined;
   #bound: BoundAddress | undefined;
 
@@ -45,6 +49,7 @@ export class LuigiHttpServer {
     this.#host = options.host;
     this.#port = options.port;
     this.#logger = options.logger ?? silentLogger;
+    this.#admin = options.admin;
   }
 
   /** Bind the configured loopback address and begin accepting requests. */
@@ -117,6 +122,10 @@ export class LuigiHttpServer {
   async #handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const method = request.method ?? 'GET';
     const pathname = requestPath(request.url);
+    if ((pathname === '/admin' || pathname.startsWith('/admin/')) && this.#admin !== undefined) {
+      await this.#admin.handle(request, response);
+      return;
+    }
     const match = /^\/i\/([^/]+)$/.exec(pathname);
 
     if (match === null) {
