@@ -1,4 +1,5 @@
 import type { Classification } from '../core/interaction-types.ts';
+import type { AvatarUploader } from '../core/avatar-storage.ts';
 import {
   CredentialCipher,
   ENCRYPTION_KEY_ENV,
@@ -54,6 +55,8 @@ export interface WalkthroughOptions {
   readonly credential?: string;
   /** Defaults to a cipher under {@link TEST_ENCRYPTION_KEY}. */
   readonly credentialCipher?: CredentialCipher;
+  readonly avatarStorage?: AvatarUploader;
+  readonly onAvatarWork?: () => void;
 }
 
 export interface Walkthrough {
@@ -167,6 +170,8 @@ export async function walkthrough(options: WalkthroughOptions = {}): Promise<Wal
     mintOpaqueId: options.mintOpaqueId ?? countingIds('opaque'),
     fetch: options.fetch ?? stubFetch(),
     credentialCipher,
+    ...(options.avatarStorage === undefined ? {} : { avatarStorage: options.avatarStorage }),
+    ...(options.onAvatarWork === undefined ? {} : { onAvatarWork: options.onAvatarWork }),
   });
 
   const account = await pipeline.connectAccount({

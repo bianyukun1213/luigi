@@ -30,6 +30,8 @@ export interface SourcePageView {
   readonly authorDisplayName?: string;
   readonly authorHandle?: string;
   readonly authorProfileUrl?: string;
+  /** The public URL of the uploaded avatar, when one has been stored. */
+  readonly authorAvatarUrl?: string;
   /** Where the interaction happened on the silo, when the silo has such a URL. */
   readonly siloUrl?: string;
   readonly publishedAt: Date;
@@ -91,6 +93,12 @@ function authorCardLine(view: SourcePageView): string {
   const handle = trimmed(view.authorHandle);
   const profileUrl = trimmed(view.authorProfileUrl);
   const url = profileUrl === '' ? undefined : absoluteHttpUrl(profileUrl);
+  const avatar = trimmed(view.authorAvatarUrl);
+  const avatarUrl = avatar === '' ? undefined : absoluteHttpUrl(avatar);
+  const photo =
+    avatarUrl === undefined
+      ? ''
+      : `<img class="u-photo" src="${escapeHtml(avatarUrl)}" alt=""> `;
   const name =
     url === undefined
       ? `<span class="p-name">${escapeHtml(visibleName)}</span>`
@@ -99,7 +107,7 @@ function authorCardLine(view: SourcePageView): string {
     handle !== '' && handle !== visibleName
       ? ` <span class="p-nickname">${escapeHtml(handle)}</span>`
       : '';
-  return `<p class="p-author h-card">${name}${nickname}</p>`;
+  return `<p class="p-author h-card">${photo}${name}${nickname}</p>`;
 }
 
 function htmlDocument(title: string, sourceUrl: string, body: readonly string[]): string {

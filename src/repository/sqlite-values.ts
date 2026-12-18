@@ -42,6 +42,13 @@ export function optionalTextAt(row: Row, column: string): string | undefined {
   return held;
 }
 
+export function optionalBytesAt(row: Row, column: string): Uint8Array | undefined {
+  const held = value(row, column);
+  if (held === null || held === undefined) return undefined;
+  if (held instanceof Uint8Array) return held;
+  throw new Error(`column ${column} holds ${describe(held)}, not a blob`);
+}
+
 export function integerAt(row: Row, column: string): number {
   const held = integerOrUndefined(value(row, column), column);
   if (held === undefined) {
@@ -131,4 +138,8 @@ export function bindBoolean(held: boolean): number {
 
 export function bindJson(held: unknown): string {
   return JSON.stringify(held);
+}
+
+export function bindBytes(held: Uint8Array | undefined): Uint8Array | null {
+  return held === undefined ? null : Buffer.from(held);
 }

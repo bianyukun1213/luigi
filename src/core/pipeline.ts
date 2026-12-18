@@ -3,6 +3,7 @@ import { DeliveryService, clearedAttemptFields } from '../delivery/delivery.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
 import type {
   AuthorProfile,
+  AuthorAvatar,
   ExtensionContext,
   LossWindow,
   NormalizedInteraction,
@@ -11,6 +12,7 @@ import type {
 import { siloItemId } from '../extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from '../extension/registry.ts';
 import type {
+  AvatarJobRecord,
   DiscoveredSyndicationUpdate,
   DeliveryState,
   InteractionRecord,
@@ -22,6 +24,10 @@ import type {
 } from '../repository/interface.ts';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
+import { inspectAvatarImage } from './avatar.ts';
+import type { AvatarUploader } from './avatar-storage.ts';
+import type { AvatarJobRunSummary } from './avatar-worker.ts';
+import { runAvatarJobs } from './avatar-worker.ts';
 import { contentHash } from './content-hash.ts';
 import type { CredentialCipher } from './credential-cipher.ts';
 import { CredentialDecryptionError } from './credential-cipher.ts';
@@ -123,6 +129,13 @@ export interface PipelineOptions extends CoreServices {
   readonly mintOpaqueId?: OpaqueIdFactory;
   /** The instrumented client handed to extensions. Ticket 03 wires the real one. */
   readonly fetch?: typeof globalThis.fetch;
+  /**
+   * Avatar storage. Absent means avatars are ignored entirely: no job is
+   * created and no upload is attempted.
+   */
+  readonly avatarStorage?: AvatarUploader;
+  /** Wakes the background avatar loop after work is enqueued or replaced. */
+  readonly onAvatarWork?: () => void;
 }
 
 const uninstrumentedFetch: typeof globalThis.fetch = () => {
@@ -163,6 +176,10 @@ export class Pipeline {
   readonly #signal: AbortSignal;
   readonly #baseUrl: string;
   readonly #ownDomains: OwnDomains;
+  readonly #avatarStorage: AvatarUploader | undefined;
+  readonly #onAvatarWork: (() => void) | undefined;
+  /** Public URLs returned by uploads whose uploader offers no URL prediction. */
+  readonly #uploadedAvatarUrls = new Map<string, string>();
   /**
    * Delivery runs are queued behind one another. A poll and the service's
    * delivery loop can both ask for due targets; serializing here means the
@@ -183,6 +200,8 @@ export class Pipeline {
     this.#signal = options.signal ?? new AbortController().signal;
     this.#baseUrl = options.baseUrl;
     this.#ownDomains = ownDomainsFrom(options.ownSites);
+    this.#avatarStorage = options.avatarStorage;
+    this.#onAvatarWork = options.onAvatarWork;
     this.#delivery = new DeliveryService({
       repo: options.repo,
       transport: options.transport,
@@ -553,6 +572,20 @@ export class Pipeline {
     return this.#queueDelivery(() => this.#delivery.run());
   }
 
+  /** One pass over due avatar jobs. The service loop calls this repeatedly. */
+  runAvatarJobs(): Promise<AvatarJobRunSummary> {
+    return runAvatarJobs({
+      repo: this.#repo,
+      ...(this.#avatarStorage === undefined ? {} : { uploader: this.#avatarStorage }),
+      clock: this.#clock,
+      logger: this.#logger,
+      signal: this.#signal,
+      onUploaded: (contentHash, url) => {
+        this.#uploadedAvatarUrls.set(contentHash, url);
+      },
+    });
+  }
+
   /**
    * Make one failed or errored target due now and attempt it immediately,
    * without waiting for its retry time or an interaction edit. Only this
@@ -755,6 +788,9 @@ export class Pipeline {
       this.#delivery.markForRediscovery(target.id);
     }
     await this.#repo.updateSourcePage({ ...latest, state: 'tombstone' });
+    if (this.#avatarStorage !== undefined) {
+      await this.#cancelAvatarWork(latest.interactionId, 'the source page was tombstoned');
+    }
     this.#logger.info('source page tombstoned', {
       sourcePageId: latest.id,
       opaqueId: latest.opaqueId,
@@ -784,6 +820,7 @@ export class Pipeline {
       authorDisplayName: interaction.authorDisplayName,
       authorHandle: interaction.authorHandle,
       authorProfileUrl: interaction.authorProfileUrl,
+      authorAvatarUrl: interaction.authorAvatarUrl,
       siloUrl: interaction.siloUrl,
       publishedAt: interaction.publishedAt,
       targetUrls: computeTargets(interaction.links, this.#ownDomains, {
@@ -930,6 +967,11 @@ export class Pipeline {
       await this.#repo.updateInteraction(interaction);
     }
 
+    // Avatar work is queued after the interaction and its targets are safely
+    // recorded. It never blocks a poll's delivery path, and with no storage
+    // configured every avatar input is ignored.
+    await this.#applyAvatarWork(account, interaction, normalized.authorProfile?.avatar);
+
     const outcome = existing === undefined ? 'created' : unchanged ? 'unchanged' : 'updated';
     if (outcome === 'created' || outcome === 'updated') {
       this.#logger.info(`interaction ${outcome}`, {
@@ -963,6 +1005,155 @@ export class Pipeline {
       page: minted,
       targets,
     };
+  }
+
+  /**
+   * Compare one observation's avatar with the stored snapshot and the pending
+   * job. Valid changed bytes become a durable upload job for a new snapshot
+   * version; an observation already matching the uploaded URL needs no work;
+   * invalid, absent, or superseding observations cancel pending work so an
+   * in-flight completion for the old snapshot is stale.
+   */
+  async #applyAvatarWork(
+    account: SiloAccountRecord,
+    current: InteractionRecord,
+    avatar: AuthorAvatar | undefined,
+  ): Promise<void> {
+    const uploader = this.#avatarStorage;
+    if (uploader === undefined) return;
+    const pending = await this.#repo.getAvatarJob(current.id);
+
+    if (avatar === undefined) {
+      if (pending !== undefined) {
+        await this.#cancelAvatarWork(current.id, 'the new observation carries no avatar');
+      }
+      return;
+    }
+    if (avatar.kind !== 'bytes') {
+      // Deferred downloads are owned by a later build; leave their jobs alone.
+      return;
+    }
+
+    const bytes = avatar.bytes;
+    if (!(bytes instanceof Uint8Array)) {
+      await this.#discardInvalidAvatar(account, current, pending, {
+        reason: 'unsupported-format',
+        detail: 'avatar bytes must be a Uint8Array',
+      });
+      return;
+    }
+    const inspection = inspectAvatarImage(bytes, avatar.mediaType);
+    if (!inspection.ok) {
+      await this.#discardInvalidAvatar(account, current, pending, {
+        reason: inspection.reason,
+        detail: inspection.detail,
+        byteLength: bytes.byteLength,
+        ...(typeof avatar.mediaType === 'string' ? { declaredMediaType: avatar.mediaType } : {}),
+      });
+      return;
+    }
+    const inspected = inspection.avatar;
+    const publicUrl = uploader.publicUrl?.(inspected.key) ?? this.#uploadedAvatarUrls.get(inspected.contentHash);
+
+    if (publicUrl !== undefined && current.authorAvatarUrl === publicUrl) {
+      // The bytes are already the published avatar. Any pending job for this
+      // interaction is older or duplicate work and is stopped; the attempts of
+      // a job are never reset.
+      if (pending !== undefined) {
+        await this.#cancelAvatarWork(current.id, 'the observation matches the already uploaded avatar');
+      }
+      return;
+    }
+
+    const samePendingUpload =
+      pending !== undefined &&
+      pending.mode === 'upload' &&
+      pending.contentHash === inspected.contentHash &&
+      pending.mediaType === inspected.mediaType &&
+      pending.snapshotVersion === current.avatarVersion;
+    if (samePendingUpload) {
+      // Identical bytes still awaiting upload keep their job id, attempts, and
+      // backoff. If it is already due, nudge the loop in case it is sleeping.
+      if (pending.nextAttemptAt.getTime() <= this.#clock.now().getTime()) {
+        this.#onAvatarWork?.();
+      }
+      return;
+    }
+
+    const nextVersion = current.avatarVersion + 1;
+    await this.#repo.updateInteraction({ ...current, avatarVersion: nextVersion });
+    const job = await this.#repo.replaceAvatarJob({
+      interactionId: current.id,
+      mode: 'upload',
+      bytes,
+      mediaType: inspected.mediaType,
+      contentHash: inspected.contentHash,
+      snapshotVersion: nextVersion,
+      nextAttemptAt: this.#clock.now(),
+    });
+    this.#logger.info('avatar job enqueued', {
+      jobId: job.id,
+      interactionId: current.id,
+      siloAccountId: account.id,
+      mode: 'upload',
+      attempt: 0,
+      contentHash: inspected.contentHash,
+      contentType: inspected.mediaType,
+      byteLength: inspected.byteLength,
+      snapshotVersion: nextVersion,
+      nextAttemptAt: job.nextAttemptAt.toISOString(),
+      replacedJobId: pending?.id ?? null,
+    });
+    this.#onAvatarWork?.();
+  }
+
+  /** Delete a pending job and bump the snapshot version so in-flight work is stale. */
+  async #cancelAvatarWork(interactionId: string, reason: string): Promise<void> {
+    const current = await this.#repo.getInteraction(interactionId);
+    if (current === undefined) return;
+    const pending = await this.#repo.getAvatarJob(interactionId);
+    if (pending !== undefined) {
+      await this.#repo.deleteAvatarJob(pending.id);
+    }
+    await this.#repo.updateInteraction({ ...current, avatarVersion: current.avatarVersion + 1 });
+    if (pending !== undefined) {
+      this.#logger.info('avatar job discarded as stale', {
+        jobId: pending.id,
+        interactionId,
+        mode: pending.mode,
+        snapshotVersion: pending.snapshotVersion,
+        nextVersion: current.avatarVersion + 1,
+        reason,
+      });
+    }
+  }
+
+  async #discardInvalidAvatar(
+    account: SiloAccountRecord,
+    current: InteractionRecord,
+    pending: AvatarJobRecord | undefined,
+    details: {
+      readonly reason: string;
+      readonly detail: string;
+      readonly byteLength?: number;
+      readonly declaredMediaType?: string;
+    },
+  ): Promise<void> {
+    if (pending !== undefined) {
+      await this.#cancelAvatarWork(current.id, 'the new observation is not a usable avatar');
+    }
+    this.#logger.warn('avatar permanently discarded', {
+      interactionId: current.id,
+      siloAccountId: account.id,
+      mode: 'upload',
+      reason: details.reason,
+      detail: details.detail,
+      ...(details.byteLength === undefined ? {} : { byteLength: details.byteLength }),
+      ...(details.declaredMediaType === undefined
+        ? {}
+        : { declaredMediaType: details.declaredMediaType }),
+      ...(pending === undefined ? {} : { jobId: pending.id }),
+    });
   }
 
   /**

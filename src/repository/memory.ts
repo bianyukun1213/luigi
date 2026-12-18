@@ -4,9 +4,11 @@ import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import type {
+  AvatarJobRecord,
   CrawledPageRecord,
   DiscoveredSyndicationUpdate,
   DiscoveryStateRecord,
+  NewAvatarJob,
   NewInteraction,
   NewSiloAccount,
   NewSourcePage,
@@ -46,6 +48,8 @@ export class InMemoryRepository implements Repository {
   readonly #accounts = new Map<string, SiloAccountRecord>();
   readonly #interactions = new Map<string, InteractionRecord>();
   readonly #interactionBySiloItem = new Map<string, string>();
+  readonly #avatarJobs = new Map<string, AvatarJobRecord>();
+  readonly #avatarJobByInteraction = new Map<string, string>();
   readonly #sourcePages = new Map<string, SourcePageRecord>();
   readonly #sourcePageByInteraction = new Map<string, string>();
   readonly #sourcePageByOpaqueId = new Map<string, string>();
@@ -106,6 +110,7 @@ export class InMemoryRepository implements Repository {
     const now = this.#clock.now();
     const record: InteractionRecord = {
       ...copy(interaction),
+      avatarVersion: interaction.avatarVersion ?? 0,
       id: this.#newId(),
       createdAt: now,
       updatedAt: now,
@@ -137,6 +142,95 @@ export class InMemoryRepository implements Repository {
     this.#require(this.#interactions, interaction.id, 'interaction');
     const record: InteractionRecord = { ...copy(interaction), updatedAt: this.#clock.now() };
     this.#interactions.set(record.id, record);
+  }
+
+  // -- avatar jobs -----------------------------------------------------------
+
+  async replaceAvatarJob(job: NewAvatarJob): Promise<AvatarJobRecord> {
+    if (!this.#interactions.has(job.interactionId)) {
+      throw new NoSuchRecordError('interaction', job.interactionId);
+    }
+    const previousId = this.#avatarJobByInteraction.get(job.interactionId);
+    if (previousId !== undefined) {
+      this.#avatarJobs.delete(previousId);
+      this.#avatarJobByInteraction.delete(job.interactionId);
+    }
+    const now = this.#clock.now();
+    const record: AvatarJobRecord = {
+      id: this.#newId(),
+      interactionId: job.interactionId,
+      mode: job.mode,
+      ...(job.descriptor === undefined ? {} : { descriptor: job.descriptor }),
+      ...(job.bytes === undefined ? {} : { bytes: copy(job.bytes) }),
+      ...(job.mediaType === undefined ? {} : { mediaType: job.mediaType }),
+      ...(job.contentHash === undefined ? {} : { contentHash: job.contentHash }),
+      snapshotVersion: job.snapshotVersion,
+      attempts: job.attempts ?? 0,
+      ...(job.lastError === undefined ? {} : { lastError: job.lastError }),
+      nextAttemptAt: new Date(job.nextAttemptAt),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.#avatarJobs.set(record.id, record);
+    this.#avatarJobByInteraction.set(record.interactionId, record.id);
+    return copy(record);
+  }
+
+  async getAvatarJob(interactionId: string): Promise<AvatarJobRecord | undefined> {
+    const id = this.#avatarJobByInteraction.get(interactionId);
+    return id === undefined ? undefined : this.#maybe(this.#avatarJobs.get(id));
+  }
+
+  async listDueAvatarJobs(now: Date): Promise<AvatarJobRecord[]> {
+    const at = now.getTime();
+    return [...this.#avatarJobs.values()]
+      .filter((job) => job.nextAttemptAt.getTime() <= at)
+      .sort((left, right) => {
+        const byNext = left.nextAttemptAt.getTime() - right.nextAttemptAt.getTime();
+        if (byNext !== 0) return byNext;
+        const byCreated = left.createdAt.getTime() - right.createdAt.getTime();
+        if (byCreated !== 0) return byCreated;
+        return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+      })
+      .map((job) => copy(job));
+  }
+
+  async nextAvatarJobAt(): Promise<Date | undefined> {
+    let earliest: number | undefined;
+    for (const job of this.#avatarJobs.values()) {
+      const at = job.nextAttemptAt.getTime();
+      if (earliest === undefined || at < earliest) earliest = at;
+    }
+    return earliest === undefined ? undefined : new Date(earliest);
+  }
+
+  async updateAvatarJob(job: AvatarJobRecord): Promise<void> {
+    if (!this.#avatarJobs.has(job.id)) {
+      throw new NoSuchRecordError('avatar job', job.id);
+    }
+    const existing = this.#avatarJobs.get(job.id) as AvatarJobRecord;
+    const otherId = this.#avatarJobByInteraction.get(job.interactionId);
+    if (otherId !== undefined && otherId !== job.id) {
+      throw new UniqueViolationError('avatar job for interaction', job.interactionId);
+    }
+    if (existing.interactionId !== job.interactionId) {
+      this.#avatarJobByInteraction.delete(existing.interactionId);
+    }
+    const record: AvatarJobRecord = {
+      ...copy(job),
+      updatedAt: this.#clock.now(),
+    };
+    this.#avatarJobs.set(record.id, record);
+    this.#avatarJobByInteraction.set(record.interactionId, record.id);
+  }
+
+  async deleteAvatarJob(id: string): Promise<void> {
+    const existing = this.#avatarJobs.get(id);
+    if (existing === undefined) return;
+    this.#avatarJobs.delete(id);
+    if (this.#avatarJobByInteraction.get(existing.interactionId) === id) {
+      this.#avatarJobByInteraction.delete(existing.interactionId);
+    }
   }
 
   // -- source pages ----------------------------------------------------------

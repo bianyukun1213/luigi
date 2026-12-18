@@ -294,3 +294,58 @@ test('exact target links and existing h-entry properties survive a profile', () 
   assert.ok(html.includes('<div class="e-content">What a lovely post.</div>'));
   assert.ok(html.includes(`href="${awkward.replace(/&/g, '&amp;')}"`));
 });
+
+test('a stored avatar URL renders as img.u-photo inside the author h-card alongside the profile text', () => {
+  const html = renderSourcePage(
+    view({
+      authorDisplayName: 'Bob B.',
+      authorHandle: '@bob@fake.example',
+      authorProfileUrl: 'https://fake.example/@bob',
+      authorAvatarUrl: 'https://avatars.example.com/avatars/abc123.jpg',
+    }),
+  );
+  const author = authorPropertiesOf(html);
+  assert.deepEqual(author['photo'], ['https://avatars.example.com/avatars/abc123.jpg']);
+  assert.deepEqual(author['name'], ['Bob B.']);
+  assert.deepEqual(author['nickname'], ['@bob@fake.example']);
+  assert.deepEqual(author['url'], ['https://fake.example/@bob']);
+  assert.ok(
+    html.includes(
+      '<p class="p-author h-card"><img class="u-photo" src="https://avatars.example.com/avatars/abc123.jpg" alt=""> <a class="u-url p-name" href="https://fake.example/@bob">Bob B.</a>',
+    ),
+  );
+  assert.equal(propertiesOf(html)['photo'], undefined, 'u-photo belongs to the nested h-card');
+});
+
+test('an absent, empty, or non-http(s) avatar URL renders no image element', () => {
+  const withoutAvatar = renderSourcePage(view({ authorDisplayName: 'Bob' }));
+  assert.equal(withoutAvatar.includes('<img'), false);
+  assert.equal(withoutAvatar.includes('u-photo'), false);
+  for (const authorAvatarUrl of ['', '   ', 'javascript:alert(1)', 'data:image/png;base64,AAAA', '/relative.jpg']) {
+    const html = renderSourcePage(view({ authorDisplayName: 'Bob', authorAvatarUrl }));
+    assert.equal(html.includes('<img'), false, JSON.stringify(authorAvatarUrl));
+    assert.equal(html.includes('u-photo'), false, JSON.stringify(authorAvatarUrl));
+    assert.equal(html, withoutAvatar, 'an unusable avatar leaves the page byte-identical');
+  }
+});
+
+test('avatar URLs are escaped as attribute values and survive a tombstone with the author card', () => {
+  const awkward = 'https://avatars.example.com/a.jpg?x=1&y="quoted"';
+  const html = renderSourcePage(
+    view({ authorDisplayName: 'Bob', authorAvatarUrl: awkward, state: 'tombstone' }),
+  );
+  assert.ok(html.includes('src="https://avatars.example.com/a.jpg?x=1&amp;y=&quot;quoted&quot;"'));
+  assert.equal(html.includes('src="https://avatars.example.com/a.jpg?x=1&y="quoted""'), false);
+  assert.deepEqual(authorPropertiesOf(html)['photo'], [awkward]);
+  assert.equal(titleOf(html), 'Interaction from Bob (deleted)');
+  assert.ok(html.includes('was deleted on the application'));
+});
+
+test('adding an avatar changes the ETag over the exact rendered bytes', () => {
+  const before = renderSourcePage(view({ authorDisplayName: 'Bob' }));
+  const after = renderSourcePage(
+    view({ authorDisplayName: 'Bob', authorAvatarUrl: 'https://avatars.example.com/a.jpg' }),
+  );
+  assert.notEqual(sourcePageEtag(before), sourcePageEtag(after));
+  assert.equal(sourcePageEtag(after), sourcePageEtag(after));
+});
