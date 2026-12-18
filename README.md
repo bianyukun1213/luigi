@@ -178,6 +178,32 @@ same pair are one record; when discovery stops seeing its link the discovered
 claim is retracted and stops being used, while manual claims stay active and
 existing records are kept.
 
+### Discovery
+
+The running service also fills the mapping store from the user's own sites. It
+runs a discovery pass at startup and then every 15 minutes, in the same process.
+For each configured own-site domain it fetches the identity page at
+`https://<domain>/`, follows `rel="feed"` and feed-like `rel="alternate"` links
+(HTML h-feeds, Atom, and RSS), and follows `rel="next"` entries or an HTTP
+`Link` header to paginate a large feed. Each feed page is parsed on a worker
+thread and processed before the next page is fetched.
+
+Entries are ordered by update time, then publication time. A syndication link
+on the feed copy (`u-syndication` or `<link rel="syndication">`) is used without
+fetching the permalink; when the feed copy has none, the crawler fetches the
+permalink and reads both its `rel="syndication"` links and its h-entry
+`u-syndication` links. Examined permalinks and their readings are persisted: a
+page found to have no syndication link is not fetched again while its feed entry
+is unchanged, and a changed feed update stamp re-checks it. A removed link
+retracts its discovered claim, a post that disappears from the feed is
+re-checked, and existing mapping, interaction, source-page, and target rows
+survive.
+
+The admin home page reports the mapping count and the time of the last
+discovery run. `/admin/mappings` lists the mapping rows and their manual and
+discovered claims, and `GET /admin/api/mappings` exposes the same state to an
+authenticated client.
+
 ## Credentials
 
 `LUIGI_ENCRYPTION_KEY` is the single key silo credentials are encrypted with at
@@ -198,6 +224,7 @@ stores fresh ciphertext under the current key.
 | `src/extension/` | The extension contract and its registry: what a silo implements |
 | `src/repository/` | The asynchronous persistence interface, and the in-memory implementation |
 | `src/core/` | The pipeline: interaction types, own sites, targets, source pages, delivery policy, credential encryption |
+| `src/crawler/` | The h-feed/Atom/RSS discovery crawler, its worker-thread parser, and negative-result handling |
 | `src/delivery/` | The transport contract, the delivery state machine, the no-op transport |
 | `src/scheduling/` | The poll cadence: the interval policy, and when each account is next asked |
 | `src/config/` | The hand-written JSON configuration validator and loader |

@@ -158,7 +158,7 @@ test('rendered admin pages after the first visit contain the token in no link an
   const { base } = await adminFixture(t);
   const cookie = await enterAdmin(base);
 
-  for (const path of ['/admin', '/admin/own-sites']) {
+  for (const path of ['/admin', '/admin/own-sites', '/admin/mappings']) {
     const html = await viewHtml(base, path, cookie);
     assert.equal(html.includes(ADMIN_TOKEN), false, `${path} does not embed the token`);
     assert.equal(

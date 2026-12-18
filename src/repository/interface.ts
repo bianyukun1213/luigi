@@ -161,6 +161,40 @@ export interface ListSyndicationMappingsOptions {
   readonly activeOnly?: boolean;
 }
 
+/**
+ * One discovery reading for one own-site post. Passing an empty `siloUrls`
+ * retracts the post's discovered claims; manual claims are untouched.
+ */
+export interface DiscoveredSyndicationUpdate {
+  readonly ownSiteUrl: string;
+  readonly siloUrls: readonly string[];
+}
+
+/**
+ * What the crawler last learned when it examined one own-site post.
+ *
+ * A page with `hasSyndication: false` is a negative result: the crawler fetched
+ * it and found no syndication link, so a later run with an unchanged feed copy
+ * does not fetch it again. Persisting this record keeps that promise across a
+ * restart.
+ */
+export interface CrawledPageRecord {
+  readonly ownSiteUrl: string;
+  readonly hasSyndication: boolean;
+  /**
+   * The feed entry's update/publication stamp when this reading came from a
+   * feed. A later run treats a changed stamp as a changed page even when the
+   * previous reading was negative.
+   */
+  readonly feedVersion?: string;
+  readonly lastExaminedAt: Date;
+}
+
+/** When discovery last completed a run. Absent means it has never run. */
+export interface DiscoveryStateRecord {
+  readonly lastRunAt?: Date;
+}
+
 /** Whether a mapping is currently used by target computation. */
 export function isActiveSyndicationMapping(mapping: SyndicationMappingRecord): boolean {
   return mapping.manual || mapping.discovered;
@@ -233,4 +267,16 @@ export interface Repository {
     ownSiteUrl: string,
     siloUrls: readonly string[],
   ): Promise<void>;
+  /** The batch form, applied atomically by one write transaction in SQLite. */
+  syncDiscoveredSyndicationMappingsBatch(
+    updates: readonly DiscoveredSyndicationUpdate[],
+  ): Promise<void>;
+
+  // Discovery crawl state.
+  listCrawledPages(): Promise<CrawledPageRecord[]>;
+  /** Insert or replace the crawler's reading for each supplied own-site post. */
+  recordCrawledPages(pages: readonly CrawledPageRecord[]): Promise<void>;
+  getDiscoveryState(): Promise<DiscoveryStateRecord>;
+  /** Remember when a discovery run completed. */
+  recordDiscoveryRun(ranAt: Date): Promise<void>;
 }

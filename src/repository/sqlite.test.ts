@@ -92,6 +92,8 @@ test('a fresh database holds only the single-user tables, with no user or owner 
 
   const tables = schemaObjectNames(repo.databaseFile, 'table');
   assert.deepEqual(tables, [
+    'crawled_pages',
+    'discovery_state',
     'interactions',
     'silo_accounts',
     'source_pages',

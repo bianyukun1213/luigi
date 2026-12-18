@@ -13,6 +13,9 @@ import type { LinkRef, SiloIdentity } from '../extension/interface.ts';
 import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import { DELIVERY_STATES, SOURCE_PAGE_STATES } from './interface.ts';
 import type {
+  CrawledPageRecord,
+  DiscoveredSyndicationUpdate,
+  DiscoveryStateRecord,
   InteractionRecord,
   ListSyndicationMappingsOptions,
   NewInteraction,
@@ -558,36 +561,101 @@ export class SqliteRepository implements Repository {
     ownSiteUrl: string,
     siloUrls: readonly string[],
   ): Promise<void> {
+    await this.syncDiscoveredSyndicationMappingsBatch([{ ownSiteUrl, siloUrls }]);
+  }
+
+  async syncDiscoveredSyndicationMappingsBatch(
+    updates: readonly DiscoveredSyndicationUpdate[],
+  ): Promise<void> {
+    if (updates.length === 0) return;
     await this.#write(() => {
       const now = toEpoch(this.#clock.now());
-      const wanted = [...new Set(siloUrls)];
-      const wantedSet = new Set(wanted);
-      const existing = this.#all(
-        'SELECT * FROM syndication_mappings WHERE own_site_url = ? ORDER BY rowid',
-        ownSiteUrl,
-      ).map(toSyndicationMapping);
-      const present = new Set(existing.map((mapping) => mapping.siloUrl));
-
-      for (const mapping of existing) {
-        const discovered = wantedSet.has(mapping.siloUrl);
-        if (mapping.discovered !== discovered) {
-          this.#db
-            .prepare(
-              'UPDATE syndication_mappings SET discovered = ?, updated_at = ? WHERE id = ?',
-            )
-            .run(bindBoolean(discovered), now, mapping.id);
-        }
+      for (const update of updates) {
+        this.#syncDiscoveredMappings(update.ownSiteUrl, update.siloUrls, now);
       }
-      for (const siloUrl of wanted) {
-        if (present.has(siloUrl)) continue;
+    });
+  }
+
+  #syncDiscoveredMappings(
+    ownSiteUrl: string,
+    siloUrls: readonly string[],
+    now: number,
+  ): void {
+    const wanted = [...new Set(siloUrls)];
+    const wantedSet = new Set(wanted);
+    const existing = this.#all(
+      'SELECT * FROM syndication_mappings WHERE own_site_url = ? ORDER BY rowid',
+      ownSiteUrl,
+    ).map(toSyndicationMapping);
+    const present = new Set(existing.map((mapping) => mapping.siloUrl));
+
+    for (const mapping of existing) {
+      const discovered = wantedSet.has(mapping.siloUrl);
+      if (mapping.discovered !== discovered) {
         this.#db
           .prepare(
-            `INSERT INTO syndication_mappings
-               (id, silo_url, own_site_url, manual, discovered, created_at, updated_at)
-             VALUES (?, ?, ?, 0, 1, ?, ?)`,
+            'UPDATE syndication_mappings SET discovered = ?, updated_at = ? WHERE id = ?',
           )
-          .run(this.#newId(), siloUrl, ownSiteUrl, now, now);
+          .run(bindBoolean(discovered), now, mapping.id);
       }
+    }
+    for (const siloUrl of wanted) {
+      if (present.has(siloUrl)) continue;
+      this.#db
+        .prepare(
+          `INSERT INTO syndication_mappings
+             (id, silo_url, own_site_url, manual, discovered, created_at, updated_at)
+           VALUES (?, ?, ?, 0, 1, ?, ?)`,
+        )
+        .run(this.#newId(), siloUrl, ownSiteUrl, now, now);
+    }
+  }
+
+  // -- discovery crawl state -------------------------------------------------
+
+  async listCrawledPages(): Promise<CrawledPageRecord[]> {
+    return this.#all('SELECT * FROM crawled_pages ORDER BY own_site_url').map(toCrawledPage);
+  }
+
+  async recordCrawledPages(pages: readonly CrawledPageRecord[]): Promise<void> {
+    if (pages.length === 0) return;
+    await this.#write(() => {
+      const statement = this.#db.prepare(
+        `INSERT INTO crawled_pages
+           (own_site_url, has_syndication, feed_version, last_examined_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(own_site_url) DO UPDATE SET
+           has_syndication = excluded.has_syndication,
+           feed_version = excluded.feed_version,
+           last_examined_at = excluded.last_examined_at`,
+      );
+      for (const page of pages) {
+        statement.run(
+          page.ownSiteUrl,
+          bindBoolean(page.hasSyndication),
+          bindText(page.feedVersion),
+          toEpoch(page.lastExaminedAt),
+        );
+      }
+    });
+  }
+
+  async getDiscoveryState(): Promise<DiscoveryStateRecord> {
+    const row = this.#one('SELECT * FROM discovery_state WHERE id = 1');
+    return row === undefined
+      ? {}
+      : { lastRunAt: optionalInstantAt(row, 'last_run_at') };
+  }
+
+  async recordDiscoveryRun(ranAt: Date): Promise<void> {
+    await this.#write(() => {
+      this.#db
+        .prepare(
+          `INSERT INTO discovery_state (id, last_run_at)
+           VALUES (1, ?)
+           ON CONFLICT(id) DO UPDATE SET last_run_at = excluded.last_run_at`,
+        )
+        .run(toEpoch(ranAt));
     });
   }
 
@@ -733,6 +801,16 @@ function toSyndicationMapping(row: Row): SyndicationMappingRecord {
     discovered: booleanAt(row, 'discovered'),
     createdAt: instantAt(row, 'created_at'),
     updatedAt: instantAt(row, 'updated_at'),
+  };
+}
+
+function toCrawledPage(row: Row): CrawledPageRecord {
+  const feedVersion = optionalTextAt(row, 'feed_version');
+  return {
+    ownSiteUrl: textAt(row, 'own_site_url'),
+    hasSyndication: booleanAt(row, 'has_syndication'),
+    ...(feedVersion === undefined ? {} : { feedVersion }),
+    lastExaminedAt: instantAt(row, 'last_examined_at'),
   };
 }
 

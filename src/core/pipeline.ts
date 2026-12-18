@@ -9,6 +9,7 @@ import type {
 import { siloItemId } from '../extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from '../extension/registry.ts';
 import type {
+  DiscoveredSyndicationUpdate,
   DeliveryState,
   InteractionRecord,
   Repository,
@@ -308,7 +309,19 @@ export class Pipeline {
     ownSiteUrl: string,
     siloUrls: readonly string[],
   ): Promise<void> {
-    await this.#repo.syncDiscoveredSyndicationMappings(ownSiteUrl, siloUrls);
+    await this.syncDiscoveredSyndicationMappingsBatch([{ ownSiteUrl, siloUrls }]);
+  }
+
+  /**
+   * Apply one discovery page's readings. Batching retargets and delivers once
+   * for the page rather than once per entry, so a large paginated crawl stays
+   * proportionate to its pages and does not retain earlier entries in memory.
+   */
+  async syncDiscoveredSyndicationMappingsBatch(
+    updates: readonly DiscoveredSyndicationUpdate[],
+  ): Promise<void> {
+    if (updates.length === 0) return;
+    await this.#repo.syncDiscoveredSyndicationMappingsBatch(updates);
     await this.#refreshTargetsForExistingInteractions();
     await this.deliverPending();
   }

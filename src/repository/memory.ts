@@ -4,6 +4,9 @@ import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import type {
+  CrawledPageRecord,
+  DiscoveredSyndicationUpdate,
+  DiscoveryStateRecord,
   NewInteraction,
   NewSiloAccount,
   NewSourcePage,
@@ -50,6 +53,8 @@ export class InMemoryRepository implements Repository {
   readonly #targetByUrl = new Map<string, string>();
   readonly #syndicationMappings = new Map<string, SyndicationMappingRecord>();
   readonly #syndicationMappingByPair = new Map<string, string>();
+  readonly #crawledPages = new Map<string, CrawledPageRecord>();
+  #discoveryState: DiscoveryStateRecord = {};
 
   constructor(options: InMemoryRepositoryOptions = {}) {
     this.#newId = options.newId ?? (() => randomUUID());
@@ -281,6 +286,18 @@ export class InMemoryRepository implements Repository {
     ownSiteUrl: string,
     siloUrls: readonly string[],
   ): Promise<void> {
+    this.#syncDiscoveredMappings(ownSiteUrl, siloUrls);
+  }
+
+  async syncDiscoveredSyndicationMappingsBatch(
+    updates: readonly DiscoveredSyndicationUpdate[],
+  ): Promise<void> {
+    for (const update of updates) {
+      this.#syncDiscoveredMappings(update.ownSiteUrl, update.siloUrls);
+    }
+  }
+
+  #syncDiscoveredMappings(ownSiteUrl: string, siloUrls: readonly string[]): void {
     const wanted = [...new Set(siloUrls)];
     const wantedSet = new Set(wanted);
     const now = this.#clock.now();
@@ -317,6 +334,30 @@ export class InMemoryRepository implements Repository {
       this.#syndicationMappings.set(record.id, record);
       this.#syndicationMappingByPair.set(record.siloUrl + SEP + record.ownSiteUrl, record.id);
     }
+  }
+
+  // -- discovery crawl state -------------------------------------------------
+
+  async listCrawledPages(): Promise<CrawledPageRecord[]> {
+    return [...this.#crawledPages.values()]
+      .map((page) => copy(page))
+      .sort((left, right) =>
+        left.ownSiteUrl < right.ownSiteUrl ? -1 : left.ownSiteUrl > right.ownSiteUrl ? 1 : 0,
+      );
+  }
+
+  async recordCrawledPages(pages: readonly CrawledPageRecord[]): Promise<void> {
+    for (const page of pages) {
+      this.#crawledPages.set(page.ownSiteUrl, copy(page));
+    }
+  }
+
+  async getDiscoveryState(): Promise<DiscoveryStateRecord> {
+    return copy(this.#discoveryState);
+  }
+
+  async recordDiscoveryRun(ranAt: Date): Promise<void> {
+    this.#discoveryState = { lastRunAt: new Date(ranAt) };
   }
 
   // -- internals -------------------------------------------------------------

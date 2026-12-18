@@ -147,6 +147,27 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
          ON syndication_mappings (own_site_url)`,
     ],
   },
+  {
+    version: 5,
+    name: 'discovery crawl state',
+    statements: [
+      // One reading per own-site post. The boolean is the negative-result cache:
+      // false means the page was fetched and had no syndication link. Keeping
+      // only the reading, not a copy of the page, keeps this table cheap as the
+      // site's archive grows.
+      `CREATE TABLE crawled_pages (
+         own_site_url     TEXT PRIMARY KEY,
+         has_syndication  INTEGER NOT NULL CHECK (has_syndication IN (0, 1)),
+         feed_version     TEXT,
+         last_examined_at INTEGER NOT NULL
+       ) STRICT`,
+      // One row for the whole single-user instance: when discovery last ran.
+      `CREATE TABLE discovery_state (
+         id          INTEGER PRIMARY KEY CHECK (id = 1),
+         last_run_at INTEGER NOT NULL
+       ) STRICT`,
+    ],
+  },
 ];
 
 /** The newest schema version this build knows how to produce. */

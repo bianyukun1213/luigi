@@ -1,0 +1,670 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import { isLoopbackAddress } from '../core/address-guard.ts';
+import { createSafeFetch } from '../delivery/extension-fetch.ts';
+import { createGuardedFetch } from '../delivery/guarded-fetch.ts';
+import { item, walkthrough } from '../fixtures/harness.ts';
+import type { Walkthrough } from '../fixtures/harness.ts';
+import { startServer } from '../fixtures/local-server.ts';
+import type { LocalServer, Responder } from '../fixtures/local-server.ts';
+import type { RenderedSourcePage } from '../core/pipeline.ts';
+import { LuigiHttpServer } from '../http/http-server.ts';
+import { ScriptedTransport } from '../fixtures/test-doubles.ts';
+import { DiscoveryCrawler } from './discovery-crawler.ts';
+
+/**
+ * Ticket 11: the mapping store fills itself by crawling the user's own site.
+ *
+ * The fixtures are real local HTTP pages, so feed discovery, permalink
+ * fallback, negative caching, re-checking and paging are observed at the
+ * crawler's public seam: the mappings in the repository, the delivered
+ * Webmentions, and the requests the site actually receives.
+ */
+
+const COPY_1 = 'https://silo.example/copy/1';
+const COPY_2 = 'https://silo.example/copy/2';
+
+interface Page {
+  readonly status?: number;
+  readonly body?: string;
+  readonly headers?: Record<string, string>;
+}
+
+interface Site {
+  readonly server: LocalServer;
+  readonly origin: string;
+  page(path: string, page: string | Page | Responder): void;
+}
+
+async function site(t: TestContext): Promise<Site> {
+  const routes = new Map<string, string | Page | Responder>();
+  const server = await startServer((request, response) => {
+    const path = new URL(request.path, 'http://localhost').pathname;
+    const route = routes.get(request.path) ?? routes.get(path);
+    if (route === undefined) {
+      response.writeHead(404, { 'content-type': 'text/plain' });
+      response.end('not found');
+      return;
+    }
+    if (typeof route === 'function') {
+      route(request, response);
+      return;
+    }
+    if (typeof route === 'string') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(route);
+      return;
+    }
+    response.writeHead(route.status ?? 200, {
+      'content-type': 'text/html; charset=utf-8',
+      ...route.headers,
+    });
+    response.end(route.body ?? '');
+  });
+  t.after(() => server.close());
+  return {
+    server,
+    origin: server.origin,
+    page(path, page) {
+      routes.set(path, page);
+    },
+  };
+}
+
+function loopbackFetch(sizeLimitBytes = 2_000_000): typeof globalThis.fetch {
+  const guarded = createGuardedFetch({
+    isAddressAllowed: isLoopbackAddress,
+    lookup: async () => ['127.0.0.1'],
+  });
+  return createSafeFetch(guarded, { timeoutMs: 10_000, sizeLimitBytes });
+}
+
+function feedPage(entries: readonly string[], next?: string): string {
+  return (
+    '<!doctype html><html><body><div class="h-feed">' +
+    entries.join('') +
+    (next === undefined ? '' : `<a rel="next" href="${next}">Older posts</a>`) +
+    '</div></body></html>'
+  );
+}
+
+function hEntry(
+  origin: string,
+  path: string,
+  options: { syndication?: readonly string[]; updated?: string; published?: string } = {},
+): string {
+  return (
+    '<article class="h-entry">' +
+    `<a class="u-url" href="${origin}${path}">${path}</a>` +
+    (options.published === undefined
+      ? ''
+      : `<time class="dt-published" datetime="${options.published}">published</time>`) +
+    (options.updated === undefined
+      ? ''
+      : `<time class="dt-updated" datetime="${options.updated}">updated</time>`) +
+    (options.syndication ?? [])
+      .map((url) => `<a class="u-syndication" href="${url}">copy</a>`)
+      .join('') +
+    '</article>'
+  );
+}
+
+async function crawlerFor(
+  siteFixture: Site,
+  w: Walkthrough,
+  options: { fetch?: typeof globalThis.fetch } = {},
+): Promise<DiscoveryCrawler> {
+  return new DiscoveryCrawler({
+    pipeline: w.pipeline,
+    repository: w.repo,
+    ownSites: ['localhost'],
+    identityPages: [`${siteFixture.origin}/`],
+    fetch: options.fetch ?? loopbackFetch(),
+    clock: w.clock,
+    logger: w.logger,
+  });
+}
+
+function permalinkGets(server: LocalServer): string[] {
+  return server
+    .seen('GET')
+    .map((request) => request.path)
+    .filter((path) => path.startsWith('/posts/'));
+}
+
+test('a feed discovered through rel=feed fills the mapping store, and an existing like is retargeted and delivered', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  const post = `${siteFixture.origin}/posts/1`;
+  siteFixture.page('/feed', feedPage([hEntry(siteFixture.origin, '/posts/1', { syndication: [COPY_1] })]));
+  siteFixture.page('/posts/1', '<!doctype html><html><body>the post</body></html>');
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  w.extension.setItems([
+    item({ id: 'like-1', classified: 'like-of', siloUrl: COPY_1, links: [] }),
+  ]);
+  const before = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(before.targetsCreated.length, 0, 'the like carries no link to the own site');
+
+  const result = await (await crawlerFor(siteFixture, w)).run();
+  assert.ok(result.mappingsSeen >= 1);
+
+  const mappings = await w.repo.listSyndicationMappings();
+  assert.equal(mappings.length, 1);
+  assert.equal(mappings[0]?.siloUrl, COPY_1);
+  assert.equal(mappings[0]?.ownSiteUrl, post);
+  assert.equal(mappings[0]?.discovered, true);
+  assert.equal(mappings[0]?.manual, false);
+  assert.deepEqual(permalinkGets(siteFixture.server), [], 'the feed copy already carried the link');
+
+  const [interaction] = await w.repo.listInteractions(w.account.id);
+  assert.ok(interaction !== undefined);
+  const sourcePage = await w.repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(sourcePage !== undefined);
+  const targets = await w.repo.listTargets(sourcePage.id);
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0]?.targetUrl, post);
+  assert.equal(targets[0]?.state, 'sent');
+  assert.ok(w.transport instanceof ScriptedTransport);
+  assert.deepEqual(w.transport.requests.map((request) => request.target), [post]);
+});
+
+test('a feed discovered only through an alternate Atom link is found and used', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head>' +
+      '<link rel="alternate" type="application/atom+xml" href="/atom.xml">' +
+      '</head><body></body></html>',
+  );
+  const post = `${siteFixture.origin}/posts/atom`;
+  siteFixture.page('/atom.xml', {
+    headers: { 'content-type': 'application/atom+xml' },
+    body:
+      '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">' +
+      '<title>Posts</title><entry>' +
+      `<id>urn:post:1</id><title>One</title>` +
+      `<link rel="alternate" href="${post}"/>` +
+      `<link rel="syndication" href="${COPY_1}"/>` +
+      '<updated>2026-01-02T00:00:00Z</updated>' +
+      '</entry></feed>',
+  });
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  await (await crawlerFor(siteFixture, w)).run();
+
+  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
+  assert.equal(mappings.length, 1);
+  assert.equal(mappings[0]?.ownSiteUrl, post);
+  assert.equal(mappings[0]?.siloUrl, COPY_1);
+  assert.deepEqual(permalinkGets(siteFixture.server), []);
+});
+
+test('a feed discovered only through an alternate HTML link is found and used', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head>' +
+      '<link rel="alternate" type="text/html" href="/alt-feed">' +
+      '</head><body></body></html>',
+  );
+  siteFixture.page(
+    '/alt-feed',
+    feedPage([hEntry(siteFixture.origin, '/posts/alt', { syndication: [COPY_1] })]),
+  );
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  await (await crawlerFor(siteFixture, w)).run();
+
+  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
+  assert.equal(mappings.length, 1);
+  assert.equal(mappings[0]?.ownSiteUrl, `${siteFixture.origin}/posts/alt`);
+});
+
+test('an entry with no syndication link in its feed copy is mapped by fetching its permalink', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  siteFixture.page('/feed', feedPage([hEntry(siteFixture.origin, '/posts/fallback')]));
+  siteFixture.page(
+    '/posts/fallback',
+    '<!doctype html><html><body><article class="h-entry">' +
+      `<a class="u-url" href="${siteFixture.origin}/posts/fallback">post</a>` +
+      '<a class="u-syndication" href="' +
+      COPY_2 +
+      '">copy</a></article></body></html>',
+  );
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  await (await crawlerFor(siteFixture, w)).run();
+
+  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
+  assert.equal(mappings.length, 1);
+  assert.equal(mappings[0]?.ownSiteUrl, `${siteFixture.origin}/posts/fallback`);
+  assert.equal(mappings[0]?.siloUrl, COPY_2);
+  assert.deepEqual(permalinkGets(siteFixture.server), ['/posts/fallback']);
+});
+
+test('feed entries are fetched in order of update, then publication', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  siteFixture.page(
+    '/feed',
+    feedPage([
+      hEntry(siteFixture.origin, '/posts/c', { published: '2026-01-02T00:00:00Z' }),
+      hEntry(siteFixture.origin, '/posts/a', {
+        published: '2026-01-01T00:00:00Z',
+        updated: '2026-01-04T00:00:00Z',
+      }),
+      hEntry(siteFixture.origin, '/posts/b', { published: '2026-01-03T00:00:00Z' }),
+    ]),
+  );
+  for (const path of ['/posts/a', '/posts/b', '/posts/c']) {
+    siteFixture.page(path, '<!doctype html><html><body>no links</body></html>');
+  }
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  await (await crawlerFor(siteFixture, w)).run();
+
+  assert.deepEqual(permalinkGets(siteFixture.server), ['/posts/a', '/posts/b', '/posts/c']);
+});
+
+test('a page once found to have no syndication link is not fetched again, and a feed link that appears later is picked up', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  siteFixture.page('/feed', feedPage([hEntry(siteFixture.origin, '/posts/negative')]));
+  siteFixture.page('/posts/negative', '<!doctype html><html><body>nothing yet</body></html>');
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  const crawler = await crawlerFor(siteFixture, w);
+  await crawler.run();
+  assert.equal((await w.repo.listSyndicationMappings()).length, 0);
+  assert.deepEqual(permalinkGets(siteFixture.server), ['/posts/negative']);
+
+  await crawler.run();
+  assert.deepEqual(
+    permalinkGets(siteFixture.server),
+    ['/posts/negative'],
+    'the negative result prevented the second permalink fetch',
+  );
+
+  // Syndicating the post later updates its feed entry, which carries the link
+  // without another permalink request.
+  siteFixture.page(
+    '/feed',
+    feedPage([
+      hEntry(siteFixture.origin, '/posts/negative', { syndication: [COPY_1] }),
+    ]),
+  );
+  await crawler.run();
+  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
+  assert.equal(mappings.length, 1);
+  assert.equal(mappings[0]?.siloUrl, COPY_1);
+  assert.deepEqual(permalinkGets(siteFixture.server), ['/posts/negative']);
+});
+
+test('a newly published post that is syndicated for the following run is picked up', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  siteFixture.page(
+    '/feed',
+    feedPage([hEntry(siteFixture.origin, '/posts/old', { syndication: [COPY_1] })]),
+  );
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  const crawler = await crawlerFor(siteFixture, w);
+  await crawler.run();
+  assert.equal((await w.repo.listSyndicationMappings({ activeOnly: true })).length, 1);
+
+  siteFixture.page(
+    '/feed',
+    feedPage([
+      hEntry(siteFixture.origin, '/posts/new', { syndication: [COPY_2] }),
+      hEntry(siteFixture.origin, '/posts/old', { syndication: [COPY_1] }),
+    ]),
+  );
+  await crawler.run();
+
+  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
+  assert.deepEqual(
+    mappings.map((mapping) => [mapping.ownSiteUrl, mapping.siloUrl]).sort(),
+    [
+      [`${siteFixture.origin}/posts/new`, COPY_2],
+      [`${siteFixture.origin}/posts/old`, COPY_1],
+    ].sort(),
+  );
+});
+
+test('a changed feed update stamp re-checks a negative page and picks up a syndication added only to the permalink', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  const postPath = '/posts/updated';
+  siteFixture.page(
+    '/feed',
+    feedPage([
+      hEntry(siteFixture.origin, postPath, {
+        updated: '2026-01-02T00:00:00Z',
+        published: '2026-01-01T00:00:00Z',
+      }),
+    ]),
+  );
+  siteFixture.page(
+    postPath,
+    '<!doctype html><html><body><article class="h-entry">no copy yet</article></body></html>',
+  );
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  const crawler = await crawlerFor(siteFixture, w);
+  await crawler.run();
+  await crawler.run();
+  assert.deepEqual(permalinkGets(siteFixture.server), [postPath]);
+
+  // The permalink now carries a syndication link, and the feed entry's update
+  // stamp changed. That makes the earlier negative reading stale even though
+  // the feed copy itself still has no u-syndication.
+  siteFixture.page('/feed', feedPage([
+    hEntry(siteFixture.origin, postPath, {
+      updated: '2026-01-03T00:00:00Z',
+      published: '2026-01-01T00:00:00Z',
+    }),
+  ]));
+  siteFixture.page(
+    postPath,
+    '<!doctype html><html><body><article class="h-entry">' +
+      `<a class="u-syndication" href="${COPY_1}">copy</a>` +
+      '</article></body></html>',
+  );
+  await crawler.run();
+
+  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
+  assert.equal(mappings.length, 1);
+  assert.equal(mappings[0]?.siloUrl, COPY_1);
+  assert.deepEqual(permalinkGets(siteFixture.server), [postPath, postPath]);
+});
+
+test('a changed permalink mapping is updated, and a mapping that disappears stops being used while records survive', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  siteFixture.page('/feed', feedPage([hEntry(siteFixture.origin, '/posts/changing')]));
+  const post = `${siteFixture.origin}/posts/changing`;
+  const page = (copy?: string): string =>
+    '<!doctype html><html><body><article class="h-entry">' +
+    `<a class="u-url" href="${post}">post</a>` +
+    (copy === undefined ? '' : `<a class="u-syndication" href="${copy}">copy</a>`) +
+    '</article></body></html>';
+  siteFixture.page('/posts/changing', page(COPY_1));
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  const crawler = await crawlerFor(siteFixture, w);
+  await crawler.run();
+
+  w.extension.setItems([
+    item({ id: 'like-1', classified: 'like-of', siloUrl: COPY_1, links: [] }),
+  ]);
+  await w.pipeline.recordPoll(w.account.id);
+  const [interactionBefore] = await w.repo.listInteractions(w.account.id);
+  assert.ok(interactionBefore !== undefined);
+  const sourcePageBefore = await w.repo.findSourcePageByInteraction(interactionBefore.id);
+  assert.ok(sourcePageBefore !== undefined);
+  const targetsBefore = await w.repo.listTargets(sourcePageBefore.id);
+  assert.equal(targetsBefore.length, 1);
+  assert.equal(targetsBefore[0]?.targetUrl, post);
+
+  // The page re-checks even though the feed copy carries no link, because this
+  // post previously had one. Its mapping moves to another copy.
+  siteFixture.page('/posts/changing', page(COPY_2));
+  await crawler.run();
+  let mappings = await w.repo.listSyndicationMappings();
+  assert.equal(mappings.length, 2);
+  assert.equal(mappings.find((m) => m.siloUrl === COPY_1)?.discovered, false);
+  assert.equal(mappings.find((m) => m.siloUrl === COPY_2)?.discovered, true);
+  assert.deepEqual(
+    (await w.repo.listSyndicationMappings({ activeOnly: true })).map((m) => m.siloUrl),
+    [COPY_2],
+  );
+
+  // Removing the link from the page retracts the discovered claim. The mapping
+  // row, interaction, source page and target row all survive.
+  siteFixture.page('/posts/changing', page());
+  await crawler.run();
+  mappings = await w.repo.listSyndicationMappings();
+  assert.equal(mappings.length, 2);
+  assert.equal(mappings.every((m) => !m.discovered), true, 'no discovered claim remains active');
+  assert.equal((await w.repo.listSyndicationMappings({ activeOnly: true })).length, 0);
+  assert.ok((await w.repo.getInteraction(interactionBefore.id)) !== undefined);
+  assert.ok((await w.repo.getSourcePage(sourcePageBefore.id)) !== undefined);
+  assert.equal((await w.repo.listTargets(sourcePageBefore.id)).length, 1);
+});
+
+test('a changed feed copy updates the mapping on the next run without fetching the permalink', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  siteFixture.page(
+    '/feed',
+    feedPage([hEntry(siteFixture.origin, '/posts/feed-change', { syndication: [COPY_1] })]),
+  );
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  const crawler = await crawlerFor(siteFixture, w);
+  await crawler.run();
+
+  siteFixture.page(
+    '/feed',
+    feedPage([hEntry(siteFixture.origin, '/posts/feed-change', { syndication: [COPY_2] })]),
+  );
+  await crawler.run();
+
+  const mappings = await w.repo.listSyndicationMappings();
+  assert.equal(mappings.find((m) => m.siloUrl === COPY_1)?.discovered, false);
+  assert.equal(mappings.find((m) => m.siloUrl === COPY_2)?.discovered, true);
+  assert.deepEqual(permalinkGets(siteFixture.server), []);
+});
+
+test('a post that disappears from the feed is re-checked and its mapping stops being used', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  siteFixture.page(
+    '/feed',
+    feedPage([hEntry(siteFixture.origin, '/posts/gone', { syndication: [COPY_1] })]),
+  );
+  const gonePage = (copy?: string): string =>
+    '<!doctype html><html><body><article class="h-entry">' +
+    (copy === undefined ? '' : `<a class="u-syndication" href="${copy}">copy</a>`) +
+    '</article></body></html>';
+  siteFixture.page('/posts/gone', gonePage(COPY_1));
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  const crawler = await crawlerFor(siteFixture, w);
+  await crawler.run();
+  assert.equal((await w.repo.listSyndicationMappings({ activeOnly: true })).length, 1);
+
+  siteFixture.page('/feed', feedPage([]));
+  siteFixture.page('/posts/gone', gonePage());
+  await crawler.run();
+
+  assert.equal((await w.repo.listSyndicationMappings({ activeOnly: true })).length, 0);
+  const mappings = await w.repo.listSyndicationMappings();
+  assert.equal(mappings.length, 1, 'the retracted mapping record is kept');
+  assert.equal(mappings[0]?.discovered, false);
+  assert.deepEqual(permalinkGets(siteFixture.server), ['/posts/gone']);
+});
+
+test('an alternate RSS feed is parsed and a Link header rel=next pages it', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head>' +
+      '<link rel="alternate" type="application/rss+xml" href="/rss">' +
+      '</head><body></body></html>',
+  );
+  const rssItem = (path: string, copy: string): string =>
+    `<item><title>Post</title><link>${siteFixture.origin}${path}</link>` +
+    `<syndication>${copy}</syndication>` +
+    '<pubDate>Fri, 02 Jan 2026 00:00:00 GMT</pubDate></item>';
+  siteFixture.page('/rss', {
+    headers: {
+      'content-type': 'application/rss+xml',
+      link: '</rss?page=2>; rel="next"',
+    },
+    body: '<?xml version="1.0"?><rss version="2.0"><channel><title>Posts</title>' +
+      rssItem('/posts/rss-one', COPY_1) +
+      '</channel></rss>',
+  });
+  siteFixture.page('/rss?page=2', {
+    headers: { 'content-type': 'application/rss+xml' },
+    body: '<?xml version="1.0"?><rss version="2.0"><channel><title>Posts</title>' +
+      rssItem('/posts/rss-two', COPY_2) +
+      '</channel></rss>',
+  });
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  await (await crawlerFor(siteFixture, w)).run();
+
+  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
+  assert.deepEqual(
+    mappings.map((mapping) => [mapping.ownSiteUrl, mapping.siloUrl]).sort(),
+    [
+      [`${siteFixture.origin}/posts/rss-one`, COPY_1],
+      [`${siteFixture.origin}/posts/rss-two`, COPY_2],
+    ].sort(),
+  );
+});
+
+test('a feed that needs paging is followed through rel=next, with every page processed', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed?page=1"></head><body></body></html>',
+  );
+  siteFixture.page(
+    '/feed?page=1',
+    feedPage(
+      [hEntry(siteFixture.origin, '/posts/one', { syndication: [COPY_1] })],
+      '/feed?page=2',
+    ),
+  );
+  siteFixture.page(
+    '/feed?page=2',
+    feedPage([hEntry(siteFixture.origin, '/posts/two', { syndication: [COPY_2] })]),
+  );
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  await (await crawlerFor(siteFixture, w)).run();
+
+  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
+  assert.deepEqual(
+    mappings.map((mapping) => [mapping.ownSiteUrl, mapping.siloUrl]).sort(),
+    [
+      [`${siteFixture.origin}/posts/one`, COPY_1],
+      [`${siteFixture.origin}/posts/two`, COPY_2],
+    ].sort(),
+  );
+  assert.equal(siteFixture.server.seen('GET', '/feed?page=1').length, 1);
+  assert.equal(siteFixture.server.seen('GET', '/feed?page=2').length, 1);
+});
+
+test('feed parsing runs on a worker thread, leaving a concurrently served source page responsive', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  // Many entries sharing one permalink make the parse large while the crawler
+  // still has only one mapping to write. The parser therefore spends real CPU
+  // without the test also becoming a bulk database benchmark.
+  const repeated = hEntry(siteFixture.origin, '/posts/large', { syndication: [COPY_1] });
+  const entryCount = 8_000;
+  siteFixture.page(
+    '/feed',
+    feedPage(Array(entryCount).fill(repeated)),
+  );
+
+  let localBaseUrl = '';
+  const sourcePage = (): RenderedSourcePage => ({
+    opaqueId: 'one',
+    sourceUrl: 'https://public.example/i/one',
+    state: 'live',
+    statusCode: 200,
+    contentType: 'text/html; charset=utf-8',
+    html: '<!doctype html><html><body>still responsive</body></html>',
+    etag: '"one"',
+  });
+  const http = new LuigiHttpServer({
+    pipeline: { renderSourcePage: async () => sourcePage() },
+    host: '127.0.0.1',
+    port: 0,
+  });
+  t.after(() => http.close());
+  const bound = await http.start();
+  localBaseUrl = `http://127.0.0.1:${bound.port}`;
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  const crawler = await crawlerFor(siteFixture, w, {
+    fetch: loopbackFetch(32_000_000),
+  });
+
+  let probing = true;
+  let maxProbeMs = 0;
+  const probe = (async () => {
+    while (probing) {
+      const started = performance.now();
+      const response = await fetch(`${localBaseUrl}/i/one`);
+      await response.text();
+      maxProbeMs = Math.max(maxProbeMs, performance.now() - started);
+      await delay(2);
+    }
+  })();
+
+  const startedCrawl = performance.now();
+  let crawlFailed: unknown;
+  let crawlResult: Awaited<ReturnType<DiscoveryCrawler['run']>> | undefined;
+  try {
+    crawlResult = await crawler.run();
+  } catch (error) {
+    crawlFailed = error;
+  } finally {
+    probing = false;
+    await probe;
+  }
+  if (crawlFailed !== undefined) throw crawlFailed;
+  assert.ok(crawlResult !== undefined);
+  const crawlMs = performance.now() - startedCrawl;
+
+  assert.ok(crawlMs > 50, `the large feed took ${crawlMs.toFixed(1)}ms to parse`);
+  assert.ok(
+    maxProbeMs < Math.max(100, crawlMs / 2),
+    `a source page took up to ${maxProbeMs.toFixed(1)}ms while the feed was parsed`,
+  );
+  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
+  assert.equal(mappings.length, 1);
+  assert.equal(mappings[0]?.siloUrl, COPY_1);
+});

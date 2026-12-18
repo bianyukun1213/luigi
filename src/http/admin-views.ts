@@ -5,6 +5,7 @@ import type {
   DeliveryState,
   InteractionRecord,
   SourcePageRecord,
+  SyndicationMappingRecord,
   TargetRecord,
 } from '../repository/interface.ts';
 
@@ -53,6 +54,13 @@ export interface AdminExaminedView {
   readonly accountIdentity?: SiloIdentity;
 }
 
+/** The mapping-store counts and last crawler run shown on the admin pages. */
+export interface AdminMappingsSummary {
+  readonly totalCount: number;
+  readonly activeCount: number;
+  readonly lastDiscoveryAt?: Date;
+}
+
 /** The phrase shown for a propagatable interaction whose links matched no own site. */
 export const NO_TARGETS_EXPLANATION =
   'This interaction was examined, but it produced no Webmention: no target matched the configured own sites.';
@@ -73,6 +81,7 @@ export function renderAccountsPage(
   accounts: readonly AdminAccountView[],
   interactions: readonly AdminInteractionView[] = [],
   examined: readonly AdminExaminedView[] = [],
+  mappings?: AdminMappingsSummary,
 ): string {
   const rows =
     accounts.length === 0
@@ -98,7 +107,58 @@ export function renderAccountsPage(
       '</tr></thead>' +
       `<tbody>${rows}</tbody>` +
       '</table>' +
+      (mappings === undefined ? '' : mappingsSummary(mappings)) +
       summaries,
+  );
+}
+
+/** The read-only view of syndication mappings and the discovery schedule. */
+export function renderMappingsPage(
+  mappings: readonly SyndicationMappingRecord[],
+  lastDiscoveryAt?: Date,
+): string {
+  const active = mappings.filter((mapping) => mapping.manual || mapping.discovered).length;
+  const rows =
+    mappings.length === 0
+      ? '<tr><td colspan="5">No syndication mappings have been discovered or imported yet.</td></tr>'
+      : mappings.map((mapping) => renderMappingRow(mapping)).join('');
+  return page(
+    'Syndication mappings',
+    '<h1>Syndication mappings</h1>' +
+      '<p class="intro">Each mapping pairs a copied post on a silo with the own-site post it ' +
+      'syndicates. The crawler maintains the discovered claims on its own schedule; a manual ' +
+      'import stays active alongside them.</p>' +
+      '<p class="mappings-summary">Mappings: ' +
+      `<span class="mapping-count">${mappings.length}</span> total, ` +
+      `<span class="active-mapping-count">${active}</span> active. ` +
+      `Last discovery run: ${timestamp(lastDiscoveryAt, 'never')}.</p>` +
+      '<table class="mappings">' +
+      '<thead><tr><th>Own-site post</th><th>Silo copy</th><th>Manual claim</th>' +
+      '<th>Discovered claim</th><th>Updated</th></tr></thead>' +
+      `<tbody>${rows}</tbody></table>`,
+  );
+}
+
+function mappingsSummary(mappings: AdminMappingsSummary): string {
+  return (
+    '<h2>Syndication mappings</h2>' +
+    '<p class="mappings-summary">Mappings: ' +
+    `<span class="mapping-count">${mappings.totalCount}</span> total, ` +
+    `<span class="active-mapping-count">${mappings.activeCount}</span> active. ` +
+    `Last discovery run: ${timestamp(mappings.lastDiscoveryAt, 'never')}.</p>` +
+    '<p><a href="/admin/mappings">View syndication mappings</a></p>'
+  );
+}
+
+function renderMappingRow(mapping: SyndicationMappingRecord): string {
+  return (
+    `<tr class="mapping" data-mapping-id="${escapeHtml(mapping.id)}">` +
+    `<td class="own-site-url"><code>${escapeHtml(mapping.ownSiteUrl)}</code></td>` +
+    `<td class="silo-url"><code>${escapeHtml(mapping.siloUrl)}</code></td>` +
+    `<td class="manual-claim">${mapping.manual ? 'yes' : 'no'}</td>` +
+    `<td class="discovered-claim">${mapping.discovered ? 'yes' : 'no'}</td>` +
+    `<td class="updated">${timestamp(mapping.updatedAt, 'unknown')}</td>` +
+    '</tr>'
   );
 }
 
@@ -521,7 +581,8 @@ function page(title: string, content: string): string {
     '</style></head><body>' +
     '<header><nav aria-label="Admin views">' +
     '<a href="/admin">Accounts</a> <a href="/admin/own-sites">Own sites</a> ' +
-    '<a href="/admin/interactions">Interactions</a>' +
+    '<a href="/admin/interactions">Interactions</a> ' +
+    '<a href="/admin/mappings">Mappings</a>' +
     '</nav></header>' +
     `<main>${content}</main>` +
     '</body></html>'

@@ -23,6 +23,7 @@ import {
   renderAccountsPage,
   renderInteractionPage,
   renderInteractionsPage,
+  renderMappingsPage,
   renderOwnSitesPage,
 } from './admin-views.ts';
 import type {
@@ -206,11 +207,24 @@ export class AdminSurface {
         ...account,
         extensionName: this.#registry.get(account.extensionId)?.displayName,
       }));
+      const mappings = await this.#repository.listSyndicationMappings();
+      const discovery = await this.#repository.getDiscoveryState();
       sendHtml(
         response,
         method,
         200,
-        renderAccountsPage(rows, await this.#interactionViews(), await this.#examinedViews()),
+        renderAccountsPage(
+          rows,
+          await this.#interactionViews(),
+          await this.#examinedViews(),
+          {
+            totalCount: mappings.length,
+            activeCount: mappings.filter((mapping) => mapping.manual || mapping.discovered).length,
+            ...(discovery.lastRunAt === undefined
+              ? {}
+              : { lastDiscoveryAt: discovery.lastRunAt }),
+          },
+        ),
       );
       return;
     }
@@ -235,6 +249,17 @@ export class AdminSurface {
         200,
         renderInteractionsPage(await this.#interactionViews(), await this.#examinedViews()),
       );
+      return;
+    }
+
+    if (pathname === '/admin/mappings') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        methodNotAllowed(response, method, 'GET, HEAD');
+        return;
+      }
+      const mappings = await this.#repository.listSyndicationMappings();
+      const discovery = await this.#repository.getDiscoveryState();
+      sendHtml(response, method, 200, renderMappingsPage(mappings, discovery.lastRunAt));
       return;
     }
 
@@ -299,6 +324,22 @@ export class AdminSurface {
       }
       const imported = await this.#pipeline.importSyndicationMappings(mappings);
       sendJson(response, method, 200, { imported: imported.length, mappings: imported });
+      return;
+    }
+
+    if (pathname === '/admin/api/mappings') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        methodNotAllowed(response, method, 'GET, HEAD');
+        return;
+      }
+      const mappings = await this.#repository.listSyndicationMappings();
+      const discovery = await this.#repository.getDiscoveryState();
+      sendJson(response, method, 200, {
+        count: mappings.length,
+        activeCount: mappings.filter((mapping) => mapping.manual || mapping.discovered).length,
+        lastDiscoveryAt: discovery.lastRunAt?.toISOString() ?? null,
+        mappings,
+      });
       return;
     }
 
