@@ -538,7 +538,7 @@ function accountState(account: AdminAccountView): string {
   }
   for (const window of account.lossWindows ?? []) {
     parts.push(
-      '<p class="loss-window"><strong>Loss window</strong>: interactions were lost from ' +
+      '<p class="loss-window"><strong>Loss window</strong>: interactions may have been lost from ' +
         `${timestamp(window.from, 'an unrecorded time')} to ` +
         `${timestamp(window.to, 'an unrecorded time')} — ${escapeHtml(window.reason)}</p>`,
     );

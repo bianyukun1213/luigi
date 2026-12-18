@@ -7,6 +7,7 @@ import type { SQLInputValue, StatementResultingChanges } from 'node:sqlite';
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import { INTERACTION_KINDS } from '../core/interaction-types.ts';
+import { parseLossWindow } from '../core/loss-windows.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import type { LinkRef, LossWindow, SiloIdentity } from '../extension/interface.ts';
@@ -767,21 +768,11 @@ function lossWindowsAt(row: Row, column: string): readonly LossWindow[] | undefi
     throw new Error(`column ${column} holds a loss-window list that is not an array`);
   }
   return parsed.map((entry: unknown): LossWindow => {
-    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
-      throw new Error(`column ${column} holds a malformed loss window`);
+    try {
+      return parseLossWindow(entry);
+    } catch (error) {
+      throw new Error(`column ${column} holds a malformed loss window`, { cause: error });
     }
-    const record = entry as Record<string, unknown>;
-    const from = new Date(record['from'] as string | number);
-    const to = new Date(record['to'] as string | number);
-    const reason = record['reason'];
-    if (
-      !Number.isFinite(from.getTime()) ||
-      !Number.isFinite(to.getTime()) ||
-      typeof reason !== 'string'
-    ) {
-      throw new Error(`column ${column} holds a malformed loss window`);
-    }
-    return { from, to, reason };
   });
 }
 

@@ -36,14 +36,21 @@ export const TELEGRAM_DEFAULT_API_BASE_URL = 'https://api.telegram.org';
 export const TELEGRAM_REGISTRATION_URL = 'https://t.me/BotFather';
 export const TELEGRAM_UPDATE_RETENTION_MS = 24 * 60 * 60 * 1_000;
 export const TELEGRAM_LOSS_REASON =
-  'Telegram discarded updates from this period after its 24-hour retention window; ' +
-  'comments in the gap are unrecoverable.';
+  'Telegram cannot recover updates older than its 24-hour retention window; ' +
+  'comments in this gap may be lost.';
 export const TELEGRAM_POLL_BOUNDS: PollBounds = {
   minMs: 2_000,
   maxMs: 5 * 60_000,
 };
 export const TELEGRAM_CAPABILITIES: Capabilities = {
-  // Channel-post reactions are not enumerable through any bot credential.
+  /*
+   * LIVE VERIFICATION PENDING: no real channel was available. The Bot API
+   * documents no reactor-list method for a channel post, so it is declared
+   * unsupported and this extension contains no reaction-list call. The open
+   * question about whether a 403 BROADCAST_FORBIDDEN on that method is scoped
+   * to a channel peer or to channel-originated messages through any peer was
+   * not tested and must be recorded here after a live-channel check.
+   */
   canEnumerateReactions: false,
   // The Bot API exposes no history or back-fill method to a bot account.
   canBackfillHistory: false,
@@ -54,6 +61,9 @@ export const TELEGRAM_CAPABILITIES: Capabilities = {
 
 export const DEFAULT_TELEGRAM_LONG_POLL_SECONDS = 10;
 const DEFAULT_PAGE_SIZE = 100;
+const MAX_TRACKED_POSTS = 200;
+const MAX_TRACKED_LINKS = 5_000;
+const MAX_TRACKED_THREADS = 5_000;
 
 export interface TelegramUser {
   readonly id: number;
@@ -147,8 +157,6 @@ export type TelegramItem =
 export interface TelegramExtensionOptions {
   /** The Bot API origin. Overridable for tests or a local Bot API server. */
   readonly apiBaseUrl?: string;
-  /** Alias for `apiBaseUrl`. */
-  readonly baseUrl?: string;
   /**
    * Long-poll timeout in seconds. Capped at 10 so the request settles inside
    * the injected HTTP client's default timeout.
@@ -168,8 +176,8 @@ interface TelegramCursorState {
   nextOffset?: number;
   /** When the previous successful poll started. */
   polledAt?: string;
-  /** A poll gap that exceeded retention, retained until an identifier discontinuity confirms it. */
-  pendingOutage?: { readonly from: string; readonly to: string };
+  /** Poll gaps that exceeded retention, retained until an identifier discontinuity confirms them. */
+  readonly pendingOutages: Array<{ readonly from: string; readonly to: string }>;
   readonly posts: Record<string, TelegramPostSnapshot>;
   /** Discussion-group message key -> channel-post key (auto-forwards and comments). */
   readonly links: Record<string, string>;
@@ -191,7 +199,7 @@ export const TELEGRAM_CREDENTIAL_HINT =
 export function telegramExtension(
   options: TelegramExtensionOptions = {},
 ): SiloExtension<TelegramItem> {
-  const apiBase = normalizedApiBase(options.apiBaseUrl ?? options.baseUrl);
+  const apiBase = normalizedApiBase(options.apiBaseUrl);
   const id = options.id ?? TELEGRAM_EXTENSION_ID;
   const displayName = options.displayName ?? TELEGRAM_DISPLAY_NAME;
   const longPollTimeoutSeconds = clampInteger(
@@ -243,16 +251,22 @@ export function telegramExtension(
       void identity;
       const pollStarted = now();
       const state = parseCursor(ctx.cursor);
-      if (state.polledAt !== undefined && state.pendingOutage === undefined) {
+      if (state.polledAt !== undefined) {
         const previous = Date.parse(state.polledAt);
         if (
           Number.isFinite(previous) &&
           pollStarted.getTime() - previous > TELEGRAM_UPDATE_RETENTION_MS
         ) {
-          state.pendingOutage = {
+          // At recovery, Telegram still holds the most recent 24 hours of
+          // updates; the unrecoverable part ends at that retention cutoff.
+          const lostUntil = Math.min(
+            pollStarted.getTime(),
+            Math.max(previous, pollStarted.getTime() - TELEGRAM_UPDATE_RETENTION_MS),
+          );
+          state.pendingOutages.push({
             from: new Date(previous).toISOString(),
-            to: pollStarted.toISOString(),
-          };
+            to: new Date(lostUntil).toISOString(),
+          });
         }
       }
 
@@ -316,17 +330,30 @@ export function telegramExtension(
       }
 
       const lossWindows: LossWindow[] = [];
-      if (discontinuity && state.pendingOutage !== undefined) {
-        const from = new Date(state.pendingOutage.from);
-        const to = new Date(state.pendingOutage.to);
-        if (Number.isFinite(from.getTime()) && Number.isFinite(to.getTime())) {
-          lossWindows.push({ from, to, reason: TELEGRAM_LOSS_REASON });
+      // With no earlier update id there is no sequence to compare, but a
+      // successful poll before a gap longer than retention is still enough to
+      // know that whatever arrived in between is gone. With a baseline, only
+      // an identifier discontinuity confirms the loss.
+      const outageConfirmed =
+        expectedBefore === undefined ? hasNewUpdate : discontinuity;
+      if (outageConfirmed && state.pendingOutages.length > 0) {
+        for (const pending of state.pendingOutages) {
+          const from = new Date(pending.from);
+          const to = new Date(pending.to);
+          if (
+            Number.isFinite(from.getTime()) &&
+            Number.isFinite(to.getTime()) &&
+            from.getTime() <= to.getTime()
+          ) {
+            lossWindows.push({ from, to, reason: TELEGRAM_LOSS_REASON });
+          }
         }
-        delete state.pendingOutage;
+        state.pendingOutages.length = 0;
       } else if (hasNewUpdate && !discontinuity) {
-        delete state.pendingOutage;
+        state.pendingOutages.length = 0;
       }
 
+      boundCursorState(state);
       state.polledAt = pollStarted.toISOString();
       return {
         items: [...items.values()],
@@ -399,7 +426,7 @@ export function telegramClassify(
  * Pure normalization over the fetched shape. A comment's subject post and the
  * comment itself were attached by the poll, so no network is available or needed
  * here. The channel post link is the reply-to link so an imported mapping from
- * that post can reach the own-site original; links in the subject post stay in
+ * that post can reach the own-site post; links in the subject post stay in
  * the interaction as the same in-body links a receiver needs to verify.
  */
 export function telegramNormalize(
@@ -411,11 +438,11 @@ export function telegramNormalize(
     const post = item.post;
     return {
       authorIdentity: `telegram:channel:${post.channelChatId}`,
-      body: postBody(post),
+      body: contentText(post),
       siloUrl: channelPostUrl(post),
       publishedAt: new Date(post.date * 1_000),
       links: postLinks(post),
-      isPublic: true,
+      isPublic: telegramInteractionIsPublic(),
     };
   }
 
@@ -427,12 +454,22 @@ export function telegramNormalize(
   ]);
   return {
     authorIdentity: telegramAuthorIdentity(message),
-    body: messageBody(message),
+    body: contentText(message),
     siloUrl: messageUrl(message),
     publishedAt: new Date(message.date * 1_000),
     links,
-    isPublic: true,
+    isPublic: telegramInteractionIsPublic(),
   };
+}
+
+/**
+ * The Bot API exposes no visibility flag for a channel post or a comment in the
+ * channel's linked discussion group. Those are the only items this extension
+ * normalizes, and their comments are the public discussion displayed under the
+ * post; the extension therefore reports them as public to the core.
+ */
+function telegramInteractionIsPublic(): boolean {
+  return true;
 }
 
 export function telegramAccountId(userId: number): string {
@@ -499,7 +536,7 @@ function recordChannelPost(
 ): void {
   const snapshot = snapshotFromChannelMessage(message);
   if (snapshot === undefined) return;
-  const key = postKey(snapshot.channelChatId, snapshot.channelMessageId);
+  const key = keyOf(snapshot.channelChatId, snapshot.channelMessageId);
   state.posts[key] = snapshot;
   items.set(`channel-post:${key}`, {
     itemId: siloItemId(`channel-post:${key}`),
@@ -518,7 +555,7 @@ function recordMessage(
   }
   const subject = resolveCommentSubject(state, message);
   if (subject === undefined) return;
-  const key = messageKey(message.chat.id, message.message_id);
+  const key = keyOf(message.chat.id, message.message_id);
   state.links[key] = subject.key;
   registerThread(state, message, subject.key);
   items.set(`comment:${key}`, {
@@ -554,15 +591,15 @@ function resolveCommentSubject(
   if (external !== undefined) {
     const origin = external.origin;
     if (origin?.type === 'channel' && isRecord(origin.chat) && isSafeInteger(origin.message_id)) {
-      keys.push(postKey(origin.chat.id, origin.message_id));
+      keys.push(keyOf(origin.chat.id, origin.message_id));
     } else {
       const originChat = origin?.chat ?? external.chat;
       const originMessageId = origin?.message_id ?? external.message_id;
       if (isRecord(originChat) && isSafeInteger(originChat.id) && isSafeInteger(originMessageId)) {
         const originKey =
           originChat.type === 'channel'
-            ? postKey(originChat.id, originMessageId)
-            : messageKey(originChat.id, originMessageId);
+            ? keyOf(originChat.id, originMessageId)
+            : keyOf(originChat.id, originMessageId);
         keys.push(originKey);
       }
     }
@@ -576,11 +613,11 @@ function resolveCommentSubject(
     } else {
       const replySnapshot = snapshotFromChannelMessage(reply);
       if (replySnapshot !== undefined) {
-        const key = postKey(replySnapshot.channelChatId, replySnapshot.channelMessageId);
+        const key = keyOf(replySnapshot.channelChatId, replySnapshot.channelMessageId);
         if (state.posts[key] === undefined) state.posts[key] = replySnapshot;
         keys.push(key);
       } else {
-        const linked = state.links[messageKey(reply.chat.id, reply.message_id)];
+        const linked = state.links[keyOf(reply.chat.id, reply.message_id)];
         if (linked !== undefined) keys.push(linked);
       }
     }
@@ -594,8 +631,8 @@ function resolveCommentSubject(
   const threadId = message.message_thread_id;
   if (isSafeInteger(threadId)) {
     let fromThread =
-      state.threads[threadKey(message.chat.id, threadId)] ??
-      state.links[messageKey(message.chat.id, threadId)];
+      state.threads[keyOf(message.chat.id, threadId)] ??
+      state.links[keyOf(message.chat.id, threadId)];
     if (fromThread === undefined) {
       // Another possible Bot API spelling: the thread identifier is the
       // original channel-post id rather than the id of its automatic forward.
@@ -610,7 +647,7 @@ function resolveCommentSubject(
       if (snapshot !== undefined) return { key: fromThread, snapshot };
     }
   }
-  const known = state.links[messageKey(message.chat.id, message.message_id)];
+  const known = state.links[keyOf(message.chat.id, message.message_id)];
   if (known !== undefined) {
     const snapshot = state.posts[known];
     if (snapshot !== undefined) return { key: known, snapshot };
@@ -624,12 +661,12 @@ function registerAutomaticForward(
 ): string | undefined {
   const origin = message.forward_origin;
   if (origin?.type === 'channel' && isRecord(origin.chat) && isSafeInteger(origin.message_id)) {
-    const key = postKey(origin.chat.id, origin.message_id);
+    const key = keyOf(origin.chat.id, origin.message_id);
     if (state.posts[key] === undefined && isRecord(origin.chat)) {
       const snapshot = snapshotFromForwardedMessage(message, origin.chat, origin);
       if (snapshot !== undefined) state.posts[key] = snapshot;
     }
-    state.links[messageKey(message.chat.id, message.message_id)] = key;
+    state.links[keyOf(message.chat.id, message.message_id)] = key;
     registerThread(state, message, key);
     return key;
   }
@@ -638,15 +675,15 @@ function registerAutomaticForward(
   // its unchanged content to a channel post already in the cursor if possible.
   const sender = message.sender_chat;
   if (sender?.type === 'channel') {
-    const body = messageBody(message);
+    const body = contentText(message);
     let best: { key: string; distance: number } | undefined;
     for (const [key, post] of Object.entries(state.posts)) {
-      if (post.channelChatId !== sender.id || postBody(post) !== body) continue;
+      if (post.channelChatId !== sender.id || contentText(post) !== body) continue;
       const distance = Math.abs(post.date - message.date);
       if (best === undefined || distance < best.distance) best = { key, distance };
     }
     if (best !== undefined) {
-      state.links[messageKey(message.chat.id, message.message_id)] = best.key;
+      state.links[keyOf(message.chat.id, message.message_id)] = best.key;
       registerThread(state, message, best.key);
       return best.key;
     }
@@ -660,7 +697,7 @@ function registerThread(
   post: string,
 ): void {
   if (!isSafeInteger(message.message_thread_id)) return;
-  state.threads[threadKey(message.chat.id, message.message_thread_id)] = post;
+  state.threads[keyOf(message.chat.id, message.message_thread_id)] = post;
 }
 
 function uniqueUpdates(raw: readonly unknown[]): TelegramUpdate[] {
@@ -758,26 +795,14 @@ function cleanEntities(value: unknown): readonly TelegramMessageEntity[] | undef
   return entities.length === 0 ? undefined : entities;
 }
 
-function postKey(channelChatId: number, channelMessageId: number): string {
-  return `${channelChatId}:${channelMessageId}`;
-}
-
-function messageKey(chatId: number, messageId: number): string {
-  return `${chatId}:${messageId}`;
-}
-
-function threadKey(chatId: number, threadId: number): string {
-  return `${chatId}:${threadId}`;
+function keyOf(chatId: number, id: number): string {
+  return `${chatId}:${id}`;
 }
 
 // -- pure normalization helpers ----------------------------------------------
 
-function messageBody(message: TelegramMessage): string {
-  return message.text ?? message.caption ?? '';
-}
-
-function postBody(post: TelegramPostSnapshot): string {
-  return post.text ?? post.caption ?? '';
+function contentText(content: { readonly text?: string; readonly caption?: string }): string {
+  return content.text ?? content.caption ?? '';
 }
 
 function messageLinks(message: TelegramMessage): LinkRef[] {
@@ -864,7 +889,7 @@ function telegramAuthorIdentity(message: TelegramMessage): string {
 // -- cursor serialization -----------------------------------------------------
 
 function emptyCursorState(): TelegramCursorState {
-  return { version: 1, posts: {}, links: {}, threads: {} };
+  return { version: 1, pendingOutages: [], posts: {}, links: {}, threads: {} };
 }
 
 function parseCursor(raw: string | undefined): TelegramCursorState {
@@ -883,15 +908,18 @@ function parseCursor(raw: string | undefined): TelegramCursorState {
   if (typeof parsed['polledAt'] === 'string' && Number.isFinite(Date.parse(parsed['polledAt']))) {
     state.polledAt = parsed['polledAt'];
   }
-  const pending = parsed['pendingOutage'];
-  if (
-    isRecord(pending) &&
-    typeof pending['from'] === 'string' &&
-    typeof pending['to'] === 'string' &&
-    Number.isFinite(Date.parse(pending['from'])) &&
-    Number.isFinite(Date.parse(pending['to']))
-  ) {
-    state.pendingOutage = { from: pending['from'], to: pending['to'] };
+  if (Array.isArray(parsed['pendingOutages'])) {
+    for (const pending of parsed['pendingOutages']) {
+      if (
+        isRecord(pending) &&
+        typeof pending['from'] === 'string' &&
+        typeof pending['to'] === 'string' &&
+        Number.isFinite(Date.parse(pending['from'])) &&
+        Number.isFinite(Date.parse(pending['to']))
+      ) {
+        state.pendingOutages.push({ from: pending['from'], to: pending['to'] });
+      }
+    }
   }
   if (isRecord(parsed['posts'])) {
     for (const [key, value] of Object.entries(parsed['posts'])) {
@@ -934,6 +962,48 @@ function copyStringMap(raw: unknown, target: Record<string, string>): void {
   if (!isRecord(raw)) return;
   for (const [key, value] of Object.entries(raw)) {
     if (typeof value === 'string') target[key] = value;
+  }
+}
+
+/**
+ * Keep the routing snapshots that must live in the cursor from growing without
+ * bound. Newest entries win; when an unreferenced channel post is evicted its
+ * old reply links are removed with it. A pruned root only affects replies to
+ * very old discussions, which the no-history Bot API could not resolve anew.
+ */
+function boundCursorState(state: TelegramCursorState): void {
+  trimOldest(state.links, MAX_TRACKED_LINKS);
+  trimOldest(state.threads, MAX_TRACKED_THREADS);
+  const referenced = new Set([
+    ...Object.values(state.links),
+    ...Object.values(state.threads),
+  ]);
+  let excess = Object.keys(state.posts).length - MAX_TRACKED_POSTS;
+  for (const key of Object.keys(state.posts)) {
+    if (excess <= 0) break;
+    if (referenced.has(key)) continue;
+    delete state.posts[key];
+    excess -= 1;
+  }
+  const postKeys = Object.keys(state.posts);
+  if (postKeys.length > MAX_TRACKED_POSTS) {
+    const keep = new Set(postKeys.slice(-MAX_TRACKED_POSTS));
+    for (const key of postKeys) {
+      if (!keep.has(key)) delete state.posts[key];
+    }
+    for (const [link, post] of Object.entries(state.links)) {
+      if (!keep.has(post)) delete state.links[link];
+    }
+    for (const [thread, post] of Object.entries(state.threads)) {
+      if (!keep.has(post)) delete state.threads[thread];
+    }
+  }
+}
+
+function trimOldest(map: Record<string, string>, limit: number): void {
+  const keys = Object.keys(map);
+  for (let index = 0; index < keys.length - limit; index += 1) {
+    delete map[keys[index] as string];
   }
 }
 

@@ -530,6 +530,69 @@ test('Telegram URLs canonicalize only t.me post links, in public and private spe
   assert.equal(canonicalizeTelegramUrl('not a url'), null);
 });
 
+test('an outage after a successful empty first poll still records its loss window when updates resume', async (t) => {
+  const fake = await startFakeTelegram(t);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const extension = localExtension(fake, () => clock.now());
+  const identity = await extension.deriveIdentity(context(), TOKEN);
+  const empty = await extension.fetchItems(context(), identity, TOKEN);
+  assert.deepEqual(empty.items, []);
+  const startedAt = clock.now();
+  assert.ok(empty.nextCursor !== undefined);
+
+  clock.advance(TELEGRAM_UPDATE_RETENTION_MS + 60_000);
+  const recoveredAt = clock.now();
+  fake.state.updates = [{ update_id: 500, channel_post: channelPostMessage() }];
+  const recovered = await extension.fetchItems(
+    { ...context(), cursor: empty.nextCursor },
+    identity,
+    TOKEN,
+  );
+  assert.equal(recovered.items.length, 1);
+  assert.equal(recovered.lossWindows?.length, 1);
+  assert.equal(recovered.lossWindows?.[0]?.from.toISOString(), startedAt.toISOString());
+  assert.equal(
+    recovered.lossWindows?.[0]?.to.toISOString(),
+    new Date(recoveredAt.getTime() - TELEGRAM_UPDATE_RETENTION_MS).toISOString(),
+  );
+  assert.equal(recovered.lossWindows?.[0]?.reason, TELEGRAM_LOSS_REASON);
+});
+
+test('the routing snapshots carried in the cursor stay bounded and keep the newest channel posts', async (t) => {
+  const updates: TelegramUpdate[] = Array.from({ length: 250 }, (_, index) => ({
+    update_id: 100 + index,
+    channel_post: channelPostMessage(index + 1, {
+      text: `Channel post number ${index + 1}`,
+      entities: [],
+    }),
+  }));
+  const fake = await startFakeTelegram(t, { updates });
+  const extension = telegramExtension({
+    apiBaseUrl: fake.server.origin,
+    longPollTimeoutSeconds: 0,
+    pageSize: 100,
+  });
+  const identity = await extension.deriveIdentity(context(), TOKEN);
+  let cursor: string | undefined;
+  for (let poll = 0; poll < 4; poll += 1) {
+    const fetched = await extension.fetchItems(
+      { ...context(), ...(cursor === undefined ? {} : { cursor }) },
+      identity,
+      TOKEN,
+    );
+    cursor = fetched.nextCursor;
+  }
+  const state = JSON.parse(cursor ?? '{}') as {
+    posts: Record<string, unknown>;
+    nextOffset: number;
+  };
+  assert.ok(Object.keys(state.posts).length <= 200);
+  assert.equal(Object.keys(state.posts).length, 200);
+  assert.ok(Object.hasOwn(state.posts, '-1001111:250'), 'the newest post snapshot survives');
+  assert.equal(Object.hasOwn(state.posts, '-1001111:1'), false, 'the oldest snapshot is evicted');
+  assert.equal(state.nextOffset, 350);
+});
+
 test('comments reach the own site through the pipeline as replies; the bot comment is dropped and no reaction or history method is called', async (t) => {
   const fake = await startFakeTelegram(t, { updates: standardUpdates() });
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
@@ -767,7 +830,12 @@ test('an outage longer than retention records a loss window that survives restar
   const [loss] = afterRecovery?.lossWindows ?? [];
   assert.ok(loss !== undefined);
   assert.equal(loss.from.toISOString(), previousPoll.toISOString());
-  assert.equal(loss.to.toISOString(), recoveredAt.toISOString());
+  const lostUntil = new Date(recoveredAt.getTime() - TELEGRAM_UPDATE_RETENTION_MS);
+  assert.equal(loss.to.toISOString(), lostUntil.toISOString());
+  assert.ok(
+    loss.to.getTime() < recoveredAt.getTime(),
+    'updates Telegram retained for the recovery poll are outside the loss window',
+  );
   assert.equal(loss.reason, TELEGRAM_LOSS_REASON);
 
   let localBaseUrl = '';
@@ -799,7 +867,7 @@ test('an outage longer than retention records a loss window that survives restar
   assert.match(html, /class="loss-window"/);
   assert.match(html, /Loss window/i);
   assert.ok(html.includes(previousPoll.toISOString()), 'the start of the gap is named');
-  assert.ok(html.includes(recoveredAt.toISOString()), 'the end of the gap is named');
+  assert.ok(html.includes(lostUntil.toISOString()), 'the retention cutoff is named');
   assert.ok(html.includes(TELEGRAM_LOSS_REASON));
   const listed = await fetch(`${localBaseUrl}/admin/api/accounts`, {
     headers: { authorization: 'Bearer telegram-admin-token' },
@@ -811,7 +879,7 @@ test('an outage longer than retention records a loss window that survives restar
   assert.deepEqual(payload.accounts[0]?.lossWindows, [
     {
       from: previousPoll.toISOString(),
-      to: recoveredAt.toISOString(),
+      to: lostUntil.toISOString(),
       reason: TELEGRAM_LOSS_REASON,
     },
   ]);

@@ -27,6 +27,7 @@ import { CredentialDecryptionError } from './credential-cipher.ts';
 import { InvalidClassificationError } from './errors.ts';
 import type { InteractionKind, InteractionType } from './interaction-types.ts';
 import { isClassification } from './interaction-types.ts';
+import { parseLossWindow } from './loss-windows.ts';
 import type { Logger } from './logger.ts';
 import { silentLogger } from './logger.ts';
 import type { OpaqueIdFactory } from './opaque-id.ts';
@@ -423,7 +424,7 @@ export class Pipeline {
       if (recorded.outcome === 'created') created += 1;
       else if (recorded.outcome === 'updated') updated += 1;
       else unchanged += 1;
-    if (recorded.page !== undefined) sourcePagesMinted.push(recorded.page);
+      if (recorded.page !== undefined) sourcePagesMinted.push(recorded.page);
       targetsCreated.push(...recorded.targets);
     }
 
@@ -921,28 +922,15 @@ function mergeLossWindows(
   if (previous === undefined && reported === undefined) return undefined;
   const byKey = new Map<string, LossWindow>();
   for (const window of [...(previous ?? []), ...(reported ?? [])]) {
-    if (
-      !(window.from instanceof Date) ||
-      !(window.to instanceof Date) ||
-      !Number.isFinite(window.from.getTime()) ||
-      !Number.isFinite(window.to.getTime()) ||
-      window.from.getTime() > window.to.getTime() ||
-      typeof window.reason !== 'string'
-    ) {
-      throw new Error('the extension reported a malformed loss window');
-    }
-    const copy: LossWindow = {
-      from: new Date(window.from.getTime()),
-      to: new Date(window.to.getTime()),
-      reason: window.reason,
-    };
+    const copy = parseLossWindow(window);
     byKey.set(`${copy.from.getTime()}|${copy.to.getTime()}|${copy.reason}`, copy);
   }
   const merged = [...byKey.values()].sort((left, right) => {
     const byFrom = left.from.getTime() - right.from.getTime();
     if (byFrom !== 0) return byFrom;
     const byTo = left.to.getTime() - right.to.getTime();
-    return byTo !== 0 ? byTo : left.reason.localeCompare(right.reason);
+    if (byTo !== 0) return byTo;
+    return left.reason < right.reason ? -1 : left.reason > right.reason ? 1 : 0;
   });
   return merged.length === 0 ? undefined : merged;
 }

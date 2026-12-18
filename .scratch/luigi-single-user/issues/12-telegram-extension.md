@@ -40,6 +40,14 @@ the CLI paste-bot-token flow. The no-duplicate path is covered with a message
 that carries both `reply_to_message` and `message_thread_id` and with a replay
 of the same message id. `npm run typecheck` and `npm test` pass.
 
+Review fixes: the loss window now ends at the recovery poll's retention cutoff
+so updates Telegram still delivered are outside it, and the wording says
+interactions may have been lost. The cursor's routing snapshots are bounded
+while keeping the newest channel posts, its shared key/body helpers are single
+functions, loss-window validation is shared by the pipeline and SQLite, the
+unrequested Telegram configuration block and `baseUrl` alias were removed, and
+the Telegram surface is documented as having no separate visibility field.
+
 Three checklist items need a live bot in a real channel. No bot token or
 channel was available in this environment, so they remain open and the ticket
 is `ready-for-human`. The code at each use site records what is unverified:

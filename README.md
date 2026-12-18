@@ -48,7 +48,7 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
 | `dataDir` | Required data directory. A relative path is resolved against the configuration file's directory. It is created if absent. |
 | `listen` | Required loopback `host:port` the HTTP listener binds (`127.0.0.1:8731`, `[::1]:8731`, or `localhost:8731`). A non-loopback address fails startup. |
 | `adminToken` | Required management token for the admin surface. |
-| `extensions` | Optional object keyed by extension id. The built-in `mastodon` extension reads its own `instanceUrl`, `clientId`, and `clientSecret` from this object. The built-in `telegram` extension accepts an optional `apiBaseUrl` (default `https://api.telegram.org`), `longPollTimeoutSeconds`, and `pageSize`; a normal installation can omit them. |
+| `extensions` | Optional object keyed by extension id. The built-in `mastodon` extension reads its own `instanceUrl`, `clientId`, and `clientSecret` from this object. |
 
 The configuration is read once at startup; a change takes effect on the next
 restart. Startup validates the configuration and key, takes an exclusive lock on
@@ -122,10 +122,12 @@ either at the post's own-site link or at the channel post itself.
 The Bot API keeps undelivered updates for at most 24 hours and exposes no way
 to retrieve an expired update. When a successful poll sees an update-id
 discontinuity after a gap longer than that, the extension records a loss window
-from the previous successful poll to the recovery poll. The account page shows
-that period and its explanation, and the window survives restarts. A missing
-reply parent that expired before the bot started is not recoverable; there is
-no history or back-fill request to hide the gap.
+from the previous successful poll to the retention cutoff of the recovery poll;
+updates Telegram still retained are delivered and lie outside that window. The
+account page says interactions may have been lost in that period, and the
+window survives restarts. A missing reply parent that expired before the bot
+started is not recoverable; there is no history or back-fill request to hide
+the gap.
 
 Source pages are served from the loopback listener at `/i/<opaqueId>` with no
 token, and the URL rendered in each page is built from `publicUrl`. The URL is

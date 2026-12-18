@@ -158,7 +158,7 @@ export interface FetchResult<Item> {
 }
 
 /**
- * One recorded period of unrecoverable loss reported by an extension.
+ * One recorded unobserved period whose interactions may have been lost.
  *
  * Both bounds are instants: `from` is the previous successful poll before the
  * loss began, `to` is when the extension observed the gap. The reason is the
