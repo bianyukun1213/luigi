@@ -194,6 +194,7 @@ test('optional per-extension settings are carried verbatim under their registry 
 
 test('outboundProxy is an optional HTTP proxy origin', () => {
   assert.equal(validConfig().outboundProxy, undefined);
+  assert.equal(validConfig({ outboundProxy: null }).outboundProxy, undefined);
   assert.deepEqual(validConfig({ outboundProxy: 'http://proxy:7890' }).outboundProxy, {
     host: 'proxy',
     port: 7890,
@@ -214,7 +215,6 @@ test('outboundProxy is an optional HTTP proxy origin', () => {
 
 test('an unusable outboundProxy names outboundProxy', () => {
   for (const outboundProxy of [
-    null,
     7890,
     '',
     '   ',

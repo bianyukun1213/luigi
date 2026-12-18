@@ -4,5 +4,6 @@
   "dataDir": "./data",
   "listen": "127.0.0.1:8731",
   "adminToken": "replace-with-a-long-random-token",
-  "extensions": {}
+  "extensions": {},
+  "outboundProxy": null
 }

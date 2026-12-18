@@ -130,7 +130,14 @@ test('the sample, default config path, and fresh-directory procedure start the r
     const sample = JSON.parse(
       readFileSync(join(REPO, 'luigi.config.example.json'), 'utf8'),
     ) as Record<string, unknown>;
-    for (const setting of ['ownSites', 'publicUrl', 'dataDir', 'listen', 'adminToken']) {
+    for (const setting of [
+      'ownSites',
+      'publicUrl',
+      'dataDir',
+      'listen',
+      'adminToken',
+      'outboundProxy',
+    ]) {
       assert.ok(setting in sample, `the complete sample names ${setting}`);
     }
     const port = await freeLoopbackPort();

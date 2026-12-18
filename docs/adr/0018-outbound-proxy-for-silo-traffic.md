@@ -24,8 +24,9 @@ public-address guard.
 ## Decision
 
 The optional top-level setting `outboundProxy` accepts an `http://` proxy origin
-with an optional port (default `80`) and an IPv4, IPv6, or host-name host. It
-names one trusted HTTP proxy. Credentials, a path, query, fragment, HTTPS
+with an optional port (default `80`) and an IPv4, IPv6, or host-name host; it is
+omitted or `null` when no proxy is used. It names one trusted HTTP proxy.
+Credentials, a path, query, fragment, HTTPS
 proxies, and SOCKS proxies are outside this decision and fail startup naming the
 setting.
 

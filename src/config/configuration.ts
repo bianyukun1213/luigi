@@ -286,9 +286,10 @@ function parseExtensions(value: unknown): Readonly<Record<string, unknown>> | un
  * The outbound proxy is an HTTP proxy origin the operator placed on a network
  * the service can reach. CONNECT tunnels carry HTTPS, so the proxy sees the
  * target hostname and encrypted bytes; it needs no path, query, or credentials.
+ * Omitting the setting or writing `null` keeps the direct guarded client.
  */
 function parseOutboundProxy(value: unknown): OutboundProxy | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   const bad = (detail: string): ConfigurationError =>
     new ConfigurationError(
       'outboundProxy',

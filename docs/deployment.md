@@ -18,7 +18,7 @@ temporary directory.
    npm ci
    ```
 
-2. Create the configuration file from the complete sample:
+2. Create the configuration file from the starter sample:
 
    ```sh
    cp luigi.config.example.json luigi.config.json
@@ -131,7 +131,7 @@ top-level settings are read once at startup.
 | `listen` | Yes | `host:port` for the single HTTP listener. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the unspecified wildcard `0.0.0.0` / `::`. Only the `host:port` syntax and port range are validated. Port `0` asks the operating system for a free port and is useful in tests. A wildcard bind accepts loopback connections; local management links and the OAuth callback use `127.0.0.1` or `::1`. The deployment's firewall, security group, or container network controls which networks can reach the listener. |
 | `adminToken` | Yes | Non-empty management token used verbatim. The CLI sends it in `Authorization: Bearer`; the browser enters with `<admin root>?token=…` (`/admin` or `/luigi/admin`), receives an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
 | `extensions` | No | JSON object keyed by registered extension id. `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`; the Telegram extension needs no config block. Omit the object when there are no per-extension settings. |
-| `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`. Port defaults to `80`. Credentials, a path, query, fragment, any other scheme, and port `0` fail startup naming `outboundProxy`. It carries extension traffic only; see [Outbound proxy for silo traffic](#outbound-proxy-for-silo-traffic). |
+| `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`; omit it or set it to `null` to keep direct connections, as the starter sample does. Port defaults to `80`. Credentials, a path, query, fragment, any other scheme, and port `0` fail startup naming `outboundProxy`. It carries extension traffic only; see [Outbound proxy for silo traffic](#outbound-proxy-for-silo-traffic). |
 
 Invalid JSON, a missing required setting, an empty `ownSites`, malformed
 `listen` syntax, and an invalid `publicUrl`, `dataDir`, or `adminToken` each
