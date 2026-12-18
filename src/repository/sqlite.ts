@@ -152,8 +152,9 @@ export class SqliteRepository implements Repository {
           .prepare(
             `INSERT INTO silo_accounts
                (id, extension_id, identity_account, identity_json, credential,
-                cursor, last_polled_at, next_poll_at, poll_interval_ms, disabled_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                cursor, last_polled_at, next_poll_at, poll_interval_ms, disabled_at,
+                credential_error, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -166,6 +167,7 @@ export class SqliteRepository implements Repository {
             bindInstant(account.nextPollAt),
             bindInteger(account.pollIntervalMs),
             bindInstant(account.disabledAt),
+            bindText(account.credentialError),
             toEpoch(this.#clock.now()),
           );
       } catch (error) {
@@ -201,7 +203,7 @@ export class SqliteRepository implements Repository {
           `UPDATE silo_accounts SET
              extension_id = ?, identity_account = ?, identity_json = ?,
              credential = ?, cursor = ?, last_polled_at = ?, next_poll_at = ?,
-             poll_interval_ms = ?, disabled_at = ?
+             poll_interval_ms = ?, disabled_at = ?, credential_error = ?
            WHERE id = ?`,
         )
         .run(
@@ -214,6 +216,7 @@ export class SqliteRepository implements Repository {
           bindInstant(account.nextPollAt),
           bindInteger(account.pollIntervalMs),
           bindInstant(account.disabledAt),
+          bindText(account.credentialError),
           account.id,
         );
       requireChanged(result, 'silo account', account.id);
@@ -548,6 +551,7 @@ function toSiloAccount(row: Row): SiloAccountRecord {
     nextPollAt: optionalInstantAt(row, 'next_poll_at'),
     pollIntervalMs: optionalIntegerAt(row, 'poll_interval_ms'),
     disabledAt: optionalInstantAt(row, 'disabled_at'),
+    credentialError: optionalTextAt(row, 'credential_error'),
     createdAt: instantAt(row, 'created_at'),
   };
 }

@@ -245,14 +245,25 @@ export interface SiloExtension<Item> {
    * This is where a silo's thread expansion happens: comments nested under a
    * comment, quoted posts, and reaction lists must all be resolved here, since
    * `classify` and `normalize` cannot fetch.
+   *
+   * `credential` is the decrypted silo credential for this account. The
+   * extension authenticates with it and holds no state between calls.
    */
-  fetchItems(ctx: PollContext, identity: SiloIdentity): Promise<FetchResult<Item>>;
+  fetchItems(
+    ctx: PollContext,
+    identity: SiloIdentity,
+    credential: string,
+  ): Promise<FetchResult<Item>>;
 
-  /** Refetch one item. On the source-page verification path. */
+  /**
+   * Refetch one item. On the source-page verification path. `credential` is
+   * the decrypted credential for the account, exactly as for `fetchItems`.
+   */
   fetchItem(
     ctx: ExtensionContext,
     identity: SiloIdentity,
     id: SiloItemId,
+    credential: string,
   ): Promise<ItemAvailability<Item>>;
 
   readonly classify: Classify<Item>;

@@ -98,8 +98,8 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
       return identity;
     },
 
-    async fetchItems(ctx, who): Promise<FetchResult<FakeItem>> {
-      log.record('fetchItems', [ctx.cursor, who.accountId, ...collectStrings(ctx)]);
+    async fetchItems(ctx, who, credential): Promise<FetchResult<FakeItem>> {
+      log.record('fetchItems', [ctx.cursor, who.accountId, credential, ...collectStrings(ctx)]);
       for (const url of options.fetchedUrls ?? []) {
         log.record('fetch', [url]);
         await ctx.fetch(url);
@@ -113,8 +113,8 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
         : { items: fetched, nextCursor: options.nextCursor };
     },
 
-    async fetchItem(ctx, who, id): Promise<ItemAvailability<FakeItem>> {
-      log.record('fetchItem', [id, who.accountId, ...collectStrings(ctx)]);
+    async fetchItem(ctx, who, id, credential): Promise<ItemAvailability<FakeItem>> {
+      log.record('fetchItem', [id, who.accountId, credential, ...collectStrings(ctx)]);
       if (options.availability !== undefined) {
         return options.availability(id);
       }

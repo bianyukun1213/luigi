@@ -14,7 +14,14 @@ import { defaultDeliveryBackoff } from '../delivery/delivery.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { BASE_URL, DEFAULT_OWN_DOMAINS, countingIds, item, link } from '../fixtures/harness.ts';
+import {
+  BASE_URL,
+  DEFAULT_OWN_DOMAINS,
+  countingIds,
+  item,
+  link,
+  testCredentialCipher,
+} from '../fixtures/harness.ts';
 import type { OutcomeScript } from '../fixtures/test-doubles.ts';
 import {
   CollectingLogger,
@@ -121,6 +128,7 @@ async function boot(repo: Repository, clock: Clock, options: BootOptions = {}): 
     logger,
     mintOpaqueId: countingIds('opaque'),
     fetch: stubFetch(),
+    credentialCipher: testCredentialCipher(),
   });
 
   if (options.seed !== undefined) {

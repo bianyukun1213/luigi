@@ -362,6 +362,7 @@ test('the fixture is handed no URL that luigi serves', async () => {
     { fetch: stubFetch(), signal: new AbortController().signal, logger: w.logger },
     w.account.identity,
     siloItemId(w.extension.items[0]!.id),
+    'a-credential',
   );
 
   const recorded = w.log.strings();
@@ -460,7 +461,8 @@ test('connecting an account derives its identity once and stores the credential'
 
   assert.equal(account?.identity.accountId, '@alice@fake.example');
   assert.equal(account?.extensionId, 'fake');
-  assert.equal(account?.credential, 'a-credential');
+  assert.notEqual(account?.credential, 'a-credential');
+  assert.equal(w.credentialCipher.decrypt(account?.credential ?? ''), 'a-credential');
   assert.deepEqual(
     w.log.methods().filter((method) => method === 'deriveIdentity'),
     ['deriveIdentity'],
@@ -474,6 +476,7 @@ test('reconnecting an account re-enables it and lets the next poll be prompt aga
   await w.repo.updateSiloAccount({
     ...w.account,
     disabledAt: w.clock.now(),
+    credentialError: 'the stored credential could not be decrypted; the credential must be entered again',
     nextPollAt: new Date(w.clock.now().getTime() + 3_600_000),
     pollIntervalMs: 3_600_000,
   });
@@ -484,8 +487,10 @@ test('reconnecting an account re-enables it and lets the next poll be prompt aga
   });
 
   assert.equal(reconnected.id, w.account.id, 'the same connection, with a new grant');
-  assert.equal(reconnected.credential, 'a-fresh-credential');
+  assert.notEqual(reconnected.credential, 'a-fresh-credential');
+  assert.equal(w.credentialCipher.decrypt(reconnected.credential), 'a-fresh-credential');
   assert.equal(reconnected.disabledAt, undefined);
+  assert.equal(reconnected.credentialError, undefined);
   assert.equal(reconnected.nextPollAt, undefined, 'which makes it due at once');
   assert.equal(reconnected.pollIntervalMs, undefined);
   assert.deepEqual(await w.repo.listSiloAccounts(), [reconnected]);

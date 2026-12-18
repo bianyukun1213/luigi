@@ -4,12 +4,12 @@
 
 **Blocked by:** 01 (single-user-core)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A credential stored through the repository is ciphertext; reading the SQLite file directly turns up no usable copy of the plaintext credential.
-- [ ] Decrypting the stored value yields the original credential; two encryptions of the same credential differ, and the stored value carries no key version.
-- [ ] A missing `LUIGI_ENCRYPTION_KEY`, a malformed key, and a wrong-length key each fail immediately with an error naming `LUIGI_ENCRYPTION_KEY`.
-- [ ] When a stored credential cannot be decrypted, its account reports the credential-must-be-entered-again state and stops being polled; other accounts continue to poll and deliver.
-- [ ] Re-running connect for that account clears the state and writes fresh ciphertext under the current key; the account polls again.
-- [ ] Connecting the same account again with a replaced credential stores fresh ciphertext under the current key.
-- [ ] No code path stores or carries a key version, a keyring, a second decryption key, or a rotation job.
+- [x] A credential stored through the repository is ciphertext; reading the SQLite file directly turns up no usable copy of the plaintext credential.
+- [x] Decrypting the stored value yields the original credential; two encryptions of the same credential differ, and the stored value carries no key version.
+- [x] A missing `LUIGI_ENCRYPTION_KEY`, a malformed key, and a wrong-length key each fail immediately with an error naming `LUIGI_ENCRYPTION_KEY`.
+- [x] When a stored credential cannot be decrypted, its account reports the credential-must-be-entered-again state and stops being polled; other accounts continue to poll and deliver.
+- [x] Re-running connect for that account clears the state and writes fresh ciphertext under the current key; the account polls again.
+- [x] Connecting the same account again with a replaced credential stores fresh ciphertext under the current key.
+- [x] No code path stores or carries a key version, a keyring, a second decryption key, or a rotation job.

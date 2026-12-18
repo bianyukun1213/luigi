@@ -21,7 +21,7 @@ export interface SiloAccountRecord {
   readonly extensionId: string;
   /** Derived once, when the credential was connected. */
   readonly identity: SiloIdentity;
-  /** Ciphertext in the shipped implementation; see ticket 07. */
+  /** AES-256-GCM ciphertext under `LUIGI_ENCRYPTION_KEY`; never the plaintext. */
   readonly credential: string;
   /** The extension's native cursor, persisted verbatim and handed back unread. */
   readonly cursor?: string;
@@ -42,6 +42,12 @@ export interface SiloAccountRecord {
    */
   readonly pollIntervalMs?: number;
   readonly disabledAt?: Date;
+  /**
+   * The reason the stored credential could not be decrypted under the current
+   * key. Present means the credential must be entered again: the account
+   * stops being polled until a connect writes a fresh credential and clears it.
+   */
+  readonly credentialError?: string;
   readonly createdAt: Date;
 }
 

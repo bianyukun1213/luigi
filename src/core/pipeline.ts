@@ -13,6 +13,8 @@ import type {
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import { contentHash } from './content-hash.ts';
+import type { CredentialCipher } from './credential-cipher.ts';
+import { CredentialDecryptionError } from './credential-cipher.ts';
 import { InvalidClassificationError } from './errors.ts';
 import type { InteractionKind } from './interaction-types.ts';
 import { isClassification } from './interaction-types.ts';
@@ -61,6 +63,8 @@ export interface ConnectAccountInput {
 export interface PipelineOptions extends CoreServices {
   readonly registry: ExtensionRegistry;
   readonly transport: DeliveryTransport;
+  /** The one credential cipher; the service builds it after validating the key. */
+  readonly credentialCipher: CredentialCipher;
   /** The origin `luigi` is served from, e.g. `https://luigi.example`. */
   readonly baseUrl: string;
   /**
@@ -101,6 +105,7 @@ export class Pipeline {
   readonly #logger: Logger;
   readonly #mintOpaqueId: OpaqueIdFactory;
   readonly #fetch: typeof globalThis.fetch;
+  readonly #cipher: CredentialCipher;
   readonly #signal: AbortSignal;
   readonly #baseUrl: string;
   readonly #ownDomains: OwnDomains;
@@ -112,6 +117,7 @@ export class Pipeline {
     this.#logger = options.logger ?? silentLogger;
     this.#mintOpaqueId = options.mintOpaqueId ?? randomOpaqueId;
     this.#fetch = options.fetch ?? uninstrumentedFetch;
+    this.#cipher = options.credentialCipher;
     this.#signal = options.signal ?? new AbortController().signal;
     this.#baseUrl = options.baseUrl;
     this.#ownDomains = ownDomainsFrom(options.ownSites);
@@ -134,6 +140,7 @@ export class Pipeline {
   async connectAccount(input: ConnectAccountInput): Promise<SiloAccountRecord> {
     const extension = this.#extension(input.extensionId);
     const identity = await extension.deriveIdentity(this.#extensionContext(), input.credential);
+    const credential = this.#cipher.encrypt(input.credential);
 
     const existing = (await this.#repo.listSiloAccounts()).find(
       (account) =>
@@ -145,8 +152,9 @@ export class Pipeline {
       const reconnected: SiloAccountRecord = {
         ...existing,
         identity,
-        credential: input.credential,
+        credential,
         disabledAt: undefined,
+        credentialError: undefined,
         // A fresh grant is polled promptly, like a new account: the quickest way
         // to show the user that the connection works is to use it.
         nextPollAt: undefined,
@@ -159,7 +167,7 @@ export class Pipeline {
     return this.#repo.createSiloAccount({
       extensionId: input.extensionId,
       identity,
-      credential: input.credential,
+      credential,
     });
   }
 
@@ -175,10 +183,12 @@ export class Pipeline {
     }
     const extension = this.#extension(account.extensionId);
     const now = this.#clock.now();
+    const credential = await this.#decryptCredential(account);
 
     const fetched = await extension.fetchItems(
       { ...this.#extensionContext(), cursor: account.cursor },
       account.identity,
+      credential,
     );
 
     const sourcePagesMinted: SourcePageRecord[] = [];
@@ -303,6 +313,31 @@ export class Pipeline {
   }
 
   // -- internals -------------------------------------------------------------
+
+  /**
+   * Decrypt the stored credential only for the extension call that talks to
+   * the silo. A value that cannot be decrypted is this account's fault alone:
+   * record that its credential must be entered again and let the caller see a
+   * typed failure the scheduler treats as terminal.
+   */
+  async #decryptCredential(account: SiloAccountRecord): Promise<string> {
+    try {
+      return this.#cipher.decrypt(account.credential);
+    } catch (error) {
+      if (error instanceof CredentialDecryptionError) {
+        await this.#repo.updateSiloAccount({
+          ...account,
+          credentialError: error.message,
+        });
+        this.#logger.warn('stored credential cannot be decrypted', {
+          siloAccountId: account.id,
+          extensionId: account.extensionId,
+          reason: error.message,
+        });
+      }
+      throw error;
+    }
+  }
 
   async #recordItem(
     account: SiloAccountRecord,

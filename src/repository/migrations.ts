@@ -113,6 +113,11 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX targets_due ON targets (state, next_attempt_at)`,
     ],
   },
+  {
+    version: 2,
+    name: 'silo account credential error',
+    statements: [`ALTER TABLE silo_accounts ADD COLUMN credential_error TEXT`],
+  },
 ];
 
 /** The newest schema version this build knows how to produce. */

@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
+import { CredentialDecryptionError } from '../core/credential-cipher.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import type { CoreServices } from '../core/services.ts';
@@ -49,7 +50,7 @@ export type PollAccount = (siloAccountId: string) => Promise<PollOutcome>;
  * What one attempt turned out to be: the signal it acted on, in the same words,
  * or `disabled` when the silo refused the credential.
  */
-export type PollRunOutcome = PollSignal['kind'] | 'disabled';
+export type PollRunOutcome = PollSignal['kind'] | 'disabled' | 'credential-error';
 
 /** One attempted account, as the caller sees it. */
 export interface PollRun {
@@ -207,6 +208,18 @@ export class PollScheduler {
       signal =
         polled.created + polled.updated === 0 ? { kind: 'quiet' } : { kind: 'new-interactions' };
     } catch (error) {
+      if (error instanceof CredentialDecryptionError) {
+        // The stored credential cannot be decrypted under the current key. It
+        // is this account's fault alone: record the reason on the account, stop
+        // polling it, and leave every other account's schedule alone.
+        await this.#update(account, { credentialError: error.message });
+        this.#logger.warn('silo account needs its credential entered again', {
+          siloAccountId: account.id,
+          extensionId: extension.id,
+          reason: error.message,
+        });
+        return { siloAccountId: account.id, outcome: 'credential-error' };
+      }
       const disposition = extension.classifyError(error);
       if (disposition === 'disable') {
         // The silo refused the credential: no interval makes this poll succeed,
@@ -289,9 +302,12 @@ function isDue(account: SiloAccountRecord, now: Date): boolean {
   return account.nextPollAt === undefined || account.nextPollAt.getTime() <= now.getTime();
 }
 
-/** A disabled account is out of the rotation until someone connects it again. */
+/**
+ * A disabled account, or one whose stored credential needs entering again, is
+ * out of the rotation until someone connects it again.
+ */
 function isPollable(account: SiloAccountRecord): boolean {
-  return account.disabledAt === undefined;
+  return account.disabledAt === undefined && account.credentialError === undefined;
 }
 
 function earliestRun(accounts: readonly SiloAccountRecord[]): Date | undefined {

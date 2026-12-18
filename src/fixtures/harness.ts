@@ -1,4 +1,5 @@
 import type { Classification } from '../core/interaction-types.ts';
+import { CredentialCipher, encryptionKeyFromEnv } from '../core/credential-cipher.ts';
 import type { LinkRef, LinkRole, SiloIdentity } from '../extension/interface.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import type { OpaqueIdFactory } from '../core/opaque-id.ts';
@@ -23,6 +24,14 @@ import { CollectingLogger, FakeClock, ScriptedTransport, stubFetch } from './tes
 
 export const BASE_URL = 'https://luigi.example';
 export const DEFAULT_OWN_DOMAINS = ['own.example'];
+/** A valid 32-byte key, fixed for tests so ciphertext is still random but the key is known. */
+export const TEST_ENCRYPTION_KEY =
+  '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
+
+/** The one cipher a test pipeline uses unless it is testing a key change. */
+export function testCredentialCipher(keyHex: string = TEST_ENCRYPTION_KEY): CredentialCipher {
+  return new CredentialCipher(encryptionKeyFromEnv({ LUIGI_ENCRYPTION_KEY: keyHex }));
+}
 
 export interface WalkthroughOptions {
   readonly items?: readonly FakeItem[];
@@ -39,6 +48,8 @@ export interface WalkthroughOptions {
   /** Injected HTTP client. Defaults to a stub that performs no network I/O. */
   readonly fetch?: typeof globalThis.fetch;
   readonly credential?: string;
+  /** Defaults to a cipher under {@link TEST_ENCRYPTION_KEY}. */
+  readonly credentialCipher?: CredentialCipher;
 }
 
 export interface Walkthrough {
@@ -56,6 +67,7 @@ export interface Walkthrough {
   readonly transport: DeliveryTransport;
   readonly logger: CollectingLogger;
   readonly pipeline: Pipeline;
+  readonly credentialCipher: CredentialCipher;
   readonly baseUrl: string;
 }
 
@@ -126,6 +138,7 @@ export async function walkthrough(options: WalkthroughOptions = {}): Promise<Wal
   const logger = new CollectingLogger();
   const transport = options.transport ?? new ScriptedTransport();
   const baseUrl = BASE_URL;
+  const credentialCipher = options.credentialCipher ?? testCredentialCipher();
 
   const extension =
     options.extension ??
@@ -147,6 +160,7 @@ export async function walkthrough(options: WalkthroughOptions = {}): Promise<Wal
     logger,
     mintOpaqueId: options.mintOpaqueId ?? countingIds('opaque'),
     fetch: options.fetch ?? stubFetch(),
+    credentialCipher,
   });
 
   const account = await pipeline.connectAccount({
@@ -164,6 +178,7 @@ export async function walkthrough(options: WalkthroughOptions = {}): Promise<Wal
     transport,
     logger,
     pipeline,
+    credentialCipher,
     baseUrl,
   };
 }
