@@ -1,8 +1,9 @@
-﻿import { test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { DeliveryState } from '../repository/interface.ts';
 import { backoffDelayMs, defaultDeliveryBackoff } from './delivery.ts';
+import type { DeliveryTransport } from './transport.ts';
 import {
   ScriptedTransport,
   erroredOutcome,
@@ -143,9 +144,59 @@ test('the transport is handed the source page URL and the target, unmodified', a
   assert.deepEqual(transport.requests, [{ source: TARGET_URL, target: TARGET }]);
 });
 
+test('a manual resend stages the target as due with no stale outcome while the next attempt runs', async () => {
+  let release!: () => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let calls = 0;
+  const transport: DeliveryTransport = {
+    async deliver() {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          kind: 'failed',
+          reason: 'client-error',
+          error: 'the endpoint answered 404',
+          statusCode: 404,
+          endpoint: 'https://own.example/webmention',
+        };
+      }
+      markStarted();
+      await gate;
+      return sentOutcome(200);
+    },
+  };
+  const w = await walkthrough({ items: [likeItem()], transport });
+  await w.pipeline.recordPoll(w.account.id);
+  const [target] = await w.repo.listTargets(await onlyPageId(w));
+  assert.ok(target !== undefined);
+  assert.equal(target.state, 'failed');
+
+  const resending = w.pipeline.resendTarget(target.id);
+  await started;
+  const staged = await w.repo.getTarget(target.id);
+  assert.equal(staged?.state, 'unsent');
+  assert.equal(staged?.attempts, 1, 'the attempt in flight has not been counted yet');
+  assert.equal(staged?.lastReason, undefined);
+  assert.equal(staged?.lastError, undefined);
+  assert.equal(staged?.statusCode, undefined);
+  assert.equal(staged?.endpoint, undefined);
+  assert.equal(staged?.nextAttemptAt, undefined);
+  release();
+
+  const updated = await resending;
+  assert.equal(updated?.state, 'sent');
+  assert.equal(updated?.attempts, 2);
+  assert.equal(updated?.statusCode, 200);
+});
+
 async function onlyPageId(w: Walkthrough): Promise<string> {
   const [page] = await sourcePages(w);
   assert.ok(page !== undefined, 'a source page exists');
   return page.id;
 }
-

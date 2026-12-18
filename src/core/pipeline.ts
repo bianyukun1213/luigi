@@ -4,6 +4,7 @@ import type { DeliveryTransport } from '../delivery/transport.ts';
 import type { ExtensionContext, NormalizedInteraction } from '../extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from '../extension/registry.ts';
 import type {
+  DeliveryState,
   InteractionRecord,
   Repository,
   SiloAccountRecord,
@@ -16,7 +17,7 @@ import { contentHash } from './content-hash.ts';
 import type { CredentialCipher } from './credential-cipher.ts';
 import { CredentialDecryptionError } from './credential-cipher.ts';
 import { InvalidClassificationError } from './errors.ts';
-import type { InteractionKind } from './interaction-types.ts';
+import type { InteractionKind, InteractionType } from './interaction-types.ts';
 import { isClassification } from './interaction-types.ts';
 import type { Logger } from './logger.ts';
 import { silentLogger } from './logger.ts';
@@ -58,6 +59,38 @@ export interface RenderedSourcePage {
 export interface ConnectAccountInput {
   readonly extensionId: string;
   readonly credential: string;
+}
+
+/**
+ * One fetched item that was examined and produced no Webmention.
+ *
+ * Refused interactions deliberately get no interaction or source-page record
+ * (ADR-0008, ADR-0013, spec story 62). The delivery view still needs to say
+ * that `luigi` saw them and why nothing was sent, so the pipeline keeps this
+ * small bounded in-memory explanation feed for the running process. It is
+ * never persisted and does not grow the store.
+ */
+export interface ExaminedItem {
+  readonly siloAccountId: string;
+  readonly siloItemId: string;
+  readonly kind: InteractionType;
+  readonly authorIdentity?: string;
+  readonly body?: string;
+  readonly reason: string;
+  readonly examinedAt: Date;
+}
+
+/** Raised when a target that is not failed or errored is asked to be resent. */
+export class TargetNotResendableError extends Error {
+  readonly targetId: string;
+  readonly state: DeliveryState;
+
+  constructor(target: TargetRecord) {
+    super(`target ${target.id} is ${target.state}; only failed or errored targets can be resent`);
+    this.name = 'TargetNotResendableError';
+    this.targetId = target.id;
+    this.state = target.state;
+  }
 }
 
 export interface PipelineOptions extends CoreServices {
@@ -116,6 +149,7 @@ export class Pipeline {
    * same target twice.
    */
   #deliveryChain: Promise<void> = Promise.resolve();
+  #examined: ExaminedItem[] = [];
 
   constructor(options: PipelineOptions) {
     this.#repo = options.repo;
@@ -253,6 +287,7 @@ export class Pipeline {
         // Stored so the poll does not re-derive it, but it never becomes a
         // Webmention: an own post is what interactions are found on.
         await this.#recordItem(account, fetchedItem.itemId, classification, normalized);
+        this.#forgetExamined(account.id, fetchedItem.itemId);
         ownPosts += 1;
         continue;
       }
@@ -260,6 +295,15 @@ export class Pipeline {
       const refusal = propagationRefusal(normalized, account.identity.accountId);
       if (refusal !== null) {
         suppressed += 1;
+        this.#noteExamined({
+          siloAccountId: account.id,
+          siloItemId: fetchedItem.itemId,
+          kind: classification,
+          authorIdentity: normalized.authorIdentity,
+          body: normalized.body,
+          reason: refusal,
+          examinedAt: now,
+        });
         this.#logger.debug('interaction produces no Webmention', {
           siloItemId: fetchedItem.itemId,
           reason: refusal,
@@ -273,6 +317,7 @@ export class Pipeline {
         classification,
         normalized,
       );
+      this.#forgetExamined(account.id, fetchedItem.itemId);
       if (recorded.outcome === 'created') created += 1;
       else if (recorded.outcome === 'updated') updated += 1;
       else unchanged += 1;
@@ -310,12 +355,45 @@ export class Pipeline {
 
   /** Attempt every target whose delivery is due, one run at a time. */
   deliverPending(): Promise<DeliveryRunSummary> {
-    const run = this.#deliveryChain.then(() => this.#delivery.run());
-    this.#deliveryChain = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+    return this.#queueDelivery(() => this.#delivery.run());
+  }
+
+  /**
+   * Make one failed or errored target due now and attempt it immediately,
+   * without waiting for its retry time or an interaction edit. Only this
+   * target's row is changed; it runs on the same queue as ordinary delivery
+   * runs so two attempts cannot overlap.
+   */
+  resendTarget(targetId: string): Promise<TargetRecord | undefined> {
+    return this.#queueDelivery(async () => {
+      const target = await this.#repo.getTarget(targetId);
+      if (target === undefined) {
+        return undefined;
+      }
+      if (target.state !== 'failed' && target.state !== 'error') {
+        throw new TargetNotResendableError(target);
+      }
+      // Staging the target as due clears the previous attempt's outcome, so a
+      // view or an interrupted attempt never shows a fresh state beside a
+      // stale reason, status code, or endpoint.
+      const due: TargetRecord = {
+        ...target,
+        state: 'unsent',
+        endpoint: undefined,
+        statusCode: undefined,
+        statusUrl: undefined,
+        lastReason: undefined,
+        lastError: undefined,
+        nextAttemptAt: undefined,
+      };
+      await this.#repo.updateTarget(due);
+      return this.#delivery.attempt(due);
+    });
+  }
+
+  /** Items the running process examined that produced no Webmention, oldest first. */
+  examinedWithoutWebmention(): readonly ExaminedItem[] {
+    return this.#examined.map((item) => ({ ...item }));
   }
 
   /** Serve one source page. `undefined` means no such page. */
@@ -484,7 +562,43 @@ export class Pipeline {
   #extensionContext(): ExtensionContext {
     return { fetch: this.#fetch, signal: this.#signal, logger: this.#logger };
   }
+
+  #queueDelivery<T>(run: () => Promise<T>): Promise<T> {
+    const operation = this.#deliveryChain.then(run);
+    this.#deliveryChain = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  #noteExamined(entry: ExaminedItem): void {
+    const existing = this.#examinedIndexOf(entry.siloAccountId, entry.siloItemId);
+    if (existing !== -1) {
+      this.#examined.splice(existing, 1);
+    }
+    this.#examined.push(entry);
+    if (this.#examined.length > MAX_EXAMINED_ITEMS) {
+      this.#examined.splice(0, this.#examined.length - MAX_EXAMINED_ITEMS);
+    }
+  }
+
+  #forgetExamined(siloAccountId: string, siloItemId: string): void {
+    const existing = this.#examinedIndexOf(siloAccountId, siloItemId);
+    if (existing !== -1) {
+      this.#examined.splice(existing, 1);
+    }
+  }
+
+  #examinedIndexOf(siloAccountId: string, siloItemId: string): number {
+    return this.#examined.findIndex(
+      (item) => item.siloAccountId === siloAccountId && item.siloItemId === siloItemId,
+    );
+  }
 }
+
+/** Bound on the in-memory explanation feed; it is a view aid, not a store. */
+const MAX_EXAMINED_ITEMS = 200;
 
 /**
  * Why the core declines to propagate an interaction, or null to propagate it.

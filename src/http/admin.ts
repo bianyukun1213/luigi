@@ -5,15 +5,27 @@ import { errorMessage } from '../core/errors.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import type { Pipeline } from '../core/pipeline.ts';
+import { TargetNotResendableError } from '../core/pipeline.ts';
 import type { CredentialFlow } from '../extension/interface.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
   DeliveryState,
+  InteractionRecord,
   Repository,
   SiloAccountRecord,
 } from '../repository/interface.ts';
-import { renderAccountsPage, renderOwnSitesPage } from './admin-views.ts';
-import type { AdminAccountView } from './admin-views.ts';
+import {
+  interactionPath,
+  renderAccountsPage,
+  renderInteractionPage,
+  renderInteractionsPage,
+  renderOwnSitesPage,
+} from './admin-views.ts';
+import type {
+  AdminAccountView,
+  AdminExaminedView,
+  AdminInteractionView,
+} from './admin-views.ts';
 
 export type { AdminAccountView } from './admin-views.ts';
 
@@ -190,7 +202,12 @@ export class AdminSurface {
         ...account,
         extensionName: this.#registry.get(account.extensionId)?.displayName,
       }));
-      sendHtml(response, method, 200, renderAccountsPage(rows));
+      sendHtml(
+        response,
+        method,
+        200,
+        renderAccountsPage(rows, await this.#interactionViews(), await this.#examinedViews()),
+      );
       return;
     }
 
@@ -200,6 +217,64 @@ export class AdminSurface {
         return;
       }
       sendHtml(response, method, 200, renderOwnSitesPage(this.#ownSites));
+      return;
+    }
+
+    if (pathname === '/admin/interactions') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        methodNotAllowed(response, method, 'GET, HEAD');
+        return;
+      }
+      sendHtml(
+        response,
+        method,
+        200,
+        renderInteractionsPage(await this.#interactionViews(), await this.#examinedViews()),
+      );
+      return;
+    }
+
+    const interactionRoute = /^\/admin\/interactions\/([^/]+)$/.exec(pathname);
+    if (interactionRoute !== null) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        methodNotAllowed(response, method, 'GET, HEAD');
+        return;
+      }
+      const id = decodePathPart(interactionRoute[1]);
+      const interaction = await this.#repository.getInteraction(id);
+      if (interaction === undefined || interaction.kind === 'own-post') {
+        throw new HttpRequestError(404, `no such interaction: ${id}`);
+      }
+      sendHtml(response, method, 200, renderInteractionPage(await this.#interactionView(interaction)));
+      return;
+    }
+
+    const resendRoute = /^\/admin\/targets\/([^/]+)\/resend$/.exec(pathname);
+    if (resendRoute !== null) {
+      if (method !== 'POST') {
+        methodNotAllowed(response, method, 'POST');
+        return;
+      }
+      const id = decodePathPart(resendRoute[1]);
+      let target;
+      try {
+        target = await this.#pipeline.resendTarget(id);
+      } catch (error) {
+        if (error instanceof TargetNotResendableError) {
+          throw new HttpRequestError(409, error.message);
+        }
+        throw error;
+      }
+      if (target === undefined) {
+        throw new HttpRequestError(404, `no such target: ${id}`);
+      }
+      const page = await this.#repository.getSourcePage(target.sourcePageId);
+      const interaction =
+        page === undefined ? undefined : await this.#repository.getInteraction(page.interactionId);
+      const location =
+        interaction === undefined ? '/admin/interactions' : interactionPath(interaction.id);
+      response.writeHead(303, { location, 'content-length': '0' });
+      response.end();
       return;
     }
 
@@ -454,6 +529,54 @@ export class AdminSurface {
 
   async #accountView(account: SiloAccountRecord): Promise<AdminAccountView> {
     return toAccountView(account, await findLastDelivery(this.#repository, account.id));
+  }
+
+  async #interactionViews(): Promise<AdminInteractionView[]> {
+    const views: AdminInteractionView[] = [];
+    for (const account of await this.#repository.listSiloAccounts()) {
+      for (const interaction of await this.#repository.listInteractions(account.id)) {
+        if (interaction.kind === 'own-post') continue;
+        views.push(await this.#interactionView(interaction, account));
+      }
+    }
+    return views;
+  }
+
+  async #interactionView(
+    interaction: InteractionRecord,
+    knownAccount?: SiloAccountRecord,
+  ): Promise<AdminInteractionView> {
+    const account =
+      knownAccount ?? (await this.#repository.getSiloAccount(interaction.siloAccountId));
+    const sourcePage = await this.#repository.findSourcePageByInteraction(interaction.id);
+    const targets =
+      sourcePage === undefined ? [] : await this.#repository.listTargets(sourcePage.id);
+    return {
+      interaction,
+      extensionId: account?.extensionId,
+      extensionName:
+        account === undefined ? undefined : this.#registry.get(account.extensionId)?.displayName,
+      accountIdentity: account?.identity,
+      sourcePage,
+      sourceUrl:
+        sourcePage === undefined ? undefined : this.#pipeline.sourceUrl(sourcePage.opaqueId),
+      targets,
+    };
+  }
+
+  async #examinedViews(): Promise<AdminExaminedView[]> {
+    const accounts = new Map(
+      (await this.#repository.listSiloAccounts()).map((account) => [account.id, account]),
+    );
+    return this.#pipeline.examinedWithoutWebmention().map((item) => {
+      const account = accounts.get(item.siloAccountId);
+      return {
+        item,
+        extensionName:
+          account === undefined ? undefined : this.#registry.get(account.extensionId)?.displayName,
+        accountIdentity: account?.identity,
+      };
+    });
   }
 
   #isAuthorized(request: IncomingMessage): boolean {

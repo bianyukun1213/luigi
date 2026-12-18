@@ -67,6 +67,18 @@ disabled or credential-re-entry state with its reason. The own-sites view at
 `/admin/own-sites` lists the configured `ownSites`. Accounts and own sites are
 read-only in the browser; connect and disconnect accounts from the CLI.
 
+`/admin/interactions` lists what `luigi` examined and delivered, and each
+interaction's view shows every target with its delivery state, attempts, last
+reason or error, status code, and endpoint. The view distinguishes a missing
+Webmention endpoint, a rejection by the receiver, and temporary unreachability,
+and explains interactions that produced no Webmention. Interactions refused
+before a record is made are shown in a recent, process-local explanation window
+that is kept in memory and cleared on restart. A failed or errored target
+has a `Resend` form that makes it due immediately and attempts it without an
+edit or a wait for its retry time. Resend authenticates with the same browser
+cookie and is the only write the web UI offers; its form action carries no
+token.
+
 ```sh
 LUIGI_ENCRYPTION_KEY=<64 hex characters> node src/cli.ts serve --config ./luigi.config.json
 ```

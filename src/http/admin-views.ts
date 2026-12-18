@@ -1,6 +1,12 @@
 import { escapeHtml } from '../core/html.ts';
+import type { ExaminedItem } from '../core/pipeline.ts';
 import type { SiloIdentity } from '../extension/interface.ts';
-import type { DeliveryState } from '../repository/interface.ts';
+import type {
+  DeliveryState,
+  InteractionRecord,
+  SourcePageRecord,
+  TargetRecord,
+} from '../repository/interface.ts';
 
 /**
  * The server-rendered read-only views under `/admin` (ticket 05).
@@ -28,12 +34,58 @@ export interface AdminAccountView {
   readonly connected: boolean;
 }
 
-/** The read-only list of silo accounts and their state. */
-export function renderAccountsPage(accounts: readonly AdminAccountView[]): string {
+/** One recorded interaction as an interaction view shows it. */
+export interface AdminInteractionView {
+  readonly interaction: InteractionRecord;
+  readonly extensionId?: string;
+  readonly extensionName?: string;
+  readonly accountIdentity?: SiloIdentity;
+  readonly sourcePage?: SourcePageRecord;
+  /** The public `/i/<opaqueId>` URL, when a source page exists. */
+  readonly sourceUrl?: string;
+  readonly targets: readonly TargetRecord[];
+}
+
+/** One examined item that produced no Webmention, with the account it came from. */
+export interface AdminExaminedView {
+  readonly item: ExaminedItem;
+  readonly extensionName?: string;
+  readonly accountIdentity?: SiloIdentity;
+}
+
+/** The phrase shown for a propagatable interaction whose links matched no own site. */
+export const NO_TARGETS_EXPLANATION =
+  'This interaction was examined, but it produced no Webmention: no target matched the configured own sites.';
+
+/** The path of one interaction view. */
+export function interactionPath(interactionId: string): string {
+  return `/admin/interactions/${encodeURIComponent(interactionId)}`;
+}
+
+/**
+ * The read-only list of silo accounts and their state.
+ *
+ * The landing page also carries the read-only interaction and examined-item
+ * summaries when they are supplied, so what happened is visible without
+ * hunting for a route. Neither table here is a form.
+ */
+export function renderAccountsPage(
+  accounts: readonly AdminAccountView[],
+  interactions: readonly AdminInteractionView[] = [],
+  examined: readonly AdminExaminedView[] = [],
+): string {
   const rows =
     accounts.length === 0
       ? '<tr><td colspan="6">No silo accounts have been connected yet.</td></tr>'
       : accounts.map(renderAccountRow).join('');
+  const summaries =
+    (interactions.length === 0 ? '' : '<h2>Interactions</h2>' + interactionsTable(interactions)) +
+    (examined.length === 0
+      ? ''
+      : '<h2>Examined without a Webmention</h2>' +
+        '<p class="intro">Recent, process-local explanations for interactions that produced no ' +
+        'Webmention; they have no stored interaction record and are cleared on restart.</p>' +
+        examinedTable(examined));
   return page(
     'Accounts',
     '<h1>Silo accounts</h1>' +
@@ -45,7 +97,8 @@ export function renderAccountsPage(accounts: readonly AdminAccountView[]): strin
       '<th>Last delivery</th><th>Current interval</th><th>State</th>' +
       '</tr></thead>' +
       `<tbody>${rows}</tbody>` +
-      '</table>',
+      '</table>' +
+      summaries,
   );
 }
 
@@ -60,6 +113,293 @@ export function renderOwnSitesPage(ownSites: readonly string[]): string {
       'the service.</p>' +
       `<ul class="own-sites">${entries}</ul>`,
   );
+}
+
+/** The read-only list of recorded interactions, plus examined items that sent nothing. */
+export function renderInteractionsPage(
+  interactions: readonly AdminInteractionView[],
+  examined: readonly AdminExaminedView[],
+): string {
+  return page(
+    'Interactions',
+    '<h1>Interactions and deliveries</h1>' +
+      '<p class="intro">Read-only view of what <code>luigi</code> examined and delivered. ' +
+      'Open an interaction to see each target and resend a failed or errored delivery.</p>' +
+      interactionsTable(interactions) +
+      '<h2>Examined without a Webmention</h2>' +
+      '<p class="intro">A recent, process-local window of interactions <code>luigi</code> examined ' +
+      'that produced no Webmention. They have no stored interaction record; this window keeps the ' +
+      'latest 200 explanations in memory and is cleared on restart.</p>' +
+      examinedTable(examined),
+  );
+}
+
+function interactionsTable(interactions: readonly AdminInteractionView[]): string {
+  const rows =
+    interactions.length === 0
+      ? '<tr><td colspan="5">No interactions have been recorded yet.</td></tr>'
+      : interactions.map(renderInteractionRow).join('');
+  return (
+    '<table class="interactions">' +
+    '<thead><tr><th>Interaction</th><th>Author</th><th>Account</th>' +
+    '<th>Targets</th><th>Outcome</th></tr></thead>' +
+    `<tbody>${rows}</tbody></table>`
+  );
+}
+
+function examinedTable(examined: readonly AdminExaminedView[]): string {
+  const rows =
+    examined.length === 0
+      ? '<tr><td colspan="5">No examined items were refused or dropped.</td></tr>'
+      : examined.map(renderExaminedRow).join('');
+  return (
+    '<table class="examined">' +
+    '<thead><tr><th>Classification</th><th>Item</th><th>Author</th>' +
+    '<th>Reason</th><th>Account</th></tr></thead>' +
+    `<tbody>${rows}</tbody></table>`
+  );
+}
+
+/** One interaction's view: its content, source page, and every target's delivery state. */
+export function renderInteractionPage(view: AdminInteractionView): string {
+  const interaction = view.interaction;
+  const accountParts: string[] = [];
+  if (view.extensionName !== undefined && view.extensionName !== view.extensionId) {
+    accountParts.push(escapeHtml(view.extensionName));
+  }
+  if (view.extensionId !== undefined) {
+    accountParts.push(`<code>${escapeHtml(view.extensionId)}</code>`);
+  }
+  if (view.accountIdentity !== undefined) {
+    accountParts.push(identityLabel(view.accountIdentity));
+  }
+  const account =
+    accountParts.length === 0 ? '<span class="never">unknown account</span>' : accountParts.join(' ');
+
+  const links =
+    interaction.links.length === 0
+      ? '<p class="links none">No links were reported on the silo.</p>'
+      : '<ul class="links">' +
+        interaction.links
+          .map(
+            (link) =>
+              `<li><code>${escapeHtml(link.url)}</code> <span class="link-role">(${escapeHtml(link.role)})</span></li>`,
+          )
+          .join('') +
+        '</ul>';
+
+  let sourcePage: string;
+  if (view.sourcePage === undefined) {
+    sourcePage = '<p class="source-page">No source page has been minted for this item.</p>';
+  } else {
+    const localPath = `/i/${encodeURIComponent(view.sourcePage.opaqueId)}`;
+    const publicUrl = view.sourceUrl;
+    sourcePage =
+      '<p class="source-page">Source page: ' +
+      `<a href="${escapeHtml(localPath)}">${escapeHtml(localPath)}</a> ` +
+      `<span class="source-state">(${escapeHtml(view.sourcePage.state)})</span>` +
+      (publicUrl === undefined ? '' : ` — public URL <code>${escapeHtml(publicUrl)}</code>`) +
+      '</p>';
+  }
+
+  let targetRows: string;
+  if (view.targets.length === 0) {
+    targetRows = `<tr class="no-targets"><td colspan="9">${escapeHtml(NO_TARGETS_EXPLANATION)}</td></tr>`;
+  } else {
+    targetRows = view.targets.map(renderTargetRow).join('');
+  }
+  const targets =
+    '<table class="targets"><thead><tr><th>Target</th><th>State</th><th>Attempts</th>' +
+    '<th>Last reason or error</th><th>Status code</th><th>Endpoint</th>' +
+    '<th>Last attempt</th><th>Next attempt</th><th>Resend</th></tr></thead>' +
+    `<tbody>${targetRows}</tbody></table>`;
+
+  return page(
+    'Interaction',
+    `<h1>Interaction <code>${escapeHtml(interaction.kind)}</code></h1>` +
+      '<dl class="interaction-meta">' +
+      `<dt>Author</dt><dd>${escapeHtml(interaction.authorIdentity)}</dd>` +
+      `<dt>Account</dt><dd>${account}</dd>` +
+      `<dt>Silo item</dt><dd><code>${escapeHtml(interaction.siloItemId)}</code></dd>` +
+      `<dt>Published</dt><dd>${timestamp(interaction.publishedAt, 'unknown')}</dd>` +
+      (interaction.siloUrl === undefined
+        ? ''
+        : `<dt>Silo URL</dt><dd><code>${escapeHtml(interaction.siloUrl)}</code></dd>`) +
+      `<dt>Body</dt><dd class="body">${escapeHtml(interaction.body)}</dd>` +
+      `<dt>Links</dt><dd>${links}</dd>` +
+      '</dl>' +
+      sourcePage +
+      '<h2>Targets</h2>' +
+      targets,
+  );
+}
+
+/**
+ * What a target's state means, in words that distinguish no endpoint found,
+ * destination rejection, and temporary unreachability.
+ */
+export function describeTargetReason(target: TargetRecord): string {
+  if (target.state === 'sent') {
+    return 'the destination accepted it (2xx).';
+  }
+  if (target.state === 'unsent') {
+    return 'due for delivery; no attempt has finished yet.';
+  }
+  switch (target.lastReason) {
+    case 'no-endpoint':
+      return 'no Webmention endpoint was found for this target.';
+    case 'malformed-url':
+      return 'the target URL is malformed, so there is no URL to send to.';
+    case 'delivery-disabled':
+      return 'delivery is disabled in this configuration.';
+    case 'client-error':
+      return 'the destination rejected it (client error).';
+    case 'dns':
+      return 'the destination host name did not resolve (DNS failure).';
+    case 'ineligible-address':
+      return 'the destination address is not permitted for delivery.';
+    case 'oversized-response':
+      return 'the response from the destination was too large.';
+    case 'server-error':
+      return 'the destination was temporarily unreachable (server error).';
+    case 'timeout':
+      return 'the destination was temporarily unreachable (timed out).';
+    case 'rate-limited':
+      return 'the destination was temporarily unreachable (rate limited).';
+    default:
+      if (target.state === 'error') {
+        return 'the destination was temporarily unreachable; a retry is scheduled.';
+      }
+      if (target.state === 'failed') {
+        return 'the destination rejected it.';
+      }
+      if (target.state === 'skipped') {
+        return 'delivery was skipped.';
+      }
+      return 'no reason was recorded.';
+  }
+}
+
+function renderInteractionRow(view: AdminInteractionView): string {
+  const interaction = view.interaction;
+  const author = `<span class="author">${escapeHtml(interaction.authorIdentity)}</span>`;
+  let account: string;
+  if (view.extensionName !== undefined || view.extensionId !== undefined) {
+    const extension =
+      view.extensionName !== undefined && view.extensionName !== view.extensionId
+        ? `${escapeHtml(view.extensionName)} <code>${escapeHtml(view.extensionId ?? '')}</code>`
+        : `<code>${escapeHtml(view.extensionId ?? '')}</code>`;
+    account =
+      extension +
+      (view.accountIdentity === undefined ? '' : `<br>${identityLabel(view.accountIdentity)}`);
+  } else {
+    account = '<span class="never">unknown account</span>';
+  }
+  const targetStates =
+    view.targets.length === 0
+      ? '<span class="never">no targets</span>'
+      : view.targets
+          .map(
+            (target) =>
+              `<span class="delivery-state">${escapeHtml(target.state)}</span>` +
+              (target.lastReason === undefined
+                ? ''
+                : ` <code class="reason-code">${escapeHtml(target.lastReason)}</code>`),
+          )
+          .join('<br>');
+  const outcome =
+    view.targets.length === 0
+      ? `<span class="no-webmention">${escapeHtml(NO_TARGETS_EXPLANATION)}</span>`
+      : `<span class="target-count">${view.targets.length} target${view.targets.length === 1 ? '' : 's'}</span>`;
+  return (
+    `<tr class="interaction" data-interaction-id="${escapeHtml(interaction.id)}">` +
+    `<td class="interaction"><a href="${escapeHtml(interactionPath(interaction.id))}">` +
+    `<code>${escapeHtml(interaction.kind)}</code></a>` +
+    `<div class="body">${escapeHtml(excerpt(interaction.body))}</div>` +
+    `<code class="silo-item-id">${escapeHtml(interaction.siloItemId)}</code></td>` +
+    `<td class="author">${author}</td>` +
+    `<td class="account">${account}</td>` +
+    `<td class="targets">${targetStates}</td>` +
+    `<td class="outcome">${outcome}</td>` +
+    '</tr>'
+  );
+}
+
+function renderExaminedRow(view: AdminExaminedView): string {
+  const item = view.item;
+  const author =
+    item.authorIdentity === undefined
+      ? '<span class="never">unknown</span>'
+      : escapeHtml(item.authorIdentity);
+  let account: string;
+  if (view.extensionName !== undefined) {
+    account =
+      escapeHtml(view.extensionName) +
+      (view.accountIdentity === undefined ? '' : `<br>${identityLabel(view.accountIdentity)}`);
+  } else {
+    account = '<span class="never">unknown account</span>';
+  }
+  const classification = `<code>${escapeHtml(item.kind)}</code>`;
+  return (
+    `<tr class="examined-item" data-silo-item-id="${escapeHtml(item.siloItemId)}">` +
+    `<td class="kind">${classification}</td>` +
+    `<td class="item"><code>${escapeHtml(item.siloItemId)}</code>` +
+    (item.body === undefined || item.body === ''
+      ? ''
+      : `<div class="body">${escapeHtml(excerpt(item.body))}</div>`) +
+    '</td>' +
+    `<td class="author">${author}</td>` +
+    `<td class="reason">${escapeDisplayText(item.reason)}</td>` +
+    `<td class="account">${account}</td>` +
+    '</tr>'
+  );
+}
+
+function renderTargetRow(target: TargetRecord): string {
+  const reasonCode =
+    target.lastReason === undefined
+      ? '<span class="never">none</span>'
+      : `<code class="reason-code">${escapeHtml(target.lastReason)}</code>`;
+  const lastError =
+    target.lastError === undefined
+      ? ''
+      : `<p class="last-error">${escapeHtml(target.lastError)}</p>`;
+  const statusCode =
+    target.statusCode === undefined
+      ? '<span class="never">none</span>'
+      : String(target.statusCode);
+  const endpoint =
+    target.endpoint === undefined
+      ? '<span class="never">none</span>'
+      : `<code>${escapeHtml(target.endpoint)}</code>`;
+  const resend =
+    target.state === 'failed' || target.state === 'error'
+      ? `<form class="resend" method="post" action="${escapeHtml(`/admin/targets/${encodeURIComponent(target.id)}/resend`)}">` +
+        '<button type="submit">Resend</button></form>'
+      : '<span class="never">not resendable</span>';
+  return (
+    `<tr class="target" data-target-id="${escapeHtml(target.id)}">` +
+    `<td class="target-url"><code>${escapeHtml(target.targetUrl)}</code></td>` +
+    `<td class="state"><span class="delivery-state">${escapeHtml(target.state)}</span></td>` +
+    `<td class="attempts">${target.attempts}</td>` +
+    `<td class="reason">${reasonCode}<p class="reason-text">${escapeDisplayText(describeTargetReason(target))}</p>${lastError}</td>` +
+    `<td class="status-code">${statusCode}</td>` +
+    `<td class="endpoint">${endpoint}</td>` +
+    `<td class="last-attempt">${timestamp(target.lastAttemptAt, 'never')}</td>` +
+    `<td class="next-attempt">${timestamp(target.nextAttemptAt, 'none')}</td>` +
+    `<td class="resend">${resend}</td>` +
+    '</tr>'
+  );
+}
+
+function excerpt(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length <= 160 ? flat : `${flat.slice(0, 157)}…`;
+}
+
+/** Escape text-node content while keeping an apostrophe readable in the markup. */
+function escapeDisplayText(value: string): string {
+  return escapeHtml(value).replace(/&#39;/g, "'");
 }
 
 function renderAccountRow(account: AdminAccountView): string {
@@ -180,7 +520,8 @@ function page(title: string, content: string): string {
     '.account-state{margin:0}' +
     '</style></head><body>' +
     '<header><nav aria-label="Admin views">' +
-    '<a href="/admin">Accounts</a> <a href="/admin/own-sites">Own sites</a>' +
+    '<a href="/admin">Accounts</a> <a href="/admin/own-sites">Own sites</a> ' +
+    '<a href="/admin/interactions">Interactions</a>' +
     '</nav></header>' +
     `<main>${content}</main>` +
     '</body></html>'

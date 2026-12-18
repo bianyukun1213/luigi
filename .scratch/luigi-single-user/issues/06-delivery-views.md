@@ -4,12 +4,12 @@
 
 **Blocked by:** 05 (admin-account-views)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] An interaction view lists each target with its state, attempts, last reason or error, status code, and endpoint.
-- [ ] The view distinguishes no-endpoint-found, destination rejection, and temporary unreachability as the reason a target holds its state.
-- [ ] An interaction that was examined and produced no Webmention has a visible explanation rather than being absent.
-- [ ] Submitting the resend form for a failed or errored target makes it due immediately; the next delivery attempt happens with no edit to the interaction and without waiting for the retry time.
-- [ ] Resend works with the browser cookie; the form action carries no token, and a resend request without the cookie is rejected.
-- [ ] Resending one target leaves the other targets and their state undisturbed.
-- [ ] The web UI offers no other mutating form or link: accounts, credentials, own sites, and configuration stay read-only or CLI-only.
+- [x] An interaction view lists each target with its state, attempts, last reason or error, status code, and endpoint.
+- [x] The view distinguishes no-endpoint-found, destination rejection, and temporary unreachability as the reason a target holds its state.
+- [x] An interaction that was examined and produced no Webmention has a visible explanation rather than being absent.
+- [x] Submitting the resend form for a failed or errored target makes it due immediately; the next delivery attempt happens with no edit to the interaction and without waiting for the retry time.
+- [x] Resend works with the browser cookie; the form action carries no token, and a resend request without the cookie is rejected.
+- [x] Resending one target leaves the other targets and their state undisturbed.
+- [x] The web UI offers no other mutating form or link: accounts, credentials, own sites, and configuration stay read-only or CLI-only.

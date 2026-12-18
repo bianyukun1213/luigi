@@ -4,6 +4,9 @@
 
 Accepted.
 
+Amended by ADR-0013: a refused interaction still gets no stored record, and a
+process-local explanation window may show it in the admin UI.
+
 ## Context
 
 ADR-0002 fixed the split — the extension normalizes, the core interprets and delivers. This records the contract's actual shape, which was settled by five follow-on decisions about where individual judgements live.
