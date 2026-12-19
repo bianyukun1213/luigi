@@ -56,6 +56,7 @@ optional settings are described in the table below.
 | `extensions` | Optional object keyed by extension id. The built-in `mastodon` extension reads its own `instanceUrl`, `clientId`, and `clientSecret` from this object. The `telegram` extension reads optional `apiBaseUrl` (default `https://api.telegram.org`; set a self-hosted Bot API base if needed). |
 | `avatarStorage` | Optional S3-compatible avatar storage: required `endpoint`, `bucket`, `publicBaseUrl`; optional `region` (`auto`), `keyPrefix` (`avatars/`), `forcePathStyle` (`false`). Credentials come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and optional `AWS_SESSION_TOKEN`, never from this file. Omit the block to show profile text without avatars. See [Avatar storage in the deployment guide](docs/deployment.md#avatar-storage-optional). |
 | `outboundProxy` | Optional `http://` proxy origin such as `http://proxy:7890`; omit it or set it to `null` to keep direct connections. When present, extension requests (Mastodon API and token exchange, Telegram Bot API and photo downloads) and configured S3 avatar uploads are tunnelled through it with HTTP CONNECT, and the proxy resolves the target hostname. Webmention delivery and own-site discovery keep using the direct guarded client. Only an unauthenticated HTTP proxy origin is accepted; credentials, paths, queries, fragments, HTTPS proxies, and SOCKS proxies fail startup naming `outboundProxy`. |
+| `logging` | Optional `serve` log-file settings, all fields optional: `directory` (default `<dataDir>/logs`; relative paths resolve against the config file's directory), `fileName` (default `luigi-%DATE%.log`, a plain file name containing `%DATE%`), `level` (`debug`, `info`, `warn`, or `error`; default `info`), `maxSize` (default `20m`), `maxFiles` (default `14d`), and `zippedArchive` (default `true`). Omitting `logging` uses all defaults. Invalid values and unknown keys fail startup naming the `logging` setting path. See [Logs and diagnosis in the deployment guide](docs/deployment.md#logs-and-diagnosis). |
 
 The configuration is read once at startup; a change takes effect on the next
 restart. Startup validates the configuration and key, takes an exclusive lock on
@@ -314,14 +315,30 @@ real credentials and no external network. Use
 `npm run demo -- --keep-open` to leave the instance running for the printed
 management link; `Ctrl+C` stops it and removes the temporary workspace.
 
-`serve` writes structured lifecycle logs to stderr. Each successful poll logs
-`poll finished` with its counts and delivery summary; each delivery attempt
-logs its outcome, endpoint, status code, reason, error, and retry time; source
-pages, targets, accounts, and interaction edits log their state transitions and
-causes. Items that produce no Webmention or no targets log their account,
-extension, silo item id, and reason. [`docs/deployment.md`](docs/deployment.md#logs-and-diagnosis)
-documents the operational events and fields operators use to diagnose missing
-interactions.
+`serve` writes every structured lifecycle log line to both stderr and a rotating
+file under the data directory (`<dataDir>/logs/luigi-%DATE%.log` by default),
+with one UTC ISO-8601 timestamped format:
+`<timestamp> [<level>] <message> <json fields>`. Both destinations receive the
+same line at the configured
+`logging.level` (`info` by default; `debug` is available when selected). The
+defaults rotate by calendar day and at 20 MiB per file, retain files for 14
+days, and gzip rotated archives; the optional `logging` block overrides the
+directory, file name, level, size ceiling, retention, and compression. Invalid
+settings fail startup before listening, and an unusable log path fails startup
+naming the resolved path. Startup reconciles older rotated files with
+retention; live rotation and retention are handled by the logging transport.
+Graceful shutdown flushes and closes the log transports. Other CLI commands
+write only to the terminal and create no log files.
+
+Each successful poll logs `poll finished` with its counts and delivery summary;
+each delivery attempt logs its outcome, endpoint, status code, reason, error,
+and retry time; source pages, targets, accounts, and interaction edits log their
+state transitions and causes. Items that produce no Webmention or no targets
+log their account, extension, silo item id, and reason.
+[`docs/deployment.md`](docs/deployment.md#logs-and-diagnosis) documents all
+logging settings, the file layout and rotation/retention behavior, failure
+handling, and the operational events and fields operators use to diagnose
+missing interactions.
 
 ### Syndication mappings
 

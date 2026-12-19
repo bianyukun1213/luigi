@@ -46,6 +46,30 @@ export interface AvatarStorageSettings {
   readonly credentials: AvatarStorageCredentials;
 }
 
+/** The levels the serving logger accepts; core modules log through {@link Logger}. */
+export const LOGGING_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
+export type LoggingLevel = (typeof LOGGING_LEVELS)[number];
+
+/**
+ * Optional top-level `logging` settings after validation. The directory is
+ * absolute and defaults to `<dataDir>/logs`; every other default matches the
+ * documented example, so an absent block still produces rotating files.
+ */
+export interface LoggingSettings {
+  readonly directory: string;
+  readonly fileName: string;
+  readonly level: LoggingLevel;
+  readonly maxSize: string;
+  readonly maxFiles: string;
+  readonly zippedArchive: boolean;
+}
+
+export const DEFAULT_LOG_FILE_NAME = 'luigi-%DATE%.log';
+export const DEFAULT_LOG_LEVEL: LoggingLevel = 'info';
+export const DEFAULT_LOG_MAX_SIZE = '20m';
+export const DEFAULT_LOG_MAX_FILES = '14d';
+export const DEFAULT_LOG_ZIPPED_ARCHIVE = true;
+
 export interface Configuration {
   /** Canonical own-site domains, deduplicated, in configured order. */
   readonly ownSites: readonly string[];
@@ -55,6 +79,8 @@ export interface Configuration {
   readonly dataDir: string;
   readonly listen: ListenAddress;
   readonly adminToken: string;
+  /** Parsed, always present; only `serve` builds file transports from it. */
+  readonly logging: LoggingSettings;
   /**
    * Optional per-extension settings, keyed by registry id. The core validates
    * only that this is an object; an extension reads its own key.
@@ -139,6 +165,7 @@ export function parseConfiguration(
       ? process.cwd()
       : dirname(resolve(options.configPath)));
   const dataDir = resolve(baseDir, dataDirValue);
+  const logging = parseLogging(object['logging'], baseDir, dataDir);
 
   return {
     ownSites,
@@ -146,6 +173,7 @@ export function parseConfiguration(
     dataDir,
     listen,
     adminToken,
+    logging,
     ...(extensions === undefined ? {} : { extensions }),
     ...(outboundProxy === undefined ? {} : { outboundProxy }),
     ...(avatarStorage === undefined ? {} : { avatarStorage }),
@@ -304,6 +332,173 @@ function parseAdminToken(value: unknown): string {
       'adminToken',
       'adminToken is required in the configuration and must be a non-empty string',
     );
+  }
+  return value;
+}
+
+function parseLogging(
+  value: unknown,
+  baseDir: string,
+  dataDir: string,
+): LoggingSettings {
+  if (value === undefined) {
+    return {
+      directory: resolve(dataDir, 'logs'),
+      fileName: DEFAULT_LOG_FILE_NAME,
+      level: DEFAULT_LOG_LEVEL,
+      maxSize: DEFAULT_LOG_MAX_SIZE,
+      maxFiles: DEFAULT_LOG_MAX_FILES,
+      zippedArchive: DEFAULT_LOG_ZIPPED_ARCHIVE,
+    };
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new ConfigurationError(
+      'logging',
+      'logging must be a JSON object with optional directory, fileName, level, maxSize, maxFiles and zippedArchive',
+    );
+  }
+  const object = value as Record<string, unknown>;
+  for (const key of Object.keys(object)) {
+    if (!LOGGING_FIELDS.has(key)) {
+      throw new ConfigurationError(
+        `logging.${key}`,
+        `logging.${key} is not a recognized logging setting; allowed settings are ${[...LOGGING_FIELDS].join(', ')}`,
+      );
+    }
+  }
+  return {
+    directory: parseLogDirectory(object['directory'], baseDir, dataDir),
+    fileName: parseLogFileName(object['fileName']),
+    level: parseLogLevel(object['level']),
+    maxSize: parseLogMaxSize(object['maxSize']),
+    maxFiles: parseLogMaxFiles(object['maxFiles']),
+    zippedArchive: parseLogZippedArchive(object['zippedArchive']),
+  };
+}
+
+const LOGGING_FIELDS: ReadonlySet<string> = new Set([
+  'directory',
+  'fileName',
+  'level',
+  'maxSize',
+  'maxFiles',
+  'zippedArchive',
+]);
+
+function parseLogDirectory(
+  value: unknown,
+  baseDir: string,
+  dataDir: string,
+): string {
+  const setting = 'logging.directory';
+  if (value === undefined) return resolve(dataDir, 'logs');
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must be a non-empty directory path`,
+    );
+  }
+  return resolve(baseDir, value.trim());
+}
+
+function parseLogFileName(value: unknown): string {
+  const setting = 'logging.fileName';
+  if (value === undefined) return DEFAULT_LOG_FILE_NAME;
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must be a plain file name containing %DATE%, for example ${DEFAULT_LOG_FILE_NAME}`,
+    );
+  }
+  const bad = (detail: string): ConfigurationError =>
+    new ConfigurationError(
+      setting,
+      `${setting} must be a plain file name containing %DATE%: ${detail}`,
+    );
+  if (!value.includes('%DATE%')) {
+    throw bad('the %DATE% placeholder is required');
+  }
+  if (
+    value.includes('/') ||
+    value.includes('\\') ||
+    value.includes('..') ||
+    /^[A-Za-z]:/.test(value) ||
+    /[\u0000-\u001f\u007f<>:"|?*]/.test(value)
+  ) {
+    throw bad('path separators, traversal and invalid file-name characters are not allowed');
+  }
+  return value;
+}
+
+function parseLogLevel(value: unknown): LoggingLevel {
+  const setting = 'logging.level';
+  if (value === undefined) return DEFAULT_LOG_LEVEL;
+  if (
+    typeof value !== 'string' ||
+    !(LOGGING_LEVELS as readonly string[]).includes(value)
+  ) {
+    throw new ConfigurationError(
+      setting,
+      `${setting} must be one of ${LOGGING_LEVELS.join(', ')}`,
+    );
+  }
+  return value as LoggingLevel;
+}
+
+function parseLogMaxSize(value: unknown): string {
+  const setting = 'logging.maxSize';
+  if (value === undefined) return DEFAULT_LOG_MAX_SIZE;
+  const bad = (detail: string): ConfigurationError =>
+    new ConfigurationError(
+      setting,
+      `${setting} must be a positive size accepted by the rotating transport, for example 20m: ${detail}`,
+    );
+  if (typeof value !== 'string') {
+    throw bad(`expected a string, got ${JSON.stringify(value)}`);
+  }
+  const text = value.trim();
+  const match = /^((?:0\.)?\d+)([kmg])$/i.exec(text);
+  if (match === null) {
+    throw bad(`${JSON.stringify(value)} is not a positive k/m/g size`);
+  }
+  if (!(Number(match[1]) > 0)) {
+    throw bad(`${JSON.stringify(value)} must be greater than zero`);
+  }
+  return text.toLowerCase();
+}
+
+function parseLogMaxFiles(value: unknown): string {
+  const setting = 'logging.maxFiles';
+  if (value === undefined) return DEFAULT_LOG_MAX_FILES;
+  const bad = (detail: string): ConfigurationError =>
+    new ConfigurationError(
+      setting,
+      `${setting} must be a positive retention count or a day count such as 14d: ${detail}`,
+    );
+  let text: string;
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw bad(`${JSON.stringify(value)} is not a positive whole number`);
+    }
+    text = String(value);
+  } else if (typeof value === 'string') {
+    text = value.trim();
+  } else {
+    throw bad(`expected a positive number or a string, got ${JSON.stringify(value)}`);
+  }
+  const match = /^(\d+)([dD]?)$/.exec(text);
+  if (match === null || !(Number(match[1]) > 0) || !Number.isSafeInteger(Number(match[1]))) {
+    throw bad(`${JSON.stringify(value)} is not a positive retention value`);
+  }
+  const amount = Number(match[1]);
+  return match[2] === '' ? String(amount) : `${amount}d`;
+}
+
+function parseLogZippedArchive(value: unknown): boolean {
+  const setting = 'logging.zippedArchive';
+  if (value === undefined) return DEFAULT_LOG_ZIPPED_ARCHIVE;
+  if (typeof value !== 'boolean') {
+    throw new ConfigurationError(setting, `${setting} must be true or false`);
   }
   return value;
 }

@@ -234,6 +234,127 @@ test('an unusable outboundProxy names outboundProxy', () => {
   }
 });
 
+test('logging defaults to a timestamped rotating file under the data directory', () => {
+  const config = validConfig();
+  assert.deepEqual(config.logging, {
+    directory: resolve('/base', 'data', 'logs'),
+    fileName: 'luigi-%DATE%.log',
+    level: 'info',
+    maxSize: '20m',
+    maxFiles: '14d',
+    zippedArchive: true,
+  });
+
+  const dataDirectory = resolve('/base', 'var', 'luigi');
+  const fromAbsoluteDataDir = validConfig({ dataDir: dataDirectory });
+  assert.equal(fromAbsoluteDataDir.logging.directory, resolve(dataDirectory, 'logs'));
+  assert.deepEqual(validConfig({ logging: {} }).logging, config.logging);
+});
+
+test('logging overrides are validated, normalized, and resolve a relative directory from the config directory', () => {
+  const config = validConfig({
+    logging: {
+      directory: 'var/logs',
+      fileName: 'service-%DATE%.txt',
+      level: 'debug',
+      maxSize: '0.5k',
+      maxFiles: '7d',
+      zippedArchive: false,
+    },
+  });
+  assert.deepEqual(config.logging, {
+    directory: resolve('/base', 'var', 'logs'),
+    fileName: 'service-%DATE%.txt',
+    level: 'debug',
+    maxSize: '0.5k',
+    maxFiles: '7d',
+    zippedArchive: false,
+  });
+
+  assert.equal(
+    validConfig({ logging: { directory: '/elsewhere/logs' } }).logging.directory,
+    resolve('/elsewhere/logs'),
+  );
+  assert.equal(validConfig({ logging: { maxSize: '20M' } }).logging.maxSize, '20m');
+  assert.equal(validConfig({ logging: { maxFiles: 5 } }).logging.maxFiles, '5');
+  assert.equal(validConfig({ logging: { maxFiles: '7D' } }).logging.maxFiles, '7d');
+  assert.equal(validConfig({ logging: { level: 'warn' } }).logging.level, 'warn');
+});
+
+test('a logging block that is not an object names logging', () => {
+  for (const logging of [null, [], 'info', 5, true]) {
+    const error = parseError(valid({ logging }));
+    assert.equal(error.setting, 'logging', `for ${JSON.stringify(logging)}`);
+    assert.match(error.message, /logging/);
+  }
+});
+
+test('each invalid logging field names its setting path', () => {
+  const invalid: readonly (readonly [string, unknown])[] = [
+    ['logging.directory', ''],
+    ['logging.directory', '   '],
+    ['logging.directory', 42],
+    ['logging.directory', null],
+    ['logging.fileName', ''],
+    ['logging.fileName', 'luigi.log'],
+    ['logging.fileName', '../luigi-%DATE%.log'],
+    ['logging.fileName', 'nested/luigi-%DATE%.log'],
+    ['logging.fileName', 'nested\\luigi-%DATE%.log'],
+    ['logging.fileName', '/absolute/luigi-%DATE%.log'],
+    ['logging.fileName', 'C:\\absolute\\luigi-%DATE%.log'],
+    ['logging.fileName', 'luigi-%DATE%.log/'],
+    ['logging.fileName', 42],
+    ['logging.level', 'trace'],
+    ['logging.level', 'INFO'],
+    ['logging.level', ''],
+    ['logging.level', 1],
+    ['logging.maxSize', ''],
+    ['logging.maxSize', '20'],
+    ['logging.maxSize', '0k'],
+    ['logging.maxSize', '0.0m'],
+    ['logging.maxSize', 'many'],
+    ['logging.maxSize', '1.5m'],
+    ['logging.maxSize', '20x'],
+    ['logging.maxSize', 1024],
+    ['logging.maxSize', null],
+    ['logging.maxFiles', ''],
+    ['logging.maxFiles', '0'],
+    ['logging.maxFiles', '0d'],
+    ['logging.maxFiles', '-1'],
+    ['logging.maxFiles', '1.5d'],
+    ['logging.maxFiles', 'forever'],
+    ['logging.maxFiles', 0],
+    ['logging.maxFiles', -2],
+    ['logging.maxFiles', 1.5],
+    ['logging.maxFiles', false],
+    ['logging.zippedArchive', 'true'],
+    ['logging.zippedArchive', 1],
+    ['logging.zippedArchive', null],
+  ];
+  for (const [setting, value] of invalid) {
+    const field = setting.slice('logging.'.length);
+    const error = parseError(valid({ logging: { [field]: value } }));
+    assert.equal(error.setting, setting, `for ${setting}=${JSON.stringify(value)}`);
+    assert.match(
+      error.message,
+      new RegExp(setting.replace('.', '\\.')),
+      `message for ${setting}=${JSON.stringify(value)} names the setting`,
+    );
+  }
+});
+
+test('unknown logging keys are rejected instead of silently using a default', () => {
+  for (const key of ['maxfile', 'levle', 'directoryy', 'zipped']) {
+    const error = parseError(valid({ logging: { [key]: 'typo', level: 'info' } }));
+    assert.equal(error.setting, `logging.${key}`);
+    assert.ok(
+      error.message.includes(`logging.${key}`),
+      `message names the unknown setting path: ${error.message}`,
+    );
+    assert.match(error.message, /unknown|recognized|unsupported/i);
+  }
+});
+
 test('the file is read once, and a missing file is a startup error', () => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-config-'));
   try {
