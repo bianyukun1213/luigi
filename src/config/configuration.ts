@@ -358,6 +358,14 @@ function parseLogging(
     );
   }
   const object = value as Record<string, unknown>;
+  for (const key of Object.keys(object)) {
+    if (!LOGGING_FIELDS.has(key)) {
+      throw new ConfigurationError(
+        `logging.${key}`,
+        `logging.${key} is not a recognized logging setting; allowed settings are ${[...LOGGING_FIELDS].join(', ')}`,
+      );
+    }
+  }
   return {
     directory: parseLogDirectory(object['directory'], baseDir, dataDir),
     fileName: parseLogFileName(object['fileName']),
@@ -367,6 +375,15 @@ function parseLogging(
     zippedArchive: parseLogZippedArchive(object['zippedArchive']),
   };
 }
+
+const LOGGING_FIELDS: ReadonlySet<string> = new Set([
+  'directory',
+  'fileName',
+  'level',
+  'maxSize',
+  'maxFiles',
+  'zippedArchive',
+]);
 
 function parseLogDirectory(
   value: unknown,
