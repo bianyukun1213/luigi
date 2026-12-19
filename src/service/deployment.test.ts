@@ -144,6 +144,7 @@ test('the sample, default config path, and fresh-directory procedure start the r
       'adminToken',
       'outboundProxy',
       'avatarStorage',
+      'logging',
     ]) {
       assert.ok(setting in sample, `the complete sample names ${setting}`);
     }

@@ -13,5 +13,13 @@
     "region": "auto",
     "keyPrefix": "avatars/",
     "forcePathStyle": false
+  },
+  "logging": {
+    "directory": "./data/logs",
+    "fileName": "luigi-%DATE%.log",
+    "level": "info",
+    "maxSize": "20m",
+    "maxFiles": "14d",
+    "zippedArchive": true
   }
 }

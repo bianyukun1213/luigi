@@ -133,11 +133,13 @@ top-level settings are read once at startup.
 | `extensions` | No | JSON object keyed by registered extension id. `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`. `telegram` reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint). Omit the object when there are no per-extension settings. |
 | `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`; omit it or set it to `null` to keep direct connections, as the starter sample does. Port defaults to `80`. Credentials, a path, query, fragment, any other scheme, and port `0` fail startup naming `outboundProxy`. It carries extension traffic and configured avatar uploads; see [Outbound proxy for silo traffic](#outbound-proxy-for-silo-traffic). |
 | `avatarStorage` | No | Optional S3-compatible store for immutable, content-addressed avatars. Requires `endpoint`, `bucket`, and `publicBaseUrl`; `region` defaults to `auto`, `keyPrefix` to `avatars/`, and `forcePathStyle` to `false`. Credentials come only from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with optional `AWS_SESSION_TOKEN`. Omit the block to disable avatar work while profile text still renders. See [Avatar storage](#avatar-storage-optional). |
+| `logging` | No | Optional object controlling the `serve` log files. Every field is optional: `directory` defaults to `<dataDir>/logs` (relative values resolve against the config file's directory, absolute paths are kept), `fileName` to `luigi-%DATE%.log` (a plain file name containing `%DATE%`), `level` to `info` (`debug`, `info`, `warn`, or `error`), `maxSize` to `20m`, `maxFiles` to `14d`, and `zippedArchive` to `true`. Omitting `logging` uses all defaults. See [Logs and diagnosis](#logs-and-diagnosis). |
 
 Invalid JSON, a missing required setting, an empty `ownSites`, malformed
 `listen` syntax, and an invalid `publicUrl`, `dataDir`, or `adminToken` each
 fail startup with an error naming the config file or setting to fix; an invalid
-`outboundProxy` does the same. A config change affects the next start.
+`outboundProxy` does the same, and an invalid `logging` field names its setting
+path (for example `logging.maxSize`). A config change affects the next start.
 
 The one required environment variable is `LUIGI_ENCRYPTION_KEY`. It holds the
 single AES-256-GCM key as exactly 64 hexadecimal characters (32 bytes). A
@@ -456,11 +458,75 @@ routes.
 
 ## Logs and diagnosis
 
-`serve` writes one structured line per event to standard error:
-`[level] message {json fields}`. Capture stderr with the process supervisor or
-service journal to keep the history. The CLI's stdout carries command output and
-the management link; the service credential and management token are kept out
-of the log.
+`serve` writes every operational log line to both standard error and a rotating
+file owned by `luigi`. Both destinations use one shared formatter:
+
+`<UTC ISO-8601 timestamp> [<level>] <message> <json fields>`
+
+For example:
+`2026-01-31T09:12:45.123Z [info] poll finished {"siloAccountId":1,...}`.
+The timestamp is generated once per event in UTC ISO form. The existing
+`[level] message {json fields}` shape follows the timestamp; the structured
+object is present only when the event carries data. No ANSI colors, transport
+prefixes or winston metadata are added. Structured data is serialized safely:
+a value JSON cannot represent falls back to `String()`, and a logging call
+never throws into the service. Both destinations receive the same line at the
+configured level. Secret sanitization happens before the record reaches the
+logger, so credentials and the management token stay out of both stderr and the
+files.
+
+With no `logging` block, files live under the data directory at
+`<dataDir>/logs/luigi-%DATE%.log`; `%DATE%` expands to the local calendar date
+`YYYY-MM-DD` and the directory is created automatically. The active file for
+the current date is ordinary uncompressed text, appended to on restart. The
+default per-file ceiling is 20 MiB (`maxSize: "20m"`), retention is 14 days
+(`maxFiles: "14d"`), and rotated archives are gzip-compressed
+(`zippedArchive: true`). `winston-daily-rotate-file` rotates on a calendar date
+change and when the active file exceeds the size ceiling; size rotation adds a
+numeric suffix before an optional `.gz` extension, for example
+`luigi-2026-01-31.log.1.gz`. Rotated files older than the retention rule are
+removed, including matching rotated files left by an earlier run whose age,
+measured by modification time, is beyond a day-based retention.
+
+`logging` is an optional top-level object whose fields are all optional:
+
+| Field | Default | Accepted value |
+| --- | --- | --- |
+| `directory` | `<dataDir>/logs` | Non-empty path. A relative path resolves against the config file's directory, the same base as `dataDir`; the parsed value is absolute. |
+| `fileName` | `luigi-%DATE%.log` | Plain file name containing `%DATE%`. Path separators, traversal, absolute paths, and invalid file-name characters fail startup. |
+| `level` | `info` | `debug`, `info`, `warn`, or `error`. Both transports share the level; `debug` events are hidden at the default `info`. |
+| `maxSize` | `20m` | Positive size accepted by the rotating transport, with a `k`, `m`, or `g` suffix such as `20m` or `1g`. |
+| `maxFiles` | `14d` | Positive retention value accepted by the rotating transport: a file count such as `5` or a day count such as `14d`. |
+| `zippedArchive` | `true` | Boolean. `true` gzips rotated archives; `false` keeps plain rotated files. |
+
+Invalid `logging` values fail startup naming the offending setting path (for
+example `logging.maxSize`), before any log directory or file is created. The
+configuration is read once at startup; edit the file and restart `serve` to
+change logging settings.
+
+Startup resolves and creates the log directory and opens the active log file
+for append before the service binds its listener, and before it takes the
+data-directory lock. A directory that cannot be created, a path blocked by a
+regular file, or a log file that cannot be opened for append fails `serve` with
+an error on standard error naming the resolved path. The failed start leaves
+no listening line, listener, or data-directory lock behind. Runtime write or
+rotation errors are reported on stderr directly, without recursively feeding
+the failure back through the file logger. On graceful shutdown (`SIGINT`,
+`SIGTERM`, or the CLI's injected abort signal) the service stops its loops,
+listener, repository, and lock, then waits for pending log writes and closes
+the transports so the final lifecycle records reach disk; closing is
+idempotent.
+
+Only `serve` creates service log files. Other CLI commands keep their existing
+stdout/stderr behavior and create no log files. Programmatic
+`startService`/`startConfiguredService` callers may inject their own `Logger`;
+an injected logger remains authoritative and no file transports are
+constructed.
+
+External log shipping remains supported by reading the files in the configured
+log directory or capturing stderr with the process supervisor, service journal,
+or a collector. The CLI's stdout carries command output and the management
+link. No remote transport is built in.
 
 The operational events are:
 

@@ -8,14 +8,18 @@ import {
   DEFAULT_CONFIG_PATH,
   formatClientListenAddress,
   loadConfiguration,
+  loadServiceSettings,
 } from './config/configuration.ts';
 import { ENCRYPTION_KEY_ENV } from './core/credential-cipher.ts';
 import { errorMessage } from './core/errors.ts';
+import { formatLogLine } from './core/log-line.ts';
 import type { Logger } from './core/logger.ts';
 import { adminRootPath, publicBasePath } from './core/opaque-id.ts';
 import { parseMappingImportText } from './core/syndication-mappings.ts';
+import type { ServeLogger } from './service/serve-logger.ts';
+import { createServeLogger } from './service/serve-logger.ts';
 import type { ConfiguredServiceOptions } from './service/service.ts';
-import { startConfiguredService } from './service/service.ts';
+import { startConfiguredService, startService } from './service/service.ts';
 import type { ConfiguredService } from './service/service.ts';
 import type { CredentialFlow } from './extension/interface.ts';
 
@@ -257,7 +261,6 @@ async function runServe(
   stderr: (text: string) => void,
   dependencies: CliDependencies,
 ): Promise<number> {
-  const logger = consoleLogger(stderr);
   const stopping = new AbortController();
   const external = dependencies.signal;
   const onExternalAbort = (): void => stopping.abort();
@@ -270,14 +273,25 @@ async function runServe(
   process.once('SIGTERM', onSignal);
 
   let service: ConfiguredService | undefined;
+  let serveLogger: ServeLogger | undefined;
   try {
     const injected = dependencies.serviceOptions ?? {};
-    service = await startConfiguredService({
-      ...injected,
-      configPath,
-      env,
-      logger: injected.logger ?? logger,
-    });
+    if (injected.logger !== undefined) {
+      // A programmatic caller's logger is authoritative: no file transports.
+      service = await startConfiguredService({ ...injected, configPath, env });
+    } else {
+      // Configuration (including logging) and the encryption key are validated
+      // before any log directory or file is touched.
+      const settings = loadServiceSettings(configPath, env);
+      serveLogger = createServeLogger(settings.config, stderr);
+      await serveLogger.ready();
+      service = await startService({
+        ...injected,
+        config: settings.config,
+        credentialCipher: settings.credentialCipher,
+        logger: serveLogger.logger,
+      });
+    }
     stdout(`luigi listening on ${service.localUrl}\n`);
 
     await waitForAbort(stopping.signal);
@@ -288,6 +302,7 @@ async function runServe(
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
     await service?.stop();
+    await serveLogger?.close();
   }
 }
 
@@ -832,8 +847,11 @@ function waitForAbort(signal: AbortSignal): Promise<void> {
 
 export function consoleLogger(stderr: (text: string) => void): Logger {
   const write = (level: string, message: string, data?: unknown): void => {
-    const suffix = data === undefined ? '' : ` ${safeJson(data)}`;
-    stderr(`[${level}] ${message}${suffix}\n`);
+    try {
+      stderr(`${formatLogLine(level, message, data, new Date().toISOString())}\n`);
+    } catch {
+      // A terminal logger never throws into the command that is logging.
+    }
   };
   return {
     debug: () => {},
@@ -841,14 +859,6 @@ export function consoleLogger(stderr: (text: string) => void): Logger {
     warn: (message, data) => write('warn', message, data),
     error: (message, data) => write('error', message, data),
   };
-}
-
-function safeJson(value: unknown): string {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }
 
 function isMainModule(): boolean {
