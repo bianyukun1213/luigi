@@ -1,5 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
-
 import type { Logger } from './logger.ts';
 import { silentLogger } from './logger.ts';
 import type { Clock } from './clock.ts';
@@ -21,7 +19,8 @@ import type {
   SiloAccountRecord,
 } from '../repository/interface.ts';
 import { NoSuchRecordError } from '../repository/errors.ts';
-import type { Sleep } from '../scheduling/poll-scheduler.ts';
+import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
+import { ScheduledLoop } from '../scheduling/scheduled-loop.ts';
 
 /**
  * Durable avatar work: upload validated bytes, retry transient failures without
@@ -755,14 +754,15 @@ export interface AvatarWorkerOptions {
   readonly logger?: Logger;
   /** Aborted on service shutdown. */
   readonly signal?: AbortSignal;
-  /** Upper bound on how long the loop sleeps between checks. */
+  /** Upper bound on how long the loop waits between checks. */
   readonly idleSleepMs?: number;
-  readonly sleep?: Sleep;
+  /** How the loop waits. Defaults to the Croner one-shot timer. */
+  readonly waitUntil?: WaitUntil;
 }
 
 /**
  * The background loop that starts and stops with the service. `wake()` cuts a
- * sleep short for newly enqueued work; startup runs a pass immediately, so due
+ * wait short for newly enqueued work; startup runs a pass immediately, so due
  * jobs persisted by a previous process resume without a new poll.
  */
 export class AvatarWorker {
@@ -775,12 +775,7 @@ export class AvatarWorker {
   readonly #logger: Logger;
   readonly #shutdown: AbortSignal | undefined;
   readonly #idleSleepMs: number;
-  readonly #sleep: Sleep;
-  #running = false;
-  #stopped: AbortController | undefined;
-  #loop: Promise<void> | undefined;
-  #wakeController: AbortController | undefined;
-  #wakeRequested = false;
+  readonly #loop: ScheduledLoop;
 
   constructor(options: AvatarWorkerOptions) {
     this.#repo = options.repo;
@@ -792,8 +787,16 @@ export class AvatarWorker {
     this.#logger = options.logger ?? silentLogger;
     this.#shutdown = options.signal;
     this.#idleSleepMs = options.idleSleepMs ?? DEFAULT_AVATAR_IDLE_SLEEP_MS;
-    this.#sleep = options.sleep ?? abortableSleep;
-    options.signal?.addEventListener('abort', () => void this.stop(), { once: true });
+    this.#loop = new ScheduledLoop({
+      run: () => this.runOnce(),
+      nextDueAt: () => this.#repo.nextAvatarJobAt(),
+      intervalMs: this.#idleSleepMs,
+      failureMessage: 'an avatar pass failed',
+      clock: this.#clock,
+      logger: this.#logger,
+      signal: this.#shutdown,
+      waitUntil: options.waitUntil,
+    });
   }
 
   /** One pass over due jobs, exposed so a caller can drive it directly. */
@@ -813,61 +816,17 @@ export class AvatarWorker {
   }
 
   start(): void {
-    if (this.#running || this.#shutdown?.aborted === true) return;
-    this.#running = true;
-    this.#stopped = new AbortController();
-    this.#loop = this.#run(this.#stopped.signal);
+    this.#loop.start();
   }
 
   wake(): void {
-    this.#wakeRequested = true;
-    this.#wakeController?.abort();
+    this.#loop.wake();
   }
 
   async stop(): Promise<void> {
-    this.#running = false;
-    this.#stopped?.abort();
-    await this.#loop;
-    this.#loop = undefined;
-  }
-
-  async #run(stopping: AbortSignal): Promise<void> {
-    while (this.#running) {
-      this.#wakeRequested = false;
-      let waitMs = this.#idleSleepMs;
-      try {
-        await this.runOnce();
-        const next = await this.#repo.nextAvatarJobAt();
-        if (next !== undefined) {
-          const delta = next.getTime() - this.#clock.now().getTime();
-          // A job already in the past that this pass intentionally skipped
-          // (download mode, disabled account) waits on the idle cadence so the
-          // loop never spins.
-          waitMs = delta <= 0 ? this.#idleSleepMs : Math.min(delta, this.#idleSleepMs);
-        }
-      } catch (error) {
-        this.#logger.error('an avatar pass failed', { error: errorMessage(error) });
-      }
-      if (!this.#running) break;
-      if (this.#wakeRequested) continue;
-      const wake = new AbortController();
-      this.#wakeController = wake;
-      try {
-        await this.#sleep(waitMs, AbortSignal.any([stopping, wake.signal]));
-      } finally {
-        this.#wakeController = undefined;
-      }
-    }
+    await this.#loop.stop();
   }
 }
-
-const abortableSleep: Sleep = async (ms, signal) => {
-  try {
-    await delay(ms, undefined, { signal });
-  } catch {
-    // The wait was interrupted, which is what stopping or waking looks like.
-  }
-};
 
 // Re-exported so the pipeline and tests share one spelling of the job type.
 export type { AvatarMediaType };

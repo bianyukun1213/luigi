@@ -69,13 +69,6 @@ export interface TickReport {
   readonly nextDueAt?: Date;
 }
 
-/**
- * The duration-based wait seam still used by `AvatarWorker`. Kept exported
- * until the avatar loop moves onto the shared wait seam; new callers inject
- * `WaitUntil`.
- */
-export type Sleep = (ms: number, signal: AbortSignal) => Promise<void>;
-
 export interface PollSchedulerOptions extends CoreServices {
   readonly registry: ExtensionRegistry;
   readonly poll: PollAccount;
@@ -159,7 +152,7 @@ export class PollScheduler {
 
   /**
    * Ask the loop to look at the store now instead of waiting out its current
-   * sleep. Called after an account is connected or disconnected so a fresh
+   * wait. Called after an account is connected or disconnected so a fresh
    * grant becomes due without waiting for the idle ceiling.
    */
   wake(): void {

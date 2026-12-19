@@ -22,7 +22,6 @@ import type { BoundAddress } from '../http/http-server.ts';
 import { LuigiHttpServer } from '../http/http-server.ts';
 import { AdminSurface } from '../http/admin.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
-import type { Sleep } from '../scheduling/poll-scheduler.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 import { ScheduledLoop } from '../scheduling/scheduled-loop.ts';
 import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
@@ -59,17 +58,15 @@ export interface ServiceOptions {
   readonly requestTimeoutMs?: number;
   /** Jitter source for the poll scheduler. Defaults to Math.random. */
   readonly random?: () => number;
-  /** Wait used by the delivery, discovery and poll loops. Defaults to a Croner one-shot timer. */
+  /** Wait used by the delivery, discovery, poll and avatar loops. Defaults to a Croner one-shot timer. */
   readonly waitUntil?: WaitUntil;
   readonly idleSleepMs?: number;
   /** How often the delivery loop looks for due targets. Defaults to 30 seconds. */
   readonly deliveryIntervalMs?: number;
   /** How often the crawler runs discovery. Defaults to {@link DEFAULT_DISCOVERY_INTERVAL_MS}. */
   readonly discoveryIntervalMs?: number;
-  /** Upper bound on the avatar loop's sleep between checks. Defaults to 30 seconds. */
+  /** Upper bound on the avatar loop's wait between checks. Defaults to 30 seconds. */
   readonly avatarIdleSleepMs?: number;
-  /** Sleep used by the avatar loop until it moves onto the shared wait seam. */
-  readonly avatarSleep?: Sleep;
 }
 
 export interface ConfiguredServiceOptions
@@ -295,7 +292,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
         logger,
         signal: controller.signal,
         idleSleepMs: options.avatarIdleSleepMs,
-        sleep: options.avatarSleep,
+        waitUntil: options.waitUntil,
       });
     }
 

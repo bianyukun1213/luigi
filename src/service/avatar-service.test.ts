@@ -36,6 +36,7 @@ import {
 } from '../fixtures/local-server.ts';
 import { CollectingLogger, FakeClock, ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
+import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
 import { startConfiguredService, startService, type ConfiguredService } from './service.ts';
 
 const AWS_ENV = {
@@ -136,6 +137,28 @@ function waitFor(
 
 async function sleep(ms: number): Promise<void> {
   await new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+}
+
+/**
+ * These tests drive the real service on a FakeClock. Wait the real duration
+ * between the fake clock's now and the target, so a target dated in the fake
+ * past still takes its full interval instead of firing at once.
+ */
+function waitOnFakeClock(clock: FakeClock): WaitUntil {
+  return (at, signal) =>
+    new Promise<void>((resolveWait) => {
+      if (signal.aborted) {
+        resolveWait();
+        return;
+      }
+      const done = (): void => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        resolveWait();
+      };
+      const timer = setTimeout(done, Math.max(0, at.getTime() - clock.now().getTime()));
+      signal.addEventListener('abort', done, { once: true });
+    });
 }
 
 async function seedAccount(dataDirectory: string): Promise<void> {
@@ -454,6 +477,7 @@ test('the background loop retries a failed upload after the 5s backoff, logs san
     requestTimeoutMs: 2_000,
     deliveryIntervalMs: 20,
     avatarIdleSleepMs: 20,
+    waitUntil: waitOnFakeClock(clock),
   });
   t.after(() => service.stop());
 
@@ -587,6 +611,7 @@ test('a due avatar job persisted in SQLite resumes on service start without a ne
     requestTimeoutMs: 2_000,
     deliveryIntervalMs: 20,
     avatarIdleSleepMs: 20,
+    waitUntil: waitOnFakeClock(restartedClock),
   });
   t.after(() => service.stop());
 
