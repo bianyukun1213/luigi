@@ -939,11 +939,18 @@ test('concurrent refreshes of one author share one in-flight lookup and result; 
   assert.equal((await authorOf(w)).displayName, 'Robert');
   assert.equal(service.isRefreshing(bob.id), false);
 
-  // A second author has its own in-flight slot: one author's lookup does not
-  // serialize another author's refresh.
+  // A second author has its own in-flight slot: with a second usable account of
+  // the extension, one author's lookup does not serialize the other's refresh
+  // while each extension account still carries at most one request.
   f.setItems([bobItem('reply-1'), carolItem()]);
   await w.pipeline.recordPoll(w.account.id);
   const carol = await authorOf(w, CAROL_NATIVE);
+  const secondAccount = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: 'fake:second', displayName: 'Second' },
+    credential: w.credentialCipher.encrypt('second-credential'),
+  });
+  assert.ok(secondAccount.id !== w.account.id);
   const bobGate = deferred<void>();
   const bobStarted = deferred<void>();
   let gateBob = true;
@@ -960,6 +967,11 @@ test('concurrent refreshes of one author share one in-flight lookup and result; 
   assert.equal(carolDone.ok, true);
   assert.equal(service.isRefreshing(carol.id), false);
   assert.equal(service.isRefreshing(bob.id), true, 'another author refreshes while this one is in flight');
+  assert.equal(
+    f.lookups[3]?.identity.accountId,
+    'fake:second',
+    'the other author used the other usable account while the first stayed busy',
+  );
   gateBob = false;
   bobGate.resolve();
   assert.equal((await bobPending).ok, true);

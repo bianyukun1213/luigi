@@ -162,11 +162,12 @@ export class SqliteRepository implements Repository {
       try {
         this.#db
           .prepare(
-            `INSERT INTO silo_accounts
+             `INSERT INTO silo_accounts
                (id, extension_id, identity_account, identity_json, credential,
                 cursor, last_polled_at, next_poll_at, poll_interval_ms, disabled_at,
-                disabled_reason, credential_error, loss_windows_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                disabled_reason, credential_error, loss_windows_json,
+                refresh_retry_after_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -182,6 +183,7 @@ export class SqliteRepository implements Repository {
             bindText(account.disabledReason),
             bindText(account.credentialError),
             bindOptionalJson(account.lossWindows),
+            bindInstant(account.refreshRetryAfterAt),
             toEpoch(this.#clock.now()),
           );
       } catch (error) {
@@ -218,7 +220,7 @@ export class SqliteRepository implements Repository {
              extension_id = ?, identity_account = ?, identity_json = ?,
              credential = ?, cursor = ?, last_polled_at = ?, next_poll_at = ?,
              poll_interval_ms = ?, disabled_at = ?, disabled_reason = ?,
-             credential_error = ?, loss_windows_json = ?
+             credential_error = ?, loss_windows_json = ?, refresh_retry_after_at = ?
            WHERE id = ?`,
         )
         .run(
@@ -234,6 +236,7 @@ export class SqliteRepository implements Repository {
           bindText(account.disabledReason),
           bindText(account.credentialError),
           bindOptionalJson(account.lossWindows),
+          bindInstant(account.refreshRetryAfterAt),
           account.id,
         );
       requireChanged(result, 'silo account', account.id);
@@ -1231,6 +1234,7 @@ export class SqliteRepository implements Repository {
  */
 function toSiloAccount(row: Row): SiloAccountRecord {
   const lossWindows = lossWindowsAt(row, 'loss_windows_json');
+  const refreshRetryAfterAt = optionalInstantAt(row, 'refresh_retry_after_at');
   return {
     id: textAt(row, 'id'),
     extensionId: textAt(row, 'extension_id'),
@@ -1243,6 +1247,7 @@ function toSiloAccount(row: Row): SiloAccountRecord {
     disabledAt: optionalInstantAt(row, 'disabled_at'),
     disabledReason: optionalTextAt(row, 'disabled_reason'),
     credentialError: optionalTextAt(row, 'credential_error'),
+    ...(refreshRetryAfterAt === undefined ? {} : { refreshRetryAfterAt }),
     ...(lossWindows === undefined ? {} : { lossWindows }),
     createdAt: instantAt(row, 'created_at'),
   };

@@ -156,6 +156,10 @@ export interface PipelineOptions extends CoreServices {
   readonly onAvatarWork?: () => void;
   /** Jitter source for an author's first and next refresh due time. Defaults to Math.random. */
   readonly random?: () => number;
+  /** The most due authors one automatic author refresh pass starts. Defaults to 10. */
+  readonly authorRefreshBatchSize?: number;
+  /** The most automatic author refreshes one pass keeps in flight together. Defaults to 4. */
+  readonly authorRefreshConcurrency?: number;
 }
 
 const uninstrumentedFetch: typeof globalThis.fetch = () => {
@@ -249,6 +253,12 @@ export class Pipeline implements AuthorAvatarObserver {
       logger: this.#logger,
       signal: this.#signal,
       random: this.#random,
+      ...(options.authorRefreshBatchSize === undefined
+        ? {}
+        : { batchSize: options.authorRefreshBatchSize }),
+      ...(options.authorRefreshConcurrency === undefined
+        ? {}
+        : { concurrency: options.authorRefreshConcurrency }),
     });
   }
 
@@ -282,6 +292,7 @@ export class Pipeline implements AuthorAvatarObserver {
         disabledAt: undefined,
         disabledReason: undefined,
         credentialError: undefined,
+        refreshRetryAfterAt: undefined,
         // A fresh grant is polled promptly, like a new account: the quickest way
         // to show the user that the connection works is to use it.
         nextPollAt: undefined,

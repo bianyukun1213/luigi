@@ -19,9 +19,9 @@ import { startService } from './service.ts';
 import type { ConfiguredService } from './service.ts';
 
 /**
- * The service's four ScheduledLoops: delivery, discovery, poll and avatar.
- * `ServiceOptions.waitUntil` reaches each of them, and service shutdown cancels
- * every pending wait.
+ * The service's ScheduledLoops: delivery, discovery, poll, avatar and author
+ * refresh. `ServiceOptions.waitUntil` reaches each of them, and service
+ * shutdown cancels every pending wait.
  */
 
 const START = '2030-01-01T00:00:00.000Z';
@@ -41,6 +41,7 @@ async function startWith(
     discoveryIntervalMs: number;
     idleSleepMs?: number;
     avatarIdleSleepMs?: number;
+    authorRefreshIdleSleepMs?: number;
   },
   waitUntil: WaitUntil,
   avatarStorage = false,
@@ -85,25 +86,30 @@ async function startWith(
   }
 }
 
-test('service waitUntil receives the delivery, discovery and poll wait targets and shutdown cancels all of them', async () => {
+test('service waitUntil receives the delivery, discovery, poll and author refresh wait targets and shutdown cancels all of them', async () => {
   const wait = recordingWait();
   const { service, directory } = await startWith(
     { deliveryIntervalMs: 25, discoveryIntervalMs: 75 },
     wait.waitUntil,
   );
   try {
-    await waitFor(() => wait.calls.length >= 3, 'the three service loops to wait');
+    await waitFor(() => wait.calls.length >= 4, 'the four service loops to wait');
 
     const targets = wait.calls.map((call) => call.at.toISOString()).sort();
     assert.deepEqual(
       targets,
-      ['2030-01-01T00:00:00.025Z', '2030-01-01T00:00:00.075Z', '2030-01-01T00:00:30.000Z'],
-      'delivery waits 25ms, discovery 75ms, and the poll scheduler its default 30s ceiling, all measured from the injected clock',
+      [
+        '2030-01-01T00:00:00.025Z',
+        '2030-01-01T00:00:00.075Z',
+        '2030-01-01T00:00:30.000Z',
+        '2030-01-01T00:01:00.000Z',
+      ],
+      'delivery waits 25ms, discovery 75ms, the poll scheduler its default 30s ceiling and author refresh its default one-minute ceiling, all measured from the injected clock',
     );
     assert.equal(
       wait.calls.every((call) => !call.signal.aborted),
       true,
-      'all three waits are live while the service runs',
+      'all four waits are live while the service runs',
     );
   } finally {
     await service.stop();
@@ -113,7 +119,7 @@ test('service waitUntil receives the delivery, discovery and poll wait targets a
   assert.equal(
     wait.calls.every((call) => call.signal.aborted),
     true,
-    'stopping the service cancels all three waits',
+    'stopping the service cancels all four waits',
   );
 });
 
@@ -124,12 +130,17 @@ test('service delivery and discovery intervals keep their one-millisecond floor'
     wait.waitUntil,
   );
   try {
-    await waitFor(() => wait.calls.length >= 3, 'the three service loops to wait');
+    await waitFor(() => wait.calls.length >= 4, 'the four service loops to wait');
 
     assert.deepEqual(
       wait.calls.map((call) => call.at.toISOString()).sort(),
-      ['2030-01-01T00:00:00.001Z', '2030-01-01T00:00:00.001Z', '2030-01-01T00:00:30.000Z'],
-      'both service intervals are raised to 1ms while the poll scheduler keeps its own idle ceiling',
+      [
+        '2030-01-01T00:00:00.001Z',
+        '2030-01-01T00:00:00.001Z',
+        '2030-01-01T00:00:30.000Z',
+        '2030-01-01T00:01:00.000Z',
+      ],
+      'both service intervals are raised to 1ms while poll and author refresh keep their own idle ceilings',
     );
   } finally {
     await service.stop();
@@ -144,7 +155,7 @@ test('service waitUntil receives the poll scheduler wait target and shutdown can
     wait.waitUntil,
   );
   try {
-    await waitFor(() => wait.calls.length >= 3, 'all three loops to wait');
+    await waitFor(() => wait.calls.length >= 4, 'all four loops to wait');
 
     const targets = wait.calls.map((call) => call.at.toISOString()).sort();
     assert.deepEqual(
@@ -153,6 +164,7 @@ test('service waitUntil receives the poll scheduler wait target and shutdown can
         '2030-01-01T00:00:00.025Z',
         '2030-01-01T00:00:00.040Z',
         '2030-01-01T00:00:00.075Z',
+        '2030-01-01T00:01:00.000Z',
       ],
       'the poll scheduler waits its idle ceiling, measured from the injected clock',
     );
@@ -181,7 +193,7 @@ test('service waitUntil receives the avatar worker wait target and shutdown canc
     true,
   );
   try {
-    await waitFor(() => wait.calls.length >= 4, 'all four service loops to wait', 3_000);
+    await waitFor(() => wait.calls.length >= 5, 'all five service loops to wait', 3_000);
     assert.ok(service.avatarWorker !== undefined, 'the configured avatar storage started the worker');
 
     const targets = wait.calls.map((call) => call.at.toISOString()).sort();
@@ -192,6 +204,7 @@ test('service waitUntil receives the avatar worker wait target and shutdown canc
         '2030-01-01T00:00:00.040Z',
         '2030-01-01T00:00:00.055Z',
         '2030-01-01T00:00:00.075Z',
+        '2030-01-01T00:01:00.000Z',
       ],
       'the avatar worker waits its idle ceiling, measured from the injected clock',
     );
@@ -209,5 +222,42 @@ test('service waitUntil receives the avatar worker wait target and shutdown canc
     wait.calls.every((call) => call.signal.aborted),
     true,
     'stopping the service cancels the avatar wait too',
+  );
+});
+
+test('service waitUntil receives the author refresh idle target and shutdown cancels it', async () => {
+  const wait = recordingWait();
+  const { service, directory } = await startWith(
+    {
+      deliveryIntervalMs: 25,
+      discoveryIntervalMs: 75,
+      idleSleepMs: 40,
+      avatarIdleSleepMs: 55,
+      authorRefreshIdleSleepMs: 35,
+    },
+    wait.waitUntil,
+    true,
+  );
+  try {
+    await waitFor(() => wait.calls.length >= 5, 'all five service loops to wait', 3_000);
+    assert.deepEqual(
+      wait.calls.map((call) => call.at.toISOString()).sort(),
+      [
+        '2030-01-01T00:00:00.025Z',
+        '2030-01-01T00:00:00.035Z',
+        '2030-01-01T00:00:00.040Z',
+        '2030-01-01T00:00:00.055Z',
+        '2030-01-01T00:00:00.075Z',
+      ],
+      'the author refresh loop uses its configured idle ceiling with no due authors persisted',
+    );
+  } finally {
+    await service.stop();
+    rmSync(directory, { recursive: true, force: true });
+  }
+  assert.equal(
+    wait.calls.every((call) => call.signal.aborted),
+    true,
+    'stopping the service cancels the author refresh wait too',
   );
 });
