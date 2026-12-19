@@ -47,6 +47,8 @@ import {
   MASTODON_CAPABILITIES,
   MASTODON_POLL_BOUNDS,
   MASTODON_SCOPES,
+  mastodonAuthorNativeId,
+  mastodonAuthorProfile,
   mastodonExtension,
 } from './mastodon.ts';
 import type { MastodonAccount, MastodonItem, MastodonStatus } from './mastodon.ts';
@@ -667,6 +669,8 @@ function context(
 interface FakeMastodonState {
   readonly token: string;
   owner: MastodonAccount;
+  /** Additional accounts served by `GET /api/v1/accounts/:id`, including absent ones. */
+  accounts?: Map<string, MastodonAccount>;
   ownStatuses: MastodonStatus[];
   contexts: Map<string, MastodonStatus[]>;
   favourites: Map<string, MastodonAccount[]>;
@@ -807,6 +811,24 @@ async function startFakeMastodon(
 
     if (path === `/api/v1/accounts/${state.owner.id}/statuses`) {
       respondJson(response, 200, state.ownStatuses.map((entry) => localizeStatus(entry, origin)));
+      return;
+    }
+
+    const accountMatch = /^\/api\/v1\/accounts\/([^/]+)$/.exec(path);
+    if (accountMatch !== null) {
+      const id = decodeURIComponent(accountMatch[1] ?? '');
+      const accounts = new Map<string, MastodonAccount>();
+      accounts.set(state.owner.id, state.owner);
+      for (const list of [...state.favourites.values(), ...state.reblogs.values()]) {
+        for (const account of list) accounts.set(account.id, account);
+      }
+      for (const [key, account] of state.accounts ?? []) accounts.set(key, account);
+      const found = accounts.get(id);
+      if (found === undefined) {
+        respondJson(response, 404, { error: 'Record not found' });
+      } else {
+        respondJson(response, 200, localizeAccount(found, origin));
+      }
       return;
     }
 
@@ -3184,4 +3206,159 @@ test('the pipeline performs no Mastodon avatar download without avatarStorage an
   assert.ok(rendered.html.includes('href="https://instance.example/@dave"'));
   assert.equal(rendered.html.includes('<img'), false);
   assert.equal(rendered.html.includes('u-photo'), false);
+});
+
+test('Mastodon fetchAuthorProfile resolves an account by numeric id through the injected fetch and gates avatar downloads on avatarsEnabled', async (t) => {
+  const profileAccount: MastodonAccount = {
+    id: '77',
+    username: 'bob',
+    acct: 'bob',
+    display_name: 'Bob B.',
+    url: 'https://instance.example/@bob',
+    avatar: 'https://instance.example/avatars/bob.png',
+    avatar_static: 'https://instance.example/avatars/bob-static.png',
+  };
+  const fake = await startFakeMastodon(t, { accounts: new Map([['77', profileAccount]]) });
+  const ext = localExtension(fake);
+  const identity = await localIdentity(fake, ext);
+  const host = new URL(fake.server.origin).host;
+  const nativeId = mastodonAuthorNativeId(profileAccount, host);
+  const requested: { url: string; authorization: string | null }[] = [];
+  const recordingFetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    requested.push({ url: request.url, authorization: request.headers.get('authorization') });
+    return await globalThis.fetch(request);
+  };
+  const enabled: ExtensionContext = {
+    fetch: recordingFetch,
+    signal: new AbortController().signal,
+    logger: LOGGER,
+    avatarsEnabled: true,
+  };
+
+  const result = await ext.fetchAuthorProfile!(enabled, identity, nativeId, fake.state.token);
+  assert.equal(result.kind, 'ok');
+  if (result.kind !== 'ok') return;
+  const expected = mastodonAuthorProfile(profileAccount, host);
+  assert.equal(result.profile.displayName, 'Bob B.');
+  assert.equal(result.profile.handle, expected.handle);
+  assert.equal(result.profile.handle, `@bob@${host}`);
+  assert.equal(result.profile.profileUrl, 'https://instance.example/@bob');
+  assert.ok(result.profile.avatar !== undefined);
+  assert.equal(result.profile.avatar.kind, 'bytes');
+  if (result.profile.avatar.kind === 'bytes') {
+    assert.deepEqual(Buffer.from(result.profile.avatar.bytes), Buffer.from(pngBytes(1)));
+    assert.equal(result.profile.avatar.mediaType, 'image/png');
+  }
+  assert.deepEqual(
+    requested.map((entry) => new URL(entry.url).pathname),
+    ['/api/v1/accounts/77', '/avatars/bob.png'],
+    'one account lookup and one avatar download through the injected client',
+  );
+  assert.equal(requested[0]?.authorization, `Bearer ${fake.state.token}`);
+  assert.equal(requested[1]?.authorization, null, 'the avatar download carries no credential');
+  assert.equal(
+    requested.some((entry) => entry.url.includes(fake.state.token)),
+    false,
+    'the credential never enters a URL',
+  );
+  assert.equal(
+    requested.filter((entry) => entry.url.includes('bob-static')).length,
+    0,
+    'the first usable avatar candidate wins; no second candidate is fetched',
+  );
+
+  requested.length = 0;
+  const disabled = await ext.fetchAuthorProfile!(
+    context(recordingFetch, false),
+    identity,
+    nativeId,
+    fake.state.token,
+  );
+  assert.equal(disabled.kind, 'ok');
+  if (disabled.kind !== 'ok') return;
+  assert.equal(disabled.profile.displayName, 'Bob B.');
+  assert.equal(disabled.profile.handle, `@bob@${host}`);
+  assert.equal(disabled.profile.avatar, undefined, 'no avatar candidate without avatar storage');
+  assert.deepEqual(
+    requested.map((entry) => new URL(entry.url).pathname),
+    ['/api/v1/accounts/77'],
+    'only the text lookup is made while avatars are disabled',
+  );
+
+  requested.length = 0;
+  const absentFlag = await ext.fetchAuthorProfile!(
+    {
+      fetch: recordingFetch,
+      signal: new AbortController().signal,
+      logger: LOGGER,
+    },
+    identity,
+    nativeId,
+    fake.state.token,
+  );
+  assert.equal(absentFlag.kind, 'ok');
+  if (absentFlag.kind !== 'ok') return;
+  assert.equal(absentFlag.profile.avatar, undefined);
+  assert.equal(requested.length, 1, 'an absent avatarsEnabled flag also disables avatar work');
+});
+
+test('Mastodon fetchAuthorProfile separates permanent absence from retryable failures and rejects foreign or malformed native ids without a request', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const identity = await localIdentity(fake, ext);
+  const host = new URL(fake.server.origin).host;
+  const requests: string[] = [];
+  const spyFetch: typeof globalThis.fetch = async (input, init) => {
+    requests.push(new Request(input, init).url);
+    return await globalThis.fetch(input, init);
+  };
+  const ctx = context(spyFetch, false);
+
+  const missing = await ext.fetchAuthorProfile!(ctx, identity, `${host}:999`, fake.state.token);
+  assert.deepEqual(missing, { kind: 'unavailable' });
+  assert.deepEqual(
+    requests.map((url) => new URL(url).pathname),
+    ['/api/v1/accounts/999'],
+  );
+
+  fake.state.forcedError = {
+    path: '/api/v1/accounts/77',
+    status: 503,
+    headers: { 'retry-after': '120' },
+    remaining: 1,
+  };
+  await assert.rejects(
+    () => ext.fetchAuthorProfile!(ctx, identity, `${host}:77`, fake.state.token),
+    (error: unknown) => {
+      assert.ok(error instanceof SiloError, 'a server failure throws a classified SiloError');
+      assert.equal(error.status, 503);
+      assert.equal(error.retryAfterMs, 120_000, 'Retry-After survives in the thrown error');
+      assert.equal(error.message.includes(fake.state.token), false, 'the error never carries the credential');
+      return true;
+    },
+  );
+  fake.state.forcedError = undefined;
+
+  fake.state.rejectToken = true;
+  await assert.rejects(
+    () => ext.fetchAuthorProfile!(ctx, identity, `${host}:77`, fake.state.token),
+    (error: unknown) => {
+      assert.ok(error instanceof SiloError);
+      assert.equal(error.status, 401, 'an invalid token is a thrown failure, not unavailable');
+      assert.equal(error.message.includes(fake.state.token), false);
+      return true;
+    },
+  );
+  fake.state.rejectToken = false;
+
+  requests.length = 0;
+  for (const nativeId of ['not-a-native-id', 'other.example:77', `${host}:`, ':77', '']) {
+    assert.deepEqual(
+      await ext.fetchAuthorProfile!(ctx, identity, nativeId, fake.state.token),
+      { kind: 'unavailable' },
+      nativeId,
+    );
+  }
+  assert.equal(requests.length, 0, 'a malformed or foreign native id makes no network request');
 });

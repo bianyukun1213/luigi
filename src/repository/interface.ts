@@ -1,6 +1,7 @@
 import type { LinkRef, LossWindow, SiloIdentity } from '../extension/interface.ts';
 import type { AvatarMediaType } from '../core/avatar.ts';
 import type { AuthorProfileValues } from '../core/author-profile.ts';
+import type { AuthorRefreshState } from '../core/author-refresh.ts';
 import type { InteractionKind } from '../core/interaction-types.ts';
 
 /**
@@ -112,7 +113,11 @@ export interface InteractionRecord {
  * The three text fields hold the latest observed values only; an absent value
  * means the page falls through display name, handle and author identity. The
  * avatar URL and version are the author's current uploaded avatar, copied into
- * every live interaction snapshot; refresh bookkeeping is added by later tickets.
+ * every live interaction snapshot. `refresh` is the author refresh bookkeeping:
+ * the last attempt and last success, the next due time, the consecutive
+ * temporary-failure count with its last error, and the permanent-unavailable
+ * mark. Refresh bookkeeping writes never move `updatedAt`, which stays the
+ * last profile/avatar write time.
  */
 export interface AuthorRecord {
   readonly id: string;
@@ -131,13 +136,20 @@ export interface AuthorRecord {
    * it was created for; a completion for an older version is discarded.
    */
   readonly avatarVersion: number;
+  /** Persisted author refresh state; `consecutiveFailures` is always present. */
+  readonly refresh: AuthorRefreshState;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }
 
 /** The fields a caller supplies when recording a new author. */
-export type NewAuthor = Omit<AuthorRecord, 'id' | 'createdAt' | 'updatedAt' | 'avatarVersion'> & {
+export type NewAuthor = Omit<
+  AuthorRecord,
+  'id' | 'createdAt' | 'updatedAt' | 'avatarVersion' | 'refresh'
+> & {
   readonly avatarVersion?: number;
+  /** Starting refresh bookkeeping; omitted means a zero failure count and no schedule. */
+  readonly refresh?: Partial<AuthorRefreshState>;
 };
 
 export interface ListAuthorsOptions {
@@ -457,6 +469,28 @@ export interface Repository {
     authorId: string,
     profile: AuthorProfileValues,
   ): Promise<AuthorProfileApplication>;
+
+  /**
+   * Replace one author's refresh bookkeeping: last attempt, last success, next
+   * due time, consecutive failure count with its last error, and the permanent
+   * unavailable mark. Profile values, avatar state and `updatedAt` are
+   * untouched. Optional fields left undefined are cleared. Throws
+   * `NoSuchRecordError` when the author is gone.
+   */
+  setAuthorRefreshState(
+    authorId: string,
+    refresh: AuthorRefreshState,
+  ): Promise<AuthorRecord>;
+  /**
+   * Clear an author's permanent-unavailable mark after a successful ordinary
+   * observation (a poll item or a source-page refetch) and resume the
+   * automatic schedule at `nextDueAt`; the failure count and last error clear
+   * with the mark. When the author is not marked unavailable this is a no-op
+   * that returns the record unchanged, so an ordinary observation never
+   * postpones an already scheduled refresh. Throws `NoSuchRecordError` when
+   * the author is gone.
+   */
+  clearAuthorUnavailable(authorId: string, nextDueAt: Date): Promise<AuthorRecord>;
 
   // Interactions.
   createInteraction(interaction: NewInteraction): Promise<InteractionRecord>;

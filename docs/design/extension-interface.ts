@@ -24,6 +24,9 @@
  *     unread; an extension that means "forget my mark" returns ''
  *   - dropped constructor parameter properties, so the file runs under Node's
  *     type stripping with no build step
+ *   - added the optional `fetchAuthorProfile` operation and its
+ *     `AuthorProfileResult` shape (ADR-0021); the live contract is
+ *     src/extension/interface.ts
  * ---------------------------------------------------------------------------
  */
 

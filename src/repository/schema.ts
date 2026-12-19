@@ -11,7 +11,7 @@ import { inTransaction } from './sqlite-transaction.ts';
  * versions so a database from any earlier build is refused without inspecting
  * its tables.
  */
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 /**
  * The fresh single-user schema.
@@ -54,11 +54,18 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      profile_url       TEXT,
      avatar_url        TEXT,
      avatar_version    INTEGER NOT NULL DEFAULT 0,
+     last_refresh_attempt_at INTEGER,
+     last_refresh_success_at INTEGER,
+     next_refresh_at   INTEGER,
+     refresh_failures  INTEGER NOT NULL DEFAULT 0,
+     last_refresh_error TEXT,
+     unavailable_at    INTEGER,
      created_at        INTEGER NOT NULL,
      updated_at        INTEGER NOT NULL
    ) STRICT`,
   `CREATE UNIQUE INDEX authors_extension_native_id
      ON authors (extension_id, author_native_id)`,
+  `CREATE INDEX authors_next_refresh ON authors (next_refresh_at)`,
 
   `CREATE TABLE interactions (
      id                  TEXT PRIMARY KEY,

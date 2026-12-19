@@ -2,6 +2,7 @@ import type { Configuration } from '../config/configuration.ts';
 import { formatClientListenAddress, loadServiceSettings } from '../config/configuration.ts';
 import { S3AvatarStorage } from '../core/avatar-storage.ts';
 import { AvatarWorker } from '../core/avatar-worker.ts';
+import type { AuthorRefreshService } from '../core/author-refresh.ts';
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import type { CredentialCipher } from '../core/credential-cipher.ts';
@@ -79,6 +80,8 @@ export class ConfiguredService {
   readonly config: Configuration;
   readonly repository: SqliteRepository;
   readonly pipeline: Pipeline;
+  /** The shared author refresh service; the admin API and any scheduler use this instance. */
+  readonly authorRefresh: AuthorRefreshService;
   readonly scheduler: PollScheduler;
   readonly server: LuigiHttpServer;
   readonly lock: DataDirectoryLock;
@@ -109,6 +112,7 @@ export class ConfiguredService {
     this.config = fields.config;
     this.repository = fields.repository;
     this.pipeline = fields.pipeline;
+    this.authorRefresh = fields.pipeline.authorRefresh;
     this.scheduler = fields.scheduler;
     this.server = fields.server;
     this.lock = fields.lock;
@@ -279,6 +283,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       fetch: extensionFetch,
       ...(avatarStorage === undefined ? {} : { avatarStorage }),
       onAvatarWork: () => avatarWorker?.wake(),
+      random: options.random,
     });
 
     if (avatarStorage !== undefined) {

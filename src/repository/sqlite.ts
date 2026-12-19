@@ -8,6 +8,8 @@ import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import { sameAuthorProfileValues } from '../core/author-profile.ts';
 import type { AuthorProfileValues } from '../core/author-profile.ts';
+import { normalizedAuthorRefreshState } from '../core/author-refresh.ts';
+import type { AuthorRefreshState } from '../core/author-refresh.ts';
 import { INTERACTION_KINDS } from '../core/interaction-types.ts';
 import { parseLossWindow } from '../core/loss-windows.ts';
 import type { Logger } from '../core/logger.ts';
@@ -244,14 +246,17 @@ export class SqliteRepository implements Repository {
     return this.#write(() => {
       const id = this.#newId();
       const now = toEpoch(this.#clock.now());
+      const refresh = normalizedAuthorRefreshState(author.refresh);
       try {
         this.#db
           .prepare(
             `INSERT INTO authors
                (id, extension_id, author_native_id, author_identity,
                 display_name, handle, profile_url, avatar_url, avatar_version,
+                last_refresh_attempt_at, last_refresh_success_at, next_refresh_at,
+                refresh_failures, last_refresh_error, unavailable_at,
                 created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -263,6 +268,12 @@ export class SqliteRepository implements Repository {
             bindText(author.profileUrl),
             bindText(author.avatarUrl),
             author.avatarVersion ?? 0,
+            bindInstant(refresh.lastAttemptAt),
+            bindInstant(refresh.lastSuccessAt),
+            bindInstant(refresh.nextDueAt),
+            refresh.consecutiveFailures,
+            bindText(refresh.lastError),
+            bindInstant(refresh.unavailableAt),
             now,
             now,
           );
@@ -305,12 +316,16 @@ export class SqliteRepository implements Repository {
 
   async updateAuthor(author: AuthorRecord): Promise<void> {
     await this.#write(() => {
+      const refresh = normalizedAuthorRefreshState(author.refresh);
       const result = this.#db
         .prepare(
           `UPDATE authors SET
              extension_id = ?, author_native_id = ?, author_identity = ?,
              display_name = ?, handle = ?, profile_url = ?, avatar_url = ?,
-             avatar_version = ?, updated_at = ?
+             avatar_version = ?,
+             last_refresh_attempt_at = ?, last_refresh_success_at = ?, next_refresh_at = ?,
+             refresh_failures = ?, last_refresh_error = ?, unavailable_at = ?,
+             updated_at = ?
            WHERE id = ?`,
         )
         .run(
@@ -322,6 +337,12 @@ export class SqliteRepository implements Repository {
           bindText(author.profileUrl),
           bindText(author.avatarUrl),
           author.avatarVersion,
+          bindInstant(refresh.lastAttemptAt),
+          bindInstant(refresh.lastSuccessAt),
+          bindInstant(refresh.nextDueAt),
+          refresh.consecutiveFailures,
+          bindText(refresh.lastError),
+          bindInstant(refresh.unavailableAt),
           toEpoch(this.#clock.now()),
           author.id,
         );
@@ -459,6 +480,51 @@ export class SqliteRepository implements Repository {
         changed: authorChanged || interactionsUpdated > 0,
         interactionsUpdated,
       };
+    });
+  }
+
+  async setAuthorRefreshState(
+    authorId: string,
+    refresh: AuthorRefreshState,
+  ): Promise<AuthorRecord> {
+    return this.#write(() => {
+      this.#must(this.#readAuthor(authorId), 'author', authorId);
+      const state = normalizedAuthorRefreshState(refresh);
+      this.#db
+        .prepare(
+          `UPDATE authors SET
+             last_refresh_attempt_at = ?, last_refresh_success_at = ?, next_refresh_at = ?,
+             refresh_failures = ?, last_refresh_error = ?, unavailable_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          bindInstant(state.lastAttemptAt),
+          bindInstant(state.lastSuccessAt),
+          bindInstant(state.nextDueAt),
+          state.consecutiveFailures,
+          bindText(state.lastError),
+          bindInstant(state.unavailableAt),
+          authorId,
+        );
+      return this.#must(this.#readAuthor(authorId), 'author', authorId);
+    });
+  }
+
+  async clearAuthorUnavailable(authorId: string, nextDueAt: Date): Promise<AuthorRecord> {
+    return this.#write(() => {
+      const existing = this.#must(this.#readAuthor(authorId), 'author', authorId);
+      if (existing.refresh.unavailableAt === undefined) {
+        return existing;
+      }
+      this.#db
+        .prepare(
+          `UPDATE authors SET
+             next_refresh_at = ?, refresh_failures = 0,
+             last_refresh_error = NULL, unavailable_at = NULL
+           WHERE id = ?`,
+        )
+        .run(toEpoch(nextDueAt), authorId);
+      return this.#must(this.#readAuthor(authorId), 'author', authorId);
     });
   }
 
@@ -1236,6 +1302,11 @@ function toAuthor(row: Row): AuthorRecord {
   const handle = optionalTextAt(row, 'handle');
   const profileUrl = optionalTextAt(row, 'profile_url');
   const avatarUrl = optionalTextAt(row, 'avatar_url');
+  const lastAttemptAt = optionalInstantAt(row, 'last_refresh_attempt_at');
+  const lastSuccessAt = optionalInstantAt(row, 'last_refresh_success_at');
+  const nextDueAt = optionalInstantAt(row, 'next_refresh_at');
+  const lastError = optionalTextAt(row, 'last_refresh_error');
+  const unavailableAt = optionalInstantAt(row, 'unavailable_at');
   return {
     id: textAt(row, 'id'),
     extensionId: textAt(row, 'extension_id'),
@@ -1246,6 +1317,14 @@ function toAuthor(row: Row): AuthorRecord {
     ...(profileUrl === undefined ? {} : { profileUrl }),
     ...(avatarUrl === undefined ? {} : { avatarUrl }),
     avatarVersion: integerAt(row, 'avatar_version'),
+    refresh: {
+      ...(lastAttemptAt === undefined ? {} : { lastAttemptAt }),
+      ...(lastSuccessAt === undefined ? {} : { lastSuccessAt }),
+      ...(nextDueAt === undefined ? {} : { nextDueAt }),
+      consecutiveFailures: integerAt(row, 'refresh_failures'),
+      ...(lastError === undefined ? {} : { lastError }),
+      ...(unavailableAt === undefined ? {} : { unavailableAt }),
+    },
     createdAt: instantAt(row, 'created_at'),
     updatedAt: instantAt(row, 'updated_at'),
   };

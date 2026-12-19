@@ -11,6 +11,8 @@ import {
   withoutAuthorProfileValues,
 } from '../core/author-profile.ts';
 import type { AuthorProfileValues } from '../core/author-profile.ts';
+import { normalizedAuthorRefreshState } from '../core/author-refresh.ts';
+import type { AuthorRefreshState } from '../core/author-refresh.ts';
 import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import type {
   AccountBlocklistEntryRecord,
@@ -138,6 +140,7 @@ export class InMemoryRepository implements Repository {
     const record: AuthorRecord = {
       ...copy(author),
       avatarVersion: author.avatarVersion ?? 0,
+      refresh: normalizedAuthorRefreshState(author.refresh),
       id: this.#newId(),
       createdAt: now,
       updatedAt: now,
@@ -185,7 +188,11 @@ export class InMemoryRepository implements Repository {
         );
       }
     }
-    this.#authors.set(author.id, { ...copy(author), updatedAt: this.#clock.now() });
+    this.#authors.set(author.id, {
+      ...copy(author),
+      refresh: normalizedAuthorRefreshState(author.refresh),
+      updatedAt: this.#clock.now(),
+    });
   }
 
   async listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]> {
@@ -271,6 +278,41 @@ export class InMemoryRepository implements Repository {
       changed: authorChanged || interactionsUpdated > 0,
       interactionsUpdated,
     };
+  }
+
+  async setAuthorRefreshState(
+    authorId: string,
+    refresh: AuthorRefreshState,
+  ): Promise<AuthorRecord> {
+    this.#require(this.#authors, authorId, 'author');
+    const existing = this.#authors.get(authorId) as AuthorRecord;
+    const updated: AuthorRecord = {
+      ...existing,
+      refresh: normalizedAuthorRefreshState(refresh),
+    };
+    this.#authors.set(authorId, updated);
+    return copy(updated);
+  }
+
+  async clearAuthorUnavailable(authorId: string, nextDueAt: Date): Promise<AuthorRecord> {
+    this.#require(this.#authors, authorId, 'author');
+    const existing = this.#authors.get(authorId) as AuthorRecord;
+    if (existing.refresh.unavailableAt === undefined) {
+      return copy(existing);
+    }
+    const { unavailableAt, lastError, ...rest } = existing.refresh;
+    void unavailableAt;
+    void lastError;
+    const updated: AuthorRecord = {
+      ...existing,
+      refresh: {
+        ...rest,
+        nextDueAt,
+        consecutiveFailures: 0,
+      },
+    };
+    this.#authors.set(authorId, updated);
+    return copy(updated);
   }
 
   // -- interactions ----------------------------------------------------------

@@ -90,6 +90,25 @@ The core calls it with the stored descriptor and the account's current decrypted
 
 The core, not the extension, owns the final rules: it accepts only JPEG, PNG, WebP or GIF verified from the image bytes of at most 1 MiB, computes the SHA-256, uploads to the operator-configured S3-compatible storage, constructs the public avatar URL and stores snapshots. Pure avatar contract helpers (`AVATAR_MAX_BYTES`, `inspectAvatarImage`, `RESPONSE_TRUNCATED_HEADER`, and the avatar types) are re-exported from `src/extension/interface.ts`, so import them from there with the rest of the seam. Extensions never see storage settings and never construct a `luigi` URL. An extension with no `authorProfile`, no avatar or no `fetchAvatar` remains valid; its interactions render the existing identity fallback.
 
+### Refreshing an author by native id
+
+To let the core refresh an author's profile without refetching each interaction, implement the optional method:
+
+```ts
+fetchAuthorProfile?(
+  ctx: ExtensionContext,
+  identity: SiloIdentity,
+  authorNativeId: string,
+  credential: string,
+): Promise<AuthorProfileResult>;
+
+export type AuthorProfileResult =
+  | { readonly kind: 'ok'; readonly profile: AuthorProfile }
+  | { readonly kind: 'unavailable' };
+```
+
+The core calls it with the stable `authorNativeId` an earlier normalized interaction supplied and the chosen account's current decrypted credential. Look the author up by that native id using only the injected `ctx.fetch` (for Mastodon, `GET /api/v1/accounts/<numeric id>` on the configured instance); a handle is mutable and is never the lookup key. Return `{ kind: 'ok', profile }` with the author's current `AuthorProfile`; absent text fields clear the stored values, while a missing avatar candidate keeps the last uploaded avatar. Return `{ kind: 'unavailable' }` when the silo permanently reports the author missing or disabled: the core marks the author unavailable, keeps every stored snapshot, and stops automatic refresh until a later success clears the mark. Throw for a retryable failure (transport, rate limit, server error) so the core backs off and retries. `ctx.avatarsEnabled === true` gates every avatar network request exactly as for the fetch methods; with it absent or false return the text profile only. Keep the credential out of URLs, descriptors, error messages and logs. An extension without `fetchAuthorProfile` remains valid: its authors stay recorded and listed but cannot be refreshed.
+
 ### Channel keys and blocklist policy
 
 A normalized interaction may carry an optional `channelKey`: the extension's stable, opaque, non-empty native key for the channel the interaction belongs to. Supply it when the silo has a channel structure; omit it when the silo has none, and the core falls back to the authenticated silo account's stable `identity.accountId` as the native key. Only omission triggers that fallback: a supplied key is used verbatim, and a supplied blank key is rejected. The same channel must yield the same key across polls, restarts, and edits; a mutable display name, username, or URL is never a substitute.

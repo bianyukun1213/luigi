@@ -57,6 +57,8 @@ export interface WalkthroughOptions {
   readonly credentialCipher?: CredentialCipher;
   readonly avatarStorage?: AvatarUploader;
   readonly onAvatarWork?: () => void;
+  /** Jitter source for author refresh due times. Defaults to Math.random. */
+  readonly random?: () => number;
   /** Supply the storage (for example SQLite) instead of the default in-memory repository. */
   readonly repo?: Repository;
   /** Supply the clock the supplied repository also uses. */
@@ -182,6 +184,7 @@ export async function walkthrough(options: WalkthroughOptions = {}): Promise<Wal
     credentialCipher,
     ...(options.avatarStorage === undefined ? {} : { avatarStorage: options.avatarStorage }),
     ...(options.onAvatarWork === undefined ? {} : { onAvatarWork: options.onAvatarWork }),
+    ...(options.random === undefined ? {} : { random: options.random }),
   });
 
   const account = await pipeline.connectAccount({

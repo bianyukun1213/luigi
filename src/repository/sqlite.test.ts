@@ -122,6 +122,7 @@ test('a fresh database holds only the single-user tables, with no user or owner 
   const indexes = schemaObjectNames(repo.databaseFile, 'index');
   assert.deepEqual(indexes, [
     'authors_extension_native_id',
+    'authors_next_refresh',
     'avatar_jobs_due',
     'interactions_account',
     'interactions_author',

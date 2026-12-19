@@ -110,6 +110,10 @@ blocked author's newly observed interaction after the existing non-public and
 own-action checks and before any record, source page or target exists; an
 already-recorded interaction stays untouched by a later block.
 
+### Author profile lookup is an optional operation
+
+An extension may implement `fetchAuthorProfile(ctx, identity, authorNativeId, credential)`. The core hands it the stable author native id an earlier normalized interaction supplied and the account's current decrypted credential, and the extension returns either `{ kind: 'ok', profile }` carrying the existing `AuthorProfile` shape or `{ kind: 'unavailable' }` for a permanently missing or disabled author. A thrown error is a retryable failure, not a permanent answer. The lookup uses only the injected client, so the guarded transport, proxy, timeout and error classification apply unchanged, and `ctx.avatarsEnabled` gates every avatar network request exactly as it does for the fetch methods. The handle is never the lookup key. Extensions without the operation remain valid: their authors are recorded and listed but not refreshable.
+
 ## Consequences
 
 An extension is a data object plus async methods (some optional) and three pure functions. It holds no state between calls; everything persistent is the core's. That makes an extension reloadable and testable in isolation, and it means the core can never be surprised by silo-specific state it did not know about.
