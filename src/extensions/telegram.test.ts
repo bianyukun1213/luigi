@@ -611,11 +611,83 @@ function standardUpdates(): TelegramUpdate[] {
   ];
 }
 
-const OWNER_PERSONAL: TelegramUser = {
+interface BotCommentFixture {
+  readonly updates: TelegramUpdate[];
+  readonly text: string | undefined;
+  readonly caption: string;
+}
+
+/**
+ * Bot-authored comments shared by the admission and avatar tests: a direct
+ * comment with text, one with a photo caption, a nested reply, an optional
+ * deeper reply, a thread-only comment and a contentless photo comment.
+ */
+function botCommentFixture(options: { includeDeeperReply?: boolean } = {}): BotCommentFixture {
+  const botDirectReply = directCommentMessage(503, { from: BOT });
+  const botDiscussion = discussionMessage(503, {
+    from: BOT,
+    text: botDirectReply.text,
+    entities: botDirectReply.entities,
+  });
+  const nested = replyToCommentMessage(505, botDiscussion, {
+    from: BOT,
+    text: 'A nested reply written by the bot itself.',
+  });
+  const caption = 'A bot caption on a photo comment.';
+  const updates: TelegramUpdate[] = [
+    { update_id: 101, channel_post: channelPostMessage() },
+    { update_id: 102, message: botDirectReply },
+    {
+      update_id: 103,
+      message: directCommentMessage(504, {
+        from: BOT,
+        text: undefined,
+        caption,
+        caption_entities: [],
+        entities: [],
+        photo: photoAttachment('bot-caption-photo'),
+      }),
+    },
+    { update_id: 104, message: nested },
+  ];
+  if (options.includeDeeperReply === true) {
+    updates.push({
+      update_id: 101 + updates.length,
+      message: replyToCommentMessage(506, nested, {
+        from: BOT,
+        text: 'A deeper reply written by the bot itself.',
+      }),
+    });
+  }
+  updates.push({
+    update_id: 101 + updates.length,
+    message: {
+      message_id: 507,
+      date: 1_003,
+      chat: GROUP,
+      from: BOT,
+      text: 'A bot comment that only carries the thread identifier.',
+      message_thread_id: 10,
+    },
+  });
+  updates.push({
+    update_id: 101 + updates.length,
+    message: directCommentMessage(508, {
+      from: BOT,
+      text: undefined,
+      caption: undefined,
+      entities: [],
+      photo: photoAttachment('bot-contentless-photo'),
+    }),
+  });
+  return { updates, text: botDirectReply.text, caption };
+}
+
+const USER_PERSONAL: TelegramUser = {
   id: 777,
   is_bot: false,
   first_name: 'Olivia',
-  username: 'owner_personal',
+  username: 'user_personal',
 };
 const SECOND_CHANNEL: TelegramChat = {
   id: -1005555,
@@ -672,6 +744,7 @@ function pipelineFor(
     readonly registry: ExtensionRegistry;
     readonly mintOpaqueId?: () => string;
     readonly logger?: CollectingLogger;
+    readonly avatarStorage?: AvatarUploader;
   },
 ): Pipeline {
   return new Pipeline({
@@ -684,6 +757,7 @@ function pipelineFor(
     clock: options.clock,
     logger: options.logger ?? new CollectingLogger(),
     fetch: globalThis.fetch,
+    ...(options.avatarStorage === undefined ? {} : { avatarStorage: options.avatarStorage }),
     mintOpaqueId: options.mintOpaqueId ?? countingIds('opaque'),
   });
 }
@@ -1538,63 +1612,8 @@ test('a mixed Telegram poll records and delivers direct comments by any author w
 });
 
 test('Telegram admits direct bot-authored comments with text or caption and drops nested, deeper, thread-only and contentless bot comments', async (t) => {
-  const botDirectReply = directCommentMessage(503, { from: BOT });
-  const botDiscussion = discussionMessage(503, {
-    from: BOT,
-    text: botDirectReply.text,
-    entities: botDirectReply.entities,
-  });
-  const caption = 'A bot caption on a photo comment.';
-  const nested = replyToCommentMessage(505, botDiscussion, {
-    from: BOT,
-    text: 'A nested reply written by the bot itself.',
-  });
-  const fake = await startFakeTelegram(t, {
-    updates: [
-      { update_id: 101, channel_post: channelPostMessage() },
-      { update_id: 102, message: botDirectReply },
-      {
-        update_id: 103,
-        message: directCommentMessage(504, {
-          from: BOT,
-          text: undefined,
-          caption,
-          caption_entities: [],
-          entities: [],
-          photo: photoAttachment('bot-caption-photo'),
-        }),
-      },
-      { update_id: 104, message: nested },
-      {
-        update_id: 105,
-        message: replyToCommentMessage(506, nested, {
-          from: BOT,
-          text: 'A deeper reply written by the bot itself.',
-        }),
-      },
-      {
-        update_id: 106,
-        message: {
-          message_id: 507,
-          date: 1_003,
-          chat: GROUP,
-          from: BOT,
-          text: 'A bot comment that only carries the thread identifier.',
-          message_thread_id: 10,
-        },
-      },
-      {
-        update_id: 107,
-        message: directCommentMessage(508, {
-          from: BOT,
-          text: undefined,
-          caption: undefined,
-          entities: [],
-          photo: photoAttachment('bot-contentless-photo'),
-        }),
-      },
-    ],
-  });
+  const botComments = botCommentFixture({ includeDeeperReply: true });
+  const fake = await startFakeTelegram(t, { updates: botComments.updates });
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
   const { repo, transport, logger, pipeline, account } = await telegramPipelineHarness(
     fake,
@@ -1630,8 +1649,8 @@ test('Telegram admits direct bot-authored comments with text or caption and drop
   assert.equal((await repo.listAuthors()).length, 1, 'both bot comments share one author record');
 
   const expectedBodies = new Map([
-    ['comment:-1002222:503', botDirectReply.text],
-    ['comment:-1002222:504', caption],
+    ['comment:-1002222:503', botComments.text],
+    ['comment:-1002222:504', botComments.caption],
   ]);
   for (const interaction of interactions) {
     assert.equal(interaction.kind, 'in-reply-to');
@@ -1682,56 +1701,7 @@ test('Telegram admits direct bot-authored comments with text or caption and drop
 
 test('a bot-authored Telegram direct comment resolves the bot avatar through the ordinary lookup and renders it on its source page', async (t) => {
   const botBytes = pngBytes(91);
-  const botDirectReply = directCommentMessage(503, { from: BOT });
-  const botDiscussion = discussionMessage(503, {
-    from: BOT,
-    text: botDirectReply.text,
-    entities: botDirectReply.entities,
-  });
-  const caption = 'A bot caption on a photo comment.';
-  const nested = replyToCommentMessage(505, botDiscussion, {
-    from: BOT,
-    text: 'A nested reply written by the bot itself.',
-  });
-  const fake = await startFakeTelegram(t, {
-    updates: [
-      { update_id: 101, channel_post: channelPostMessage() },
-      { update_id: 102, message: botDirectReply },
-      {
-        update_id: 103,
-        message: directCommentMessage(504, {
-          from: BOT,
-          text: undefined,
-          caption,
-          caption_entities: [],
-          entities: [],
-          photo: photoAttachment('bot-caption-photo'),
-        }),
-      },
-      { update_id: 104, message: nested },
-      {
-        update_id: 105,
-        message: {
-          message_id: 507,
-          date: 1_003,
-          chat: GROUP,
-          from: BOT,
-          text: 'A bot comment that only carries the thread identifier.',
-          message_thread_id: 10,
-        },
-      },
-      {
-        update_id: 106,
-        message: directCommentMessage(508, {
-          from: BOT,
-          text: undefined,
-          caption: undefined,
-          entities: [],
-          photo: photoAttachment('bot-contentless-photo'),
-        }),
-      },
-    ],
-  });
+  const fake = await startFakeTelegram(t, { updates: botCommentFixture().updates });
   addUserPhoto(fake, BOT.id, [
     {
       fileId: 'bot-profile-photo',
@@ -1742,26 +1712,12 @@ test('a bot-authored Telegram direct comment resolves the bot avatar through the
     },
   ]);
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
-  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
-  const registry = new ExtensionRegistry();
-  registry.register(localExtension(fake, () => clock.now()));
-  const transport = new ScriptedTransport();
-  const logger = new CollectingLogger();
   const uploader = new FakeAvatarUploader();
-  const pipeline = new Pipeline({
-    repo,
-    registry,
-    transport,
-    credentialCipher: testCredentialCipher(),
-    baseUrl: 'https://luigi.example',
-    ownSites: ['own.example'],
+  const { repo, transport, logger, pipeline, account } = await telegramPipelineHarness(
+    fake,
     clock,
-    logger,
-    fetch: globalThis.fetch,
-    avatarStorage: uploader,
-    mintOpaqueId: countingIds('opaque'),
-  });
-  const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+    { avatarStorage: uploader },
+  );
 
   const poll = await pipeline.recordPoll(account.id);
   assert.equal(poll.ownPosts, 1);
@@ -1846,9 +1802,9 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
       { update_id: 101, channel_post: channelPostMessage() },
       { update_id: 102, channel_post: secondChannelPostMessage() },
       { update_id: 103, message: directCommentMessage(503, { from: BOT }) },
-      { update_id: 104, message: directCommentMessage(510, { from: OWNER_PERSONAL }) },
+      { update_id: 104, message: directCommentMessage(510, { from: USER_PERSONAL }) },
       { update_id: 105, message: secondChannelCommentMessage(520, { from: BOT }) },
-      { update_id: 106, message: secondChannelCommentMessage(521, { from: OWNER_PERSONAL }) },
+      { update_id: 106, message: secondChannelCommentMessage(521, { from: USER_PERSONAL }) },
     ],
   });
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
@@ -1912,7 +1868,7 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
   assert.equal(JSON.stringify(examined).includes('own action'), false);
   assert.equal(JSON.stringify(logger.entries).includes('own action'), false);
 
-  // Listing the owner's personal numeric identity makes that author independent
+  // Listing the user's personal numeric identity makes that author independent
   // of the bot identity in the same channel scope.
   await pipeline.blocklist.add({
     scope: 'telegram:channel:-1001111',
@@ -1920,9 +1876,9 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
   });
   fake.state.updates.push(
     { update_id: 107, message: directCommentMessage(511, { from: BOT }) },
-    { update_id: 108, message: directCommentMessage(512, { from: OWNER_PERSONAL }) },
+    { update_id: 108, message: directCommentMessage(512, { from: USER_PERSONAL }) },
     { update_id: 109, message: secondChannelCommentMessage(522, { from: BOT }) },
-    { update_id: 110, message: secondChannelCommentMessage(523, { from: OWNER_PERSONAL }) },
+    { update_id: 110, message: secondChannelCommentMessage(523, { from: USER_PERSONAL }) },
   );
   const second = await pipeline.recordPoll(account.id);
   assert.equal(second.ownPosts, 0);
@@ -2023,7 +1979,7 @@ test('a stored Telegram bot blocklist entry survives reopening SQLite and suppre
 
   fake.state.updates.push(
     { update_id: 102, message: directCommentMessage(503, { from: BOT }) },
-    { update_id: 103, message: directCommentMessage(510, { from: OWNER_PERSONAL }) },
+    { update_id: 103, message: directCommentMessage(510, { from: USER_PERSONAL }) },
   );
   const afterReopen = await pipeline.recordPoll(account.id);
   assert.equal(afterReopen.ownPosts, 0);
@@ -2073,7 +2029,7 @@ test('a stored Telegram bot blocklist entry survives reopening SQLite and suppre
   });
   fake.state.updates.push({
     update_id: 104,
-    message: directCommentMessage(511, { from: OWNER_PERSONAL }),
+    message: directCommentMessage(511, { from: USER_PERSONAL }),
   });
   const personalBlocked = await pipeline.recordPoll(account.id);
   assert.equal(personalBlocked.created, 0);
@@ -4768,8 +4724,12 @@ test('a Telegram media comment edited to gain text becomes an in-reply-to intera
 async function telegramPipelineHarness(
   fake: FakeTelegram,
   clock: FakeClock,
-  extension = localExtension(fake, () => clock.now()),
+  options: {
+    extension?: ReturnType<typeof localExtension>;
+    avatarStorage?: AvatarUploader;
+  } = {},
 ) {
+  const extension = options.extension ?? localExtension(fake, () => clock.now());
   const registry = new ExtensionRegistry();
   registry.register(extension);
   const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
@@ -4781,6 +4741,7 @@ async function telegramPipelineHarness(
     transport,
     registry,
     logger,
+    ...(options.avatarStorage === undefined ? {} : { avatarStorage: options.avatarStorage }),
     mintOpaqueId: countingIds('opaque'),
   });
   const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
@@ -5048,7 +5009,7 @@ test('an ignored Telegram image-only comment stays in the routing state so neste
   const { repo, transport, logger, pipeline, account } = await telegramPipelineHarness(
     fake,
     clock,
-    extension,
+    { extension },
   );
   const poll = await pipeline.recordPoll(account.id);
   assert.equal(poll.ownPosts, 1);
