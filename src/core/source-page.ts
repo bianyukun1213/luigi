@@ -51,16 +51,47 @@ export function renderSourcePage(view: SourcePageView): string {
     view.state === 'tombstone'
       ? `Interaction from ${visibleName} (deleted)`
       : `Interaction from ${visibleName}`;
+  const siloPermalink = usableSiloPermalink(view);
+  const effectiveUrl = siloPermalink ?? view.sourceUrl;
 
-  return htmlDocument(title, view.sourceUrl, [
+  return htmlDocument(title, effectiveUrl, [
     '<article class="h-entry">',
-    ...bodyLines(view),
+    ...bodyLines(view, siloPermalink),
     '</article>',
-  ]);
+  ], siloPermalink);
 }
 
 function trimmed(value: string | undefined): string {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * The stored address as a destination for a live page, or undefined when the
+ * page keeps its self-identifying fallback. This is a shape check on the saved
+ * value: no request is made, and the trimmed value is returned verbatim so its
+ * path, query, and fragment survive.
+ */
+function usableSiloPermalink(view: SourcePageView): string | undefined {
+  if (view.state !== 'live') return undefined;
+  const stored = trimmed(view.siloUrl);
+  if (stored === '') return undefined;
+  let destination: URL;
+  try {
+    destination = new URL(stored);
+  } catch {
+    return undefined;
+  }
+  if (destination.protocol !== 'http:' && destination.protocol !== 'https:') return undefined;
+  if (destination.username !== '' || destination.password !== '') return undefined;
+  try {
+    const source = new URL(view.sourceUrl);
+    if (destination.origin === source.origin && destination.pathname === source.pathname) {
+      return undefined;
+    }
+  } catch {
+    // An unparseable source URL cannot equal a parsed destination.
+  }
+  return stored;
 }
 
 /**
@@ -111,14 +142,22 @@ function authorCardLine(view: SourcePageView): string {
   return `<p class="p-author h-card">${name}${nickname}</p>`;
 }
 
-function htmlDocument(title: string, sourceUrl: string, body: readonly string[]): string {
+function htmlDocument(
+  title: string,
+  canonicalUrl: string,
+  body: readonly string[],
+  refreshUrl?: string,
+): string {
   return [
     '<!DOCTYPE html>',
     '<html lang="en">',
     '<head>',
     '<meta charset="utf-8">',
     `<title>${escapeHtml(title)}</title>`,
-    `<link rel="canonical" href="${escapeHtml(sourceUrl)}">`,
+    `<link rel="canonical" href="${escapeHtml(canonicalUrl)}">`,
+    ...(refreshUrl === undefined
+      ? []
+      : [`<meta http-equiv="refresh" content="0;url=${escapeHtml(refreshUrl)}">`]),
     '<meta name="robots" content="noindex">',
     '</head>',
     '<body>',
@@ -129,12 +168,16 @@ function htmlDocument(title: string, sourceUrl: string, body: readonly string[])
   ].join('\n');
 }
 
-function bodyLines(view: SourcePageView): string[] {
+function bodyLines(view: SourcePageView, siloPermalink: string | undefined): string[] {
   const lines: string[] = [
     `<time class="dt-published" datetime="${view.publishedAt.toISOString()}">${view.publishedAt.toISOString()}</time>`,
     authorCardLine(view),
-    `<a class="u-url" href="${escapeHtml(view.sourceUrl)}">${escapeHtml(hostOf(view.sourceUrl))}</a>`,
   ];
+  if (siloPermalink === undefined) {
+    lines.push(
+      `<a class="u-url" href="${escapeHtml(view.sourceUrl)}">${escapeHtml(hostOf(view.sourceUrl))}</a>`,
+    );
+  }
 
   if (view.state === 'tombstone') {
     lines.push(
@@ -145,13 +188,12 @@ function bodyLines(view: SourcePageView): string[] {
 
   lines.push(`<div class="e-content">${escapeHtml(view.body)}</div>`);
 
-  if (view.siloUrl !== undefined) {
-    // A visible link back to where the interaction happened, deliberately
-    // without an mf2 property: this page is the copy, the silo URL is the
-    // original, and no microformats2 class says that without inverting it.
+  if (siloPermalink !== undefined) {
+    // The native post on the silo is the entry's one visible u-url and the
+    // destination of the head's zero-delay refresh.
     lines.push(
-      `<p>Happened on <a href="${escapeHtml(view.siloUrl)}" rel="nofollow">` +
-        `${escapeHtml(hostOf(view.siloUrl))}</a>.</p>`,
+      `<p>Happened on <a class="u-url" href="${escapeHtml(siloPermalink)}" rel="nofollow">` +
+        `${escapeHtml(hostOf(siloPermalink))}</a>.</p>`,
     );
   }
 
