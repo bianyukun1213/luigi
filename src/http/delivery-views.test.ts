@@ -125,9 +125,10 @@ test('an interaction view lists each target with state, attempts, last reason or
     );
   }
   const landing = await getHtml(base, '/admin', cookie);
-  assert.ok(
+  assert.equal(
     landing.includes(`href="/admin/interactions/${rejected.id}"`),
-    'the accounts landing page also links to the interaction views',
+    false,
+    'the Accounts landing page carries no interaction rows',
   );
 
   const rejectedHtml = await getHtml(base, `/admin/interactions/${rejected.id}`, cookie);
@@ -198,7 +199,11 @@ test('an interaction that was examined and produced no Webmention has a visible 
   assert.ok(list.includes('private-1'));
   assert.ok(list.includes('own-action-1'));
   const landing = await getHtml(base, '/admin', cookie);
-  assert.ok(landing.includes('not public on the silo'));
+  assert.equal(
+    landing.includes('not public on the silo'),
+    false,
+    'the examined-without-a-Webmention window lives on the Interactions tab only',
+  );
 });
 
 test('a failed target can be resent with the browser cookie and is attempted immediately', async (t) => {

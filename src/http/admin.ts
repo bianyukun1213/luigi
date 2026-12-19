@@ -276,26 +276,7 @@ export class AdminSurface {
         ...account,
         extensionName: this.#registry.get(account.extensionId)?.displayName,
       }));
-      const mappings = await this.#repository.listSyndicationMappings();
-      const discovery = await this.#repository.getDiscoveryState();
-      sendHtml(
-        response,
-        method,
-        200,
-        renderAccountsPage(
-          rows,
-          await this.#interactionViews(),
-          await this.#examinedViews(),
-          {
-            totalCount: mappings.length,
-            activeCount: mappings.filter(isActiveSyndicationMapping).length,
-            ...(discovery.lastRunAt === undefined
-              ? {}
-              : { lastDiscoveryAt: discovery.lastRunAt }),
-          },
-          this.#adminRoot,
-        ),
-      );
+      sendHtml(response, method, 200, renderAccountsPage(rows, this.#adminRoot));
       return;
     }
 

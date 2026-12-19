@@ -56,12 +56,33 @@ export interface AdminExaminedView {
   readonly accountIdentity?: SiloIdentity;
 }
 
-/** The mapping-store counts and last crawler run shown on the admin pages. */
-export interface AdminMappingsSummary {
-  readonly totalCount: number;
-  readonly activeCount: number;
-  readonly lastDiscoveryAt?: Date;
+/**
+ * The admin tabs the shell can mark as current. Later tickets add `blocklist`
+ * and `tasks` to {@link ADMIN_TABS} at their agreed positions.
+ */
+export type AdminTabKey =
+  | 'accounts'
+  | 'interactions'
+  | 'blocklist'
+  | 'mappings'
+  | 'tasks'
+  | 'own-sites';
+
+/** One entry of the shared tab header. */
+export interface AdminTab {
+  readonly key: AdminTabKey;
+  readonly label: string;
+  /** The tab's path relative to the configured admin root; empty for Accounts. */
+  readonly path: string;
 }
+
+/** The tabs the shared header renders, in display order. */
+export const ADMIN_TABS: readonly AdminTab[] = [
+  { key: 'accounts', label: 'Accounts', path: '' },
+  { key: 'interactions', label: 'Interactions', path: 'interactions' },
+  { key: 'mappings', label: 'Mappings', path: 'mappings' },
+  { key: 'own-sites', label: 'Own sites', path: 'own-sites' },
+];
 
 /** The phrase shown for a propagatable interaction whose links matched no own site. */
 export const NO_TARGETS_EXPLANATION =
@@ -73,33 +94,18 @@ export function interactionPath(interactionId: string, adminRoot = '/admin'): st
 }
 
 /**
- * The read-only list of silo accounts and their state.
- *
- * The landing page also carries the read-only interaction and examined-item
- * summaries when they are supplied, so what happened is visible without
- * hunting for a route. Neither table here is a form.
+ * The read-only list of silo accounts and their state: the whole Accounts tab.
+ * Each tab owns its content, so interaction rows, the examined window, and the
+ * mappings summary live on their own tabs. This table is not a form.
  */
 export function renderAccountsPage(
   accounts: readonly AdminAccountView[],
-  interactions: readonly AdminInteractionView[] = [],
-  examined: readonly AdminExaminedView[] = [],
-  mappings?: AdminMappingsSummary,
   adminRoot = '/admin',
 ): string {
   const rows =
     accounts.length === 0
       ? '<tr><td colspan="6">No silo accounts have been connected yet.</td></tr>'
       : accounts.map(renderAccountRow).join('');
-  const summaries =
-    (interactions.length === 0
-      ? ''
-      : '<h2>Interactions</h2>' + interactionsTable(interactions, adminRoot)) +
-    (examined.length === 0
-      ? ''
-      : '<h2>Examined without a Webmention</h2>' +
-        '<p class="intro">Recent, process-local explanations for interactions that produced no ' +
-        'Webmention; they have no stored interaction record and are cleared on restart.</p>' +
-        examinedTable(examined));
   return page(
     'Accounts',
     '<h1>Silo accounts</h1>' +
@@ -111,10 +117,9 @@ export function renderAccountsPage(
       '<th>Last delivery</th><th>Current interval</th><th>State</th>' +
       '</tr></thead>' +
       `<tbody>${rows}</tbody>` +
-      '</table>' +
-      (mappings === undefined ? '' : mappingsSummary(mappings, adminRoot)) +
-      summaries,
+      '</table>',
     adminRoot,
+    'accounts',
   );
 }
 
@@ -141,14 +146,7 @@ export function renderMappingsPage(
       '<th>Discovered claim</th><th>Updated</th></tr></thead>' +
       `<tbody>${rows}</tbody></table>`,
     adminRoot,
-  );
-}
-
-function mappingsSummary(mappings: AdminMappingsSummary, adminRoot: string): string {
-  return (
-    '<h2>Syndication mappings</h2>' +
-    mappingsSummaryLine(mappings.totalCount, mappings.activeCount, mappings.lastDiscoveryAt) +
-    `<p><a href="${escapeHtml(`${adminRoot}/mappings`)}">View syndication mappings</a></p>`
+    'mappings',
   );
 }
 
@@ -188,6 +186,7 @@ export function renderOwnSitesPage(ownSites: readonly string[], adminRoot = '/ad
       'the service.</p>' +
       `<ul class="own-sites">${entries}</ul>`,
     adminRoot,
+    'own-sites',
   );
 }
 
@@ -209,6 +208,7 @@ export function renderInteractionsPage(
       'latest 200 explanations in memory and is cleared on restart.</p>' +
       examinedTable(examined),
     adminRoot,
+    'interactions',
   );
 }
 
@@ -316,6 +316,7 @@ export function renderInteractionPage(
       '<h2>Targets</h2>' +
       targets,
     adminRoot,
+    'interactions',
   );
 }
 
@@ -599,7 +600,29 @@ function interval(ms: number | undefined): string {
   return escapeHtml(formatInterval(ms));
 }
 
-function page(title: string, content: string, adminRoot = '/admin'): string {
+/** One tab's public URL under the configured admin root. */
+export function adminTabHref(tab: AdminTab, adminRoot: string): string {
+  return tab.path === '' ? adminRoot : `${adminRoot}/${tab.path}`;
+}
+
+function tabHeader(adminRoot: string, activeTab: AdminTabKey): string {
+  const links = ADMIN_TABS.map((tab) => {
+    const active = tab.key === activeTab;
+    return (
+      `<a class="tab${active ? ' active' : ''}"` +
+      (active ? ' aria-current="page"' : '') +
+      ` href="${escapeHtml(adminTabHref(tab, adminRoot))}">${escapeHtml(tab.label)}</a>`
+    );
+  }).join(' ');
+  return `<header><nav class="tabs" aria-label="Admin views">${links}</nav></header>`;
+}
+
+function page(
+  title: string,
+  content: string,
+  adminRoot: string,
+  activeTab: AdminTabKey,
+): string {
   return (
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
@@ -610,13 +633,12 @@ function page(title: string, content: string, adminRoot = '/admin'): string {
     'th,td{text-align:left;padding:.4rem .8rem;border-bottom:1px solid #ddd;vertical-align:top}' +
     'code{font-size:.9em}' +
     '.account-state{margin:0}' +
+    '.tabs{display:flex;gap:.25rem;border-bottom:1px solid #bbb;margin-bottom:1.5rem}' +
+    '.tabs a{display:block;padding:.4rem .8rem;text-decoration:none;color:#0645ad;' +
+    'border-bottom:2px solid transparent;margin-bottom:-1px}' +
+    '.tabs a.active{font-weight:600;color:#000;border-bottom-color:#000}' +
     '</style></head><body>' +
-    '<header><nav aria-label="Admin views">' +
-    `<a href="${escapeHtml(adminRoot)}">Accounts</a> ` +
-    `<a href="${escapeHtml(`${adminRoot}/own-sites`)}">Own sites</a> ` +
-    `<a href="${escapeHtml(`${adminRoot}/interactions`)}">Interactions</a> ` +
-    `<a href="${escapeHtml(`${adminRoot}/mappings`)}">Mappings</a>` +
-    '</nav></header>' +
+    tabHeader(adminRoot, activeTab) +
     `<main>${content}</main>` +
     '</body></html>'
   );
