@@ -521,13 +521,13 @@ export class Pipeline implements AuthorAvatarObserver {
         continue;
       }
 
-      let refusal = propagationRefusal(normalized, account.identity.accountId);
+      let refusal = visibilityRefusal(normalized);
       let blocklistScope: ChannelScope | undefined;
       if (refusal === null) {
         // Already-recorded interactions keep updating, refetching and delivering
         // normally; the blocklist only gates a new observation that would create
-        // a record. Non-public and own-action refusals keep their previous
-        // reasons and payloads, with no channel scope.
+        // a record. A non-public refusal keeps its previous reason and payload,
+        // with no channel scope.
         const existing = await this.#repo.findInteractionBySiloItem(
           account.id,
           fetchedItem.itemId,
@@ -797,7 +797,7 @@ export class Pipeline implements AuthorAvatarObserver {
             }
             if (classification !== null && classification !== 'own-post') {
               const normalized = extension.normalize(availability.item, account.identity);
-              if (propagationRefusal(normalized, account.identity.accountId) === null) {
+              if (visibilityRefusal(normalized) === null) {
                 const recorded = await this.#recordItem(
                   account,
                   interaction.siloItemId,
@@ -1736,21 +1736,14 @@ function withoutAvatarSnapshot<T extends { authorAvatarUrl?: string }>(
 }
 
 /**
- * Why the core declines to propagate an interaction, or null to propagate it.
- *
- * The extension answers whether its silo considers the interaction public; the
- * core decides what that implies, in exactly one place. A `like` by the user on
- * their own post is the user's own action, not something to tell them about.
+ * Why the core declines to propagate an interaction because of silo
+ * visibility, or null when it is public. The extension answers whether its silo
+ * considers the interaction public; the core decides what that implies, in
+ * exactly one place.
  */
-function propagationRefusal(
-  normalized: NormalizedInteraction,
-  accountId: string,
-): string | null {
+function visibilityRefusal(normalized: NormalizedInteraction): string | null {
   if (!normalized.isPublic) {
     return 'not public on the silo';
-  }
-  if (normalized.authorIdentity === accountId) {
-    return "the user's own action";
   }
   return null;
 }

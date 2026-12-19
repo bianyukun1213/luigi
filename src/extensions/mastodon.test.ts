@@ -327,7 +327,7 @@ test('Mastodon derives reply, favourite and boost identity from the instance hos
   }
 });
 
-test('Mastodon own-action recognition uses the stable identity when the connected account renames', () => {
+test('Mastodon classification and author identity keep using the connected account after a rename', () => {
   const renamedAlice: MastodonAccount = {
     ...ALICE_ACCOUNT,
     username: 'alice-renamed',
@@ -1451,26 +1451,28 @@ test('Mastodon interactions reach the own site through the pipeline: a like, a b
   assert.equal(quietPaths.some((path) => path.endsWith('/reblogged_by')), false);
 });
 
-test('owner-authored actions and non-public interactions produce no record or Webmention', async (t) => {
+test('Mastodon admits public self-reply, self-favourite and self-boost as ordinary interactions', async (t) => {
   const fake = await startFakeMastodon(t);
   const ext = localExtension(fake);
   const own = fake.state.ownStatuses[0]!;
+  const ownerAccount = { ...fake.state.owner, acct: 'alice' };
   const selfReply = reply({
     id: '204',
     in_reply_to_id: '100',
-    account: { ...fake.state.owner, acct: 'alice' },
+    account: ownerAccount,
     content: '<p>My own reply.</p>',
   });
   const unlistedReply = reply({
     id: '205',
     in_reply_to_id: '100',
+    account: ownerAccount,
     visibility: 'unlisted',
     content: '<p>An unlisted interaction.</p>',
   });
   const ownNestedReply = reply({
     id: '206',
     in_reply_to_id: '201',
-    account: { ...fake.state.owner, acct: 'alice' },
+    account: ownerAccount,
     content: '<p>My own nested reply.</p>',
   });
   fake.state.catalog.set(selfReply.id, selfReply);
@@ -1480,8 +1482,8 @@ test('owner-authored actions and non-public interactions produce no record or We
   fake.state.ownStatuses = [
     { ...own, favourites_count: 2, reblogs_count: 2, replies_count: 5 },
   ];
-  fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }, { ...fake.state.owner, acct: 'alice' }]);
-  fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, { ...fake.state.owner, acct: 'alice' }]);
+  fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }, ownerAccount]);
+  fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, ownerAccount]);
 
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
   const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
@@ -1505,33 +1507,75 @@ test('owner-authored actions and non-public interactions produce no record or We
     extensionId: 'mastodon',
     credential: fake.state.token,
   });
+  const host = new URL(fake.server.origin).host;
+  const selfIdentity = `mastodon:${host}:1`;
+  const selfNativeId = `${host}:1`;
+  assert.equal(account.identity.accountId, selfIdentity);
+  assert.deepEqual(await pipeline.blocklist.list(), [], 'no blocklist entry is seeded');
   const result = await pipeline.recordPoll(account.id);
-  assert.equal(result.suppressed, 4);
-  assert.equal(result.created, 3);
+  assert.equal(result.fetched, 10);
+  assert.equal(result.ownPosts, 1);
+  assert.equal(result.suppressed, 1, 'only the unlisted self-reply is refused');
+  assert.equal(result.created, 6);
   assert.equal(result.dropped, 2);
-  assert.equal(transport.requests.length, 3);
-  const interactions = (await repo.listInteractions(account.id)).filter(
-    (interaction) => interaction.kind !== 'own-post',
+  assert.equal(result.sourcePagesMinted.length, 6);
+  assert.equal(result.targetsCreated.length, 6);
+  assert.equal(transport.requests.length, 6);
+  assert.ok(
+    transport.requests.every((request) => request.target === 'https://own.example/posts/1'),
   );
-  assert.equal(interactions.length, 3);
-  assert.equal(interactions.some((interaction) => interaction.siloItemId === '204'), false);
-  assert.equal(interactions.some((interaction) => interaction.siloItemId === '205'), false);
-  assert.equal(interactions.some((interaction) => interaction.siloItemId === '202'), false);
-  assert.equal(interactions.some((interaction) => interaction.siloItemId === '206'), false);
-  assert.equal(
-    interactions.some((interaction) => interaction.authorIdentity === account.identity.accountId),
-    false,
-  );
+
+  const recorded = await repo.listInteractions(account.id);
+  const ownPostRecord = recorded.find((interaction) => interaction.kind === 'own-post');
+  assert.ok(ownPostRecord !== undefined, 'the tracked own post stays an own-post item');
+  assert.equal(await repo.findSourcePageByInteraction(ownPostRecord.id), undefined);
+  const interactions = recorded.filter((interaction) => interaction.kind !== 'own-post');
+  assert.equal(interactions.length, 6);
+  const byId = new Map(interactions.map((interaction) => [interaction.siloItemId, interaction]));
+
+  const selfAuthor = await repo.findAuthorByNativeId('mastodon', selfNativeId);
+  assert.ok(selfAuthor !== undefined, 'the connected author has an ordinary author record');
+  assert.equal(selfAuthor.authorNativeId, selfNativeId);
+  assert.equal(selfAuthor.authorIdentity, selfIdentity);
+  assert.equal(selfAuthor.displayName, 'Alice');
+
+  const expectedSelf: readonly (readonly [string, string, string, string | undefined])[] = [
+    ['204', 'in-reply-to', 'u-in-reply-to', 'My own reply.'],
+    [`favourite:100:${selfIdentity}`, 'like-of', 'u-like-of', undefined],
+    [`reblog:100:${selfIdentity}`, 'repost-of', 'u-repost-of', undefined],
+  ];
+  for (const [itemId, kind, property, body] of expectedSelf) {
+    const interaction = byId.get(itemId);
+    assert.ok(interaction !== undefined, `the self ${kind} is recorded`);
+    assert.equal(interaction.kind, kind);
+    assert.equal(interaction.authorIdentity, selfIdentity);
+    if (body !== undefined) assert.equal(interaction.body, body);
+    assert.equal(interaction.authorId, selfAuthor.id);
+    const page = await repo.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined, `the self ${kind} has a permanent source page`);
+    assert.equal(page.state, 'live');
+    assert.deepEqual(
+      (await repo.listTargets(page.id)).map((target) => target.targetUrl),
+      ['https://own.example/posts/1'],
+    );
+    const rendered = await pipeline.renderSourcePage(page.opaqueId);
+    assert.equal(rendered?.statusCode, 200);
+    assert.ok(rendered?.html.includes(property), `the page renders ${property}`);
+  }
+
+  assert.equal(byId.has('205'), false);
+  assert.equal(byId.has('202'), false);
+  assert.equal(byId.has('206'), false);
   const examined = pipeline.examinedWithoutWebmention();
-  assert.equal(examined.length, 4);
+  assert.equal(examined.length, 1);
+  assert.equal(examined[0]?.siloItemId, '205');
+  assert.equal(examined[0]?.reason, 'not public on the silo');
   assert.equal(
     examined.some((item) => item.siloItemId === '202' || item.siloItemId === '206'),
     false,
     'nested replies never become examined refusals',
   );
-  const reasons = examined.map((item) => item.reason);
-  assert.equal(reasons.filter((reason) => reason === 'not public on the silo').length, 1);
-  assert.equal(reasons.filter((reason) => reason === "the user's own action").length, 3);
+  assert.equal(JSON.stringify(examined).includes('own action'), false);
   assert.deepEqual(
     logger.entries
       .filter((entry) => entry.message === 'item classified as nothing')
@@ -1539,6 +1583,29 @@ test('owner-authored actions and non-public interactions produce no record or We
       .sort(),
     ['202', '206'],
   );
+  const refusalLogs = logger.entries.filter(
+    (entry) => entry.message === 'interaction produces no Webmention',
+  );
+  assert.equal(refusalLogs.length, 1);
+  assert.equal(fields(refusalLogs[0]!)['siloItemId'], '205');
+  assert.equal(fields(refusalLogs[0]!)['reason'], 'not public on the silo');
+
+  const requestsBeforeQuiet = fake.server.requests.length;
+  const transportBeforeQuiet = transport.requests.length;
+  const second = await pipeline.recordPoll(account.id);
+  assert.equal(second.created, 0);
+  assert.equal(second.updated, 0);
+  assert.equal(second.fetched, 1, 'a quiet poll reads only the own status');
+  assert.equal(second.ownPosts, 1);
+  assert.equal(second.suppressed, 0);
+  assert.equal(second.sourcePagesMinted.length, 0);
+  assert.equal(transport.requests.length, transportBeforeQuiet);
+  const quietPaths = fake.server.requests
+    .slice(requestsBeforeQuiet)
+    .map((request) => new URL(request.path, fake.server.origin).pathname);
+  assert.equal(quietPaths.some((path) => path.endsWith('/context')), false);
+  assert.equal(quietPaths.some((path) => path.endsWith('/favourited_by')), false);
+  assert.equal(quietPaths.some((path) => path.endsWith('/reblogged_by')), false);
 });
 
 test('after a Mastodon username change the same reply, favourite and boost keep identity, item ids, hashes and live pages without redelivery', async (t) => {
@@ -1678,7 +1745,7 @@ test('after a Mastodon username change the same reply, favourite and boost keep 
   }
 });
 
-test('own Mastodon actions stay refused after the connected account renames', async (t) => {
+test('Mastodon self-interactions stay admitted with the stable identity after the connected account renames', async (t) => {
   const fake = await startFakeMastodon(t);
   const ext = localExtension(fake);
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
@@ -1730,21 +1797,199 @@ test('own Mastodon actions stay refused after the connected account renames', as
 
   const result = await pipeline.recordPoll(account.id);
   assert.equal(result.ownPosts, 1, 'the renamed account own post stays an own post');
-  assert.equal(result.created, 3, 'the other author still propagates');
-  assert.equal(result.suppressed, 3, 'own reply, favourite and boost stay refused');
+  assert.equal(result.created, 6);
+  assert.equal(result.suppressed, 0);
   const interactions = (await repo.listInteractions(account.id)).filter(
     (interaction) => interaction.kind !== 'own-post',
   );
+  assert.equal(interactions.length, 6);
+  const selfInteractions = interactions.filter(
+    (interaction) => interaction.authorIdentity === account.identity.accountId,
+  );
+  assert.equal(selfInteractions.length, 3);
+  assert.deepEqual(
+    selfInteractions.map((interaction) => interaction.kind).sort(),
+    ['in-reply-to', 'like-of', 'repost-of'],
+  );
+  assert.equal(selfInteractions.some((interaction) => interaction.siloItemId === '204'), true);
+  assert.deepEqual(pipeline.examinedWithoutWebmention(), []);
+  const selfAuthor = await repo.findAuthorByNativeId('mastodon', `${host}:1`);
+  assert.ok(selfAuthor !== undefined);
+  assert.equal(selfAuthor.authorIdentity, account.identity.accountId);
+  assert.equal(selfAuthor.displayName, 'Alice Renamed');
+  assert.ok(
+    selfInteractions.every((interaction) => interaction.authorId === selfAuthor.id),
+  );
+  assert.equal(transport.requests.length, 6);
+});
+
+test('a Mastodon blocklist entry for the connected author suppresses new self-interactions after a rename with the blocklist reason and account scope', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const uploader = new FakeAvatarUploader();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: globalThis.fetch,
+    avatarStorage: uploader,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const host = new URL(fake.server.origin).host;
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  assert.equal(account.identity.accountId, `mastodon:${host}:1`);
+  const scope = `mastodon:${account.identity.accountId}`;
+  await pipeline.blocklist.add({ scope, authorIdentity: account.identity.accountId });
+
+  const renamedOwner: MastodonAccount = {
+    ...fake.state.owner,
+    username: 'alice-renamed',
+    acct: 'alice-renamed',
+    display_name: 'Alice Renamed',
+    url: `${fake.server.origin}/@alice-renamed`,
+  };
+  fake.state.owner = renamedOwner;
+  const own = fake.state.ownStatuses[0]!;
+  fake.state.ownStatuses = [
+    { ...own, account: renamedOwner, replies_count: 4, favourites_count: 2, reblogs_count: 2 },
+  ];
+  const selfReply = reply({
+    id: '204',
+    in_reply_to_id: '100',
+    account: renamedOwner,
+    content: '<p>My own renamed reply.</p>',
+  });
+  const unlistedSelfReply = reply({
+    id: '205',
+    in_reply_to_id: '100',
+    account: renamedOwner,
+    visibility: 'unlisted',
+    content: '<p>My unlisted own reply.</p>',
+  });
+  fake.state.catalog.set('204', selfReply);
+  fake.state.catalog.set('205', unlistedSelfReply);
+  fake.state.contexts.set('100', [
+    ...(fake.state.contexts.get('100') ?? []),
+    selfReply,
+    unlistedSelfReply,
+  ]);
+  fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }, renamedOwner]);
+  fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, renamedOwner]);
+
+  const result = await pipeline.recordPoll(account.id);
+  assert.equal(result.fetched, 9);
+  assert.equal(result.ownPosts, 1, 'the renamed account own post stays an own post');
+  assert.equal(result.created, 3, 'only the other author propagates');
+  assert.equal(result.suppressed, 4, 'three self-interactions are blocklisted and the unlisted one is not public');
+  assert.equal(result.dropped, 1, 'the nested self-reply stays classified as nothing');
+  assert.equal(result.sourcePagesMinted.length, 3);
+  assert.equal(result.targetsCreated.length, 3);
+  assert.equal(transport.requests.length, 3);
+
+  const recorded = await repo.listInteractions(account.id);
+  const ownPostRecord = recorded.find((interaction) => interaction.kind === 'own-post');
+  assert.ok(ownPostRecord !== undefined);
+  assert.equal(await repo.findSourcePageByInteraction(ownPostRecord.id), undefined);
+  const interactions = recorded.filter((interaction) => interaction.kind !== 'own-post');
   assert.equal(interactions.length, 3);
   assert.equal(
     interactions.some((interaction) => interaction.authorIdentity === account.identity.accountId),
     false,
   );
+  assert.equal(
+    await repo.findInteractionBySiloItem(account.id, '204'),
+    undefined,
+  );
+  assert.equal(
+    await repo.findInteractionBySiloItem(account.id, '205'),
+    undefined,
+  );
+  assert.equal(
+    await repo.findInteractionBySiloItem(
+      account.id,
+      `favourite:100:${account.identity.accountId}`,
+    ),
+    undefined,
+  );
+  assert.equal(
+    await repo.findInteractionBySiloItem(
+      account.id,
+      `reblog:100:${account.identity.accountId}`,
+    ),
+    undefined,
+  );
+
   const examined = pipeline.examinedWithoutWebmention();
-  assert.equal(examined.length, 3);
-  for (const item of examined) {
-    assert.equal(item.reason, "the user's own action");
+  assert.equal(examined.length, 4);
+  const blocklistedExamined = examined.filter((item) => item.reason === BLOCKLIST_REFUSAL_REASON);
+  const nonPublicExamined = examined.filter((item) => item.reason === 'not public on the silo');
+  assert.equal(blocklistedExamined.length, 3);
+  assert.equal(nonPublicExamined.length, 1);
+  assert.equal(nonPublicExamined[0]?.siloItemId, '205');
+  assert.equal(nonPublicExamined[0]?.authorIdentity, account.identity.accountId);
+  assert.equal('channelScope' in nonPublicExamined[0]!, false);
+  assert.deepEqual(
+    blocklistedExamined.map((item) => item.kind).sort(),
+    ['in-reply-to', 'like-of', 'repost-of'],
+  );
+  for (const item of blocklistedExamined) {
+    assert.equal(item.reason, BLOCKLIST_REFUSAL_REASON);
+    assert.equal(item.authorIdentity, account.identity.accountId);
+    assert.equal(item.channelScope, scope);
   }
+  const refusalLogs = logger.entries.filter(
+    (entry) => entry.message === 'interaction produces no Webmention',
+  );
+  assert.equal(refusalLogs.length, 4);
+  const blocklistLogs = refusalLogs.filter(
+    (entry) => fields(entry)['reason'] === BLOCKLIST_REFUSAL_REASON,
+  );
+  assert.equal(blocklistLogs.length, 3);
+  for (const entry of blocklistLogs) {
+    assert.equal(fields(entry)['reason'], BLOCKLIST_REFUSAL_REASON);
+    assert.equal(fields(entry)['channelScope'], scope);
+    assert.equal(fields(entry)['authorIdentity'], account.identity.accountId);
+  }
+  const nonPublicLog = refusalLogs.find((entry) => fields(entry)['siloItemId'] === '205');
+  assert.ok(nonPublicLog !== undefined);
+  assert.equal(fields(nonPublicLog)['reason'], 'not public on the silo');
+  assert.equal('channelScope' in fields(nonPublicLog), false);
+  assert.equal(JSON.stringify(examined).includes('own action'), false);
+  assert.equal(JSON.stringify(logger.entries).includes('own action'), false);
+
+  // Only the other author gained an author record and avatar work.
+  const authors = await repo.listAuthors();
+  assert.deepEqual(
+    authors.map((author) => author.authorNativeId),
+    [`${host}:2`],
+  );
+  assert.equal(await repo.findAuthorByNativeId('mastodon', `${host}:1`), undefined);
+  const jobs = await repo.listDueAvatarJobs(clock.now());
+  assert.ok(jobs.length > 0, 'the admitted other author still gets its ordinary avatar work');
+  assert.ok(jobs.every((job) => job.authorId === authors[0]!.id));
+
+  // The poll still read the connected author's thread and reaction lists so
+  // the gate, not enumeration, made the refusal.
+  const paths = fake.server.requests.map(
+    (request) => new URL(request.path, fake.server.origin).pathname,
+  );
+  assert.ok(paths.includes('/api/v1/statuses/100/context'));
+  assert.ok(paths.includes('/api/v1/statuses/100/favourited_by'));
+  assert.ok(paths.includes('/api/v1/statuses/100/reblogged_by'));
 });
 
 test('a Mastodon blocklist entry under the stable identity and account scope still blocks after a rename', async (t) => {

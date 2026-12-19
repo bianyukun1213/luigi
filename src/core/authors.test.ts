@@ -132,7 +132,7 @@ test('recorded non-own interactions share one author across interactions and sil
   );
 });
 
-test('own posts, refused observations and interactions without a native id create no author record', async () => {
+test('own posts and refused observations create no author record; an admitted connected-author interaction does', async () => {
   const w = await walkthrough({
     items: [
       item({
@@ -180,15 +180,25 @@ test('own posts, refused observations and interactions without a native id creat
 
   const poll = await w.pipeline.recordPoll(w.account.id);
   assert.equal(poll.ownPosts, 1);
-  assert.equal(poll.suppressed, 3, 'own action, private observation and blocklist refusal');
-  assert.equal(poll.created, 1, 'only the interaction without a native id is recorded');
-  assert.deepEqual(await w.repo.listAuthors(), []);
+  assert.equal(poll.suppressed, 2, 'private observation and blocklist refusal');
+  assert.equal(poll.created, 2, 'the connected author and the interaction without a native id are recorded');
+  const authors = await w.repo.listAuthors();
+  assert.equal(authors.length, 1, 'only the admitted connected-author interaction has a native id');
+  const selfAuthor = authors[0];
+  assert.ok(selfAuthor !== undefined);
+  assert.equal(selfAuthor.extensionId, 'fake');
+  assert.equal(selfAuthor.authorNativeId, 'self-native');
+  assert.equal(selfAuthor.authorIdentity, '@alice@fake.example');
+  const selfLike = await w.repo.findInteractionBySiloItem(w.account.id, 'self-like');
+  assert.ok(selfLike !== undefined);
+  assert.equal(selfLike.authorId, selfAuthor.id);
+  assert.equal(selfLike.authorIdentity, '@alice@fake.example');
 
   const own = await w.repo.findInteractionBySiloItem(w.account.id, 'own-post-1');
   assert.ok(own !== undefined);
   assert.equal(own.authorId, undefined);
   assert.equal(own.authorDisplayName, 'Alice', 'the own post keeps its snapshot fields');
-  for (const id of ['self-like', 'private-reply', 'blocked-reply']) {
+  for (const id of ['private-reply', 'blocked-reply']) {
     assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, id), undefined);
   }
   const noNative = await w.repo.findInteractionBySiloItem(w.account.id, 'no-native');
