@@ -685,11 +685,27 @@ export class Pipeline implements AuthorAvatarObserver {
     request: AccountControlRequest,
     credential: string,
   ): Promise<void> {
-    if (request.intent !== 'disable') {
-      throw new Error(`account control intent "${String(request.intent)}" is not supported yet`);
+    let outcome: AccountControlOutcome;
+    switch (request.intent) {
+      case 'disable': {
+        const result = await this.blocklist.disableAccount(
+          account.extensionId,
+          request.authorIdentity,
+        );
+        outcome = result.outcome;
+        break;
+      }
+      case 'enable': {
+        const result = await this.blocklist.enableAccount(
+          account.extensionId,
+          request.authorIdentity,
+        );
+        outcome = result.outcome;
+        break;
+      }
+      default:
+        throw new Error(`account control intent "${String(request.intent)}" is not supported`);
     }
-    const result = await this.blocklist.disableAccount(account.extensionId, request.authorIdentity);
-    const outcome: AccountControlOutcome = result.outcome;
     this.#logger.info('account control event applied', {
       siloAccountId: account.id,
       extensionId: account.extensionId,

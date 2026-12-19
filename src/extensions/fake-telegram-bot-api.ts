@@ -43,8 +43,12 @@ export interface FakeTelegramBotApi {
   readonly menuCalls: TelegramMenuCall[];
   readonly updates: TelegramUpdate[];
   bot: TelegramUser;
-  /** Enqueue one update and return its assigned `update_id`. */
-  push(update: Omit<TelegramUpdate, 'update_id'>): number;
+  /**
+   * Enqueue one update and return its assigned `update_id`. Supplying `token`
+   * delivers it only to that bot token's `getUpdates`; omitting it delivers it
+   * to every token (the ordinary single-bot case).
+   */
+  push(update: Omit<TelegramUpdate, 'update_id'>, token?: string): number;
   /** Make the next matching method calls fail without touching the queue for other methods. */
   failNext(
     method: string,
@@ -54,11 +58,16 @@ export interface FakeTelegramBotApi {
 
 export async function startFakeTelegramBotApi(
   t: TestContext,
-  options: { readonly bot?: TelegramUser } = {},
+  options: {
+    readonly bot?: TelegramUser;
+    /** Distinct bot identities served for distinct credentials, for multi-bot tests. */
+    readonly botsByToken?: Readonly<Record<string, TelegramUser>>;
+  } = {},
 ): Promise<FakeTelegramBotApi> {
   const calls: FakeTelegramBotApiCall[] = [];
   const menuCalls: TelegramMenuCall[] = [];
   const failures: FakeTelegramBotApiFailure[] = [];
+  const updateTokens: (string | undefined)[] = [];
   let nextUpdateId = 1;
   const api: FakeTelegramBotApi = {
     origin: '',
@@ -71,10 +80,11 @@ export async function startFakeTelegramBotApi(
       first_name: 'Luigi',
       username: 'luigi_test_bot',
     },
-    push(update) {
+    push(update, token) {
       const id = nextUpdateId;
       nextUpdateId += 1;
       api.updates.push({ ...update, update_id: id });
+      updateTokens.push(token);
       return id;
     },
     failNext(method, failure) {
@@ -135,7 +145,7 @@ export async function startFakeTelegramBotApi(
     }
 
     if (method === 'getMe') {
-      respond(200, { ok: true, result: api.bot });
+      respond(200, { ok: true, result: options.botsByToken?.[token] ?? api.bot });
       return;
     }
     if (method === 'getUpdates') {
@@ -144,10 +154,11 @@ export async function startFakeTelegramBotApi(
       const limitText = params.get('limit');
       const limit = limitText === null ? 100 : Number(limitText);
       const result = api.updates
-        .filter(
-          (update) =>
-            offset === undefined || !Number.isFinite(offset) || update.update_id >= offset,
-        )
+        .filter((update, index) => {
+          const target = updateTokens[index];
+          if (target !== undefined && target !== token) return false;
+          return offset === undefined || !Number.isFinite(offset) || update.update_id >= offset;
+        })
         .sort((left, right) => left.update_id - right.update_id)
         .slice(0, Number.isFinite(limit) ? limit : 100);
       respond(200, { ok: true, result });

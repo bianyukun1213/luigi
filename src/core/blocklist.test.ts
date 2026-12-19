@@ -476,3 +476,71 @@ test('wildcard add, remove and list management rejects an extension that does no
     true,
   );
 });
+
+test('enableAccount removes the wildcard and every per-channel row of one exact author, reports what it removed, and rejects unsupported or malformed input without writing', async () => {
+  const { service, logger } = extensionWideBlocklistService();
+  await service.add({ scope: 'chat:*', authorIdentity: 'chat:501' });
+  await service.add({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:501' });
+  await service.add({ scope: 'chat:channel:-1005555', authorIdentity: 'chat:501' });
+  await service.add({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:502' });
+  await service.add({ scope: 'social:@alice@instance', authorIdentity: 'chat:501' });
+  await service.add({ scope: 'chat:channel:-1001111', authorIdentity: 'Chat:501' });
+
+  const enabled = await service.enableAccount('chat', '  chat:501  ');
+  assert.equal(enabled.outcome, 'newlyEnabled');
+  assert.deepEqual(
+    enabled.removed.map(
+      (entry) => `${formatChannelScope(entry.scope)}#${entry.authorIdentity}`,
+    ),
+    [
+      'chat:*#chat:501',
+      'chat:channel:-1001111#chat:501',
+      'chat:channel:-1005555#chat:501',
+    ],
+  );
+  assert.deepEqual(
+    (await service.list()).map(
+      (entry) => `${formatChannelScope(entry.scope)}#${entry.authorIdentity}`,
+    ),
+    [
+      'chat:channel:-1001111#Chat:501',
+      'chat:channel:-1001111#chat:502',
+      'social:@alice@instance#chat:501',
+    ],
+  );
+  const controlLog = logger.entries.find(
+    (entry) => entry.message === 'account blocklist control applied',
+  );
+  assert.ok(controlLog !== undefined);
+  const controlFields = controlLog.data as Record<string, unknown>;
+  assert.equal(controlFields['intent'], 'enable');
+  assert.equal(controlFields['outcome'], 'newlyEnabled');
+  assert.equal(controlFields['channelScope'], 'chat:*');
+  assert.equal(controlFields['authorIdentity'], 'chat:501');
+  assert.equal((controlFields['removed'] as unknown[]).length, 3);
+
+  const again = await service.enableAccount('chat', 'chat:501');
+  assert.equal(again.outcome, 'alreadyEnabled');
+  assert.deepEqual(again.removed, []);
+  assert.equal(
+    (await service.list()).length,
+    3,
+    'an already-enabled author has nothing removed or rewritten',
+  );
+
+  await assert.rejects(
+    () => service.enableAccount('social', 'chat:501'),
+    (error: unknown) => {
+      assert.ok(error instanceof BlocklistValidationError);
+      assert.match(error.message, /extension-wide/i);
+      return true;
+    },
+  );
+  await assert.rejects(() => service.enableAccount('bad id', 'chat:501'), BlocklistValidationError);
+  await assert.rejects(() => service.enableAccount('chat', '   '), BlocklistValidationError);
+  assert.equal(
+    (await service.list()).length,
+    3,
+    'rejected enable input deletes nothing',
+  );
+});
