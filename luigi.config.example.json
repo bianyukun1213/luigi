@@ -4,7 +4,21 @@
   "dataDir": "./data",
   "listen": "127.0.0.1:8731",
   "adminToken": "replace-with-a-long-random-token",
-  "extensions": {},
+  "extensions": {
+    "telegram": {
+      "commandMessages": {
+        "default": {
+          "menuDescription": "Use /webmention off or /webmention on to control Webmentions for your comments.",
+          "replies": {
+            "webmentionDisabled": "Webmentions are now off for your comments.",
+            "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
+            "webmentionEnabled": "Webmentions are now on for your comments.",
+            "webmentionAlreadyEnabled": "Webmentions are already on for your comments."
+          }
+        }
+      }
+    }
+  },
   "outboundProxy": null,
   "avatarStorage": {
     "endpoint": "https://account-id.r2.cloudflarestorage.com",

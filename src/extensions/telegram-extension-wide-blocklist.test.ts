@@ -4,6 +4,7 @@ import type { TestContext } from 'node:test';
 
 import { mastodonExtension } from './mastodon.ts';
 import { telegramExtension } from './telegram.ts';
+import { REQUIRED_COMMAND_MESSAGES } from './command-message-fixtures.ts';
 import type {
   TelegramChat,
   TelegramMessage,
@@ -217,6 +218,7 @@ function runningTelegramService(t: TestContext, botApi: FakeTelegramBotApi) {
         apiBaseUrl: botApi.origin,
         longPollTimeoutSeconds: 0,
         now: () => new Date(NOW),
+        commandMessages: REQUIRED_COMMAND_MESSAGES,
       }),
     }),
   });

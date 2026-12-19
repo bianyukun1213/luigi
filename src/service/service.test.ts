@@ -12,6 +12,7 @@ import { parseConfiguration } from '../config/configuration.ts';
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import {
   TEST_ENCRYPTION_KEY,
@@ -65,6 +66,7 @@ function configuration(dataDirectory: string, overrides: Record<string, unknown>
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: 'management-secret',
+      extensions: REQUIRED_EXTENSIONS,
       ...overrides,
     }),
   );
@@ -183,6 +185,7 @@ test('a wildcard listener serves LAN clients and gives local clients a loopback 
       dataDir: dataDirectory,
       listen: `0.0.0.0:${port}`,
       adminToken: 'management-secret',
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );
@@ -346,6 +349,7 @@ test('editing the configuration file changes nothing until the next start', asyn
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: 'old-token',
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );
@@ -388,6 +392,7 @@ test('editing the configuration file changes nothing until the next start', asyn
         dataDir: join(directory, 'different-data'),
         listen: '127.0.0.1:0',
         adminToken: 'new-token',
+        extensions: REQUIRED_EXTENSIONS,
       }),
       'utf8',
     );
@@ -441,6 +446,7 @@ test('editing the configuration file changes nothing until the next start', asyn
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: 'new-token',
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );
@@ -500,6 +506,7 @@ test('startup configuration failures name the setting and never start the proces
     dataDir: join(directory, 'data'),
     listen: '127.0.0.1:0',
     adminToken: 'management-secret',
+    extensions: REQUIRED_EXTENSIONS,
   };
   const cases: { text: string; env: Record<string, string | undefined>; expected: RegExp }[] = [
     { text: '{ broken', env: KEY_ENV, expected: /invalid JSON/i },
@@ -632,6 +639,7 @@ test('a second process on the same data directory exits non-zero with "in use", 
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: 'management-secret',
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );

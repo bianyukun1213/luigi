@@ -41,9 +41,30 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
   "publicUrl": "https://luigi.example.com",
   "dataDir": "./data",
   "listen": "127.0.0.1:8731",
-  "adminToken": "replace-with-a-long-random-token"
+  "adminToken": "replace-with-a-long-random-token",
+  "extensions": {
+    "telegram": {
+      "commandMessages": {
+        "default": {
+          "menuDescription": "Use /webmention off or /webmention on to control Webmentions for your comments.",
+          "replies": {
+            "webmentionDisabled": "Webmentions are now off for your comments.",
+            "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
+            "webmentionEnabled": "Webmentions are now on for your comments.",
+            "webmentionAlreadyEnabled": "Webmentions are already on for your comments."
+          }
+        }
+      }
+    }
+  }
 }
 ```
+
+The `extensions.telegram.commandMessages.default` block is required by every
+`luigi serve` configuration, even when no Telegram account is connected; it
+supplies the operator-approved confirmation text for Telegram's private
+blocklist commands. Missing, blank, wrongly typed, unknown or overlong fields
+fail startup naming the complete setting path.
 
 [`docs/deployment.md`](docs/deployment.md) is the operator reference for every
 setting, startup validation, the listener and proxy boundary, and the data
@@ -94,6 +115,8 @@ the registered application's client id and secret in `extensions`:
 }
 ```
 
+Keep the required `extensions.telegram.commandMessages.default` block in the
+same `extensions` object; the snippet shows only the Mastodon settings.
 Then run `luigi connect mastodon --config ./luigi.config.json`. For accounts on
 additional instances, add entries whose ids begin with `mastodon-` (for example
 `mastodon-work`) and connect that alias. Each alias keeps its own credential and
@@ -117,6 +140,14 @@ instructions, and the BotFather registration link before reading the token from
 standard input. The derived identity is stored on the silo account; the token is
 encrypted like every other silo credential. For a self-hosted Bot API server,
 set `extensions.telegram.apiBaseUrl`.
+
+An author can send `/webmention off` in a newly sent, non-forwarded private
+message to the bot to turn off Webmentions for their own future comments. The
+bot replies with the configured `extensions.telegram.commandMessages.default`
+text. This version supports the `off` instruction only; other private text,
+including `/webmention on`, stays silent. See
+[Telegram private-chat commands](docs/deployment.md#telegram-private-chat-commands)
+for the exact grammar, ordering and failure behavior.
 
 ## After connecting
 

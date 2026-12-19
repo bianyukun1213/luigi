@@ -26,7 +26,9 @@ temporary directory.
 
    Edit `luigi.config.json` for the real public base (origin and optional
    subdirectory), own-site domains, data directory, listener address, and a
-   long random management token. The default config path is
+   long random management token. Keep the required
+   `extensions.telegram.commandMessages.default` block and replace its sample
+   wording with the confirmation text you approve. The default config path is
    `./luigi.config.json`; pass `--config <path>` (or `-c <path>`) to `serve` and
    to every client command to use another file.
 
@@ -130,7 +132,7 @@ top-level settings are read once at startup.
 | `dataDir` | Yes | Non-empty directory path holding the SQLite database. A relative path is resolved against the config file's directory. It is created if absent. One process at a time may hold this directory. |
 | `listen` | Yes | `host:port` for the single HTTP listener. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the unspecified wildcard `0.0.0.0` / `::`. Only the `host:port` syntax and port range are validated. Port `0` asks the operating system for a free port and is useful in tests. A wildcard bind accepts loopback connections; local management links and the OAuth callback use `127.0.0.1` or `::1`. The deployment's firewall, security group, or container network controls which networks can reach the listener. |
 | `adminToken` | Yes | Non-empty management token used verbatim. The CLI sends it in `Authorization: Bearer`; the browser enters with `<admin root>?token=…` (`/admin` or `/luigi/admin`), receives an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
-| `extensions` | No | JSON object keyed by registered extension id. `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`. `telegram` reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint). Omit the object when there are no per-extension settings. |
+| `extensions` | Yes | JSON object keyed by registered extension id. It must contain `telegram.commandMessages.default`, even when no Telegram account is connected; see [Telegram command messages](#telegram-command-messages). `telegram` also reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint). `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`. |
 | `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`; omit it or set it to `null` to keep direct connections, as the starter sample does. Port defaults to `80`. Credentials, a path, query, fragment, any other scheme, and port `0` fail startup naming `outboundProxy`. It carries extension traffic and configured avatar uploads; see [Outbound proxy for silo traffic](#outbound-proxy-for-silo-traffic). |
 | `avatarStorage` | No | Optional S3-compatible store for immutable, content-addressed avatars. Requires `endpoint`, `bucket`, and `publicBaseUrl`; `region` defaults to `auto`, `keyPrefix` to `avatars/`, and `forcePathStyle` to `false`. Credentials come only from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with optional `AWS_SESSION_TOKEN`. Omit the block to disable avatar work while profile text still renders. See [Avatar storage](#avatar-storage-optional). |
 | `logging` | No | Optional object controlling the `serve` log files. Every field is optional: `directory` defaults to `<dataDir>/logs` (relative values resolve against the config file's directory, absolute paths are kept), `fileName` to `luigi-%DATE%.log` (a plain file name containing `%DATE%`), `level` to `info` (`debug`, `info`, `warn`, or `error`), `maxSize` to `20m`, `maxFiles` to `14d`, and `zippedArchive` to `true`. Omitting `logging` uses all defaults. See [Logs and diagnosis](#logs-and-diagnosis). |
@@ -139,7 +141,48 @@ Invalid JSON, a missing required setting, an empty `ownSites`, malformed
 `listen` syntax, and an invalid `publicUrl`, `dataDir`, or `adminToken` each
 fail startup with an error naming the config file or setting to fix; an invalid
 `outboundProxy` does the same, and an invalid `logging` field names its setting
-path (for example `logging.maxSize`). A config change affects the next start.
+path (for example `logging.maxSize`). An invalid Telegram command message names
+its complete setting path, for example
+`extensions.telegram.commandMessages.default.replies.webmentionDisabled`. A
+config change affects the next start.
+
+### Telegram command messages
+
+Every parsed configuration carries an `extensions` object with a
+`telegram.commandMessages` object. This version requires exactly the `default`
+language block; optional two-letter language blocks are not accepted yet. The
+block has one `menuDescription` and a `replies` object with all four outcome
+keys:
+
+```json
+{
+  "extensions": {
+    "telegram": {
+      "commandMessages": {
+        "default": {
+          "menuDescription": "Use /webmention off or /webmention on to control Webmentions for your comments.",
+          "replies": {
+            "webmentionDisabled": "Webmentions are now off for your comments.",
+            "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
+            "webmentionEnabled": "Webmentions are now on for your comments.",
+            "webmentionAlreadyEnabled": "Webmentions are already on for your comments."
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`menuDescription` must contain at least one non-whitespace character and be
+3–256 characters long. Each reply must contain at least one non-whitespace
+character and fit Telegram's 4096-character message limit. Missing, blank,
+wrong-typed, unknown or overlong values fail startup with a
+`ConfigurationError` naming the complete path, including the language block and
+field. `webmentionEnabled` and `webmentionAlreadyEnabled` are required now even
+though only the two off replies are sent by this version. No default wording
+exists in code: configured strings are stored and sent verbatim. Text and
+language changes take effect after restart.
 
 The one required environment variable is `LUIGI_ENCRYPTION_KEY`. It holds the
 single AES-256-GCM key as exactly 64 hexadecimal characters (32 bytes). A
@@ -474,6 +517,79 @@ Management input trims the author identity; blank author identities, empty or
 whitespace channel keys and malformed scopes are rejected with `400` naming the
 problem.
 
+### Telegram private-chat commands
+
+A real Telegram user can send the bot a newly sent, non-forwarded private
+message containing `/webmention off` to add their own canonical author identity
+(`telegram:<numeric user id>`) as an extension-wide `telegram:*` entry. The
+command operates the same account blocklist as the admin page, API and CLI; no
+separate author preference is stored. An operator can use the command for their
+own Telegram author identity, and `/webmention off` removes nothing: existing
+per-channel entries remain, while a new `telegram:*` row is added.
+
+Only a `message` in a private chat from a real, non-bot `from` user and not
+forwarded is eligible. `edited_message`, group and channel messages,
+forwarded copies, channel posts and other update kinds never become control
+requests. A group message whose text looks like the command stays on the
+ordinary comment path, and a channel post whose text looks like the command
+stays an ordinary own post.
+
+The grammar is fixed English tokens in every language. Trim surrounding
+whitespace and split on whitespace; exactly two tokens are required. The first
+is `/webmention`, optionally with Telegram's attached bot suffix
+`/webmention@<username>`; the suffix must match the username returned by this
+bot's `getMe` call, ASCII case-insensitively, and a bot without a username
+accepts only the bare form. The second token is `off` (or `on`, reserved for a
+later release), also ASCII case-insensitively. Surrounding whitespace and
+repeated separators are tolerated. Wrong bot suffixes, a suffix on the
+argument, extra tokens, punctuation, abbreviations, translated verbs and every
+other private text are invalid: they are consumed silently with no reply and
+no state change. There is no help, usage or error message. This version
+implements `/webmention off`; `/webmention on` is currently silent, and menu
+registration and optional language blocks are not implemented yet.
+
+The core applies the transition in Telegram `update_id` order as it consumes
+the poll's ordered stream. `/webmention off` atomically checks for the sender's
+own `telegram:*` row and inserts it when absent. Creating the row returns
+`newlyDisabled`; an existing `telegram:*` row returns `alreadyDisabled` without
+rewriting it, preserving its original creation time. Per-channel entries do not
+count as globally disabled. Other authors, other extensions and the sender's
+other identities are untouched. Within one poll, a comment that precedes the
+command is evaluated under the old state and may be admitted; a comment after
+the command is refused. A later command never retroactively affects an earlier
+item.
+
+After the transition returns, the Telegram extension sends exactly one
+`sendMessage` to the private sender: `webmentionDisabled` after a new row is
+created, `webmentionAlreadyDisabled` when the row already existed. The
+configured text is sent verbatim as plain text, with newlines preserved and no
+`parse_mode`, markup interpretation, interpolation or generated prefix or
+suffix; the reply does not quote the instruction. The confirmation is best
+effort. A network error, rate limit or Bot API error from `sendMessage` is
+caught and logged as a token-redacted warning; the committed blocklist entry
+stays, the update is consumed, later work in the batch continues and there is
+no automatic retry. Repeating the command sends a fresh confirmation for the
+current state (`webmentionAlreadyDisabled` after a lost confirmation). A
+blocklist transition failure is different: it is not swallowed, no confirmation
+is sent, the update's cursor is not saved, and the next poll reads the update
+again. A crash or failed cursor save after a committed transition can replay
+the command and produce an additional already-in-state confirmation;
+confirmations are at-least-once and there is no durable outgoing-message
+queue.
+
+The effect is prospective, exactly like operator-managed entries. Already
+recorded interactions keep their source pages, ETags, targets and delivery
+states; pending retries, edit-triggered redelivery and manual resends continue.
+Refused observations create no interaction, page, target, author record, avatar
+job or Webmention, and nothing is backfilled. Entries survive disconnection,
+reconnection, token replacement and service restart, and cover Telegram
+channels tracked later.
+
+Structured logs may name the author identity, outcome, scope and affected
+entry, but never the raw private-message text, configured confirmation text or
+bot token. The confirmation failure warning uses the extension's existing token
+redaction for Bot API diagnostics.
+
 ### Suppressing your own interactions
 
 The connected account's own **author identity** is an ordinary entry: add or
@@ -735,7 +851,9 @@ restart resumes from the last confirmed offset. With avatar storage configured
 it calls `getUserProfilePhotos`, `getChat` (for a `sender_chat`'s ChatFullInfo
 photo), and `getFile`, then downloads the returned file path from the configured
 Bot API base; without avatar storage it makes only the `getMe` and `getUpdates`
-calls and performs no photo lookup or download. The Bot API has no history or back-fill call
+calls, plus one `sendMessage` per applied private-chat command confirmation and
+an extra `getMe` only when a private message needs the bot-username suffix
+compared, and performs no photo lookup or download. The Bot API has no history or back-fill call
 for a bot and no channel-post reaction list, so the extension declares both
 capabilities unsupported. Only comments whose immediate native reply target is
 the channel post itself, its automatic-forward copy in the linked discussion
@@ -783,7 +901,20 @@ the optional base:
 ```json
 {
   "extensions": {
-    "telegram": { "apiBaseUrl": "http://127.0.0.1:8081" }
+    "telegram": {
+      "apiBaseUrl": "http://127.0.0.1:8081",
+      "commandMessages": {
+        "default": {
+          "menuDescription": "Use /webmention off or /webmention on to control Webmentions for your comments.",
+          "replies": {
+            "webmentionDisabled": "Webmentions are now off for your comments.",
+            "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
+            "webmentionEnabled": "Webmentions are now on for your comments.",
+            "webmentionAlreadyEnabled": "Webmentions are already on for your comments."
+          }
+        }
+      }
+    }
   }
 }
 ```
@@ -1031,6 +1162,15 @@ The operational events are:
   logs `channelScope: "telegram:*"`, `extensionId: "telegram"` and
   `channelKey: "*"`. Duplicate adds and
   missing removals are no-ops that emit no lifecycle event.
+  An applied private-chat command logs `account blocklist control applied` with
+  the author identity, `intent: "disable"`, `outcome` (`newlyDisabled` or
+  `alreadyDisabled`), `created`, `channelScope: "telegram:*"` and the stored
+  entry; the pipeline also logs `account control event applied` with the
+  account, author identity, intent, outcome and extension-wide scope. A
+  confirmation that cannot be sent logs the `warn` event `Telegram command
+  confirmation failed` with the author identity, outcome and token-redacted
+  Bot API diagnostic. Neither event contains raw private-message text or
+  configured reply text.
 - **Delivery attempts.** Every attempt ends with an `info` event named
   `delivery attempt`. It carries `targetId`, source-page id/opaque id/source
   URL, `targetUrl`, `previousState`, `state`, `attempts`, `endpoint`,

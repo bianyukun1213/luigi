@@ -1,6 +1,8 @@
 import { AVATAR_MAX_BYTES, SiloError, siloItemId } from '../extension/interface.ts';
 import { errorText, fetchAvatarBytes, retryAfterMs, trimmedText } from './avatar-download.ts';
 import type {
+  AccountControlOutcome,
+  AccountControlRequest,
   AuthorAvatar,
   AuthorProfile,
   AuthorProfileResult,
@@ -11,6 +13,7 @@ import type {
   ErrorDisposition,
   ExtensionContext,
   FetchResult,
+  FetchStreamEntry,
   Fetched,
   ItemAvailability,
   LinkRef,
@@ -22,6 +25,12 @@ import type {
   SiloIdentity,
   SiloItemId,
 } from '../extension/interface.ts';
+import {
+  TELEGRAM_COMMAND_REPLY_KEY_BY_OUTCOME,
+  parseTelegramCommandMessages,
+  selectTelegramCommandLanguage,
+} from './command-messages.ts';
+import type { TelegramCommandMessages } from './command-messages.ts';
 
 /**
  * The built-in Telegram extension.
@@ -79,6 +88,8 @@ export interface TelegramUser {
   readonly first_name?: string;
   readonly last_name?: string;
   readonly username?: string;
+  /** Telegram's optional IETF language tag for the user's Telegram language setting. */
+  readonly language_code?: string;
 }
 
 /**
@@ -186,6 +197,11 @@ export interface TelegramMessage {
   readonly reply_to_message?: TelegramMessage;
   readonly external_reply?: TelegramExternalReplyInfo;
   readonly forward_origin?: TelegramMessageOrigin;
+  /** Legacy Bot API forwarding markers; any one of them marks a forwarded copy. */
+  readonly forward_from?: TelegramUser;
+  readonly forward_from_chat?: TelegramChat;
+  readonly forward_sender_name?: string;
+  readonly forward_date?: number;
 }
 
 export interface TelegramUpdate {
@@ -239,6 +255,12 @@ export interface TelegramExtensionOptions {
   /** The Bot API origin. Overridable for tests or a local Bot API server. */
   readonly apiBaseUrl?: string;
   /**
+   * Required operator-configured command text: the default language block and,
+   * in a later ticket, optional two-letter language overrides. No wording is
+   * built into this extension.
+   */
+  readonly commandMessages: TelegramCommandMessages;
+  /**
    * Long-poll timeout in seconds. Capped at 10 so the request settles inside
    * the injected HTTP client's default timeout.
    */
@@ -278,7 +300,7 @@ export const TELEGRAM_CREDENTIAL_HINT =
   'comments. Then paste the bot token supplied by @BotFather.';
 
 export function telegramExtension(
-  options: TelegramExtensionOptions = {},
+  options: TelegramExtensionOptions,
 ): SiloExtension<TelegramItem> {
   const apiBase = normalizedApiBase(options.apiBaseUrl);
   const id = options.id ?? TELEGRAM_EXTENSION_ID;
@@ -291,6 +313,7 @@ export function telegramExtension(
   );
   const pageSize = clampInteger(options.pageSize, DEFAULT_PAGE_SIZE, 1, 100);
   const now = options.now ?? (() => new Date());
+  const commandMessages = parseTelegramCommandMessages(options.commandMessages);
 
   const credentialFlow: CredentialFlow = {
     kind: 'pasteBotToken',
@@ -383,6 +406,27 @@ export function telegramExtension(
       }
 
       const items = new Map<string, Fetched<TelegramItem>>();
+      const stream: FetchStreamEntry<TelegramItem>[] = [];
+      const itemStreamIndex = new Map<string, number>();
+      const addItem = (entry: Fetched<TelegramItem> | undefined): void => {
+        if (entry === undefined) return;
+        const key = String(entry.itemId);
+        items.set(key, entry);
+        const placed = itemStreamIndex.get(key);
+        if (placed !== undefined) {
+          // A repeated update of the same item keeps its first stream position
+          // and carries the latest observation, matching the item map.
+          stream[placed] = { kind: 'item', item: entry };
+        } else {
+          itemStreamIndex.set(key, stream.length);
+          stream.push({ kind: 'item', item: entry });
+        }
+      };
+      let botUsernamePromise: Promise<string | undefined> | undefined;
+      const botUsername = (): Promise<string | undefined> => {
+        botUsernamePromise ??= fetchTelegramBotUsername(ctx, apiBase, credential);
+        return botUsernamePromise;
+      };
       let latestUpdateId = expectedBefore === undefined ? undefined : expectedBefore - 1;
       for (const update of eligible) {
         latestUpdateId =
@@ -390,16 +434,26 @@ export function telegramExtension(
             ? update.update_id
             : Math.max(latestUpdateId, update.update_id);
         if (update.channel_post !== undefined) {
-          recordChannelPost(state, update.channel_post, items);
+          addItem(recordChannelPost(state, update.channel_post));
         }
         if (update.edited_channel_post !== undefined) {
-          recordChannelPost(state, update.edited_channel_post, items);
+          addItem(recordChannelPost(state, update.edited_channel_post));
         }
         if (update.message !== undefined) {
-          recordMessage(state, update.message, items);
+          const message = update.message;
+          if (isRecord(message.chat) && message.chat.type === 'private') {
+            // A private-chat message is command input or ignored text; it is
+            // never a channel comment.
+            const request = await telegramCommandRequest(message, botUsername);
+            if (request !== undefined) {
+              stream.push({ kind: 'account-control', request });
+            }
+          } else {
+            addItem(recordMessage(state, message));
+          }
         }
         if (update.edited_message !== undefined) {
-          recordMessage(state, update.edited_message, items);
+          addItem(recordMessage(state, update.edited_message));
         }
       }
 
@@ -418,6 +472,14 @@ export function telegramExtension(
               item: { ...entry.item, avatar },
             });
           }
+        }
+      }
+      for (let index = 0; index < stream.length; index += 1) {
+        const entry = stream[index];
+        if (entry?.kind !== 'item') continue;
+        const latestItem = items.get(String(entry.item.itemId));
+        if (latestItem !== undefined) {
+          stream[index] = { kind: 'item', item: latestItem };
         }
       }
 
@@ -456,6 +518,7 @@ export function telegramExtension(
       state.polledAt = pollStarted.toISOString();
       return {
         items: [...items.values()],
+        stream,
         nextCursor: JSON.stringify(state),
         ...(lossWindows.length === 0 ? {} : { lossWindows }),
       };
@@ -572,6 +635,38 @@ export function telegramExtension(
         if (avatar !== undefined) profile = { ...profile, avatar };
       }
       return { kind: 'ok', profile };
+    },
+
+    async writeAccountControlConfirmation(
+      ctx: ExtensionContext,
+      identity: SiloIdentity,
+      request: AccountControlRequest,
+      outcome: AccountControlOutcome,
+      credential: string,
+    ): Promise<void> {
+      void identity;
+      const reply = parseTelegramCommandReplyRef(request.replyRef);
+      if (reply === undefined) {
+        ctx.logger.warn('Telegram command confirmation has no valid reply reference', {
+          authorIdentity: request.authorIdentity,
+          outcome,
+        });
+        return;
+      }
+      const block = selectTelegramCommandLanguage(commandMessages, reply.languageCode);
+      const text = block.replies[TELEGRAM_COMMAND_REPLY_KEY_BY_OUTCOME[outcome]];
+      try {
+        await telegramCall(ctx, apiBase, credential, 'sendMessage', {
+          chat_id: reply.chatId,
+          text,
+        });
+      } catch (error) {
+        ctx.logger.warn('Telegram command confirmation failed', {
+          authorIdentity: request.authorIdentity,
+          outcome,
+          error: redactSecret(errorText(error), credential),
+        });
+      }
     },
 
     classify: telegramClassify,
@@ -746,35 +841,31 @@ export function canonicalizeTelegramUrl(url: string): string | null {
 
 // -- update processing --------------------------------------------------------
 
-type FetchedMap = Map<string, Fetched<TelegramItem>>;
-
 function recordChannelPost(
   state: TelegramCursorState,
   message: TelegramMessage,
-  items: FetchedMap,
-): void {
+): Fetched<TelegramItem> | undefined {
   const snapshot = snapshotFromChannelMessage(message);
-  if (snapshot === undefined) return;
+  if (snapshot === undefined) return undefined;
   const key = keyOf(snapshot.channelChatId, snapshot.channelMessageId);
   state.posts[key] = snapshot;
-  items.set(`channel-post:${key}`, {
+  return {
     itemId: siloItemId(`channel-post:${key}`),
     item: { kind: 'channel-post', post: snapshot },
-  });
+  };
 }
 
 function recordMessage(
   state: TelegramCursorState,
   message: TelegramMessage,
-  items: FetchedMap,
-): void {
+): Fetched<TelegramItem> | undefined {
   if (message.is_automatic_forward === true) {
     registerAutomaticForward(state, message);
-    return;
+    return undefined;
   }
   const nativeParentKeys = parseNativeParentKeys(state, message);
   const subject = resolveCommentSubject(state, message, nativeParentKeys);
-  if (subject === undefined) return;
+  if (subject === undefined) return undefined;
   const key = keyOf(message.chat.id, message.message_id);
   state.links[key] = subject.key;
   registerThread(state, message, subject.key);
@@ -785,10 +876,129 @@ function recordMessage(
     registerAutomaticForward(state, reply);
   }
   const direct = isDirectCommentReply(nativeParentKeys, subject.key);
-  items.set(`comment:${key}`, {
+  return {
     itemId: siloItemId(`comment:${key}`),
     item: { kind: 'comment', message, subject: subject.snapshot, direct },
+  };
+}
+
+// -- private-chat blocklist commands -----------------------------------------
+
+interface TelegramCommandReplyRef {
+  readonly chatId: number;
+  readonly languageCode?: string;
+}
+
+function telegramCommandReplyRef(chatId: number, languageCode: unknown): string {
+  return JSON.stringify({
+    chatId,
+    ...(typeof languageCode === 'string' ? { languageCode } : {}),
   });
+}
+
+function parseTelegramCommandReplyRef(raw: string | undefined): TelegramCommandReplyRef | undefined {
+  if (typeof raw !== 'string' || raw === '') return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(parsed)) return undefined;
+  const chatId = parsed['chatId'];
+  if (!isSafeInteger(chatId) || chatId === 0) return undefined;
+  const languageCode = parsed['languageCode'];
+  return {
+    chatId,
+    ...(typeof languageCode === 'string' ? { languageCode } : {}),
+  };
+}
+
+async function fetchTelegramBotUsername(
+  ctx: ExtensionContext,
+  apiBase: string,
+  credential: string,
+): Promise<string | undefined> {
+  const result = await telegramCall(ctx, apiBase, credential, 'getMe');
+  if (!isRecord(result)) return undefined;
+  const username = result['username'];
+  return typeof username === 'string' && username !== '' ? username : undefined;
+}
+
+function isEligibleCommandMessage(
+  message: TelegramMessage,
+): message is TelegramMessage & { readonly from: TelegramUser; readonly text: string } {
+  if (!isRecord(message.chat) || message.chat.type !== 'private') return false;
+  if (!isSafeInteger(message.chat.id)) return false;
+  if (!isRecord(message.from) || !isSafeInteger(message.from.id)) return false;
+  if (message.from.is_bot === true) return false;
+  if (
+    message.forward_origin !== undefined ||
+    message.forward_from !== undefined ||
+    message.forward_from_chat !== undefined ||
+    message.forward_sender_name !== undefined ||
+    message.forward_date !== undefined ||
+    message.is_automatic_forward === true
+  ) {
+    return false;
+  }
+  return typeof message.text === 'string';
+}
+
+function asciiLowercase(value: string): string {
+  return value.replace(/[A-Z]/g, (character) =>
+    String.fromCharCode(character.charCodeAt(0) + ('a'.charCodeAt(0) - 'A'.charCodeAt(0))),
+  );
+}
+
+function telegramCommandTokens(text: string): readonly string[] {
+  const trimmed = text.trim();
+  return trimmed === '' ? [] : trimmed.split(/\s+/);
+}
+
+function commandTokenMayCarryBotUsername(token: string): boolean {
+  const lowered = asciiLowercase(token);
+  return lowered.startsWith('/webmention@') && lowered.length > '/webmention@'.length;
+}
+
+function recognizedTelegramCommandVerb(
+  tokens: readonly string[],
+  botUsername: string | undefined,
+): 'off' | 'on' | undefined {
+  if (tokens.length !== 2) return undefined;
+  const commandToken = tokens[0] ?? '';
+  const loweredCommand = asciiLowercase(commandToken);
+  if (loweredCommand !== '/webmention') {
+    if (!loweredCommand.startsWith('/webmention@')) return undefined;
+    const suffix = commandToken.slice('/webmention@'.length);
+    if (suffix === '') return undefined;
+    if (botUsername === undefined) return undefined;
+    if (asciiLowercase(suffix) !== asciiLowercase(botUsername)) return undefined;
+  }
+  const argument = asciiLowercase(tokens[1] ?? '');
+  if (argument === 'off') return 'off';
+  if (argument === 'on') return 'on';
+  return undefined;
+}
+
+async function telegramCommandRequest(
+  message: TelegramMessage,
+  botUsername: () => Promise<string | undefined>,
+): Promise<AccountControlRequest | undefined> {
+  if (!isEligibleCommandMessage(message)) return undefined;
+  const tokens = telegramCommandTokens(message.text);
+  if (tokens.length === 0) return undefined;
+  const needsUsername = commandTokenMayCarryBotUsername(tokens[0] ?? '');
+  const username = needsUsername ? await botUsername() : undefined;
+  const verb = recognizedTelegramCommandVerb(tokens, username);
+  // Ticket #3 implements the disable request only. `/webmention on` and every
+  // other private text stay silent and are consumed without a state change.
+  if (verb !== 'off') return undefined;
+  return {
+    authorIdentity: telegramAccountId(message.from.id),
+    intent: 'disable',
+    replyRef: telegramCommandReplyRef(message.chat.id, message.from.language_code),
+  };
 }
 
 interface ResolvedSubject {
@@ -1873,7 +2083,15 @@ async function telegramCall(
   ctx: ExtensionContext,
   apiBase: string,
   credential: string,
-  method: 'getMe' | 'getUpdates' | 'getUserProfilePhotos' | 'getFile' | 'getChat',
+  method:
+    | 'getMe'
+    | 'getUpdates'
+    | 'getUserProfilePhotos'
+    | 'getFile'
+    | 'getChat'
+    | 'sendMessage'
+    | 'setMyCommands'
+    | 'deleteMyCommands',
   params: Readonly<Record<string, string | number>> = {},
 ): Promise<unknown> {
   if (!/^[A-Za-z0-9_.:-]+$/.test(credential)) {

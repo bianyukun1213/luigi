@@ -9,6 +9,7 @@ import type { Configuration } from '../config/configuration.ts';
 import { AUTHOR_REFRESH_INTERVAL_MS } from '../core/author-refresh.ts';
 import type { AuthorProfileResult } from '../extension/interface.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { item, link, testCredentialCipher } from '../fixtures/harness.ts';
@@ -58,6 +59,7 @@ function configuration(dataDirectory: string): Configuration {
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: 'management-secret',
+      extensions: REQUIRED_EXTENSIONS,
     }),
   );
 }

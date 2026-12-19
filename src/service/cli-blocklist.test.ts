@@ -5,6 +5,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { runCli } from '../cli.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { item, link } from '../fixtures/harness.ts';
 import {
@@ -289,9 +290,10 @@ test('every blocklist subcommand with the service not running exits non-zero lik
       ownSites: ['own.example'],
       publicUrl: 'https://public.example',
       dataDir: scratch.dataDirectory,
-      listen: `127.0.0.1:${port}`,
-      adminToken: ADMIN_TOKEN,
-    }),
+          listen: `127.0.0.1:${port}`,
+          adminToken: ADMIN_TOKEN,
+          extensions: REQUIRED_EXTENSIONS,
+        }),
     'utf8',
   );
 

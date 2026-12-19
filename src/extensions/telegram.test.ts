@@ -35,6 +35,7 @@ import { SqliteRepository } from '../repository/sqlite.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
 import { startService } from '../service/service.ts';
+import { REQUIRED_COMMAND_MESSAGES, REQUIRED_EXTENSIONS } from './command-message-fixtures.ts';
 import { createExtensionRegistry } from './index.ts';
 import {
   TELEGRAM_CAPABILITIES,
@@ -368,6 +369,32 @@ async function startFakeTelegram(
       });
       return;
     }
+    if (method === 'sendMessage') {
+      const chatIdText = params.get('chat_id') ?? '';
+      const text = params.get('text');
+      if (chatIdText === '' || text === null) {
+        respondJson(response, 400, {
+          ok: false,
+          error_code: 400,
+          description: 'Bad Request: chat_id and text are required',
+        });
+        return;
+      }
+      respondJson(response, 200, {
+        ok: true,
+        result: {
+          message_id: 1,
+          date: 1,
+          chat: { id: Number(chatIdText), type: 'private' },
+          text,
+        },
+      });
+      return;
+    }
+    if (method === 'setMyCommands' || method === 'deleteMyCommands') {
+      respondJson(response, 200, { ok: true, result: true });
+      return;
+    }
     // Any other Bot API method is recorded above and refused.
     respondJson(response, 400, {
       ok: false,
@@ -397,6 +424,7 @@ function localExtension(
     apiBaseUrl: fake.server.origin,
     longPollTimeoutSeconds: 0,
     now,
+    commandMessages: REQUIRED_COMMAND_MESSAGES,
   });
 }
 
@@ -763,7 +791,7 @@ function pipelineFor(
 }
 
 test('the Telegram extension declares a paste-bot-token flow with admin instructions, no reactions or backfill, and its error mapping', () => {
-  const extension = telegramExtension();
+  const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
   assert.equal(extension.id, 'telegram');
   assert.equal(extension.displayName, 'Telegram');
   assert.equal(extension.credentialFlow.kind, 'pasteBotToken');
@@ -1450,6 +1478,7 @@ test('the routing snapshots carried in the cursor stay bounded and keep the newe
     apiBaseUrl: fake.server.origin,
     longPollTimeoutSeconds: 0,
     pageSize: 100,
+    commandMessages: REQUIRED_COMMAND_MESSAGES,
   });
   const identity = await extension.deriveIdentity(context(), TOKEN);
   let cursor: string | undefined;
@@ -2350,6 +2379,7 @@ test('the CLI connects a Telegram bot through the declared paste-bot-token flow 
     telegramExtension({
       apiBaseUrl: fake.server.origin,
       longPollTimeoutSeconds: 0,
+      commandMessages: REQUIRED_COMMAND_MESSAGES,
     }),
   );
   const service = await startService({
@@ -2360,6 +2390,7 @@ test('the CLI connects a Telegram bot through the declared paste-bot-token flow 
         dataDir: dataDirectory,
         listen: '127.0.0.1:0',
         adminToken,
+        extensions: REQUIRED_EXTENSIONS,
       }),
       { baseDir: directory },
     ),
@@ -2382,6 +2413,7 @@ test('the CLI connects a Telegram bot through the declared paste-bot-token flow 
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
       adminToken,
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );
@@ -3559,6 +3591,7 @@ test('the shipped registry applies the configured Telegram apiBaseUrl and ignore
       apiBaseUrl: fake.server.origin,
       longPollTimeoutSeconds: 0,
       pageSize: 7,
+      commandMessages: REQUIRED_COMMAND_MESSAGES,
     },
   });
   const extension = configured.get('telegram');
@@ -3572,10 +3605,16 @@ test('the shipped registry applies the configured Telegram apiBaseUrl and ignore
   assert.equal(getUpdates?.params.get('timeout'), '10', 'the extension keeps its own long-poll default');
   assert.equal(getUpdates?.params.get('limit'), '100', 'the extension keeps its own page-size default');
   // The default registry keeps the shipped ids and does not contact the fake.
-  const shipped = createExtensionRegistry();
+  const shipped = createExtensionRegistry({
+    telegram: { commandMessages: REQUIRED_COMMAND_MESSAGES },
+  });
   assert.deepEqual(shipped.ids(), ['mastodon', 'telegram']);
-  const nonObject = createExtensionRegistry({ telegram: 'not an object' });
-  assert.deepEqual(nonObject.ids(), ['mastodon', 'telegram']);
+  assert.throws(
+    () => createExtensionRegistry({ telegram: 'not an object' }),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message.includes('extensions.telegram.commandMessages'),
+  );
 });
 
 interface HeldS3Response {
@@ -4983,6 +5022,7 @@ async function startTelegramAuthorService(
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: TELEGRAM_AUTHOR_ADMIN_TOKEN,
+      extensions: REQUIRED_EXTENSIONS,
       avatarStorage: {
         endpoint: s3.server.origin,
         bucket: 'avatar-bucket',
@@ -5030,6 +5070,7 @@ async function startTelegramAuthorService(
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
       adminToken: TELEGRAM_AUTHOR_ADMIN_TOKEN,
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );

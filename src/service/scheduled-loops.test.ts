@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { parseConfiguration } from '../config/configuration.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { testCredentialCipher } from '../fixtures/harness.ts';
 import {
@@ -55,6 +56,7 @@ async function startWith(
     dataDir: join(directory, 'data'),
     listen: '127.0.0.1:0',
     adminToken: 'management-secret',
+    extensions: REQUIRED_EXTENSIONS,
   };
   let env: Record<string, string | undefined> | undefined;
   if (avatarStorage) {

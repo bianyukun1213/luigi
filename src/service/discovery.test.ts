@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { parseConfiguration } from '../config/configuration.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { testCredentialCipher } from '../fixtures/harness.ts';
 import { startServer } from '../fixtures/local-server.ts';
@@ -33,6 +34,7 @@ function configuration(dataDirectory: string) {
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: ADMIN_TOKEN,
+      extensions: REQUIRED_EXTENSIONS,
     }),
   );
 }

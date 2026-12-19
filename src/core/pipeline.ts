@@ -2,8 +2,11 @@ import type { DeliveryRunOptions, DeliveryRunSummary } from '../delivery/deliver
 import { DeliveryService, clearedAttemptFields } from '../delivery/delivery.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
 import type {
+  AccountControlOutcome,
+  AccountControlRequest,
   AuthorAvatar,
   ExtensionContext,
+  FetchStreamEntry,
   LossWindow,
   NormalizedInteraction,
   RedirectAuthorization,
@@ -481,8 +484,18 @@ export class Pipeline implements AuthorAvatarObserver {
     let unchanged = 0;
     let dropped = 0;
     let suppressed = 0;
+    let fetchedCount = 0;
+    const events: readonly FetchStreamEntry<never>[] =
+      fetched.stream ??
+      fetched.items.map((item) => ({ kind: 'item' as const, item }));
 
-    for (const fetchedItem of fetched.items) {
+    for (const event of events) {
+      if (event.kind === 'account-control') {
+        await this.#applyAccountControl(account, extension, event.request, credential);
+        continue;
+      }
+      fetchedCount += 1;
+      const fetchedItem = event.item;
       const classification = extension.classify(fetchedItem.item, account.identity);
       if (!isClassification(classification)) {
         throw new InvalidClassificationError(extension.id, classification);
@@ -629,7 +642,7 @@ export class Pipeline implements AuthorAvatarObserver {
 
     const cursorChanged = (fetched.nextCursor ?? latest.cursor) !== account.cursor;
     const result: PollResult = {
-      fetched: fetched.items.length,
+      fetched: fetchedCount,
       ownPosts,
       created,
       updated,
@@ -657,6 +670,64 @@ export class Pipeline implements AuthorAvatarObserver {
       cursorChanged,
     });
     return result;
+  }
+
+  /**
+   * Apply one extension-reported account-control request. The blocklist
+   * transition is authoritative and must succeed before any confirmation: a
+   * thrown transition propagates out of `recordPoll` before the cursor is
+   * saved. Confirmation write-back is best effort: a failure is logged without
+   * the transition being reverted or the poll failing.
+   */
+  async #applyAccountControl(
+    account: SiloAccountRecord,
+    extension: AnyExtension,
+    request: AccountControlRequest,
+    credential: string,
+  ): Promise<void> {
+    if (request.intent !== 'disable') {
+      throw new Error(`account control intent "${String(request.intent)}" is not supported yet`);
+    }
+    const result = await this.blocklist.disableAccount(account.extensionId, request.authorIdentity);
+    const outcome: AccountControlOutcome = result.outcome;
+    this.#logger.info('account control event applied', {
+      siloAccountId: account.id,
+      extensionId: account.extensionId,
+      authorIdentity: request.authorIdentity,
+      intent: request.intent,
+      outcome,
+      channelScope: formatChannelScope({ extensionId: account.extensionId, channelKey: '*' }),
+    });
+    const writeConfirmation = extension.writeAccountControlConfirmation;
+    if (writeConfirmation === undefined) {
+      this.#logger.warn('account control confirmation is not supported by the extension', {
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        authorIdentity: request.authorIdentity,
+        outcome,
+      });
+      return;
+    }
+    try {
+      await writeConfirmation.call(
+        extension,
+        this.#extensionContext(),
+        account.identity,
+        request,
+        outcome,
+        credential,
+      );
+    } catch {
+      // The extension owns redaction of its own confirmation diagnostics; the
+      // core logs only the author, outcome and scope so an unexpected error
+      // cannot copy private text or a credential.
+      this.#logger.warn('account control confirmation failed', {
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        authorIdentity: request.authorIdentity,
+        outcome,
+      });
+    }
   }
 
   /**

@@ -115,6 +115,12 @@ export interface BlocklistServiceOptions {
   readonly supportsExtensionWideScope?: (extensionId: string) => boolean;
 }
 
+export interface DisableAccountResult {
+  readonly outcome: 'newlyDisabled' | 'alreadyDisabled';
+  /** The extension-wide entry this author now has, created or already present. */
+  readonly entry: AccountBlocklistEntryRecord;
+}
+
 export interface AddBlocklistEntryOptions {
   /**
    * Runs after input validation and before any write. Management policy (for
@@ -215,6 +221,47 @@ export class BlocklistService {
    */
   async isBlocked(key: BlocklistEntryKey): Promise<boolean> {
     return this.#repo.isBlocklistedIncludingExtensionWide(key);
+  }
+
+  /**
+   * Apply the extension-wide disable transition for one author of one
+   * extension: atomically check for the reserved `*` entry and insert it when
+   * absent. A newly inserted row reports `newlyDisabled`; an existing row is
+   * left untouched (same creation time) and reports `alreadyDisabled`.
+   * Per-channel rows do not count as globally disabled. Other authors, other
+   * extensions and the author's other silo identities are never selected.
+   */
+  async disableAccount(extensionId: string, authorIdentity: string): Promise<DisableAccountResult> {
+    if (
+      typeof extensionId !== 'string' ||
+      extensionId.trim() === '' ||
+      /\s/.test(extensionId) ||
+      extensionId.includes(':')
+    ) {
+      throw new BlocklistValidationError(
+        'extensionId must be a non-empty extension id without whitespace or a colon',
+      );
+    }
+    const key = validateEntryInput({ scope: `${extensionId}:*`, authorIdentity });
+    this.#validateScopeSupport(key.scope);
+    const { entry, created } = await this.#repo.addBlocklistEntryIfAbsent(key);
+    const outcome = created ? 'newlyDisabled' : 'alreadyDisabled';
+    this.#logger.info('account blocklist control applied', {
+      extensionId,
+      channelScope: formatChannelScope(key.scope),
+      authorIdentity: key.authorIdentity,
+      intent: 'disable',
+      outcome,
+      created,
+      entry: {
+        scope: formatChannelScope(entry.scope),
+        extensionId: entry.scope.extensionId,
+        channelKey: entry.scope.channelKey,
+        authorIdentity: entry.authorIdentity,
+        createdAt: entry.createdAt.toISOString(),
+      },
+    });
+    return { outcome, entry };
   }
 
   /**
