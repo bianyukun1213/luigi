@@ -107,6 +107,15 @@ export interface Capabilities {
   readonly canBackfillHistory: boolean;
   /** True where the core can refetch one item cheaply for a source-page render. */
   readonly supportsSingleItemFetch: boolean;
+  /**
+   * True where operator blocklist management accepts an extension-wide entry
+   * for this extension, stored under the reserved native channel key `*`.
+   * Absent or false rejects wildcard management input for the extension;
+   * exact per-channel and account-scoped entries keep working unchanged.
+   * Admission consults any stored extension-wide entry for the extension the
+   * interaction belongs to, regardless of this declaration.
+   */
+  readonly supportsExtensionWideBlocklist?: boolean;
 }
 
 // ---------------------------------------------------------------------------

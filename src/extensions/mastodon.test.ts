@@ -150,6 +150,11 @@ test('the Mastodon extension declares a read-only redirect flow, its capabilitie
   assert.deepEqual(extension.capabilities, MASTODON_CAPABILITIES);
   assert.equal(extension.capabilities.canEnumerateReactions, true);
   assert.equal(extension.capabilities.supportsSingleItemFetch, true);
+  assert.equal(
+    extension.capabilities.supportsExtensionWideBlocklist,
+    false,
+    'Mastodon accepts no extension-wide blocklist wildcard scope',
+  );
   assert.deepEqual(extension.pollBounds, MASTODON_POLL_BOUNDS);
   assert.ok(MASTODON_POLL_BOUNDS.minMs < MASTODON_POLL_BOUNDS.maxMs);
 });

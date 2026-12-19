@@ -1144,6 +1144,20 @@ export class SqliteRepository implements Repository {
     return row !== undefined;
   }
 
+  async isBlocklistedIncludingExtensionWide(key: BlocklistEntryKey): Promise<boolean> {
+    const row = this.#one(
+      `SELECT 1 AS present FROM account_blocklist
+        WHERE extension_id = ?
+          AND (channel_key = ? OR channel_key = '*')
+          AND author_identity = ?
+        LIMIT 1`,
+      key.scope.extensionId,
+      key.scope.channelKey,
+      key.authorIdentity,
+    );
+    return row !== undefined;
+  }
+
   // -- internals -------------------------------------------------------------
 
   #configure(): void {

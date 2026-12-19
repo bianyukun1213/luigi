@@ -610,4 +610,13 @@ export interface Repository {
   removeBlocklistEntry(key: BlocklistEntryKey): Promise<boolean>;
   /** Whether the exact `(extensionId, channelKey, authorIdentity)` tuple is present. */
   isBlocklisted(key: BlocklistEntryKey): Promise<boolean>;
+  /**
+   * Whether a newly observed interaction in this channel scope is refused:
+   * the exact `(extensionId, channelKey, authorIdentity)` tuple is present,
+   * or an extension-wide entry `(extensionId, '*', authorIdentity)` exists
+   * for the same extension. The author identity compare remains exact and
+   * case-sensitive, and another extension id or another author never matches.
+   * {@link isBlocklisted} stays the exact membership lookup.
+   */
+  isBlocklistedIncludingExtensionWide(key: BlocklistEntryKey): Promise<boolean>;
 }

@@ -48,6 +48,8 @@ export const MASTODON_CAPABILITIES: Capabilities = {
   canEnumerateReactions: true,
   canBackfillHistory: true,
   supportsSingleItemFetch: true,
+  // Mastodon entries stay bound to the account-scoped channel scope.
+  supportsExtensionWideBlocklist: false,
 };
 
 export interface MastodonAccount {

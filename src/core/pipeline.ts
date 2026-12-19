@@ -234,7 +234,12 @@ export class Pipeline implements AuthorAvatarObserver {
     this.#avatarStorage = options.avatarStorage;
     this.#onAvatarWork = options.onAvatarWork;
     this.#random = options.random ?? Math.random;
-    this.blocklist = new BlocklistService({ repo: options.repo, logger: this.#logger });
+    this.blocklist = new BlocklistService({
+      repo: options.repo,
+      logger: this.#logger,
+      supportsExtensionWideScope: (extensionId) =>
+        this.#registry.get(extensionId)?.capabilities.supportsExtensionWideBlocklist === true,
+    });
     this.#delivery = new DeliveryService({
       repo: options.repo,
       transport: options.transport,
