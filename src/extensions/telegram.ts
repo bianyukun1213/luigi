@@ -30,7 +30,7 @@ import {
   parseTelegramCommandMessages,
   selectTelegramCommandLanguage,
 } from './command-messages.ts';
-import type { TelegramCommandMessages } from './command-messages.ts';
+import type { TelegramCommandLanguageBlock, TelegramCommandMessages } from './command-messages.ts';
 
 /**
  * The built-in Telegram extension.
@@ -314,6 +314,10 @@ export function telegramExtension(
   const pageSize = clampInteger(options.pageSize, DEFAULT_PAGE_SIZE, 1, 100);
   const now = options.now ?? (() => new Date());
   const commandMessages = parseTelegramCommandMessages(options.commandMessages);
+  const registrationKeys: readonly string[] = [
+    'default',
+    ...Object.keys(commandMessages).filter((code) => code !== 'default'),
+  ];
 
   const credentialFlow: CredentialFlow = {
     kind: 'pasteBotToken',
@@ -666,6 +670,57 @@ export function telegramExtension(
           outcome,
           error: redactSecret(errorText(error), credential),
         });
+      }
+    },
+
+    desiredRegistrations(identity: SiloIdentity): readonly string[] {
+      void identity;
+      return registrationKeys;
+    },
+
+    async applyRegistration(
+      ctx: ExtensionContext,
+      identity: SiloIdentity,
+      key: string,
+      desired: boolean,
+      credential: string,
+    ): Promise<void> {
+      void identity;
+      const scope = JSON.stringify({ type: 'all_private_chats' });
+      if (desired) {
+        let block: TelegramCommandLanguageBlock | undefined;
+        if (key === 'default') {
+          block = commandMessages.default;
+        } else if (/^[a-z]{2}$/.test(key) && Object.prototype.hasOwnProperty.call(commandMessages, key)) {
+          block = commandMessages[key];
+        }
+        if (block === undefined) {
+          throw new SiloError(`Telegram command menu language "${key}" is not configured`, 400);
+        }
+        const commands = JSON.stringify([
+          { command: 'webmention', description: block.menuDescription },
+        ]);
+        const params: Record<string, string | number> = { scope, commands };
+        if (key !== 'default') params['language_code'] = key;
+        const result = await telegramCall(ctx, apiBase, credential, 'setMyCommands', params);
+        if (result !== true) {
+          throw new SiloError('Telegram setMyCommands returned an unexpected result', 502);
+        }
+        return;
+      }
+      // The fallback list is always reasserted by configuration and is never
+      // removed. Dedicated language lists may be removed after configuration
+      // drops them and the durable registration record asks for cleanup.
+      if (key === 'default') return;
+      if (!/^[a-z]{2}$/.test(key)) {
+        throw new SiloError(`Telegram command menu language "${key}" is invalid`, 400);
+      }
+      const result = await telegramCall(ctx, apiBase, credential, 'deleteMyCommands', {
+        scope,
+        language_code: key,
+      });
+      if (result !== true) {
+        throw new SiloError('Telegram deleteMyCommands returned an unexpected result', 502);
       }
     },
 

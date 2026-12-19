@@ -28,9 +28,10 @@ temporary directory.
    subdirectory), own-site domains, data directory, listener address, and a
    long random management token. Keep the required
    `extensions.telegram.commandMessages.default` block and replace its sample
-   wording with the confirmation text you approve. The default config path is
-   `./luigi.config.json`; pass `--config <path>` (or `-c <path>`) to `serve` and
-   to every client command to use another file.
+   wording with the confirmation text you approve; add optional two-letter
+   language blocks such as `zh` when you want dedicated translations. The
+   default config path is `./luigi.config.json`; pass `--config <path>` (or
+   `-c <path>`) to `serve` and to every client command to use another file.
 
 3. Generate the two secrets separately. This prints 32 random bytes as 64 hex
    characters for `LUIGI_ENCRYPTION_KEY`, and a 48-character token for
@@ -132,7 +133,7 @@ top-level settings are read once at startup.
 | `dataDir` | Yes | Non-empty directory path holding the SQLite database. A relative path is resolved against the config file's directory. It is created if absent. One process at a time may hold this directory. |
 | `listen` | Yes | `host:port` for the single HTTP listener. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the unspecified wildcard `0.0.0.0` / `::`. Only the `host:port` syntax and port range are validated. Port `0` asks the operating system for a free port and is useful in tests. A wildcard bind accepts loopback connections; local management links and the OAuth callback use `127.0.0.1` or `::1`. The deployment's firewall, security group, or container network controls which networks can reach the listener. |
 | `adminToken` | Yes | Non-empty management token used verbatim. The CLI sends it in `Authorization: Bearer`; the browser enters with `<admin root>?token=…` (`/admin` or `/luigi/admin`), receives an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
-| `extensions` | Yes | JSON object keyed by registered extension id. It must contain `telegram.commandMessages.default`, even when no Telegram account is connected; see [Telegram command messages](#telegram-command-messages). `telegram` also reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint). `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`. |
+| `extensions` | Yes | JSON object keyed by registered extension id. It must contain `telegram.commandMessages` with the required `default` block and any optional two-letter language blocks, even when no Telegram account is connected; see [Telegram command messages](#telegram-command-messages). `telegram` also reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint). `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`. |
 | `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`; omit it or set it to `null` to keep direct connections, as the starter sample does. Port defaults to `80`. Credentials, a path, query, fragment, any other scheme, and port `0` fail startup naming `outboundProxy`. It carries extension traffic and configured avatar uploads; see [Outbound proxy for silo traffic](#outbound-proxy-for-silo-traffic). |
 | `avatarStorage` | No | Optional S3-compatible store for immutable, content-addressed avatars. Requires `endpoint`, `bucket`, and `publicBaseUrl`; `region` defaults to `auto`, `keyPrefix` to `avatars/`, and `forcePathStyle` to `false`. Credentials come only from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with optional `AWS_SESSION_TOKEN`. Omit the block to disable avatar work while profile text still renders. See [Avatar storage](#avatar-storage-optional). |
 | `logging` | No | Optional object controlling the `serve` log files. Every field is optional: `directory` defaults to `<dataDir>/logs` (relative values resolve against the config file's directory, absolute paths are kept), `fileName` to `luigi-%DATE%.log` (a plain file name containing `%DATE%`), `level` to `info` (`debug`, `info`, `warn`, or `error`), `maxSize` to `20m`, `maxFiles` to `14d`, and `zippedArchive` to `true`. Omitting `logging` uses all defaults. See [Logs and diagnosis](#logs-and-diagnosis). |
@@ -149,10 +150,11 @@ config change affects the next start.
 ### Telegram command messages
 
 Every parsed configuration carries an `extensions` object with a
-`telegram.commandMessages` object. This version requires exactly the `default`
-language block; optional two-letter language blocks are not accepted yet. The
-block has one `menuDescription` and a `replies` object with all four outcome
-keys:
+`telegram.commandMessages` object. It must contain the `default` language
+block. Beside `default`, you may add any dedicated block keyed by a two-letter
+lowercase ISO 639-1 language code such as `zh` or `en`. Every block, including
+each optional one, has one `menuDescription` and a `replies` object with all
+four outcome keys:
 
 ```json
 {
@@ -167,6 +169,15 @@ keys:
             "webmentionEnabled": "Webmentions are now on for your comments.",
             "webmentionAlreadyEnabled": "Webmentions are already on for your comments."
           }
+        },
+        "zh": {
+          "menuDescription": "发送 /webmention off 或 /webmention on，控制你的评论是否发送 Webmention。",
+          "replies": {
+            "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
+            "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",
+            "webmentionEnabled": "现在开始，你的评论会恢复发送 Webmention。",
+            "webmentionAlreadyEnabled": "你的评论已经开启 Webmention。"
+          }
         }
       }
     }
@@ -174,15 +185,63 @@ keys:
 }
 ```
 
+`default` is required and is the named fallback block; it need not be English.
+Every other key must be a two-letter lowercase ISO 639-1 code. Unknown keys,
+malformed codes such as `english`, `ZH`, `z` or `zh-hans`, and an unknown
+two-letter code such as `xx` fail startup. Each configured language block is
+all-or-nothing: missing, partial, blank, wrong-typed, unknown or overlong
+fields fail startup with a `ConfigurationError` naming the complete path,
+including the language code and field (for example
+`extensions.telegram.commandMessages.zh.menuDescription`). Fields in one
+language block never fall back independently to another block.
+
 `menuDescription` must contain at least one non-whitespace character and be
 3–256 characters long. Each reply must contain at least one non-whitespace
-character and fit Telegram's 4096-character message limit. Missing, blank,
-wrong-typed, unknown or overlong values fail startup with a
-`ConfigurationError` naming the complete path, including the language block and
-field. `webmentionEnabled` and `webmentionAlreadyEnabled` are the confirmations
-for `/webmention on`; all four outcome replies are used. No default wording
-exists in code: configured strings are stored and sent verbatim. Text and
-language changes take effect after restart.
+character and fit Telegram's 4096-character message limit.
+`webmentionDisabled`, `webmentionAlreadyDisabled`, `webmentionEnabled` and
+`webmentionAlreadyEnabled` mean: this command added `telegram:*`; `telegram:*`
+already existed; this command removed at least one Telegram entry; and this
+author had no Telegram entries to remove. All four outcome replies are used.
+No default wording exists in code: configured strings are stored and sent
+verbatim.
+
+#### Language selection and menus
+
+For a confirmation, luigi reads `from.language_code` on the incoming private
+message, lowercases it and takes its primary subtag before `-` or `_`, so
+`zh-hans` uses the configured `zh` block and `en-GB` uses `en`. A missing,
+unconfigured or unrecognized value uses `default`, including when `default` is
+not English. Language is read fresh for every command and never stored for an
+author. The syntax stays fixed in every language: `/webmention`, `off` and
+`on` accept no translated aliases.
+
+For every connected Telegram bot account, luigi registers exactly one
+`all_private_chats` command, `webmention`, with `setMyCommands`: once without
+`language_code` using the `default` `menuDescription`, and once per configured
+dedicated code with that `language_code` and its block's description. Each
+call sets a complete one-entry command list. This **replaces
+operator-configured private-chat command lists in those managed languages and
+scopes**; there is no read-and-merge of existing commands. Group scopes, other
+scopes and dedicated operator lists for languages luigi has never managed stay
+untouched. Telegram itself falls back to the `default` menu for unconfigured
+languages.
+
+Registration runs at service startup for every connected account and after a
+successful connect, reconnect or token replacement, using the account's
+current credential. Startup and connect always reassert every configured
+language, overwriting retained descriptions with current text. A successful
+registration is remembered in-process and is not sent again on every poll. A
+transient or rate-limited per-account, per-language failure is logged and
+retried on later polls for that failed language only; successful sibling
+languages are not resent. A permanent failure (including a 401/403 response)
+is logged with token-redacted diagnostics for operator action and is not
+retried on every poll; it is attempted again after restart or reconnect. Menu
+failures never disable the account or block comments, blocklist changes or
+Webmention delivery. Text, language or menu-description changes take effect
+after restart. Removing a language from configuration stops registering it
+after restart; the previously registered dedicated Telegram menu is retained
+for now, with durable deletion of removed-language menus planned as a later
+cleanup capability.
 
 The one required environment variable is `LUIGI_ENCRYPTION_KEY`. It holds the
 single AES-256-GCM key as exactly 64 hexadecimal characters (32 bytes). A
@@ -551,8 +610,11 @@ case-insensitively. Surrounding whitespace and repeated separators are
 tolerated. Wrong bot suffixes, a suffix on the argument, extra tokens,
 punctuation, abbreviations, translated verbs and every other private text are
 invalid: they are consumed silently with no reply and no state change. There is
-no help, usage or error message. Menu registration and optional language blocks
-are not implemented yet; the required reply keys for both commands exist now.
+no help, usage or error message. Commands keep this fixed English syntax in
+every configured language; only the menu descriptions and confirmation replies
+are localized. See [Language selection and menus](#language-selection-and-menus)
+for how the reply block is selected and how luigi registers the private-chat
+`/webmention` menu.
 
 The core applies each transition in Telegram `update_id` order as it consumes
 the poll's ordered stream. `/webmention off` atomically checks for the sender's
@@ -582,7 +644,11 @@ is created, `webmentionAlreadyDisabled` when the wildcard already existed,
 configured text is sent verbatim as plain text, with newlines preserved and no
 `parse_mode`, markup interpretation, interpolation or generated prefix or
 suffix; the reply does not quote the instruction. The confirmation is best
-effort for both commands. A network error, rate limit or Bot API error from
+effort for both commands. The reply is selected from the single language block
+chosen by the message's `from.language_code` primary subtag (with `default` as
+fallback), so a regional tag such as `zh-hans` uses the configured `zh` block
+and an absent, unconfigured or unrecognized language uses `default`. A network
+error, rate limit or Bot API error from
 `sendMessage` is caught and logged as a token-redacted warning; the committed
 blocklist change stays, the update is consumed, later work in the batch
 continues and there is no automatic retry. Repeating either command sends a
@@ -870,9 +936,13 @@ restart resumes from the last confirmed offset. With avatar storage configured
 it calls `getUserProfilePhotos`, `getChat` (for a `sender_chat`'s ChatFullInfo
 photo), and `getFile`, then downloads the returned file path from the configured
 Bot API base; without avatar storage it makes only the `getMe` and `getUpdates`
-calls, plus one `sendMessage` per applied private-chat command confirmation and
-an extra `getMe` only when a private message needs the bot-username suffix
-compared, and performs no photo lookup or download. The Bot API has no history or back-fill call
+calls, one `sendMessage` per applied private-chat command confirmation,
+`setMyCommands` when registering the configured private-chat menus at service
+startup or connect/reconnect and when retrying a transient menu-registration
+failure on a later poll, and an extra `getMe` only when a private message needs
+the bot-username suffix compared, and performs no photo lookup or download.
+Registration failures never disable the account or stop comment polling or
+delivery. The Bot API has no history or back-fill call
 for a bot and no channel-post reaction list, so the extension declares both
 capabilities unsupported. Only comments whose immediate native reply target is
 the channel post itself, its automatic-forward copy in the linked discussion
