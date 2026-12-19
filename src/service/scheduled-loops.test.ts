@@ -49,7 +49,7 @@ async function waitFor(predicate: () => boolean, what: string, timeoutMs = 8_000
 }
 
 async function startWith(
-  intervals: { deliveryIntervalMs: number; discoveryIntervalMs: number },
+  intervals: { deliveryIntervalMs: number; discoveryIntervalMs: number; idleSleepMs?: number },
   waitUntil: WaitUntil,
 ): Promise<{ service: ConfiguredService; directory: string }> {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-scheduled-loops-'));
@@ -81,25 +81,25 @@ async function startWith(
   }
 }
 
-test('service waitUntil receives the delivery and discovery wait targets and shutdown cancels both', async () => {
+test('service waitUntil receives the delivery, discovery and poll wait targets and shutdown cancels all of them', async () => {
   const wait = recordingWait();
   const { service, directory } = await startWith(
     { deliveryIntervalMs: 25, discoveryIntervalMs: 75 },
     wait.waitUntil,
   );
   try {
-    await waitFor(() => wait.calls.length >= 2, 'both service loops to wait');
+    await waitFor(() => wait.calls.length >= 3, 'the three service loops to wait');
 
     const targets = wait.calls.map((call) => call.at.toISOString()).sort();
     assert.deepEqual(
       targets,
-      ['2030-01-01T00:00:00.025Z', '2030-01-01T00:00:00.075Z'],
-      'delivery waits its 25ms interval and discovery its 75ms interval, measured from the injected clock',
+      ['2030-01-01T00:00:00.025Z', '2030-01-01T00:00:00.075Z', '2030-01-01T00:00:30.000Z'],
+      'delivery waits 25ms, discovery 75ms, and the poll scheduler its default 30s ceiling, all measured from the injected clock',
     );
     assert.equal(
       wait.calls.every((call) => !call.signal.aborted),
       true,
-      'both waits are live while the service runs',
+      'all three waits are live while the service runs',
     );
   } finally {
     await service.stop();
@@ -109,7 +109,7 @@ test('service waitUntil receives the delivery and discovery wait targets and shu
   assert.equal(
     wait.calls.every((call) => call.signal.aborted),
     true,
-    'stopping the service cancels both waits',
+    'stopping the service cancels all three waits',
   );
 });
 
@@ -120,15 +120,51 @@ test('service delivery and discovery intervals keep their one-millisecond floor'
     wait.waitUntil,
   );
   try {
-    await waitFor(() => wait.calls.length >= 2, 'both service loops to wait');
+    await waitFor(() => wait.calls.length >= 3, 'the three service loops to wait');
 
     assert.deepEqual(
-      wait.calls.map((call) => call.at.toISOString()),
-      ['2030-01-01T00:00:00.001Z', '2030-01-01T00:00:00.001Z'],
-      'both intervals are raised to 1ms',
+      wait.calls.map((call) => call.at.toISOString()).sort(),
+      ['2030-01-01T00:00:00.001Z', '2030-01-01T00:00:00.001Z', '2030-01-01T00:00:30.000Z'],
+      'both service intervals are raised to 1ms while the poll scheduler keeps its own idle ceiling',
     );
   } finally {
     await service.stop();
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('service waitUntil receives the poll scheduler wait target and shutdown cancels it', async () => {
+  const wait = recordingWait();
+  const { service, directory } = await startWith(
+    { deliveryIntervalMs: 25, discoveryIntervalMs: 75, idleSleepMs: 40 },
+    wait.waitUntil,
+  );
+  try {
+    await waitFor(() => wait.calls.length >= 3, 'all three loops to wait');
+
+    const targets = wait.calls.map((call) => call.at.toISOString()).sort();
+    assert.deepEqual(
+      targets,
+      [
+        '2030-01-01T00:00:00.025Z',
+        '2030-01-01T00:00:00.040Z',
+        '2030-01-01T00:00:00.075Z',
+      ],
+      'the poll scheduler waits its idle ceiling, measured from the injected clock',
+    );
+    assert.equal(
+      wait.calls.every((call) => !call.signal.aborted),
+      true,
+      'all three waits are live while the service runs',
+    );
+  } finally {
+    await service.stop();
+    rmSync(directory, { recursive: true, force: true });
+  }
+
+  assert.equal(
+    wait.calls.every((call) => call.signal.aborted),
+    true,
+    'stopping the service cancels the poll wait too',
+  );
 });

@@ -7,9 +7,11 @@ import { SiloError } from '../extension/interface.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { Walkthrough } from '../fixtures/harness.ts';
 import { walkthrough } from '../fixtures/harness.ts';
+import { fields, one } from '../fixtures/test-doubles.ts';
 import type { SiloAccountRecord } from '../repository/interface.ts';
 import type { PollAccount, PollSchedulerOptions } from './poll-scheduler.ts';
 import { PollScheduler } from './poll-scheduler.ts';
+import type { WaitUntil } from './scheduled-loop.ts';
 
 /**
  * The poll cadence: when each account is next asked, and what is remembered
@@ -43,6 +45,22 @@ function countingPoll(seen: string[], outcome = { created: 1, updated: 0 }): Pol
     seen.push(siloAccountId);
     return outcome;
   };
+}
+
+interface WaitCall {
+  readonly at: Date;
+  readonly signal: AbortSignal;
+}
+
+/** A wait the test controls by hand, resolving early on abort like the shipped one. */
+function recordingWait(): { calls: WaitCall[]; waitUntil: WaitUntil } {
+  const calls: WaitCall[] = [];
+  const waitUntil: WaitUntil = (at, signal) =>
+    new Promise<void>((resolve) => {
+      calls.push({ at, signal });
+      signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+  return { calls, waitUntil };
 }
 
 /** A poll that found nothing new, which is what lengthens the interval. */
@@ -347,54 +365,108 @@ test('after a restart the next poll runs at the time that was already scheduled'
 test('the loop polls what is due, waits for the next run, and gives up its place on stop', async () => {
   const w = await walkthrough({ extension: fakeExtension({ pollBounds: FAST }) });
   const polled: string[] = [];
-  const slept: number[] = [];
-  const scheduler = schedulerFor(w, countingPoll(polled), {
-    sleep: (ms, signal) =>
-      new Promise<void>((resolve) => {
-        slept.push(ms);
-        signal.addEventListener('abort', () => resolve(), { once: true });
-      }),
-  });
+  const wait = recordingWait();
+  const scheduler = schedulerFor(w, countingPoll(polled), { waitUntil: wait.waitUntil });
 
   scheduler.start();
   await settle();
   assert.deepEqual(polled, [w.account.id], 'the loop polls a due account on its own');
-  assert.equal(slept.length, 1, 'and then waits rather than spinning');
+  assert.equal(wait.calls.length, 1, 'and then waits rather than spinning');
+  const target = wait.calls[0]?.at;
+  assert.ok(target !== undefined);
+  const scheduled = await accountOf(w);
+  assert.equal(
+    target.getTime(),
+    scheduled.nextPollAt?.getTime(),
+    'the wait asks for the absolute run the pass just scheduled',
+  );
+  const waitMs = target.getTime() - w.clock.now().getTime();
   assert.ok(
-    slept[0] !== undefined && slept[0] >= FAST.minMs && slept[0] <= FAST.minMs * 1.1,
-    `the wait of ${String(slept[0])}ms is the interval that was just scheduled`,
+    waitMs >= FAST.minMs && waitMs <= FAST.minMs * 1.1,
+    `the wait target is ${waitMs}ms out, the interval that was just scheduled`,
   );
 
   await scheduler.stop();
   await settle();
   assert.equal(polled.length, 1, 'and nothing runs after it is stopped');
+  assert.equal(wait.calls[0]?.signal.aborted, true, 'stopping cancels the pending wait');
 });
 
 test('the loop looks again on its own ceiling, however far out the next run is', async () => {
   const w = await walkthrough({ extension: fakeExtension({ pollBounds: DEFAULT_BOUNDS }) });
-  const slept: number[] = [];
-  const scheduler = schedulerFor(w, quietPoll, {
-    idleSleepMs: 5_000,
-    sleep: (ms, signal) =>
-      new Promise<void>((resolve) => {
-        slept.push(ms);
-        signal.addEventListener('abort', () => resolve(), { once: true });
-      }),
-  });
+  const wait = recordingWait();
+  const scheduler = schedulerFor(w, quietPoll, { idleSleepMs: 5_000, waitUntil: wait.waitUntil });
 
   scheduler.start();
   await settle();
   assert.deepEqual(
-    slept,
-    [5_000],
-    'the next run is a full minute out, and the loop still comes back to look',
+    wait.calls.map((call) => call.at.toISOString()),
+    ['2026-01-01T00:00:05.000Z'],
+    'the next run is a full minute out, and the loop comes back at its idle ceiling',
+  );
+  const scheduled = await accountOf(w);
+  assert.ok(
+    (scheduled.nextPollAt?.getTime() ?? 0) > (wait.calls[0]?.at.getTime() ?? 0),
+    'the stored run is later than the ceiling the loop waited for',
+  );
+
+  await scheduler.stop();
+});
+
+test('the loop wakes to poll newly due work without waiting out its wait', async () => {
+  const w = await walkthrough({ extension: fakeExtension({ pollBounds: FAST }) });
+  const polled: string[] = [];
+  const wait = recordingWait();
+  const scheduler = schedulerFor(w, countingPoll(polled), { waitUntil: wait.waitUntil });
+
+  scheduler.start();
+  await settle();
+  assert.deepEqual(polled, [w.account.id]);
+  assert.equal(wait.calls.length, 1);
+
+  const second = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@carol@fake.example', displayName: 'Carol' },
+    credential: 'another-credential',
+  });
+  scheduler.wake();
+  await settle();
+
+  assert.equal(wait.calls[0]?.signal.aborted, true, 'the pending wait is cancelled');
+  assert.deepEqual(polled, [w.account.id, second.id], 'the newly due account is polled right away');
+  assert.equal(wait.calls.length, 2, 'and the loop waits again on its new schedule');
+  assert.ok(
+    (wait.calls[1]?.at.getTime() ?? 0) > w.clock.now().getTime(),
+    'the new wait targets the earliest scheduled run',
+  );
+
+  await scheduler.stop();
+});
+
+test('a pass that cannot complete is logged with the poll failure message and retried on the idle ceiling', async () => {
+  const w = await walkthrough({
+    extension: fakeExtension({ pollBounds: { minMs: 0, maxMs: 1_000 } }),
+  });
+  const wait = recordingWait();
+  const scheduler = schedulerFor(w, quietPoll, { idleSleepMs: 5_000, waitUntil: wait.waitUntil });
+
+  scheduler.start();
+  await settle();
+
+  const failure = one(w.logger.entries, 'the poll loop could not complete a pass');
+  assert.equal(failure.level, 'error');
+  assert.match(String(fields(failure).error), /unusable poll bounds/);
+  assert.deepEqual(
+    wait.calls.map((call) => call.at.toISOString()),
+    ['2026-01-01T00:00:05.000Z'],
+    'the loop falls back to the idle ceiling instead of stopping or spinning',
   );
 
   await scheduler.stop();
 });
 
 test('the shipped wait is cut short by a stop rather than waited out', async () => {
-  // No injected sleep: this is the real timer, with the next run a minute away.
+  // No injected wait: this is the real timer, with the next run a minute away.
   const w = await walkthrough({ extension: fakeExtension({ pollBounds: DEFAULT_BOUNDS }) });
   const scheduler = schedulerFor(w, quietPoll);
 
