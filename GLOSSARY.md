@@ -92,6 +92,9 @@ _Avoid_: offset, checkpoint, watermark
 **own post**: One of the **user**'s own posts on a silo, fetched not because it becomes a Webmention but because **interactions** on it do. Distinct from an item classified as neither, which is discarded.
 _Avoid_: original, source post
 
+**silo permalink**: The public address of the silo-native post carrying one **interaction**. The same address can identify an **own post** when other interactions happen on that post.
+_Avoid_: original post, original URL, source URL
+
 **boost**: Mastodon's and Bluesky's term for reshaping someone else's post into one's own timeline. Maps to the `repost-of` interaction type.
 _Avoid_: retweet, share, reblog
 
