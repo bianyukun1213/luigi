@@ -143,6 +143,17 @@ For accounts on additional instances, add entries whose ids begin with
 alias is a separate registered extension and keeps its own credential and
 schedule.
 
+The Mastodon extension turns only a direct comment into an `in-reply-to`
+interaction: the reply's immediate parent (`in_reply_to_id`) must be one of
+your tracked own posts. A reply to another comment stays in the poll but is
+classified as nothing, so it counts in the poll's `dropped` total and creates
+no interaction, source page, target, avatar job or delivery. This rule applies
+to polls and single-item page refreshes. Favourites and boosts remain `like-of`
+and `repost-of` interactions, and a direct reply that also quotes another
+status remains one `in-reply-to` interaction with its quote links. Nested-reply
+pages published before this rule keep their permanent URLs, stored profiles,
+avatars and pending work unchanged.
+
 ### Connecting Telegram
 
 `luigi` also ships a `telegram` extension that reads comments on a channel's
