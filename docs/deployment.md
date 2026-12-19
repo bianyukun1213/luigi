@@ -132,7 +132,7 @@ top-level settings are read once at startup.
 | `adminToken` | Yes | Non-empty management token used verbatim. The CLI sends it in `Authorization: Bearer`; the browser enters with `<admin root>?token=…` (`/admin` or `/luigi/admin`), receives an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
 | `extensions` | No | JSON object keyed by registered extension id. `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`. `telegram` reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint). Omit the object when there are no per-extension settings. |
 | `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`; omit it or set it to `null` to keep direct connections, as the starter sample does. Port defaults to `80`. Credentials, a path, query, fragment, any other scheme, and port `0` fail startup naming `outboundProxy`. It carries extension traffic and configured avatar uploads; see [Outbound proxy for silo traffic](#outbound-proxy-for-silo-traffic). |
-| `avatarStorage` | No | Optional S3-compatible store for immutable, content-addressed avatars. Requires `endpoint`, `bucket`, and `publicBaseUrl`; `region` defaults to `auto`, `keyPrefix` to `avatars/`, and `forcePathStyle` to `false`. Credentials come from `avatarStorage.credentials` (`accessKeyId`, `secretAccessKey`, optional `sessionToken`), falling back when absent to `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with optional `AWS_SESSION_TOKEN`. Omit the block to disable avatar work while profile text still renders. See [Avatar storage](#avatar-storage-optional). |
+| `avatarStorage` | No | Optional S3-compatible store for immutable, content-addressed avatars. Requires `endpoint`, `bucket`, and `publicBaseUrl`; `region` defaults to `auto`, `keyPrefix` to `avatars/`, and `forcePathStyle` to `false`. Credentials come only from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with optional `AWS_SESSION_TOKEN`. Omit the block to disable avatar work while profile text still renders. See [Avatar storage](#avatar-storage-optional). |
 | `logging` | No | Optional object controlling the `serve` log files. Every field is optional: `directory` defaults to `<dataDir>/logs` (relative values resolve against the config file's directory, absolute paths are kept), `fileName` to `luigi-%DATE%.log` (a plain file name containing `%DATE%`), `level` to `info` (`debug`, `info`, `warn`, or `error`), `maxSize` to `20m`, `maxFiles` to `14d`, and `zippedArchive` to `true`. Omitting `logging` uses all defaults. See [Logs and diagnosis](#logs-and-diagnosis). |
 
 Invalid JSON, a missing required setting, an empty `ownSites`, malformed
@@ -209,11 +209,7 @@ through an EdgeOne cache in front of the bucket:
     "publicBaseUrl": "https://bucket-eo.hollisdevhub.com",
     "region": "auto",
     "keyPrefix": "avatars/",
-    "forcePathStyle": false,
-    "credentials": {
-      "accessKeyId": "<r2-access-key-id>",
-      "secretAccessKey": "<r2-secret-access-key>"
-    }
+    "forcePathStyle": false
   }
 }
 ```
@@ -228,18 +224,11 @@ through an EdgeOne cache in front of the bucket:
   `avatars/`, and `forcePathStyle` defaults to `false` (virtual-host style).
   Set `forcePathStyle` to `true` for endpoints such as a local MinIO that
   expect `/bucket/key` paths.
-- Put the S3 credentials either in `avatarStorage.credentials` or in the
-  environment. The `credentials` object accepts `accessKeyId` and
-  `secretAccessKey` (both required non-empty strings) and an optional
-  `sessionToken`. When that object is present it is authoritative: the
-  environment is not consulted, even for the session token. When
-  `credentials` is omitted or `null`, `AWS_ACCESS_KEY_ID` and
-  `AWS_SECRET_ACCESS_KEY` are required and `AWS_SESSION_TOKEN` is optional.
-  Missing values fail startup naming the setting or environment variable;
-  error messages never echo a credential value. The config file is gitignored
-  in this repository and may hold storage secrets on a private deployment:
-  restrict it to the service user and never commit it. A malformed
-  `avatarStorage` setting fails startup naming that setting.
+- Put the S3 credentials in the environment, never in the JSON file:
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are required when the block is
+  present; `AWS_SESSION_TOKEN` is optional. A missing required variable fails
+  startup with a message naming it. A malformed `avatarStorage` setting fails
+  startup naming that setting.
 - No connectivity probe runs at startup. A storage outage does not stop the
   service from serving existing pages or polling; avatar work is retried by the
   background loop from five seconds up to thirty minutes, with no attempt cap.

@@ -97,97 +97,23 @@ test('avatarStorage options override defaults and the session token is optional'
   assert.equal('sessionToken' in (config.avatarStorage?.credentials ?? {}), false);
 });
 
-test('credentials in the JSON document are used and take precedence over the environment', () => {
+test('credentials in the JSON document are ignored; the environment is the only source', () => {
   const config = parseConfiguration(
     text({
       avatarStorage: validStorage({
-        credentials: {
-          accessKeyId: 'JSONKEY',
-          secretAccessKey: 'JSONSECRET',
-          sessionToken: 'JSONSESSION',
-        },
+        credentials: { accessKeyId: 'JSONKEY', secretAccessKey: 'JSONSECRET' },
+        accessKeyId: 'JSONKEY',
+        secretAccessKey: 'JSONSECRET',
       }),
     }),
     { env: AWS_ENV },
   );
-  assert.deepEqual(config.avatarStorage?.credentials, {
-    accessKeyId: 'JSONKEY',
-    secretAccessKey: 'JSONSECRET',
-    sessionToken: 'JSONSESSION',
-  });
+  assert.equal(config.avatarStorage?.credentials.accessKeyId, AWS_ENV.AWS_ACCESS_KEY_ID);
+  assert.equal(config.avatarStorage?.credentials.secretAccessKey, AWS_ENV.AWS_SECRET_ACCESS_KEY);
 
-  const fileOnly = parseConfiguration(
-    text({
-      avatarStorage: validStorage({
-        credentials: { accessKeyId: 'FILEKEY', secretAccessKey: 'FILESECRET' },
-      }),
-    }),
-    { env: {} },
-  );
-  assert.deepEqual(fileOnly.avatarStorage?.credentials, {
-    accessKeyId: 'FILEKEY',
-    secretAccessKey: 'FILESECRET',
-  });
-
-  const noMixedSession = parseConfiguration(
-    text({
-      avatarStorage: validStorage({
-        credentials: { accessKeyId: 'FILEKEY', secretAccessKey: 'FILESECRET' },
-      }),
-    }),
-    { env: AWS_ENV },
-  );
-  assert.deepEqual(noMixedSession.avatarStorage?.credentials, {
-    accessKeyId: 'FILEKEY',
-    secretAccessKey: 'FILESECRET',
-  });
-  assert.equal('sessionToken' in (noMixedSession.avatarStorage?.credentials ?? {}), false);
-
-  const envFallback = parseConfiguration(
-    text({ avatarStorage: validStorage({ credentials: null }) }),
-    { env: AWS_ENV },
-  );
-  assert.equal(envFallback.avatarStorage?.credentials.accessKeyId, AWS_ENV.AWS_ACCESS_KEY_ID);
-  assert.equal(envFallback.avatarStorage?.credentials.secretAccessKey, AWS_ENV.AWS_SECRET_ACCESS_KEY);
-});
-
-test('malformed credentials in the JSON document fail naming the setting without echoing the secret', () => {
-  const cases: readonly [string, unknown][] = [
-    ['avatarStorage.credentials', 'plain-text'],
-    ['avatarStorage.credentials', ['key', 'secret']],
-    ['avatarStorage.credentials.accessKeyId', {}],
-    ['avatarStorage.credentials.accessKeyId', { accessKeyId: '', secretAccessKey: 's' }],
-    ['avatarStorage.credentials.accessKeyId', { accessKeyId: '   ', secretAccessKey: 's' }],
-    ['avatarStorage.credentials.accessKeyId', { accessKeyId: 42, secretAccessKey: 's' }],
-    ['avatarStorage.credentials.secretAccessKey', { accessKeyId: 'k' }],
-    ['avatarStorage.credentials.secretAccessKey', { accessKeyId: 'k', secretAccessKey: '  ' }],
-    ['avatarStorage.credentials.secretAccessKey', { accessKeyId: 'k', secretAccessKey: 42 }],
-    [
-      'avatarStorage.credentials.sessionToken',
-      { accessKeyId: 'k', secretAccessKey: 's', sessionToken: '  ' },
-    ],
-    [
-      'avatarStorage.credentials.sessionToken',
-      { accessKeyId: 'k', secretAccessKey: 's', sessionToken: 42 },
-    ],
-  ];
-  for (const [setting, credentials] of cases) {
-    const error = parseError(text({ avatarStorage: validStorage({ credentials }) }), {});
-    assert.equal(error.setting, setting);
-    assert.ok(error.message.includes(setting));
-    assert.equal(error.message.includes('SUPERSECRETVALUE'), false);
-  }
-
-  const missingAccessKey = parseError(
-    text({
-      avatarStorage: validStorage({
-        credentials: { secretAccessKey: 'SUPERSECRETVALUE' },
-      }),
-    }),
-    {},
-  );
-  assert.equal(missingAccessKey.setting, 'avatarStorage.credentials.accessKeyId');
-  assert.equal(missingAccessKey.message.includes('SUPERSECRETVALUE'), false);
+  const missing = parseError(text({ avatarStorage: validStorage() }), {});
+  assert.equal(missing.setting, 'AWS_ACCESS_KEY_ID');
+  assert.match(missing.message, /AWS_ACCESS_KEY_ID/);
 });
 
 test('missing or blank AWS credentials fail naming the exact environment variable', () => {
