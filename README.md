@@ -60,9 +60,9 @@ optional settings are described in the table below.
 
 The configuration is read once at startup; a change takes effect on the next
 restart. Startup validates the configuration and key, takes an exclusive lock on
-the data directory, applies schema migrations, binds the listener, and starts
-polling and delivery. An empty data directory becomes a usable database without
-a separate migration step. A second process on the same `dataDir` exits
+the data directory, creates or validates the schema, binds the listener, and
+starts polling and delivery. An empty data directory becomes a usable database
+without a separate setup step. A second process on the same `dataDir` exits
 non-zero with a message that the directory is already in use; the operating
 system releases the lock when the holding process exits or is killed.
 
@@ -104,9 +104,11 @@ for local links; every other bind uses its configured host.
 fresh-machine procedure and samples for Caddy and nginx in
 [`docs/reverse-proxy/`](docs/reverse-proxy/).
 
-This is pre-release software with a fresh single-user schema. A database left
-by the earlier multi-user shape has no upgrade path: delete that old pre-release
-data directory and let `luigi` create a fresh one; connect its accounts again.
+This is pre-release software with a fresh single-user schema. There is no upgrade
+path from any earlier database: delete any existing pre-release data directory
+and let `luigi` create a fresh one; connect its accounts again. This fresh-start
+policy is temporary: before a stable release, schema migrations return from
+the production baseline so released data survives later upgrades.
 
 To connect a real Mastodon account, register an OAuth application by hand on
 the account's instance with read-only access and the redirect URI
@@ -202,9 +204,8 @@ by the existing `item classified as nothing` log entry; they create no
 interaction, source page, target, avatar job, or delivery. A direct comment
 authored by the bot itself is refused by the core own-action policy and
 produces no stored interaction; a nested reply authored by the bot is
-classified as nothing by the extension. Existing nested-reply interactions,
-empty-body interactions, and source pages stay in place without migration.
-Channel post URLs are recognized in both `t.me/<channel>/<id>` and private
+classified as nothing by the extension. Channel post URLs are recognized in both
+`t.me/<channel>/<id>` and private
 `t.me/c/<channel>/<id>` form, so a
 syndication mapping can point either at the post's own-site link or at the
 channel post itself.

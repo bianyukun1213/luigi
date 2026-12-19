@@ -25,7 +25,7 @@ import {
   ScriptedTransport,
   stubFetch,
 } from '../fixtures/test-doubles.ts';
-import { LATEST_SCHEMA_VERSION } from '../repository/migrations.ts';
+import { SCHEMA_VERSION } from '../repository/schema.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
 import { isLoopbackAddress } from '../core/address-guard.ts';
 import { always, byPath, htmlWithLink, startServer } from '../fixtures/local-server.ts';
@@ -125,7 +125,7 @@ function fakeRegistry(extension: ReturnType<typeof fakeExtension>): ExtensionReg
   return registry;
 }
 
-test('an empty data directory is migrated and the configured loopback listener starts', async (t) => {
+test('an empty data directory gets a fresh schema and the configured loopback listener starts', async (t) => {
   const directory = tempDir(t);
   const dataDirectory = join(directory, 'fresh-data');
   const config = configuration(dataDirectory);
@@ -139,7 +139,7 @@ test('an empty data directory is migrated and the configured loopback listener s
   });
   t.after(() => service.stop());
 
-  assert.equal(service.repository.schemaVersion, LATEST_SCHEMA_VERSION);
+  assert.equal(service.repository.schemaVersion, SCHEMA_VERSION);
   assert.deepEqual(await service.repository.listSiloAccounts(), []);
   assert.equal(service.address.host, '127.0.0.1');
   assert.ok(service.address.port > 0);

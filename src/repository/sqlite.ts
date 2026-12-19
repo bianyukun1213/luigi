@@ -37,8 +37,7 @@ import type {
   TargetRecord,
 } from './interface.ts';
 import { AVATAR_JOB_MODES, compareAccountBlocklistEntries } from './interface.ts';
-import type { Migration } from './migrations.ts';
-import { SCHEMA_MIGRATIONS, migrate } from './migrations.ts';
+import { SCHEMA_VERSION, initializeSchema } from './schema.ts';
 import type { Row } from './sqlite-values.ts';
 import {
   bindBoolean,
@@ -64,23 +63,23 @@ import { WriteChannel } from './write-channel.ts';
 
 /**
  * The shipped storage: SQLite in write-ahead-log mode, with every write
- * serialized through a single channel and schema migrations applied on startup
- * (ADR-0004).
+ * serialized through a single channel and a fresh schema created on startup
+ * (ADR-0004, ADR-0021).
  *
  * The repository is opened against a data directory rather than a file, because
  * that is the unit an operator deploys and backs up; the database file and its
  * write-ahead log live inside it.
  *
- * Opening also migrates. A constructor that did nothing until a caller
- * remembered to call `open()` would leave "the schema is ready" as something a
- * call site could forget, and the whole point of the ticket is that a restart is
- * invisible.
+ * Opening also initializes or validates the schema. A constructor that did
+ * nothing until a caller remembered to call `open()` would leave "the schema is
+ * ready" as something a call site could forget, and the whole point of the
+ * ticket is that a restart is invisible.
  */
 
 /**
- * The database file's name inside the data directory. Named rather than
- * inlined because a test that has to produce the schema an older build left
- * behind must write the file this repository will open.
+ * The database file's name inside the data directory. Named rather than inlined
+ * because tests that inspect schema markers or back up the data directory need
+ * the file this repository opens.
  */
 export const DEFAULT_DATABASE_FILE = 'luigi.db';
 
@@ -90,17 +89,12 @@ export interface SqliteRepositoryOptions {
   readonly clock?: Clock;
   readonly newId?: () => string;
   readonly logger?: Logger;
-  /**
-   * The migrations to apply. Overridable so a test can open a database at an
-   * older schema, and then reopen it at the current one.
-   */
-  readonly migrations?: readonly Migration[];
 }
 
 export class SqliteRepository implements Repository {
   /** The database file, inside the data directory. */
   readonly databaseFile: string;
-  /** The schema version the database is at now, after migrating. */
+  /** The schema version the database is at now. */
   readonly schemaVersion: number;
 
   readonly #db: DatabaseSync;
@@ -119,23 +113,15 @@ export class SqliteRepository implements Repository {
 
     this.#db = new DatabaseSync(this.databaseFile);
     try {
-      if (hasLegacyMultiUserSchema(this.#db)) {
-        throw new Error(
-          'this database was created by the multi-user luigi build and has no upgrade path; ' +
-            'delete the data directory and start again',
-        );
-      }
       this.#configure();
-      this.schemaVersion = migrate(
-        this.#db,
-        options.migrations ?? SCHEMA_MIGRATIONS,
-        (migration) => {
-          this.#logger.info('applied schema migration', {
-            version: migration.version,
-            name: migration.name,
-          });
-        },
-      ).to;
+      const initialized = initializeSchema(this.#db, options.dataDirectory);
+      this.schemaVersion = SCHEMA_VERSION;
+      if (initialized.created) {
+        this.#logger.info('initialized database schema', {
+          version: SCHEMA_VERSION,
+          name: 'fresh single-user schema',
+        });
+      }
     } catch (error) {
       // A half-opened database helps nobody, and on Windows the open handle
       // would stop the directory being removed.
@@ -1091,22 +1077,6 @@ function toAccountBlocklistEntry(row: Row): AccountBlocklistEntryRecord {
 }
 
 // -- errors ------------------------------------------------------------------
-
-/** Tables or columns that only the pre-release multi-user schema carried. */
-function hasLegacyMultiUserSchema(db: DatabaseSync): boolean {
-  const rows = db
-    .prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'own_sites')",
-    )
-    .all();
-  if (rows.length > 0) {
-    return true;
-  }
-  return db
-    .prepare('PRAGMA table_info(silo_accounts)')
-    .all()
-    .some((column) => column['name'] === 'user_id');
-}
 
 /** True when SQLite refused the statement because `columns` is already taken. */
 function isUniqueViolationOn(error: unknown, columns: string): boolean {

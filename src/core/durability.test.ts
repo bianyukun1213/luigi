@@ -6,9 +6,7 @@ import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { mf2 } from 'microformats-parser';
 
 import type { Clock } from './clock.ts';
 import { Pipeline } from './pipeline.ts';
@@ -41,9 +39,8 @@ import type {
   SourcePageRecord,
   TargetRecord,
 } from '../repository/interface.ts';
-import { DEFAULT_DATABASE_FILE, SqliteRepository } from '../repository/sqlite.ts';
+import { SqliteRepository } from '../repository/sqlite.ts';
 import type { SqliteRepositoryOptions } from '../repository/sqlite.ts';
-import { SCHEMA_MIGRATIONS } from '../repository/migrations.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 
 /**
@@ -800,83 +797,4 @@ test('a profile-only refresh across a restart updates the page without re-sendin
   assert.notEqual(renderedAfter.etag, renderedBefore.etag);
   assert.ok(renderedAfter.html.includes('Bob B.'));
   assert.ok(renderedAfter.html.includes('https://fake.example/@bobby'));
-});
-
-test('an interaction recorded before profile columns existed still renders its identity fallback', async (t) => {
-  const storage = sqliteStorage(t);
-  const clock = new FakeClock(NOW);
-  const legacy = storage.open(clock, {
-    migrations: SCHEMA_MIGRATIONS.filter((migration) => migration.version <= 6),
-  });
-  assert.equal(legacy.schemaVersion, 6);
-  await legacy.close();
-
-  // Rows exactly as a version-6 build left them: no profile columns exist yet.
-  const raw = new DatabaseSync(join(storage.dataDirectory, DEFAULT_DATABASE_FILE));
-  try {
-    raw
-      .prepare(
-        `INSERT INTO silo_accounts
-           (id, extension_id, identity_account, identity_json, credential, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        'old-account',
-        'fake',
-        '@alice@fake.example',
-        JSON.stringify({ accountId: '@alice@fake.example', displayName: 'Alice' }),
-        '',
-        1767225600000,
-      );
-    raw
-      .prepare(
-        `INSERT INTO interactions
-           (id, silo_account_id, silo_item_id, kind, author_identity, body,
-            silo_url, published_at, links_json, content_hash, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        'old-interaction',
-        'old-account',
-        'reply-1',
-        'in-reply-to',
-        '@bob@fake.example',
-        'An old reply.',
-        null,
-        1767225600000,
-        JSON.stringify([{ url: `${OWN}/post/1`, role: 'reply-to' }]),
-        'old-hash',
-        1767225600000,
-        1767225600000,
-      );
-    raw
-      .prepare(
-        `INSERT INTO source_pages (id, interaction_id, opaque_id, state, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run('old-page', 'old-interaction', 'opaque-old', 'live', 1767225600000, 1767225600000);
-  } finally {
-    raw.close();
-  }
-
-  const migrated = storage.open(clock);
-  const old = await migrated.getInteraction('old-interaction');
-  assert.equal(old?.authorDisplayName, undefined);
-  assert.equal(old?.authorHandle, undefined);
-  assert.equal(old?.authorProfileUrl, undefined);
-  const account = await migrated.getSiloAccount('old-account');
-  assert.ok(account !== undefined);
-  const booted = await boot(migrated, clock, { items: [], seed: { account } });
-  const rendered = await booted.pipeline.renderSourcePage('opaque-old');
-  assert.ok(rendered !== undefined);
-  assert.equal(rendered.state, 'live');
-  const parsed = mf2(rendered.html, { baseUrl: rendered.sourceUrl });
-  const author = parsed.items[0]?.properties.author?.[0] as
-    | { properties: Record<string, unknown[]> }
-    | undefined;
-  assert.ok(author !== undefined && author.properties !== undefined);
-  assert.deepEqual(author.properties.name, ['@bob@fake.example']);
-  assert.equal(author.properties.nickname, undefined);
-  assert.deepEqual(parsed.items[0]?.properties['in-reply-to'], [`${OWN}/post/1`]);
-  assert.equal(rendered.html.includes('u-url p-name'), false);
 });

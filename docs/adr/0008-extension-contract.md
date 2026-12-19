@@ -18,6 +18,9 @@ operation.
 Amended by the per-channel account blocklist feature: normalized interactions
 may carry an optional native channel key, and the core owns blocklist policy.
 
+Amended by ADR-0021: normalized interactions may carry a stable author native
+id, and an extension may implement an optional author-profile lookup.
+
 ## Context
 
 ADR-0002 fixed the split — the extension normalizes, the core interprets and delivers. This records the contract's actual shape, which was settled by five follow-on decisions about where individual judgements live.

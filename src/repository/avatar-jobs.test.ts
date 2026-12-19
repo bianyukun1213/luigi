@@ -11,7 +11,6 @@ import { countingIds } from '../fixtures/harness.ts';
 import { FakeClock } from '../fixtures/test-doubles.ts';
 import type { AvatarJobRecord, Repository } from './interface.ts';
 import { InMemoryRepository } from './memory.ts';
-import { LATEST_SCHEMA_VERSION, SCHEMA_MIGRATIONS } from './migrations.ts';
 import { NoSuchRecordError } from './errors.ts';
 import { DEFAULT_DATABASE_FILE, SqliteRepository } from './sqlite.ts';
 
@@ -307,95 +306,6 @@ test('a stale update against a replaced job id throws and leaves the new job int
     assert.equal(stored?.attempts, 0, backend.name);
     assert.equal(stored?.lastError, undefined, backend.name);
   }
-});
-
-test('migration 8 adds avatar fields with old rows at version 0 and creates the avatar_jobs table', async (t) => {
-  const directory = mkdtempSync(join(tmpdir(), 'luigi-avatar-migration-'));
-  const opened: SqliteRepository[] = [];
-  t.after(async () => {
-    for (const repo of opened) await repo.close();
-    rmSync(directory, { recursive: true, force: true });
-  });
-  const before = new SqliteRepository({
-    dataDirectory: directory,
-    migrations: SCHEMA_MIGRATIONS.filter((migration) => migration.version <= 7),
-  });
-  assert.equal(before.schemaVersion, 7);
-  await before.close();
-
-  const db = new DatabaseSync(join(directory, DEFAULT_DATABASE_FILE));
-  try {
-    db.prepare(
-      `INSERT INTO silo_accounts
-         (id, extension_id, identity_account, identity_json, credential, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run(
-      'old-account',
-      'fake',
-      '@alice@fake.example',
-      JSON.stringify({ accountId: '@alice@fake.example', displayName: 'Alice' }),
-      'credential',
-      1,
-    );
-    db.prepare(
-      `INSERT INTO interactions
-         (id, silo_account_id, silo_item_id, kind, author_identity, body,
-          silo_url, published_at, links_json, content_hash, created_at, updated_at,
-          author_display_name, author_handle, author_profile_url)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      'old-interaction',
-      'old-account',
-      'reply-1',
-      'in-reply-to',
-      '@bob@fake.example',
-      'An old reply.',
-      null,
-      1767225600000,
-      '[]',
-      'old-hash',
-      1767225600000,
-      1767225600000,
-      'Bob B.',
-      '@bob@fake.example',
-      'https://fake.example/@bob',
-    );
-  } finally {
-    db.close();
-  }
-
-  const migrated = new SqliteRepository({ dataDirectory: directory });
-  opened.push(migrated);
-  assert.equal(migrated.schemaVersion, LATEST_SCHEMA_VERSION);
-  const old = await migrated.getInteraction('old-interaction');
-  assert.equal(old?.authorDisplayName, 'Bob B.');
-  assert.equal(old?.authorAvatarUrl, undefined);
-  assert.equal(old?.avatarVersion, 0);
-
-  const due = new Date('2026-01-02T00:00:00.000Z');
-  const job = await migrated.replaceAvatarJob({
-    interactionId: 'old-interaction',
-    mode: 'upload',
-    bytes: jpegBytes(9),
-    mediaType: 'image/jpeg',
-    contentHash: 'hash-old',
-    snapshotVersion: 1,
-    nextAttemptAt: due,
-  });
-  await migrated.updateInteraction({
-    ...old!,
-    authorAvatarUrl: 'https://avatars.example.com/avatars/hash-old.jpg',
-    avatarVersion: 1,
-  });
-  await migrated.close();
-
-  const reopened = new SqliteRepository({ dataDirectory: directory });
-  opened.push(reopened);
-  const stored = await reopened.getAvatarJob('old-interaction');
-  assert.equal(stored?.id, job.id);
-  assert.deepEqual(Buffer.from(stored?.bytes ?? []), Buffer.from(jpegBytes(9)));
-  assert.equal((await reopened.getInteraction('old-interaction'))?.authorAvatarUrl, 'https://avatars.example.com/avatars/hash-old.jpg');
-  assert.equal((await reopened.getInteraction('old-interaction'))?.avatarVersion, 1);
 });
 
 test('a download job with attempts and backoff survives a real SQLite close and reopen, and is removed when its interaction is deleted', async (t) => {

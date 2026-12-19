@@ -5,6 +5,9 @@
 Accepted. Supersedes earlier feature specifications that promised an interaction
 for every reply found anywhere below an own post.
 
+Amended by ADR-0021: pre-release data is fresh, so historical nested-reply
+interactions from before this rule are not preserved.
+
 ## Context
 
 The Mastodon extension asks the instance for every descendant of an own post,

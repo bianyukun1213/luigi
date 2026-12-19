@@ -233,7 +233,7 @@ test('serve writes timestamped structured lines to the default data-directory lo
     const logDir = join(directory, 'data', 'logs');
     const logFile = join(logDir, `luigi-${localDate()}.log`);
     await waitFor(
-      () => existsSync(logFile) && readFileSync(logFile, 'utf8').includes('applied schema migration'),
+      () => existsSync(logFile) && readFileSync(logFile, 'utf8').includes('initialized database schema'),
       'the default log file to receive a lifecycle event',
     );
     const code = await serving.stop();
@@ -248,7 +248,7 @@ test('serve writes timestamped structured lines to the default data-directory lo
       assert.match(line, TIMESTAMPED_LINE);
       assert.doesNotMatch(line, /\u001b\[/);
     }
-    const migration = lines.find((line) => line.includes(' applied schema migration '));
+    const migration = lines.find((line) => line.includes(' initialized database schema '));
     assert.ok(migration !== undefined, 'the migration event is in the file');
     const jsonStart = migration.indexOf(' {');
     assert.ok(jsonStart > 0, 'the migration event carries structured data');
@@ -448,7 +448,7 @@ test('an explicitly injected logger stays authoritative and no file transport is
     );
     await waitForListening(serving);
     await waitFor(
-      () => messages.includes('applied schema migration'),
+      () => messages.includes('initialized database schema'),
       'startup events through the injected logger',
     );
     const code = await serving.stop();
@@ -560,7 +560,7 @@ test('a blocked log directory or read-only log file fails serve startup naming t
     assert.ok(mode !== 0);
     const content = readFileSync(activeFile, 'utf8');
     assert.ok(content.startsWith('previous line\n'), 'the active file is appended on restart');
-    assert.ok(content.includes('[info] applied schema migration'));
+    assert.ok(content.includes('[info] initialized database schema'));
   } finally {
     try {
       chmodSync(activeFile, 0o644);
@@ -658,7 +658,7 @@ test('a startup failure after the log file opened still closes logging and leave
     assert.equal(stopped, 0);
     serving = undefined;
     const content = readFileSync(activeFile, 'utf8');
-    assert.ok(content.includes('[info] applied schema migration'));
+    assert.ok(content.includes('[info] initialized database schema'));
     for (const line of content.split('\n').filter((entry) => entry !== '')) {
       assert.match(line, TIMESTAMPED_LINE);
     }
@@ -869,7 +869,7 @@ test('day-based retention removes pre-aged matching logs while keeping recent an
     await waitFor(
       () =>
         existsSync(activeFile) &&
-        readFileSync(activeFile, 'utf8').includes('[info] applied schema migration'),
+        readFileSync(activeFile, 'utf8').includes('[info] initialized database schema'),
       'today\'s active log',
     );
     assert.equal(existsSync(oldFile), false, 'the pre-aged expired log was removed');
@@ -1058,7 +1058,7 @@ test('startup reconciliation never deletes a pre-existing active suffix file', a
     assert.equal(existsSync(activeSuffix), true);
     const content = readFileSync(activeSuffix, 'utf8');
     assert.ok(content.startsWith('existing active suffix\n'));
-    assert.ok(content.includes('[info] applied schema migration'));
+    assert.ok(content.includes('[info] initialized database schema'));
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
     rmSync(directory, { recursive: true, force: true });

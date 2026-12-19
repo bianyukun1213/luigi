@@ -56,19 +56,28 @@ _Avoid_: sub-comment, child mention
 **normalization**: An extension's pure, network-free transformation of one silo-native item into an **interaction**. Pure means the same input always yields the same output, which is what makes it testable in isolation.
 _Avoid_: conversion, mapping, adaptation
 
-**author identity**: An extension's stable comparable key for the author of one **interaction**, used for own-action detection, deduplication and matching. It stays internal; it is never the preferred visible author name.
+**author native id**: A silo's stable identifier for one author, supplied by the extension: a Mastodon account's numeric id or a Telegram user's numeric id. It survives changes to the author's handle, display name and avatar.
+_Avoid_: username, handle, author identity
+
+**author**: A person or sender identity observed as the author of a recorded **interaction**. `luigi` keeps one author record for each author it has observed, holding the latest **author profile** and refresh bookkeeping; source pages render per-interaction profile snapshots.
+_Avoid_: interactor
+
+**author identity**: The comparable key `luigi` uses for the author of one **interaction** in own-action detection, deduplication, matching and the **account blocklist**. It is derived from the author's **author native id**, so a handle change leaves it unchanged. It stays internal; it is never the preferred visible author name.
 _Avoid_: username, display name, author profile
 
 **account blocklist**: The set of canonical **author identity** values denied in one **channel scope**. It is empty by default, so every non-private, non-own interaction is allowed. Matching is exact and case-sensitive against the extension's canonical author identity; entries are literal data, never patterns. Entries are managed through the core service, the admin API and CLI, stored in SQLite with creation timestamps, and take effect for newly observed interactions without a restart. Existing interactions, source pages, targets and deliveries are untouched.
 _Avoid_: ban list, denylist, mute list, filter
 
-**author profile**: The presentation snapshot an extension supplies for one **interaction**'s author: optional display name, handle, profile URL and avatar, stored per interaction. Missing values fall back in the source page from display name to handle to **author identity**.
+**author profile**: The presentation data an extension supplies for an author: optional display name, handle, profile URL and avatar. An author record holds the latest observed profile; each **interaction** keeps the profile snapshot its source page renders. Missing values fall back in the source page from display name to handle to **author identity**.
 _Avoid_: silo account, account identity
+
+**author refresh**: Obtaining an author's current **author profile** from the silo by **author native id**, writing it to the author record and to every live interaction's profile snapshot. It changes presentation only: it never stages Webmention redelivery and never revives a tombstone.
+_Avoid_: page refresh, profile poll
 
 **avatar descriptor**: A small extension-owned retry value stored in an avatar job. It identifies the work still needed to obtain an image, such as a public URL or a silo-native user or file identifier, and never carries a bearer credential, bot token or token-bearing URL.
 _Avoid_: avatar URL, download link
 
-**avatar job**: A durable unit of pending avatar work for one interaction, either waiting for bytes named by an **avatar descriptor** (download) or holding validated image bytes to upload (upload). It carries attempts, the last error and the next attempt time, survives restarts, and is deleted when it completes or a newer observation supersedes it.
+**avatar job**: A durable unit of pending avatar work for one **author**, either waiting for bytes named by an **avatar descriptor** (download) or holding validated image bytes to upload (upload). It carries attempts, the last error and the next attempt time, survives restarts, and is deleted when it completes or a newer observation supersedes it.
 _Avoid_: upload queue entry, thumbnail task
 
 **classification**: The step that decides whether a fetched silo item is a propagatable **interaction**, one of the user's **own posts**, or neither. The outcome that is neither produces no record.

@@ -35,10 +35,10 @@ export const DEFAULT_DISCOVERY_INTERVAL_MS = 15 * 60 * 1000;
  * The one running process (ADR-0007, ADR-0012).
  *
  * Startup validates and reads configuration once, validates the encryption key,
- * takes the exclusive data-directory lock, opens and migrates the store, binds
- * the configured listener, and then runs polling and delivery in this same
- * process. Everything the process owns is released by `stop()`, and a failed
- * start releases whatever it had already taken.
+ * takes the exclusive data-directory lock, opens and initializes or validates
+ * the store, binds the configured listener, and then runs polling and delivery
+ * in this same process. Everything the process owns is released by `stop()`,
+ * and a failed start releases whatever it had already taken.
  */
 
 export interface ServiceOptions {

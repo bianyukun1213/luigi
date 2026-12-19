@@ -11,15 +11,15 @@ import { INTERACTION_KINDS } from '../core/interaction-types.ts';
 import type { InteractionRecord, Repository } from './interface.ts';
 import { DELIVERY_STATES } from './interface.ts';
 import { InMemoryRepository } from './memory.ts';
-import { LATEST_SCHEMA_VERSION, SCHEMA_MIGRATIONS } from './migrations.ts';
+import { SCHEMA_VERSION } from './schema.ts';
 import type { SqliteRepositoryOptions } from './sqlite.ts';
 import { DEFAULT_DATABASE_FILE, SqliteRepository } from './sqlite.ts';
 
 /**
  * What the pipeline cannot express about the shipped storage: that a data
- * directory bootstraps itself, that an older database is brought forward, that a
- * newer one is refused, that the log is really a write-ahead log, and that the
- * two implementations refuse the same things for the same reasons.
+ * directory bootstraps itself, that a database from another schema is refused,
+ * that the log is really a write-ahead log, and that the two implementations
+ * refuse the same things for the same reasons.
  *
  * Everything else about this implementation is covered through the pipeline
  * (`src/core/durability.test.ts`), because a test written directly against the
@@ -70,7 +70,7 @@ test('an empty data directory gets its schema, and is usable straight away', asy
   const { open } = storage(t);
   const repo = open();
 
-  assert.equal(repo.schemaVersion, LATEST_SCHEMA_VERSION);
+  assert.equal(repo.schemaVersion, SCHEMA_VERSION);
   assert.ok(existsSync(repo.databaseFile), 'the database file is there');
 
   const account = await repo.createSiloAccount({
@@ -131,18 +131,18 @@ test('a fresh database holds only the single-user tables, with no user or owner 
   ]);
 });
 
-test('a database left by the multi-user schema is refused until its operator deletes it', async (t) => {
+test('a database from an earlier schema is refused until its operator deletes it', async (t) => {
   const { dataDirectory, open } = storage(t);
-  writeLegacyMultiUserDatabase(dataDirectory);
+  writeUnrecognisedDatabase(dataDirectory);
 
-  assert.throws(() => open(), /multi-user[\s\S]*delete the data directory/);
+  assert.throws(() => open(), /Delete the data directory/);
 
   const tables = schemaObjectNames(join(dataDirectory, DEFAULT_DATABASE_FILE), 'table');
-  assert.deepEqual(tables, ['own_sites', 'silo_accounts', 'users'], 'the old schema is untouched');
+  assert.deepEqual(tables, ['old_data'], 'the refused schema is untouched');
 
   rmSync(dataDirectory, { recursive: true, force: true });
   const recreated = open();
-  assert.equal(recreated.schemaVersion, LATEST_SCHEMA_VERSION);
+  assert.equal(recreated.schemaVersion, SCHEMA_VERSION);
 });
 
 /** The tables or indexes a database file holds, without the SQLite internals. */
@@ -159,35 +159,15 @@ function schemaObjectNames(file: string, type: 'table' | 'index'): string[] {
   );
 }
 
-/** Leave a data directory as the pre-release multi-user build left it. */
-function writeLegacyMultiUserDatabase(dataDirectory: string): void {
+/** Leave a data directory with a schema marker from an unknown earlier build. */
+function writeUnrecognisedDatabase(dataDirectory: string): void {
   mkdirSync(dataDirectory, { recursive: true });
   withRawDatabase(join(dataDirectory, DEFAULT_DATABASE_FILE), (db) => {
     db.exec(`
-      CREATE TABLE users (
-        id         TEXT PRIMARY KEY,
-        me_url     TEXT NOT NULL,
-        created_at INTEGER NOT NULL
+      CREATE TABLE old_data (
+        id TEXT PRIMARY KEY
       ) STRICT;
-      CREATE TABLE own_sites (
-        user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        domain      TEXT NOT NULL,
-        verified_at INTEGER NOT NULL,
-        PRIMARY KEY (user_id, domain)
-      ) STRICT;
-      CREATE TABLE silo_accounts (
-        id               TEXT PRIMARY KEY,
-        user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        extension_id     TEXT NOT NULL,
-        identity_account TEXT NOT NULL,
-        identity_json    TEXT NOT NULL,
-        credential       TEXT NOT NULL,
-        cursor           TEXT,
-        last_polled_at   INTEGER,
-        disabled_at      INTEGER,
-        created_at       INTEGER NOT NULL
-      ) STRICT;
-      PRAGMA user_version = 1;
+      PRAGMA user_version = 9;
     `);
   });
 }
@@ -204,19 +184,19 @@ test('opening a database that is already current changes nothing', async (t) => 
 
   const second = open();
 
-  assert.equal(second.schemaVersion, LATEST_SCHEMA_VERSION);
+  assert.equal(second.schemaVersion, SCHEMA_VERSION);
   assert.deepEqual(await second.getSiloAccount(account.id), account);
 });
 
-test('a database from a newer build is refused, and left alone', async (t) => {
+test('a database with a different schema marker is refused, and left alone', async (t) => {
   const { dataDirectory, open } = storage(t);
   const repo = open();
   await repo.close();
 
-  const fromTheFuture = LATEST_SCHEMA_VERSION + 1;
+  const fromTheFuture = SCHEMA_VERSION + 1;
   setSchemaVersion(repo.databaseFile, fromTheFuture);
 
-  assert.throws(() => open(), /upgrade luigi/);
+  assert.throws(() => open(), /Delete the data directory/);
   assert.equal(schemaMarker(repo.databaseFile), fromTheFuture, 'and its marker is untouched');
 
   // The refusal released the file, so the directory can go.
@@ -233,8 +213,8 @@ test('the schema accepts every interaction kind and delivery state the core decl
     credential: 'a-credential',
   });
 
-  // The schema spells these out, because a migration is history; this is what
-  // keeps the two from drifting apart.
+  // The schema spells these out; this is what keeps the schema and the core's
+  // closed vocabularies from drifting apart.
   const recorded: InteractionRecord[] = [];
   for (const kind of INTERACTION_KINDS) {
     recorded.push(
@@ -530,67 +510,6 @@ test('both implementations round-trip the nullable author profile and clear it w
     assert.equal(cleared?.authorProfileUrl, undefined);
     assert.equal(cleared?.contentHash, created.contentHash);
   }
-});
-
-test('migration 7 adds nullable profile columns and leaves old rows without a profile', async (t) => {
-  const { dataDirectory, open } = storage(t);
-  const beforeProfile = open({
-    migrations: SCHEMA_MIGRATIONS.filter((migration) => migration.version <= 6),
-  });
-  assert.equal(beforeProfile.schemaVersion, 6);
-  await beforeProfile.close();
-
-  // An interaction row as a version-6 build left it: no profile columns exist yet.
-  withRawDatabase(join(dataDirectory, DEFAULT_DATABASE_FILE), (db) => {
-    db.prepare(
-      `INSERT INTO silo_accounts
-         (id, extension_id, identity_account, identity_json, credential, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run('old-account', 'fake', '@alice@fake.example', JSON.stringify({ accountId: '@alice@fake.example', displayName: 'Alice' }), 'credential', 1);
-    db.prepare(
-      `INSERT INTO interactions
-         (id, silo_account_id, silo_item_id, kind, author_identity, body,
-          silo_url, published_at, links_json, content_hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run('old-interaction', 'old-account', 'reply-1', 'in-reply-to', '@bob@fake.example', 'An old reply.', null, 1767225600000, '[]', 'old-hash', 1767225600000, 1767225600000);
-  });
-
-  const migrated = open();
-  assert.equal(migrated.schemaVersion, LATEST_SCHEMA_VERSION);
-
-  const old = await migrated.getInteraction('old-interaction');
-  assert.equal(old?.authorIdentity, '@bob@fake.example');
-  assert.equal(old?.body, 'An old reply.');
-  assert.equal(old?.authorDisplayName, undefined);
-  assert.equal(old?.authorHandle, undefined);
-  assert.equal(old?.authorProfileUrl, undefined);
-  assert.equal(old?.authorAvatarUrl, undefined);
-  assert.equal(old?.avatarVersion, 0);
-
-  // The columns are nullable and the new row shape round-trips after the upgrade.
-  const account = await migrated.createSiloAccount({
-    extensionId: 'other',
-    identity: { accountId: '@alice@other.example', displayName: 'Alice' },
-    credential: 'a-credential',
-  });
-  const fresh = await migrated.createInteraction({
-    siloAccountId: account.id,
-    siloItemId: 'like-1',
-    kind: 'like-of',
-    authorIdentity: '@carol@other.example',
-    body: '',
-    publishedAt: new Date('2026-01-01T00:00:00.000Z'),
-    links: [],
-    contentHash: 'hash-2',
-    authorDisplayName: 'Carol',
-  });
-  assert.equal((await migrated.getInteraction(fresh.id))?.authorDisplayName, 'Carol');
-  assert.equal((await migrated.getInteraction('old-interaction'))?.authorDisplayName, undefined);
-  await migrated.close();
-
-  const reopened = open();
-  assert.equal((await reopened.getInteraction('old-interaction'))?.authorHandle, undefined);
-  assert.equal((await reopened.getInteraction(fresh.id))?.authorDisplayName, 'Carol');
 });
 
 test('a profile snapshot survives closing and reopening a real database', async (t) => {

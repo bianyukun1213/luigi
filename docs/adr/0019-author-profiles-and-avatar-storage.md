@@ -6,6 +6,10 @@ Accepted. Amends ADR-0008 (optional author profile and deferred-avatar
 contract) and ADR-0018 (`outboundProxy` also carries operator-configured S3
 uploads).
 
+Amended by ADR-0021: the latest profile belongs to an author record, avatar
+work is author-level, and pre-release data is fresh rather than migrated from
+per-interaction snapshots.
+
 ## Context
 
 A source page used to show only the extension's internal author identity, so a

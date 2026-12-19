@@ -52,11 +52,11 @@ temporary directory.
 
    `serve` prints `luigi listening on http://127.0.0.1:8731`. Startup reads the
    configuration once, validates the key, takes an exclusive lock on `dataDir`,
-   applies the schema migrations, binds the configured listener, and
-   starts polling, delivery, and discovery in that process. A relative `dataDir`
-   is resolved against the config file's directory. An empty data directory
-   becomes a usable database without a separate migration command. Editing the
-   config takes effect on the next start.
+   creates the schema on an empty database or validates the current one, binds
+   the configured listener, and starts polling, delivery, and discovery in that
+   process. A relative `dataDir` is resolved against the config file's
+   directory. An empty data directory becomes a usable database without a
+   separate setup command. Editing the config takes effect on the next start.
 
    A second process started against the same `dataDir` exits non-zero with a
    message that the directory is in use. The operating system holds the lock, so
@@ -258,10 +258,9 @@ credential.
 
 Each **channel scope** can carry an account blocklist of exact canonical
 **author identity** values. The blocklist is empty by default: every non-private,
-non-own interaction is allowed, and an upgraded database starts with no entries.
-There are no JSON configuration keys for it. SQLite is the single source of
-truth, and the migration that adds the `account_blocklist` table runs
-automatically at startup with no backfill.
+non-own interaction is allowed. There are no JSON configuration keys for it.
+SQLite is the single source of truth, and the fresh schema includes the
+`account_blocklist` table.
 
 A scope is spelled `<extensionId>:<channelKey>`. The extension id is fixed and
 keeps configured aliases apart; the native channel key is the stable key the
@@ -593,8 +592,8 @@ The operational events are:
 - **Discovery and maintenance.** `discovery run complete` records the run time
   and counts. `syndication mapping claimed` records a manual mapping, and
   `syndication mapping reading applied` records discovery's active or retracted
-  claims for one own-site post. `applied schema migration` records each
-  migration at startup.
+  claims for one own-site post. `initialized database schema` records creation
+  of the fresh schema at startup.
   Avatar work logs `avatar job enqueued`, `avatar download attempted` /
   `failed` / `recovered`, `avatar upload attempted` / `failed` / `recovered`,
   and `avatar permanently discarded`, with job, interaction, account, mode,
@@ -644,19 +643,21 @@ Run the focused checks with:
 node --test src/demo/local-demo.test.ts src/service/deployment.test.ts src/service/subdirectory.test.ts
 ```
 
-## Data lifetime and upgrades
+## Data lifetime
 
-This is pre-release software. The initial schema is a fresh single-user schema
+This is pre-release software. The build creates one fresh single-user schema
 with the tables `silo_accounts`, `interactions`, `source_pages`, `targets`,
-`syndication_mappings`, `crawled_pages`, `discovery_state`, and
-`account_blocklist`. There is no
-upgrade path from the earlier multi-user database shape (`users`, `own_sites`,
-or `user_id` columns). Delete that old pre-release data directory and let the
-service create a fresh database on the next start; its accounts must then be
-connected again. Startup refuses an old multi-user database and performs no
-in-place conversion.
+`syndication_mappings`, `crawled_pages`, `discovery_state`, `avatar_jobs`, and
+`account_blocklist`. There is no migration chain and no upgrade path from any
+earlier database. Startup accepts an empty database or one already at the
+current schema version. Any other database is refused with an error naming the
+data directory to delete.
 
-Migrations within the single-user schema run automatically at startup. Back up
-the data directory before an upgrade, keep `LUIGI_ENCRYPTION_KEY` available, and
-keep the service stopped for the copy. The same key is required to read the
-stored account credentials after a restart.
+To recover, stop the service, delete that data directory, start the service
+again, and connect the silo accounts again. There is no in-place conversion.
+Keep `LUIGI_ENCRYPTION_KEY` available if a copy of the data directory is kept;
+the same key is required to read its stored account credentials.
+
+The fresh-schema policy is temporary during pre-release development. Before a
+stable or production release, versioned schema migrations must return from
+that release's baseline schema so released data survives future upgrades.
