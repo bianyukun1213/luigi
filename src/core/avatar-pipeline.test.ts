@@ -302,6 +302,55 @@ test('upload failures retry with 5s doubling backoff capped at 30 minutes and wi
   assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined);
 });
 
+test('a forced upload pass attempts a job whose backoff is still pending and applies the normal upload outcome', async () => {
+  const bytes = jpegBytes(8);
+  let fail = true;
+  const uploader: FakeUploader = new FakeUploader(async (input) => {
+    if (fail) {
+      throw new AvatarUploadError('avatar upload failed (status 503): try later', { status: 503 });
+    }
+    return { url: uploader.publicUrl(input.key) };
+  });
+  const w = await walkthrough({
+    items: [postItem({ avatar: bytesAvatar(bytes) })],
+    avatarStorage: uploader,
+  });
+  await w.pipeline.recordPoll(w.account.id);
+  const author = await authorOf(w);
+
+  const first = await w.pipeline.runAvatarJobs();
+  assert.equal(first.attempted, 1);
+  assert.equal(first.failed, 1);
+  let job = await w.repo.getAvatarJob(author.id);
+  assert.ok(job !== undefined);
+  assert.equal(job.mode, 'upload');
+  assert.equal(job.attempts, 1);
+  assert.equal(job.nextAttemptAt.getTime(), w.clock.now().getTime() + 5_000);
+
+  fail = false;
+  assert.equal((await w.pipeline.runAvatarJobs()).attempted, 0, 'an ordinary pass leaves a future job alone');
+  const forced = await w.pipeline.runAvatarJobs({ force: true });
+  assert.equal(forced.attempted, 1);
+  assert.equal(forced.succeeded, 1);
+  assert.equal(forced.failed, 0);
+  assert.equal(forced.discarded, 0);
+  assert.equal(forced.skipped, 0);
+  assert.equal(uploader.uploads.length, 2);
+  const inspection = inspectAvatarImage(bytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  assert.equal(uploader.uploads[1]?.key, inspection.avatar.key, 'the content-addressed key is unchanged');
+  assert.equal(uploader.uploads[1]?.contentHash, inspection.avatar.contentHash);
+  const publicUrl = uploader.publicUrl(inspection.avatar.key);
+  const interaction = await interactionOf(w);
+  assert.equal(interaction.authorAvatarUrl, publicUrl);
+  assert.equal(interaction.avatarVersion, 1);
+  const refreshed = await authorOf(w);
+  assert.equal(refreshed.avatarUrl, publicUrl);
+  assert.equal(refreshed.avatarVersion, 1);
+  assert.equal(await w.repo.getAvatarJob(author.id), undefined);
+});
+
 test('a newer observation replaces the pending job and a stale in-flight completion cannot overwrite it', async () => {
   const bytesA = jpegBytes(1);
   const bytesB = jpegBytes(2);

@@ -1,7 +1,15 @@
 import type { Clock } from './clock.ts';
 import type { Logger } from './logger.ts';
-import type { AuthorRefreshService, AuthorRefreshTickReport } from './author-refresh.ts';
-import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
+import type {
+  AuthorRefreshService,
+  AuthorRefreshTickOptions,
+  AuthorRefreshTickReport,
+} from './author-refresh.ts';
+import type {
+  ScheduledLoopStatus,
+  ScheduledLoopWakeOptions,
+  WaitUntil,
+} from '../scheduling/scheduled-loop.ts';
 import { ScheduledLoop } from '../scheduling/scheduled-loop.ts';
 
 /**
@@ -33,7 +41,7 @@ export class AuthorRefreshScheduler {
   constructor(options: AuthorRefreshSchedulerOptions) {
     this.#authorRefresh = options.authorRefresh;
     this.#loop = new ScheduledLoop({
-      run: () => options.authorRefresh.tick(),
+      run: (context) => options.authorRefresh.tick(undefined, { force: context.force }),
       nextDueAt: () => options.authorRefresh.nextDueAt(),
       intervalMs: options.idleSleepMs ?? DEFAULT_AUTHOR_REFRESH_IDLE_MS,
       failureMessage: 'an author refresh pass failed',
@@ -50,8 +58,13 @@ export class AuthorRefreshScheduler {
   }
 
   /** Ask the loop to look at the due authors now instead of waiting out its wait. */
-  wake(): void {
-    this.#loop.wake();
+  wake(options?: ScheduledLoopWakeOptions): void {
+    this.#loop.wake(options);
+  }
+
+  /** The loop's observable runtime state. */
+  status(): ScheduledLoopStatus {
+    return this.#loop.status();
   }
 
   /** Stop the loop and let any pass already under way finish. */
@@ -60,8 +73,8 @@ export class AuthorRefreshScheduler {
   }
 
   /** Run one automatic pass directly, for tests and deterministic callers. */
-  tick(now?: Date): Promise<AuthorRefreshTickReport> {
-    return this.#authorRefresh.tick(now);
+  tick(now?: Date, options?: AuthorRefreshTickOptions): Promise<AuthorRefreshTickReport> {
+    return this.#authorRefresh.tick(now, options);
   }
 
   /** The earliest eligible persisted due time, for the loop's wake target. */

@@ -315,6 +315,119 @@ test('download failures retry with 5s doubling backoff capped at 30 minutes, nev
   assert.equal((recovered.data as Record<string, unknown>)['mode'], 'download');
 });
 
+test('a forced pass processes a deferred download whose retry is still in the future and completes the normal upload and version checks', async () => {
+  const descriptor = 'https://silo.example/avatars/forced';
+  const bytes = pngBytes(47);
+  const uploader = new FakeUploader();
+  let failing = true;
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [postItem({ avatar: descriptorAvatar(descriptor) })],
+    fetchAvatar: async (_ctx, _identity, _authorIdentity, storedDescriptor) => {
+      assert.equal(storedDescriptor, descriptor);
+      if (failing) throw new Error('the silo is briefly unavailable');
+      return { kind: 'bytes', bytes, mediaType: 'image/png' };
+    },
+  });
+  const w = await walkthrough({ extension, avatarStorage: uploader });
+  await w.pipeline.recordPoll(w.account.id);
+  const author = await authorOf(w);
+
+  const failed = await w.pipeline.runAvatarJobs();
+  assert.equal(failed.attempted, 1);
+  assert.equal(failed.failed, 1);
+  const delayed = await w.repo.getAvatarJob(author.id);
+  assert.ok(delayed !== undefined);
+  assert.equal(delayed.attempts, 1);
+  assert.equal(delayed.nextAttemptAt.getTime(), w.clock.now().getTime() + 5_000);
+  assert.ok(w.clock.now().getTime() < delayed.nextAttemptAt.getTime(), 'the retry is still in the future');
+
+  failing = false;
+  const ordinary = await w.pipeline.runAvatarJobs();
+  assert.deepEqual(ordinary, { attempted: 0, succeeded: 0, failed: 0, discarded: 0, skipped: 0 });
+  assert.equal(uploader.uploads.length, 0, 'an ordinary pass leaves the delayed job alone');
+  assert.equal((await interactionOf(w)).authorAvatarUrl, undefined);
+
+  const forced = await w.pipeline.runAvatarJobs({ force: true });
+  assert.equal(forced.attempted, 2, 'one download attempt and one upload attempt');
+  assert.equal(forced.succeeded, 1);
+  assert.equal(forced.failed, 0);
+  assert.equal(forced.discarded, 0);
+  assert.equal(forced.skipped, 0);
+  assert.equal(uploader.uploads.length, 1);
+  const inspection = inspectAvatarImage(bytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  const uploaded = uploader.uploads[0]!;
+  assert.equal(uploaded.key, inspection.avatar.key, 'the upload is content-addressed as usual');
+  assert.equal(uploaded.contentHash, inspection.avatar.contentHash);
+  assert.equal(uploaded.mediaType, 'image/png');
+  assert.deepEqual(Buffer.from(uploaded.bytes), Buffer.from(bytes));
+
+  const publicUrl = uploader.publicUrl(inspection.avatar.key);
+  const interaction = await interactionOf(w);
+  assert.equal(interaction.authorAvatarUrl, publicUrl);
+  assert.equal(interaction.avatarVersion, 1, 'version advancement is unchanged');
+  const refreshed = await authorOf(w);
+  assert.equal(refreshed.avatarUrl, publicUrl);
+  assert.equal(refreshed.avatarVersion, 1);
+  assert.equal(await w.repo.getAvatarJob(author.id), undefined, 'the completed job is removed');
+  assert.equal(deliveries(w), 1, 'the forced avatar pass never redelivers');
+});
+
+test('a forced download failure still increments attempts and schedules the normal doubling backoff', async () => {
+  let calls = 0;
+  const uploader = new FakeUploader();
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [postItem({ avatar: descriptorAvatar('https://silo.example/avatars/forced-fail') })],
+    fetchAvatar: async () => {
+      calls += 1;
+      throw new Error('the silo rejected the download');
+    },
+  });
+  const w = await walkthrough({ extension, avatarStorage: uploader });
+  await w.pipeline.recordPoll(w.account.id);
+  const author = await authorOf(w);
+
+  const first = await w.pipeline.runAvatarJobs();
+  assert.equal(first.attempted, 1);
+  assert.equal(first.failed, 1);
+  let job = await w.repo.getAvatarJob(author.id);
+  assert.ok(job !== undefined);
+  assert.equal(job.attempts, 1);
+  assert.equal(job.nextAttemptAt.getTime(), w.clock.now().getTime() + 5_000);
+
+  const second = await w.pipeline.runAvatarJobs({ force: true });
+  assert.equal(second.attempted, 1, 'the forced pass retried before the scheduled delay');
+  assert.equal(second.failed, 1);
+  assert.equal(second.succeeded, 0);
+  job = await w.repo.getAvatarJob(author.id);
+  assert.ok(job !== undefined);
+  assert.equal(job.attempts, 2);
+  assert.equal(
+    job.nextAttemptAt.getTime(),
+    w.clock.now().getTime() + 10_000,
+    'the forced failure schedules the normal next backoff',
+  );
+  assert.equal(calls, 2);
+  assert.equal(uploader.uploads.length, 0);
+
+  const ordinary = await w.pipeline.runAvatarJobs();
+  assert.equal(ordinary.attempted, 0, 'an ordinary pass respects the backoff the forced attempt wrote');
+  assert.equal(calls, 2);
+
+  const third = await w.pipeline.runAvatarJobs({ force: true });
+  assert.equal(third.attempted, 1);
+  assert.equal(third.failed, 1);
+  job = await w.repo.getAvatarJob(author.id);
+  assert.equal(job?.attempts, 3);
+  assert.equal(job?.nextAttemptAt.getTime(), w.clock.now().getTime() + 20_000);
+  assert.equal(calls, 3);
+  assert.equal((await interactionOf(w)).authorAvatarUrl, undefined);
+  assert.equal(deliveries(w), 1);
+});
+
 test('an unavailable deferred avatar is permanently discarded while the text profile stays', async () => {
   const uploader = new FakeUploader();
   let calls = 0;

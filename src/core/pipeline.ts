@@ -1,4 +1,4 @@
-import type { DeliveryRunSummary } from '../delivery/delivery.ts';
+import type { DeliveryRunOptions, DeliveryRunSummary } from '../delivery/delivery.ts';
 import { DeliveryService, clearedAttemptFields } from '../delivery/delivery.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
 import type {
@@ -33,7 +33,7 @@ import {
   sameAuthorProfileText,
   withoutAuthorProfile,
 } from './author-profile.ts';
-import type { AvatarJobRunSummary } from './avatar-worker.ts';
+import type { AvatarJobRunSummary, AvatarPassOptions } from './avatar-worker.ts';
 import { runAvatarJobs } from './avatar-worker.ts';
 import type { AuthorAvatarObservation, AuthorAvatarObserver } from './author-refresh.ts';
 import { AuthorRefreshService, nextAuthorRefreshAt } from './author-refresh.ts';
@@ -654,15 +654,19 @@ export class Pipeline implements AuthorAvatarObserver {
     return result;
   }
 
-  /** Attempt every target whose delivery is due, one run at a time. */
-  deliverPending(): Promise<DeliveryRunSummary> {
-    return this.#queueDelivery(() => this.#delivery.run());
+  /**
+   * Attempt pending targets, one run at a time. Ordinary runs keep the due-time
+   * predicate; `{ force: true }` attempts every `unsent` and `error` target.
+   */
+  deliverPending(options: DeliveryRunOptions = {}): Promise<DeliveryRunSummary> {
+    return this.#queueDelivery(() => this.#delivery.run(options));
   }
 
-  /** One pass over due avatar jobs. The service loop calls this repeatedly. */
-  runAvatarJobs(): Promise<AvatarJobRunSummary> {
+  /** One pass over due avatar jobs, or every queued job when forced. */
+  runAvatarJobs(options: AvatarPassOptions = {}): Promise<AvatarJobRunSummary> {
     return runAvatarJobs({
       repo: this.#repo,
+      force: options.force === true,
       ...(this.#avatarStorage === undefined ? {} : { uploader: this.#avatarStorage }),
       registry: this.#registry,
       credentialCipher: this.#cipher,

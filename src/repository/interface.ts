@@ -518,6 +518,11 @@ export interface Repository {
   getAvatarJob(authorId: string): Promise<AvatarJobRecord | undefined>;
   /** Jobs whose next attempt is due, ascending nextAttemptAt then createdAt and id. */
   listDueAvatarJobs(now: Date): Promise<AvatarJobRecord[]>;
+  /**
+   * Every queued avatar job ignoring `nextAttemptAt`, in the same ascending
+   * nextAttemptAt, createdAt, and id order as the due list. Supports forced passes.
+   */
+  listAllAvatarJobs(): Promise<AvatarJobRecord[]>;
   /** The earliest next attempt across all jobs, or undefined when there are none. */
   nextAvatarJobAt(): Promise<Date | undefined>;
   /**
@@ -547,6 +552,12 @@ export interface Repository {
    * delivery service; this is only the query.
    */
   listTargetsAwaitingDelivery(now: Date): Promise<TargetRecord[]>;
+  /**
+   * Every target still eligible for a delivery attempt, ignoring `nextAttemptAt`:
+   * `unsent` and `error` targets in creation order. `sent`, `skipped` and
+   * `failed` are never selected. Supports a forced full delivery pass.
+   */
+  listPendingDeliveryTargets(): Promise<TargetRecord[]>;
 
   // Syndication mappings.
   /**

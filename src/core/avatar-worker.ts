@@ -19,7 +19,11 @@ import type {
   SiloAccountRecord,
 } from '../repository/interface.ts';
 import { NoSuchRecordError } from '../repository/errors.ts';
-import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
+import type {
+  ScheduledLoopStatus,
+  ScheduledLoopWakeOptions,
+  WaitUntil,
+} from '../scheduling/scheduled-loop.ts';
 import { ScheduledLoop } from '../scheduling/scheduled-loop.ts';
 
 /**
@@ -55,7 +59,13 @@ export interface AvatarJobRunSummary {
   readonly skipped: number;
 }
 
-export interface RunAvatarJobsOptions {
+/** Options for one avatar pass. A bare pass is ordinary and respects `nextAttemptAt`. */
+export interface AvatarPassOptions {
+  /** Process every queued avatar job regardless of its next attempt time. */
+  readonly force?: boolean;
+}
+
+export interface RunAvatarJobsOptions extends AvatarPassOptions {
   readonly repo: Repository;
   readonly uploader?: AvatarUploader;
   /** Resolves the extension that can run a deferred avatar download. */
@@ -79,11 +89,14 @@ function emptySummary(): {
   return { attempted: 0, succeeded: 0, failed: 0, discarded: 0, skipped: 0 };
 }
 
-/** One pass over every due job. */
+/** One pass over every due job, or over every queued job when forced. */
 export async function runAvatarJobs(options: RunAvatarJobsOptions): Promise<AvatarJobRunSummary> {
   const { repo, uploader, clock, logger } = options;
   const summary = emptySummary();
-  const jobs = await repo.listDueAvatarJobs(clock.now());
+  const jobs =
+    options.force === true
+      ? await repo.listAllAvatarJobs()
+      : await repo.listDueAvatarJobs(clock.now());
 
   const passContext: PassContext = {
     repo,
@@ -829,7 +842,7 @@ export class AvatarWorker {
     this.#shutdown = options.signal;
     this.#idleSleepMs = options.idleSleepMs ?? DEFAULT_AVATAR_IDLE_SLEEP_MS;
     this.#loop = new ScheduledLoop({
-      run: () => this.runOnce(),
+      run: (context) => this.runOnce({ force: context.force }),
       nextDueAt: () => this.#repo.nextAvatarJobAt(),
       intervalMs: this.#idleSleepMs,
       failureMessage: 'an avatar pass failed',
@@ -840,11 +853,12 @@ export class AvatarWorker {
     });
   }
 
-  /** One pass over due jobs, exposed so a caller can drive it directly. */
-  runOnce(): Promise<AvatarJobRunSummary> {
+  /** One pass over due jobs (or every job when forced), exposed so a caller can drive it directly. */
+  runOnce(options: AvatarPassOptions = {}): Promise<AvatarJobRunSummary> {
     return runAvatarJobs({
       repo: this.#repo,
       uploader: this.#uploader,
+      force: options.force === true,
       ...(this.#registry === undefined ? {} : { registry: this.#registry }),
       ...(this.#credentialCipher === undefined
         ? {}
@@ -860,8 +874,13 @@ export class AvatarWorker {
     this.#loop.start();
   }
 
-  wake(): void {
-    this.#loop.wake();
+  wake(options?: ScheduledLoopWakeOptions): void {
+    this.#loop.wake(options);
+  }
+
+  /** The loop's observable runtime state. */
+  status(): ScheduledLoopStatus {
+    return this.#loop.status();
   }
 
   async stop(): Promise<void> {

@@ -677,6 +677,13 @@ export class SqliteRepository implements Repository {
     ).map(toAvatarJob);
   }
 
+  async listAllAvatarJobs(): Promise<AvatarJobRecord[]> {
+    return this.#all(
+      `SELECT * FROM avatar_jobs
+        ORDER BY next_attempt_at ASC, created_at ASC, id ASC`,
+    ).map(toAvatarJob);
+  }
+
   async nextAvatarJobAt(): Promise<Date | undefined> {
     const row = this.#one('SELECT MIN(next_attempt_at) AS next FROM avatar_jobs');
     const value = row?.['next'];
@@ -874,6 +881,14 @@ export class SqliteRepository implements Repository {
            OR (state = 'error' AND (next_attempt_at IS NULL OR next_attempt_at <= ?))
         ORDER BY rowid`,
       toEpoch(now),
+    ).map(toTarget);
+  }
+
+  async listPendingDeliveryTargets(): Promise<TargetRecord[]> {
+    return this.#all(
+      `SELECT * FROM targets
+        WHERE state IN ('unsent', 'error')
+        ORDER BY rowid`,
     ).map(toTarget);
   }
 

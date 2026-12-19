@@ -58,6 +58,14 @@ function copy<T>(value: T): T {
   return structuredClone(value);
 }
 
+function compareAvatarJobs(left: AvatarJobRecord, right: AvatarJobRecord): number {
+  const byNext = left.nextAttemptAt.getTime() - right.nextAttemptAt.getTime();
+  if (byNext !== 0) return byNext;
+  const byCreated = left.createdAt.getTime() - right.createdAt.getTime();
+  if (byCreated !== 0) return byCreated;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
 /**
  * The repository the pipeline's tests run against, with no database present.
  *
@@ -396,13 +404,13 @@ export class InMemoryRepository implements Repository {
     const at = now.getTime();
     return [...this.#avatarJobs.values()]
       .filter((job) => job.nextAttemptAt.getTime() <= at)
-      .sort((left, right) => {
-        const byNext = left.nextAttemptAt.getTime() - right.nextAttemptAt.getTime();
-        if (byNext !== 0) return byNext;
-        const byCreated = left.createdAt.getTime() - right.createdAt.getTime();
-        if (byCreated !== 0) return byCreated;
-        return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
-      })
+      .sort(compareAvatarJobs)
+      .map((job) => copy(job));
+  }
+
+  async listAllAvatarJobs(): Promise<AvatarJobRecord[]> {
+    return [...this.#avatarJobs.values()]
+      .sort(compareAvatarJobs)
       .map((job) => copy(job));
   }
 
@@ -533,6 +541,12 @@ export class InMemoryRepository implements Repository {
           (target.state === 'error' &&
             (target.nextAttemptAt === undefined || target.nextAttemptAt.getTime() <= at)),
       )
+      .map((target) => copy(target));
+  }
+
+  async listPendingDeliveryTargets(): Promise<TargetRecord[]> {
+    return [...this.#targets.values()]
+      .filter((target) => target.state === 'unsent' || target.state === 'error')
       .map((target) => copy(target));
   }
 

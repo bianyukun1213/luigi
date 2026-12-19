@@ -9,7 +9,7 @@ import type {
   AuthorRefreshSummary,
   AuthorRefreshTrigger,
 } from '../core/author-refresh.ts';
-import type { BlocklistEntry } from '../core/blocklist.ts';
+import type { AddBlocklistEntryOptions, BlocklistEntry } from '../core/blocklist.ts';
 import { BlocklistValidationError, formatChannelScope } from '../core/blocklist.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
@@ -30,18 +30,25 @@ import type {
   SiloAccountRecord,
 } from '../repository/interface.ts';
 import { isActiveSyndicationMapping } from '../repository/interface.ts';
+import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
+import type { TaskDescriptor } from '../scheduling/task-registry.ts';
+import { TaskRegistry, taskJson, taskView, taskViews } from '../scheduling/task-registry.ts';
 import {
   interactionPath,
   renderAccountsPage,
+  renderBlocklistPage,
   renderInteractionPage,
   renderInteractionsPage,
   renderMappingsPage,
   renderOwnSitesPage,
+  renderTasksPage,
 } from './admin-views.ts';
 import type {
   AdminAccountView,
   AdminExaminedView,
   AdminInteractionView,
+  BlocklistNotice,
+  BlocklistViewState,
 } from './admin-views.ts';
 
 export type { AdminAccountView } from './admin-views.ts';
@@ -130,6 +137,8 @@ export interface AdminSurfaceOptions {
   readonly logger?: Logger;
   /** Called after an account is connected or disconnected, to wake polling. */
   readonly onAccountsChanged?: () => void;
+  /** The scheduled task registry the service filled before constructing this surface. */
+  readonly tasks?: TaskRegistry;
 }
 
 type RedirectFlowStatus = 'pending' | 'completed' | 'failed';
@@ -178,6 +187,7 @@ export class AdminSurface {
   readonly #adminRoot: string;
   readonly #logger: Logger;
   readonly #onAccountsChanged: (() => void) | undefined;
+  readonly #tasks: TaskRegistry;
   readonly #flowsById = new Map<string, RedirectFlow>();
   readonly #flowsByState = new Map<string, RedirectFlow>();
 
@@ -191,6 +201,7 @@ export class AdminSurface {
     this.#adminRoot = adminRootPath(options.basePath);
     this.#logger = options.logger ?? silentLogger;
     this.#onAccountsChanged = options.onAccountsChanged;
+    this.#tasks = options.tasks ?? new TaskRegistry();
   }
 
   /** Handle an admin request. Returns true when the request was consumed. */
@@ -276,26 +287,7 @@ export class AdminSurface {
         ...account,
         extensionName: this.#registry.get(account.extensionId)?.displayName,
       }));
-      const mappings = await this.#repository.listSyndicationMappings();
-      const discovery = await this.#repository.getDiscoveryState();
-      sendHtml(
-        response,
-        method,
-        200,
-        renderAccountsPage(
-          rows,
-          await this.#interactionViews(),
-          await this.#examinedViews(),
-          {
-            totalCount: mappings.length,
-            activeCount: mappings.filter(isActiveSyndicationMapping).length,
-            ...(discovery.lastRunAt === undefined
-              ? {}
-              : { lastDiscoveryAt: discovery.lastRunAt }),
-          },
-          this.#adminRoot,
-        ),
-      );
+      sendHtml(response, method, 200, renderAccountsPage(rows, this.#adminRoot));
       return;
     }
 
@@ -339,6 +331,93 @@ export class AdminSurface {
         200,
         renderMappingsPage(mappings, discovery.lastRunAt, this.#adminRoot),
       );
+      return;
+    }
+
+    if (pathname === '/admin/tasks') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        methodNotAllowed(response, method, 'GET, HEAD');
+        return;
+      }
+      sendHtml(response, method, 200, renderTasksPage(await taskViews(this.#tasks), this.#adminRoot));
+      return;
+    }
+
+    const taskRunFormRoute = /^\/admin\/tasks\/([^/]+)\/run$/.exec(pathname);
+    if (taskRunFormRoute !== null) {
+      if (method !== 'POST') {
+        methodNotAllowed(response, method, 'POST');
+        return;
+      }
+      // The `Run now` form may carry a checked `force` checkbox; the rest of
+      // its URL-encoded body is not used.
+      const form = await readFormBody(request);
+      const force = formForce(form.get('force'));
+      const id = decodePathPart(taskRunFormRoute[1]);
+      this.#triggerTask(id, { force });
+      sendRedirect303(response, `${this.#adminRoot}/tasks`);
+      return;
+    }
+
+    if (pathname === '/admin/blocklist') {
+      if (method === 'GET' || method === 'HEAD') {
+        const rawScope = url.searchParams.has('scope')
+          ? (url.searchParams.get('scope') ?? '')
+          : undefined;
+        const notice = blocklistNotice(url.searchParams.get('notice'));
+        await this.#sendBlocklistPage(response, method, 200, {
+          ...(rawScope === undefined ? {} : { filter: rawScope }),
+          ...(notice === undefined ? {} : { notice }),
+        });
+        return;
+      }
+      if (method === 'POST') {
+        const form = await readFormBody(request);
+        const scope = form.get('scope') ?? '';
+        const authorIdentity = form.get('authorIdentity') ?? '';
+        const filter = form.get('filter');
+        try {
+          const result = await this.#pipeline.blocklist.addWithResult(
+            { scope, authorIdentity },
+            this.#blocklistAddOptions(),
+          );
+          sendRedirect303(
+            response,
+            `${this.#adminRoot}/blocklist?notice=${result.created ? 'added' : 'exists'}`,
+          );
+        } catch (error) {
+          if (!(error instanceof BlocklistValidationError)) throw error;
+          await this.#sendBlocklistPage(response, method, 400, {
+            error: error.message,
+            submittedScope: scope,
+            submittedAuthorIdentity: authorIdentity,
+            ...(filter === null ? {} : { filter }),
+          });
+        }
+        return;
+      }
+      methodNotAllowed(response, method, 'GET, HEAD, POST');
+      return;
+    }
+
+    if (pathname === '/admin/blocklist/remove') {
+      if (method !== 'POST') {
+        methodNotAllowed(response, method, 'POST');
+        return;
+      }
+      const form = await readFormBody(request);
+      const scope = form.get('scope') ?? '';
+      const authorIdentity = form.get('authorIdentity') ?? '';
+      try {
+        const removed = await this.#pipeline.blocklist.remove({ scope, authorIdentity });
+        sendRedirect303(
+          response,
+          `${this.#adminRoot}/blocklist?notice=${removed ? 'removed' : 'absent'}`,
+        );
+      } catch (error) {
+        if (!(error instanceof BlocklistValidationError)) throw error;
+        await this.#sendBlocklistPage(response, method, 400, { error: error.message });
+      }
       return;
     }
 
@@ -430,18 +509,7 @@ export class AdminSurface {
         const scope = requireString(body, 'scope');
         const authorIdentity = requireString(body, 'authorIdentity');
         const entry = await mapBlocklistValidation(() =>
-          this.#pipeline.blocklist.add(
-            { scope, authorIdentity },
-            {
-              validateScope: (parsed) => {
-                if (this.#registry.get(parsed.extensionId) === undefined) {
-                  throw new BlocklistValidationError(
-                    `no extension registered: ${parsed.extensionId}`,
-                  );
-                }
-              },
-            },
-          ),
+          this.#pipeline.blocklist.add({ scope, authorIdentity }, this.#blocklistAddOptions()),
         );
         sendJson(response, method, 200, { entry: blocklistEntryJson(entry) });
         return;
@@ -472,6 +540,30 @@ export class AdminSurface {
         lastDiscoveryAt: discovery.lastRunAt?.toISOString() ?? null,
         mappings,
       });
+      return;
+    }
+
+    if (pathname === '/admin/api/tasks') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        methodNotAllowed(response, method, 'GET, HEAD');
+        return;
+      }
+      const views = await taskViews(this.#tasks);
+      sendJson(response, method, 200, { tasks: views.map(taskJson) });
+      return;
+    }
+
+    const taskRunApiRoute = /^\/admin\/api\/tasks\/([^/]+)\/run$/.exec(pathname);
+    if (taskRunApiRoute !== null) {
+      if (method !== 'POST') {
+        methodNotAllowed(response, method, 'POST');
+        return;
+      }
+      const body = await readJsonBody(request);
+      const force = readForce(body);
+      const id = decodePathPart(taskRunApiRoute[1]);
+      const descriptor = this.#triggerTask(id, { force });
+      sendJson(response, method, 202, { task: taskJson(await taskView(descriptor)) });
       return;
     }
 
@@ -648,6 +740,97 @@ export class AdminSurface {
       return;
     }
     sendText(response, method, 404, 'not found');
+  }
+
+  // -- scheduled task triggers -------------------------------------------------
+
+  /**
+   * Wake one scheduled task's loop for an immediate pass and return its
+   * descriptor without waiting for the pass. An unknown id is a 404 and a
+   * disabled task (no loop) is a 409. Every accepted trigger is logged with
+   * the task id and whether the pass was forced; no request data is carried.
+   */
+  #triggerTask(
+    id: string,
+    options: ScheduledLoopWakeOptions = {},
+  ): TaskDescriptor {
+    const descriptor = this.#tasks.get(id);
+    if (descriptor === undefined) {
+      throw new HttpRequestError(404, `no such scheduled task: ${id}`);
+    }
+    if (!descriptor.enabled || descriptor.loop === undefined) {
+      throw new HttpRequestError(409, `scheduled task is disabled: ${id}`);
+    }
+    if (options.force === true && !descriptor.forceSupported) {
+      throw new HttpRequestError(400, `scheduled task does not support force: ${id}`);
+    }
+    this.#logger.info('task run requested', {
+      taskId: descriptor.id,
+      force: options.force === true,
+    });
+    descriptor.loop.wake(options);
+    return descriptor;
+  }
+
+  // -- blocklist tab -------------------------------------------------------------
+
+  /**
+   * Render the Blocklist tab, optionally filtered. A malformed filter is a
+   * page error: the GET path answers 400 with the core validation message and
+   * the full unfiltered list. An add that failed validation keeps its
+   * submitted values and the active filter it was posted from.
+   */
+  async #sendBlocklistPage(
+    response: ServerResponse,
+    method: string,
+    status: number,
+    state: BlocklistViewState,
+  ): Promise<void> {
+    const allEntries = await this.#pipeline.blocklist.list();
+    const scopes = [...new Set(allEntries.map((entry) => formatChannelScope(entry.scope)))];
+    let entries = allEntries;
+    let filter = state.filter;
+    let error = state.error;
+    let finalStatus = status;
+    if (state.filter !== undefined) {
+      try {
+        entries = await this.#pipeline.blocklist.list(state.filter);
+      } catch (failure) {
+        if (!(failure instanceof BlocklistValidationError)) throw failure;
+        entries = allEntries;
+        filter = undefined;
+        if (error === undefined) {
+          finalStatus = 400;
+          error = failure.message;
+        }
+      }
+    }
+    const viewState: BlocklistViewState = {
+      ...(filter === undefined ? {} : { filter }),
+      ...(state.notice === undefined ? {} : { notice: state.notice }),
+      ...(error === undefined ? {} : { error }),
+      ...(state.submittedScope === undefined ? {} : { submittedScope: state.submittedScope }),
+      ...(state.submittedAuthorIdentity === undefined
+        ? {}
+        : { submittedAuthorIdentity: state.submittedAuthorIdentity }),
+    };
+    sendHtml(
+      response,
+      method,
+      finalStatus,
+      renderBlocklistPage(entries, scopes, viewState, this.#adminRoot),
+    );
+  }
+
+  /** The shared registered-extension rule for both the JSON API and the form. */
+  #blocklistAddOptions(): AddBlocklistEntryOptions {
+    return {
+      validateScope: (parsed) => {
+        if (this.#registry.get(parsed.extensionId) === undefined) {
+          throw new BlocklistValidationError(`no extension registered: ${parsed.extensionId}`);
+        }
+      },
+    };
   }
 
   // -- credential flows ---------------------------------------------------------
@@ -946,7 +1129,8 @@ function requestUrl(raw: string | undefined): URL {
   }
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+/** Read one admin request body as UTF-8 text, refusing anything over the shared limit. */
+async function readBodyText(request: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
@@ -957,7 +1141,11 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
     }
     chunks.push(buffer);
   }
-  const text = Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const text = await readBodyText(request);
   if (text.trim() === '') {
     return {};
   }
@@ -979,6 +1167,44 @@ function requireString(body: Record<string, unknown>, name: string): string {
     throw new HttpRequestError(400, `${name} is required and must be a non-empty string`);
   }
   return value;
+}
+
+/** Read the optional `force` field of a task run body: only a boolean is accepted. */
+function readForce(body: Record<string, unknown>): boolean {
+  const value = body['force'];
+  if (value === undefined) return false;
+  if (typeof value !== 'boolean') {
+    throw new HttpRequestError(400, 'force must be a boolean');
+  }
+  return value;
+}
+
+/**
+ * Read a submitted checkbox: absence is ordinary, and the usual "not checked"
+ * spellings stay ordinary too. Any checked value (`on`, `true`, `1`, …) forces.
+ */
+function formForce(value: string | null): boolean {
+  if (value === null) return false;
+  const normalized = value.trim().toLowerCase();
+  return !['', 'false', '0', 'off', 'no'].includes(normalized);
+}
+
+/** Read a URL-encoded HTML form body; an absent or empty body yields no fields. */
+async function readFormBody(request: IncomingMessage): Promise<URLSearchParams> {
+  return new URLSearchParams(await readBodyText(request));
+}
+
+/** Map a redirect's notice query value to one of the fixed confirmation codes. */
+function blocklistNotice(value: string | null): BlocklistNotice | undefined {
+  switch (value) {
+    case 'added':
+    case 'exists':
+    case 'removed':
+    case 'absent':
+      return value;
+    default:
+      return undefined;
+  }
 }
 
 function requireQueryString(url: URL, name: string): string {
@@ -1138,6 +1364,11 @@ function sendJson(
   payload: unknown,
 ): void {
   sendBody(response, method, status, 'application/json; charset=utf-8', JSON.stringify(payload));
+}
+
+function sendRedirect303(response: ServerResponse, location: string): void {
+  response.writeHead(303, { location, 'content-length': '0' });
+  response.end();
 }
 
 function sendBody(

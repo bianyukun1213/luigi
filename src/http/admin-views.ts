@@ -1,7 +1,13 @@
+import { formatChannelScope } from '../core/blocklist.ts';
 import { escapeHtml } from '../core/html.ts';
 import type { ExaminedItem } from '../core/pipeline.ts';
 import type { LossWindow, SiloIdentity } from '../extension/interface.ts';
+import {
+  BLOCKLIST_AUTHOR_EXAMPLE,
+  BLOCKLIST_SCOPE_EXAMPLE,
+} from '../extensions/blocklist-examples.ts';
 import type {
+  AccountBlocklistEntryRecord,
   DeliveryState,
   InteractionRecord,
   SourcePageRecord,
@@ -9,6 +15,7 @@ import type {
   TargetRecord,
 } from '../repository/interface.ts';
 import { isActiveSyndicationMapping } from '../repository/interface.ts';
+import type { TaskView } from '../scheduling/task-registry.ts';
 
 /**
  * The server-rendered read-only views under the configured admin root (ticket 05).
@@ -56,12 +63,38 @@ export interface AdminExaminedView {
   readonly accountIdentity?: SiloIdentity;
 }
 
-/** The mapping-store counts and last crawler run shown on the admin pages. */
-export interface AdminMappingsSummary {
-  readonly totalCount: number;
-  readonly activeCount: number;
-  readonly lastDiscoveryAt?: Date;
+/** One scheduled task as the Tasks tab shows it. */
+export type AdminTaskView = TaskView;
+
+/** The admin tabs the shell can mark as current. */
+export type AdminTabKey =
+  | 'accounts'
+  | 'interactions'
+  | 'blocklist'
+  | 'mappings'
+  | 'tasks'
+  | 'own-sites';
+
+/** One entry of the shared tab header. */
+export interface AdminTab {
+  readonly key: AdminTabKey;
+  readonly label: string;
+  /** The tab's path relative to the configured admin root; empty for Accounts. */
+  readonly path: string;
 }
+
+/** The tabs the shared header renders, in display order. */
+export const ADMIN_TABS: readonly AdminTab[] = [
+  { key: 'accounts', label: 'Accounts', path: '' },
+  { key: 'interactions', label: 'Interactions', path: 'interactions' },
+  { key: 'blocklist', label: 'Blocklist', path: 'blocklist' },
+  { key: 'mappings', label: 'Mappings', path: 'mappings' },
+  { key: 'tasks', label: 'Tasks', path: 'tasks' },
+  { key: 'own-sites', label: 'Own sites', path: 'own-sites' },
+];
+
+/** How often the Tasks page refreshes itself, in seconds, while work is in flight. */
+export const TASKS_REFRESH_SECONDS = 2;
 
 /** The phrase shown for a propagatable interaction whose links matched no own site. */
 export const NO_TARGETS_EXPLANATION =
@@ -73,33 +106,18 @@ export function interactionPath(interactionId: string, adminRoot = '/admin'): st
 }
 
 /**
- * The read-only list of silo accounts and their state.
- *
- * The landing page also carries the read-only interaction and examined-item
- * summaries when they are supplied, so what happened is visible without
- * hunting for a route. Neither table here is a form.
+ * The read-only list of silo accounts and their state: the whole Accounts tab.
+ * Each tab owns its content, so interaction rows, the examined window, and the
+ * mappings summary live on their own tabs. This table is not a form.
  */
 export function renderAccountsPage(
   accounts: readonly AdminAccountView[],
-  interactions: readonly AdminInteractionView[] = [],
-  examined: readonly AdminExaminedView[] = [],
-  mappings?: AdminMappingsSummary,
   adminRoot = '/admin',
 ): string {
   const rows =
     accounts.length === 0
       ? '<tr><td colspan="6">No silo accounts have been connected yet.</td></tr>'
       : accounts.map(renderAccountRow).join('');
-  const summaries =
-    (interactions.length === 0
-      ? ''
-      : '<h2>Interactions</h2>' + interactionsTable(interactions, adminRoot)) +
-    (examined.length === 0
-      ? ''
-      : '<h2>Examined without a Webmention</h2>' +
-        '<p class="intro">Recent, process-local explanations for interactions that produced no ' +
-        'Webmention; they have no stored interaction record and are cleared on restart.</p>' +
-        examinedTable(examined));
   return page(
     'Accounts',
     '<h1>Silo accounts</h1>' +
@@ -111,10 +129,9 @@ export function renderAccountsPage(
       '<th>Last delivery</th><th>Current interval</th><th>State</th>' +
       '</tr></thead>' +
       `<tbody>${rows}</tbody>` +
-      '</table>' +
-      (mappings === undefined ? '' : mappingsSummary(mappings, adminRoot)) +
-      summaries,
+      '</table>',
     adminRoot,
+    'accounts',
   );
 }
 
@@ -141,14 +158,7 @@ export function renderMappingsPage(
       '<th>Discovered claim</th><th>Updated</th></tr></thead>' +
       `<tbody>${rows}</tbody></table>`,
     adminRoot,
-  );
-}
-
-function mappingsSummary(mappings: AdminMappingsSummary, adminRoot: string): string {
-  return (
-    '<h2>Syndication mappings</h2>' +
-    mappingsSummaryLine(mappings.totalCount, mappings.activeCount, mappings.lastDiscoveryAt) +
-    `<p><a href="${escapeHtml(`${adminRoot}/mappings`)}">View syndication mappings</a></p>`
+    'mappings',
   );
 }
 
@@ -188,6 +198,251 @@ export function renderOwnSitesPage(ownSites: readonly string[], adminRoot = '/ad
       'the service.</p>' +
       `<ul class="own-sites">${entries}</ul>`,
     adminRoot,
+    'own-sites',
+  );
+}
+
+/**
+ * The five scheduled tasks with their enabled state, runtime state, next check
+ * and persisted due time, last pass facts, summary and error. The page carries
+ * a meta refresh only while some task is running or has a pending wake.
+ */
+export function renderTasksPage(
+  tasks: readonly AdminTaskView[],
+  adminRoot = '/admin',
+): string {
+  const rows =
+    tasks.length === 0
+      ? '<tr><td colspan="10">No scheduled tasks are registered.</td></tr>'
+      : tasks.map((task) => renderTaskRow(task, adminRoot)).join('');
+  const refreshing = tasks.some((task) => task.running || task.pendingWake);
+  return page(
+    'Scheduled tasks',
+    '<h1>Scheduled tasks</h1>' +
+      '<p class="intro">The background passes <code>luigi</code> runs in this process. ' +
+      'Runtime state — whether a pass is running or queued, when it last started and finished, ' +
+      'its last result and error, and the next check — is kept in memory and clears when the ' +
+      'service restarts. A next due time comes from persisted work.</p>' +
+      '<table class="tasks">' +
+      '<thead><tr>' +
+      '<th>Task</th><th>Enabled</th><th>State</th><th>Next check</th><th>Next due</th>' +
+      '<th>Last started</th><th>Last finished</th><th>Last result</th><th>Last error</th>' +
+      '<th>Actions</th>' +
+      '</tr></thead>' +
+      `<tbody>${rows}</tbody>` +
+      '</table>',
+    adminRoot,
+    'tasks',
+    refreshing ? TASKS_REFRESH_SECONDS : undefined,
+  );
+}
+
+/** The path a task row's `Run now` form posts to, under the configured admin root. */
+export function taskRunPath(taskId: string, adminRoot = '/admin'): string {
+  return `${adminRoot}/tasks/${encodeURIComponent(taskId)}/run`;
+}
+
+function renderTaskRow(task: AdminTaskView, adminRoot: string): string {
+  const state = taskState(task);
+  const pendingForce = task.pendingForce
+    ? ' <span class="pending-force">forced wake pending</span>'
+    : '';
+  const enabled = task.enabled
+    ? '<span class="task-enabled enabled">enabled</span>'
+    : '<span class="task-enabled disabled">disabled</span>' +
+      (task.disabledReason === undefined
+        ? ''
+        : `<p class="disabled-reason">${escapeHtml(task.disabledReason)}</p>`);
+  const summary =
+    task.lastSummary === undefined
+      ? '<span class="never">no successful pass yet</span>'
+      : `<span class="task-summary">${escapeHtml(task.lastSummary)}</span>`;
+  const error =
+    task.lastError === undefined
+      ? '<span class="never">none</span>'
+      : `<span class="task-error">${escapeHtml(task.lastError)}</span>`;
+  const cadence =
+    task.kind === 'due-driven' ? 'due-driven, idle ceiling' : 'fixed interval';
+  return (
+    `<tr class="task" data-task-id="${escapeHtml(task.id)}">` +
+    `<td class="task-name"><span class="task-label">${escapeHtml(task.label)}</span> ` +
+    `<code class="task-id">${escapeHtml(task.id)}</code>` +
+    `<div class="task-meta">${cadence} ${escapeHtml(formatInterval(task.intervalMs))}</div></td>` +
+    `<td class="task-enabled">${enabled}</td>` +
+    `<td class="task-state">${state}${pendingForce}</td>` +
+    `<td class="next-check">${timestamp(task.nextCheckAt, 'not scheduled')}</td>` +
+    `<td class="next-due">${timestamp(task.nextDueAt, 'no persisted due time')}</td>` +
+    `<td class="last-started">${timestamp(task.lastStartedAt, 'never')}</td>` +
+    `<td class="last-finished">${timestamp(task.lastFinishedAt, 'never')}</td>` +
+    `<td class="last-summary">${summary}</td>` +
+    `<td class="last-error">${error}</td>` +
+    `<td class="task-actions">${task.enabled ? taskRunForm(task, adminRoot) : ''}</td>` +
+    '</tr>'
+  );
+}
+
+/**
+ * A task's runtime state: a running pass and a queued follow-up are both
+ * shown, so an in-flight pass with a requested extra pass reads as both.
+ */
+function taskState(task: AdminTaskView): string {
+  const states: string[] = [];
+  if (task.running) states.push('<span class="state running">running</span>');
+  if (task.pendingWake) states.push('<span class="state queued">queued</span>');
+  if (states.length === 0) states.push('<span class="state idle">idle</span>');
+  return states.join(' ');
+}
+
+/**
+ * One task's `Run now` form: a plain POST that works without JavaScript. A
+ * task that supports force also gets an unchecked `Force full run` checkbox.
+ */
+function taskRunForm(task: AdminTaskView, adminRoot: string): string {
+  const force = task.forceSupported
+    ? '<label class="task-force"><input type="checkbox" name="force" value="on"> Force full run</label>'
+    : '';
+  return (
+    `<form class="task-run" method="post" action="${escapeHtml(taskRunPath(task.id, adminRoot))}">` +
+    '<button type="submit">Run now</button>' +
+    force +
+    '</form>'
+  );
+}
+
+/** The fixed confirmation codes the add and remove redirects may carry. */
+export type BlocklistNotice = 'added' | 'exists' | 'removed' | 'absent';
+
+/** The fixed English confirmation shown for each {@link BlocklistNotice}. */
+export const BLOCKLIST_NOTICE_TEXT: Readonly<Record<BlocklistNotice, string>> = {
+  added: 'The blocklist entry was added.',
+  exists: 'That blocklist entry already exists; its creation time is unchanged.',
+  removed: 'The blocklist entry was removed.',
+  absent: 'That blocklist entry was not present; nothing was removed.',
+};
+
+/** The one-time state a Blocklist page render carries besides the stored entries. */
+export interface BlocklistViewState {
+  /** The active valid channel scope filter, absent when showing every entry. */
+  readonly filter?: string;
+  readonly notice?: BlocklistNotice;
+  readonly error?: string;
+  /** The submitted add-form values, retained when validation failed. */
+  readonly submittedScope?: string;
+  readonly submittedAuthorIdentity?: string;
+}
+
+/**
+ * The Blocklist tab: the stored entries with their canonical scope, canonical
+ * author identity, creation time, and a per-row Remove form, plus the scope
+ * filter links and the add form. The renderer is pure and embeds no token.
+ */
+export function renderBlocklistPage(
+  entries: readonly AccountBlocklistEntryRecord[],
+  scopes: readonly string[],
+  state: BlocklistViewState = {},
+  adminRoot = '/admin',
+): string {
+  const filter = state.filter;
+  const filterLinks =
+    filterLink('All', `${adminRoot}/blocklist`, filter === undefined) +
+    scopes
+      .map((scope) =>
+        filterLink(
+          scope,
+          `${adminRoot}/blocklist?scope=${encodeURIComponent(scope)}`,
+          filter === scope,
+        ),
+      )
+      .join(' ');
+  const activeFilter =
+    filter === undefined
+      ? '<p class="active-filter">Showing all blocklist entries.</p>'
+      : `<p class="active-filter">Showing entries for channel scope <code>${escapeHtml(filter)}</code>.</p>`;
+  const notice =
+    state.notice === undefined
+      ? ''
+      : `<p class="notice notice-${state.notice}" role="status">${escapeHtml(BLOCKLIST_NOTICE_TEXT[state.notice])}</p>`;
+  const error =
+    state.error === undefined
+      ? ''
+      : `<p class="error" role="alert">${escapeHtml(state.error)}</p>`;
+  const rows =
+    entries.length === 0
+      ? filter === undefined
+        ? '<tr class="blocklist-empty"><td colspan="4">The blocklist is empty. Every non-private, non-own interaction is allowed by default.</td></tr>'
+        : '<tr class="blocklist-filtered-empty"><td colspan="4">No blocklist entries match channel scope ' +
+          `<code>${escapeHtml(filter)}</code>. Choose All to see every stored entry.</td></tr>`
+      : entries.map((entry) => renderBlocklistRow(entry, adminRoot)).join('');
+  const hiddenFilter =
+    filter === undefined
+      ? ''
+      : `<input type="hidden" name="filter" value="${escapeHtml(filter)}">`;
+  const suggestions = scopes
+    .map((scope) => `<option value="${escapeHtml(scope)}"></option>`)
+    .join('');
+  return page(
+    'Blocklist',
+    '<h1>Account blocklist</h1>' +
+      '<p class="intro">The account blocklist is empty by default, which gives the default ' +
+      'allow-all: every non-private, non-own interaction is allowed unless its author is listed ' +
+      'for the interaction&#39;s channel scope. Matching is exact and case-sensitive against the ' +
+      'canonical author identity. Entries apply only to newly observed interactions; existing ' +
+      'interactions, source pages, targets, and deliveries stay untouched. Blocked observations ' +
+      'appear in the examined-without-a-Webmention window on the ' +
+      `<a href="${escapeHtml(`${adminRoot}/interactions`)}">Interactions</a> tab.</p>` +
+      notice +
+      error +
+      '<h2>Filter by channel scope</h2>' +
+      `<nav class="blocklist-filters" aria-label="Blocklist scope filters">${filterLinks}</nav>` +
+      activeFilter +
+      '<table class="blocklist">' +
+      '<thead><tr><th>Channel scope</th><th>Author identity</th><th>Created</th>' +
+      '<th>Remove</th></tr></thead>' +
+      `<tbody>${rows}</tbody></table>` +
+      '<h2>Add an entry</h2>' +
+      '<form class="add-entry" method="post" ' +
+      `action="${escapeHtml(`${adminRoot}/blocklist`)}">` +
+      hiddenFilter +
+      '<p><label for="blocklist-scope">Channel scope</label><br>' +
+      '<input id="blocklist-scope" name="scope" type="text" list="blocklist-scopes" ' +
+      `placeholder="${escapeHtml(BLOCKLIST_SCOPE_EXAMPLE)}" ` +
+      `value="${escapeHtml(state.submittedScope ?? '')}" size="40"></p>` +
+      `<datalist id="blocklist-scopes">${suggestions}</datalist>` +
+      '<p><label for="blocklist-author">Author identity</label><br>' +
+      '<input id="blocklist-author" name="authorIdentity" type="text" ' +
+      `placeholder="${escapeHtml(BLOCKLIST_AUTHOR_EXAMPLE)}" ` +
+      `value="${escapeHtml(state.submittedAuthorIdentity ?? '')}" size="40"></p>` +
+      '<p><button type="submit">Add entry</button></p>' +
+      '</form>',
+    adminRoot,
+    'blocklist',
+  );
+}
+
+function filterLink(label: string, href: string, active: boolean): string {
+  return (
+    `<a class="filter${active ? ' active' : ''}"` +
+    (active ? ' aria-current="page"' : '') +
+    ` href="${escapeHtml(href)}">${escapeHtml(label)}</a>`
+  );
+}
+
+function renderBlocklistRow(
+  entry: AccountBlocklistEntryRecord,
+  adminRoot: string,
+): string {
+  const scope = formatChannelScope(entry.scope);
+  return (
+    '<tr class="blocklist-entry">' +
+    `<td class="scope"><code class="blocklist-scope">${escapeHtml(scope)}</code></td>` +
+    `<td class="author"><code class="blocklist-author">${escapeHtml(entry.authorIdentity)}</code></td>` +
+    `<td class="created">${timestamp(entry.createdAt, 'unknown')}</td>` +
+    '<td class="remove">' +
+    `<form class="remove-entry" method="post" action="${escapeHtml(`${adminRoot}/blocklist/remove`)}">` +
+    `<input type="hidden" name="scope" value="${escapeHtml(scope)}">` +
+    `<input type="hidden" name="authorIdentity" value="${escapeHtml(entry.authorIdentity)}">` +
+    '<button type="submit">Remove</button></form></td>' +
+    '</tr>'
   );
 }
 
@@ -209,6 +464,7 @@ export function renderInteractionsPage(
       'latest 200 explanations in memory and is cleared on restart.</p>' +
       examinedTable(examined),
     adminRoot,
+    'interactions',
   );
 }
 
@@ -316,6 +572,7 @@ export function renderInteractionPage(
       '<h2>Targets</h2>' +
       targets,
     adminRoot,
+    'interactions',
   );
 }
 
@@ -599,10 +856,36 @@ function interval(ms: number | undefined): string {
   return escapeHtml(formatInterval(ms));
 }
 
-function page(title: string, content: string, adminRoot = '/admin'): string {
+/** One tab's public URL under the configured admin root. */
+export function adminTabHref(tab: AdminTab, adminRoot: string): string {
+  return tab.path === '' ? adminRoot : `${adminRoot}/${tab.path}`;
+}
+
+function tabHeader(adminRoot: string, activeTab: AdminTabKey): string {
+  const links = ADMIN_TABS.map((tab) => {
+    const active = tab.key === activeTab;
+    return (
+      `<a class="tab${active ? ' active' : ''}"` +
+      (active ? ' aria-current="page"' : '') +
+      ` href="${escapeHtml(adminTabHref(tab, adminRoot))}">${escapeHtml(tab.label)}</a>`
+    );
+  }).join(' ');
+  return `<header><nav class="tabs" aria-label="Admin views">${links}</nav></header>`;
+}
+
+function page(
+  title: string,
+  content: string,
+  adminRoot: string,
+  activeTab: AdminTabKey,
+  refreshSeconds?: number,
+): string {
   return (
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+    (refreshSeconds === undefined
+      ? ''
+      : `<meta http-equiv="refresh" content="${refreshSeconds}">`) +
     `<title>luigi admin — ${escapeHtml(title)}</title>` +
     '<style>' +
     'body{font-family:system-ui,sans-serif;margin:2rem;line-height:1.5}' +
@@ -610,13 +893,12 @@ function page(title: string, content: string, adminRoot = '/admin'): string {
     'th,td{text-align:left;padding:.4rem .8rem;border-bottom:1px solid #ddd;vertical-align:top}' +
     'code{font-size:.9em}' +
     '.account-state{margin:0}' +
+    '.tabs{display:flex;gap:.25rem;border-bottom:1px solid #bbb;margin-bottom:1.5rem}' +
+    '.tabs a{display:block;padding:.4rem .8rem;text-decoration:none;color:#0645ad;' +
+    'border-bottom:2px solid transparent;margin-bottom:-1px}' +
+    '.tabs a.active{font-weight:600;color:#000;border-bottom-color:#000}' +
     '</style></head><body>' +
-    '<header><nav aria-label="Admin views">' +
-    `<a href="${escapeHtml(adminRoot)}">Accounts</a> ` +
-    `<a href="${escapeHtml(`${adminRoot}/own-sites`)}">Own sites</a> ` +
-    `<a href="${escapeHtml(`${adminRoot}/interactions`)}">Interactions</a> ` +
-    `<a href="${escapeHtml(`${adminRoot}/mappings`)}">Mappings</a>` +
-    '</nav></header>' +
+    tabHeader(adminRoot, activeTab) +
     `<main>${content}</main>` +
     '</body></html>'
   );

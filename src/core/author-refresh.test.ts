@@ -1150,3 +1150,80 @@ test('refreshAuthor throws for an unknown author id, and refreshAuthorByReferenc
     (error: unknown) => error instanceof AuthorReferenceError,
   );
 });
+
+test('a forced tick refreshes a not-due author through the normal path: profile text, snapshots, avatar work and bookkeeping are written, and a forced failure records normal backoff', async () => {
+  const uploader = new FakeUploader();
+  let wakes = 0;
+  const f = await setup({
+    items: [bobItem('reply-1'), bobItem('like-2')],
+    avatarStorage: uploader,
+    onAvatarWork: () => {
+      wakes += 1;
+    },
+    random: () => 0.5,
+  });
+  const { w } = f;
+  await w.pipeline.recordPoll(w.account.id);
+  const bob = await authorOf(w);
+  assert.ok(bob.refresh.nextDueAt !== undefined);
+  assert.ok(bob.refresh.nextDueAt.getTime() > w.clock.now().getTime(), 'the author is not yet due');
+
+  const bytes = jpegBytes(4);
+  const renamedWithAvatar = {
+    displayName: 'Bobby',
+    handle: '@bobby@fake.example',
+    profileUrl: 'https://fake.example/@bobby',
+    avatar: { kind: 'bytes', bytes, mediaType: 'image/jpeg' },
+  };
+  f.setLookup(() => ok(renamedWithAvatar));
+  w.clock.advance(60_000);
+  const at = w.clock.now();
+  const report = await w.pipeline.authorRefresh.tick(at, { force: true });
+  assert.equal(report.deferred, 0);
+  assert.equal(report.attempted.length, 1);
+  assert.equal(report.attempted[0]?.trigger, 'scheduled', 'a forced loop pass keeps the scheduled trigger label');
+  assert.equal(report.attempted[0]?.ok, true);
+  assert.equal(report.attempted[0]?.outcome, 'updated');
+  assert.equal(report.attempted[0]?.updatedPages, 2);
+  assert.equal(report.attempted[0]?.avatar.outcome, 'enqueued');
+  assert.equal(report.attempted[0]?.avatar.version, 1);
+  assert.equal(wakes, 1, 'the avatar work is enqueued through the normal path');
+  assert.equal(uploader.uploads.length, 0, 'the forced refresh still leaves uploading to background work');
+
+  const refreshed = await authorOf(w);
+  assert.equal(refreshed.displayName, 'Bobby');
+  assert.equal(refreshed.refresh.lastSuccessAt?.getTime(), at.getTime());
+  assert.equal(refreshed.refresh.nextDueAt?.getTime(), at.getTime() + AUTHOR_REFRESH_INTERVAL_MS);
+  assert.equal(refreshed.refresh.consecutiveFailures, 0);
+  assert.equal(refreshed.avatarVersion, 1);
+  const job = await w.repo.getAvatarJob(bob.id);
+  assert.ok(job !== undefined);
+  assert.equal(job.snapshotVersion, 1);
+  assert.equal(job.mediaType, 'image/jpeg');
+  for (const id of ['reply-1', 'like-2']) {
+    const interaction = await w.repo.findInteractionBySiloItem(w.account.id, id);
+    assert.equal(interaction?.authorDisplayName, 'Bobby');
+    assert.equal(interaction?.avatarVersion, 1);
+  }
+
+  // A failed forced refresh still writes the normal failure bookkeeping.
+  f.setLookup(() => {
+    throw new SiloError('temporary outage', 503);
+  });
+  w.clock.advance(60_000);
+  const failAt = w.clock.now();
+  const failed = await w.pipeline.authorRefresh.tick(failAt, { force: true });
+  assert.equal(failed.attempted.length, 1);
+  assert.equal(failed.attempted[0]?.ok, false);
+  assert.equal(failed.attempted[0]?.outcome, 'failed');
+  assert.equal(failed.attempted[0]?.trigger, 'scheduled');
+  const afterFailure = await authorOf(w);
+  assert.equal(afterFailure.refresh.consecutiveFailures, 1);
+  assert.equal(
+    afterFailure.refresh.nextDueAt?.getTime(),
+    failAt.getTime() + authorRefreshRetryDelayMs(1),
+  );
+  assert.equal(afterFailure.refresh.lastError !== undefined, true);
+  assert.equal(afterFailure.refresh.lastSuccessAt?.getTime(), at.getTime());
+  assert.equal(afterFailure.displayName, 'Bobby', 'a failed refresh leaves the applied profile text intact');
+});
