@@ -20,7 +20,9 @@ import {
   FakeClock,
   ScriptedTransport,
   deferred,
+  erroredOutcome,
   recordingWait,
+  sentOutcome,
   stubFetch,
 } from '../fixtures/test-doubles.ts';
 import type { WaitCall } from '../fixtures/test-doubles.ts';
@@ -28,6 +30,7 @@ import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
 import { startService } from '../service/service.ts';
 import type { ConfiguredService } from '../service/service.ts';
 import type { TaskJson } from '../scheduling/task-registry.ts';
+import type { TargetRecord } from '../repository/interface.ts';
 
 /**
  * Ticket 02: the Tasks tab and `GET <admin root>/api/tasks`, through the
@@ -1227,7 +1230,7 @@ test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks
   assert.equal(pageResponse.status, 200);
   const html = await pageResponse.text();
   assert.equal(html.includes(ADMIN_TOKEN), false);
-  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+  for (const id of ['discovery', 'author-refresh']) {
     const rowHtml = taskRows(html).get(id) ?? '';
     assert.match(
       cell(rowHtml, 'task-actions'),
@@ -1244,11 +1247,19 @@ test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks
     'the poll row renders Run now plus an unchecked Force full run checkbox inside the form',
   );
   assert.equal(/\bchecked\b/.test(pollActions), false, 'the force checkbox is unchecked by default');
-  assert.equal((html.match(/name="force"/g) ?? []).length, 1, 'only the poll row has a force checkbox');
+  const deliveryRowHtml = taskRows(html).get('delivery') ?? '';
+  const deliveryActions = cell(deliveryRowHtml, 'task-actions');
+  assert.match(
+    deliveryActions,
+    /^<form class="task-run" method="post" action="\/admin\/tasks\/delivery\/run"><button type="submit">Run now<\/button><label class="task-force"><input type="checkbox" name="force" value="on"> Force full run<\/label><\/form>$/,
+    'the delivery row renders Run now plus an unchecked Force full run checkbox inside the form',
+  );
+  assert.equal(/\bchecked\b/.test(deliveryActions), false, 'the delivery checkbox is unchecked by default');
+  assert.equal((html.match(/name="force"/g) ?? []).length, 2, 'the poll and delivery rows have a force checkbox');
   const avatarsRow = taskRows(html).get('avatars') ?? '';
   assert.equal(/<form\b|<button\b|<input\b/i.test(avatarsRow), false, 'disabled avatars has no trigger control');
   assert.equal(/<script\b/i.test(html), false);
-  assert.equal((html.match(/<input\b/g) ?? []).length, 1, 'the poll checkbox is the only input on the page');
+  assert.equal((html.match(/<input\b/g) ?? []).length, 2, 'the poll and delivery checkboxes are the only inputs on the page');
 
   // A trigger while the discovery fetch is blocked redirects before the pass finishes.
   holdDiscovery = true;
@@ -1544,6 +1555,309 @@ test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now 
   assert.equal(transport.requests[1]?.target, ownPost);
   assert.equal((await taskOf(base, 'delivery')).lastSummary, '1 attempted, 1 sent, 0 skipped, 0 failed, 0 errored');
   assert.equal((await service.repository.getTarget(target.id))?.state, 'sent');
+});
+
+test('POST /admin/api/tasks/delivery/run with force true attempts a future retry and an unsent target, leaves terminal states untouched, and writes normal bookkeeping and back-off', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const ownPost = (name: string): string => `https://own.example/post/${name}`;
+  const names = ['unsent', 'future', 'failed', 'skipped', 'sent'] as const;
+  type Name = (typeof names)[number];
+  let phase: 'initial' | 'forced' = 'initial';
+  const transport = new ScriptedTransport((request) => {
+    if (phase === 'forced' && request.target === ownPost('future')) {
+      return erroredOutcome('server-error');
+    }
+    return sentOutcome(200);
+  });
+  const extension = fakeExtension({
+    id: 'fake',
+    items: names.map((name) =>
+      item({
+        id: `item-${name}`,
+        classified: 'like-of',
+        links: [link(ownPost(name))],
+      }),
+    ),
+  });
+  const service = await start({
+    directory,
+    clock,
+    waitUntil: waits.waitUntil,
+    transport,
+    extension,
+    logger,
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+
+  const connected = await fetch(`${base}/admin/api/accounts`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
+  });
+  assert.equal(connected.status, 200);
+  await waitFor(() => transport.requests.length === 5, 'the poll pass to deliver its five targets once');
+  await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
+  assert.deepEqual(
+    transport.requests.map((request) => request.target),
+    names.map(ownPost),
+    'the poll delivered every target once in creation order',
+  );
+
+  const account = (await service.repository.listSiloAccounts())[0];
+  assert.ok(account !== undefined);
+  const targets: TargetRecord[] = [];
+  for (const interaction of await service.repository.listInteractions(account.id)) {
+    const page = await service.repository.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    targets.push(...(await service.repository.listTargets(page.id)));
+  }
+  assert.equal(targets.length, 5);
+  const byName = new Map<string, TargetRecord>(
+    targets.map((target) => [target.targetUrl.slice(target.targetUrl.lastIndexOf('/') + 1), target]),
+  );
+  const targetOf = (name: Name): TargetRecord => {
+    const found = byName.get(name);
+    assert.ok(found !== undefined, `target ${name} exists`);
+    return found;
+  };
+  const clearOutcome = {
+    endpoint: undefined,
+    statusCode: undefined,
+    statusUrl: undefined,
+    lastReason: undefined,
+    lastError: undefined,
+    nextAttemptAt: undefined,
+  };
+
+  // Stage the persisted delivery state behind a real poll pass: one future
+  // error, one unsent target with a leftover retry time, and terminal targets.
+  clock.advance(1_000);
+  const now = clock.now();
+  const future = new Date(now.getTime() + 60 * 60 * 1_000);
+  await service.repository.updateTarget({
+    ...targetOf('unsent'),
+    ...clearOutcome,
+    state: 'unsent',
+    attempts: 2,
+    nextAttemptAt: future,
+  });
+  await service.repository.updateTarget({
+    ...targetOf('future'),
+    ...clearOutcome,
+    state: 'error',
+    attempts: 4,
+    lastAttemptAt: new Date(now.getTime() - 5_000),
+    nextAttemptAt: future,
+    lastReason: 'rate-limited',
+    lastError: 'destination rate-limited',
+    statusCode: 429,
+  });
+  await service.repository.updateTarget({
+    ...targetOf('failed'),
+    ...clearOutcome,
+    state: 'failed',
+    attempts: 3,
+    lastAttemptAt: new Date(now.getTime() - 10_000),
+    lastReason: 'client-error',
+    lastError: 'destination answered 404',
+    statusCode: 404,
+  });
+  await service.repository.updateTarget({
+    ...targetOf('skipped'),
+    ...clearOutcome,
+    state: 'skipped',
+    attempts: 2,
+    lastAttemptAt: new Date(now.getTime() - 15_000),
+    lastReason: 'no-endpoint',
+  });
+  const untouchedBefore = new Map<Name, TargetRecord>();
+  for (const name of ['sent', 'skipped', 'failed'] as const) {
+    const snapshot = await service.repository.getTarget(targetOf(name).id);
+    assert.ok(snapshot !== undefined);
+    untouchedBefore.set(name, snapshot);
+  }
+
+  phase = 'forced';
+  const response = await runTaskWithBody(base, 'delivery', '{"force": true}');
+  const responseText = await response.text();
+  assert.equal(response.status, 202, responseText);
+  const body = JSON.parse(responseText) as { task: TaskJson };
+  assert.equal(body.task.id, 'delivery');
+  assert.ok(body.task.running || body.task.pendingWake, 'the accepted trigger is already visible in the 202 body');
+
+  const forcedSummary = '2 attempted, 1 sent, 0 skipped, 0 failed, 1 errored';
+  await waitFor(async () => {
+    const task = await taskOf(base, 'delivery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastStartedAt === now.toISOString() &&
+      task.lastSummary === forcedSummary &&
+      transport.requests.length === 7
+    );
+  }, 'the forced delivery pass to finish');
+  assert.deepEqual(
+    transport.requests.slice(5).map((request) => request.target),
+    [ownPost('unsent'), ownPost('future')],
+    'the forced pass attempted every unsent and error target in creation order',
+  );
+  const afterForced = await taskOf(base, 'delivery');
+  assert.equal(afterForced.lastError, null);
+  assert.equal(afterForced.lastSummary, forcedSummary);
+  assert.equal(afterForced.pendingForce, false);
+
+  const unsentAfter = await service.repository.getTarget(targetOf('unsent').id);
+  assert.ok(unsentAfter !== undefined);
+  assert.equal(unsentAfter.state, 'sent');
+  assert.equal(unsentAfter.attempts, 3, 'the forced attempt incremented the existing count');
+  assert.equal(unsentAfter.lastAttemptAt?.toISOString(), now.toISOString());
+  assert.equal(unsentAfter.endpoint, 'https://own.example/webmention');
+  assert.equal(unsentAfter.statusCode, 200);
+  assert.equal(unsentAfter.lastReason, undefined);
+  assert.equal(unsentAfter.lastError, undefined);
+  assert.equal(unsentAfter.nextAttemptAt, undefined);
+
+  const futureAfter = await service.repository.getTarget(targetOf('future').id);
+  assert.ok(futureAfter !== undefined);
+  assert.equal(futureAfter.state, 'error');
+  assert.equal(futureAfter.attempts, 5, 'the forced attempt incremented the existing count');
+  assert.equal(futureAfter.lastAttemptAt?.toISOString(), now.toISOString());
+  assert.equal(futureAfter.statusCode, 500);
+  assert.equal(futureAfter.lastReason, 'server-error');
+  assert.equal(futureAfter.lastError, 'destination server-error');
+  const retryAt = new Date(now.getTime() + 960_000);
+  assert.equal(
+    futureAfter.nextAttemptAt?.toISOString(),
+    retryAt.toISOString(),
+    'the fifth attempt schedules the normal doubled back-off',
+  );
+
+  for (const name of ['sent', 'skipped', 'failed'] as const) {
+    const after = await service.repository.getTarget(targetOf(name).id);
+    assert.ok(after !== undefined);
+    assert.deepEqual(after, untouchedBefore.get(name), `${name} stays untouched by the forced pass`);
+  }
+
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(triggers.map((entry) => entry.data), [{ taskId: 'delivery', force: true }]);
+
+  // An ordinary trigger straight after the forced pass keeps waiting for the
+  // retry time the forced attempt wrote.
+  phase = 'initial';
+  clock.advance(1_000);
+  const ordinaryNow = clock.now();
+  const ordinary = await runTaskWithBody(base, 'delivery', undefined);
+  assert.equal(ordinary.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'delivery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === ordinaryNow.toISOString() &&
+      task.lastSummary === '0 attempted, 0 sent, 0 skipped, 0 failed, 0 errored'
+    );
+  }, 'the ordinary delivery pass to respect the future retry time');
+  assert.equal(transport.requests.length, 7, 'the ordinary pass attempted nothing');
+  assert.equal((await service.repository.getTarget(targetOf('future').id))?.attempts, 5);
+
+  // Once that back-off elapses, ordinary delivery retries the target normally.
+  clock.set(retryAt);
+  const recoveryNow = clock.now();
+  const recovery = await runTaskWithBody(base, 'delivery', undefined);
+  assert.equal(recovery.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'delivery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === recoveryNow.toISOString() &&
+      task.lastSummary === '1 attempted, 1 sent, 0 skipped, 0 failed, 0 errored' &&
+      transport.requests.length === 8
+    );
+  }, 'the ordinary delivery pass to retry after the back-off');
+  const recovered = await service.repository.getTarget(targetOf('future').id);
+  assert.ok(recovered !== undefined);
+  assert.equal(recovered.state, 'sent');
+  assert.equal(recovered.attempts, 6);
+  assert.equal(recovered.nextAttemptAt, undefined);
+
+  // The HTML form force checkbox posts the same forced pass and stays unchecked
+  // on every render. Stage the future target for one more forced attempt.
+  const htmlNow = clock.now();
+  const futureAgain = new Date(htmlNow.getTime() + 60 * 60 * 1_000);
+  await service.repository.updateTarget({
+    ...recovered,
+    ...clearOutcome,
+    state: 'error',
+    attempts: 6,
+    lastAttemptAt: new Date(htmlNow.getTime() - 5_000),
+    nextAttemptAt: futureAgain,
+    lastReason: 'rate-limited',
+    lastError: 'destination rate-limited',
+    statusCode: 429,
+  });
+  phase = 'forced';
+  clock.advance(1_000);
+  const formNow = clock.now();
+  const form = await fetch(`${base}/admin/tasks/delivery/run`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
+    body: 'force=on',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(3_000),
+  });
+  assert.equal(form.status, 303);
+  assert.equal(form.headers.get('location'), '/admin/tasks');
+  assert.equal(await form.text(), '');
+  await waitFor(async () => {
+    const task = await taskOf(base, 'delivery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === formNow.toISOString() &&
+      task.lastSummary === '1 attempted, 0 sent, 0 skipped, 0 failed, 1 errored' &&
+      transport.requests.length === 9
+    );
+  }, 'the HTML-forced delivery pass to finish');
+  assert.equal(transport.requests[8]?.target, ownPost('future'));
+  const afterHtml = await service.repository.getTarget(targetOf('future').id);
+  assert.ok(afterHtml !== undefined);
+  assert.equal(afterHtml.state, 'error');
+  assert.equal(afterHtml.attempts, 7);
+  assert.equal(afterHtml.lastAttemptAt?.toISOString(), formNow.toISOString());
+  assert.equal(
+    afterHtml.nextAttemptAt?.toISOString(),
+    new Date(formNow.getTime() + 3_840_000).toISOString(),
+    'the HTML-forced seventh attempt wrote the normal doubled back-off',
+  );
+  const page = await fetch(`${base}/admin/tasks`, { headers: authHeaders() });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  const deliveryActions = cell(taskRows(html).get('delivery') ?? '', 'task-actions');
+  assert.match(deliveryActions, /name="force"/, 'the delivery checkbox is rendered again after the redirect');
+  assert.match(deliveryActions, /Force full run/);
+  assert.equal(/\bchecked\b/.test(deliveryActions), false, 'every render resets the delivery checkbox to unchecked');
+  const allTriggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(
+    allTriggers.map((entry) => entry.data),
+    [
+      { taskId: 'delivery', force: true },
+      { taskId: 'delivery', force: false },
+      { taskId: 'delivery', force: false },
+      { taskId: 'delivery', force: true },
+    ],
+  );
 });
 
 test('Run now on discovery wakes an ordinary crawl that keeps the persisted negative-result cache', async (t) => {
@@ -2051,7 +2365,7 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and refus
   await expectNoTrigger('non-boolean force');
 
   // These enabled tasks have no force semantics yet: a forced request is refused, never treated as ordinary.
-  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+  for (const id of ['discovery', 'author-refresh']) {
     const response = await runTaskWithBody(base, id, '{"force":true}');
     assert.equal(response.status, 400, `${id} refuses force`);
     assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
@@ -2261,7 +2575,7 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
   const pageHtml = async (): Promise<string> =>
     (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
   const initial = await pageHtml();
-  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+  for (const id of ['discovery', 'author-refresh']) {
     const rowHtml = taskRows(initial).get(id) ?? '';
     assert.equal(rowHtml.includes('name="force"'), false, `${id} has no force checkbox`);
     assert.equal(rowHtml.includes('Force full run'), false, `${id} has no force label`);
@@ -2269,6 +2583,9 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
   const initialPoll = cell(taskRows(initial).get('poll') ?? '', 'task-actions');
   assert.match(initialPoll, /<form\b[^>]*action="\/admin\/tasks\/poll\/run"[^>]*>[\s\S]*<input\b[^>]*type="checkbox"[^>]*name="force"[^>]*>[\s\S]*Force full run[\s\S]*<\/form>/);
   assert.equal(/\bchecked\b/.test(initialPoll), false, 'the checkbox starts unchecked');
+  const initialDelivery = cell(taskRows(initial).get('delivery') ?? '', 'task-actions');
+  assert.match(initialDelivery, /<form\b[^>]*action="\/admin\/tasks\/delivery\/run"[^>]*>[\s\S]*<input\b[^>]*type="checkbox"[^>]*name="force"[^>]*>[\s\S]*Force full run[\s\S]*<\/form>/);
+  assert.equal(/\bchecked\b/.test(initialDelivery), false, 'the delivery checkbox starts unchecked');
 
   const postForm = async (id: string, body: string): Promise<Response> =>
     fetch(`${base}/admin/tasks/${id}/run`, {
@@ -2326,10 +2643,10 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
   assert.equal((await taskOf(base, 'poll')).lastSummary, '0 polled');
 
   // The same unsupported-force error statuses apply to the form route.
-  const unsupported = await postForm('delivery', 'force=on');
+  const unsupported = await postForm('discovery', 'force=on');
   assert.equal(unsupported.status, 400);
   assert.match(((await unsupported.json()) as { error: string }).error, /force/i);
-  assert.equal((await taskOf(base, 'delivery')).pendingWake, false, 'the refused form post did not wake delivery');
+  assert.equal((await taskOf(base, 'discovery')).pendingWake, false, 'the refused form post did not wake discovery');
   const disabled = await postForm('avatars', 'force=on');
   assert.equal(disabled.status, 409);
   const unknown = await postForm('no-such-task', 'force=on');

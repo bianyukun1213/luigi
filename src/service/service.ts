@@ -381,7 +381,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
 
     const deliveryIntervalMs = Math.max(1, options.deliveryIntervalMs ?? 30_000);
     const delivery = new ScheduledLoop({
-      run: () => pipeline.deliverPending(),
+      run: (context) => pipeline.deliverPending({ force: context.force }),
       intervalMs: deliveryIntervalMs,
       failureMessage: 'a delivery pass failed',
       clock,
@@ -394,7 +394,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       id: 'delivery',
       label: 'Webmention delivery',
       enabled: true,
-      forceSupported: false,
+      forceSupported: true,
       kind: 'fixed',
       intervalMs: deliveryIntervalMs,
       loop: delivery,

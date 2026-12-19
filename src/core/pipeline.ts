@@ -1,4 +1,4 @@
-import type { DeliveryRunSummary } from '../delivery/delivery.ts';
+import type { DeliveryRunOptions, DeliveryRunSummary } from '../delivery/delivery.ts';
 import { DeliveryService, clearedAttemptFields } from '../delivery/delivery.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
 import type {
@@ -654,9 +654,12 @@ export class Pipeline implements AuthorAvatarObserver {
     return result;
   }
 
-  /** Attempt every target whose delivery is due, one run at a time. */
-  deliverPending(): Promise<DeliveryRunSummary> {
-    return this.#queueDelivery(() => this.#delivery.run());
+  /**
+   * Attempt pending targets, one run at a time. Ordinary runs keep the due-time
+   * predicate; `{ force: true }` attempts every `unsent` and `error` target.
+   */
+  deliverPending(options: DeliveryRunOptions = {}): Promise<DeliveryRunSummary> {
+    return this.#queueDelivery(() => this.#delivery.run(options));
   }
 
   /** One pass over due avatar jobs, or every queued job when forced. */

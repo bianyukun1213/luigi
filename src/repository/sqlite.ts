@@ -884,6 +884,14 @@ export class SqliteRepository implements Repository {
     ).map(toTarget);
   }
 
+  async listPendingDeliveryTargets(): Promise<TargetRecord[]> {
+    return this.#all(
+      `SELECT * FROM targets
+        WHERE state IN ('unsent', 'error')
+        ORDER BY rowid`,
+    ).map(toTarget);
+  }
+
   // -- syndication mappings --------------------------------------------------
 
   async upsertSyndicationMapping(

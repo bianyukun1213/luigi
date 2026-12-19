@@ -552,6 +552,12 @@ export interface Repository {
    * delivery service; this is only the query.
    */
   listTargetsAwaitingDelivery(now: Date): Promise<TargetRecord[]>;
+  /**
+   * Every target still eligible for a delivery attempt, ignoring `nextAttemptAt`:
+   * `unsent` and `error` targets in creation order. `sent`, `skipped` and
+   * `failed` are never selected. Supports a forced full delivery pass.
+   */
+  listPendingDeliveryTargets(): Promise<TargetRecord[]>;
 
   // Syndication mappings.
   /**
