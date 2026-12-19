@@ -65,7 +65,7 @@ const LABELS: Record<string, string> = {
   delivery: 'Webmention delivery',
   discovery: 'Own-site discovery',
   'author-refresh': 'Author refresh',
-  avatars: 'Avatar jobs',
+  avatars: 'Avatar work',
 };
 
 function configuration(
@@ -570,6 +570,7 @@ test('running and pending-wake states show up in the API and page, and meta refr
   assert.ok(html.includes('http-equiv="refresh"'), 'a pending wake keeps the refresh on');
   const queuedState = plainText(cell(taskRows(html).get('poll') ?? '', 'task-state'));
   assert.match(queuedState, /\brunning\b/);
+  assert.match(queuedState, /\bqueued\b/, 'the page shows the queued extra pass beside the running pass');
   assert.match(queuedState, /forced/, 'the page shows the queued pass is forced, as the API reports');
 
   gate.resolve();
@@ -1066,7 +1067,17 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
   assert.equal(mid.nextCheckAt, null);
   const midHtml = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
   assert.ok(midHtml.includes('http-equiv="refresh"'), 'the page refreshes while a pass is running or queued');
-  assert.match(plainText(cell(taskRows(midHtml).get('poll') ?? '', 'task-state')), /\brunning\b/);
+  const midStateCell = cell(taskRows(midHtml).get('poll') ?? '', 'task-state');
+  assert.match(midStateCell, /<span class="state running">running<\/span>/);
+  assert.match(
+    midStateCell,
+    /<span class="state queued">queued<\/span>/,
+    'the page shows the queued extra pass beside the running pass',
+  );
+  const midStateText = plainText(midStateCell);
+  assert.match(midStateText, /\brunning\b/);
+  assert.match(midStateText, /\bqueued\b/);
+  assert.equal(mid.pendingWake, true, 'the API still reports the pending wake');
 
   gate.resolve();
   await waitFor(async () => {
@@ -2997,4 +3008,51 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
     ],
     'every accepted HTML trigger is logged with its force flag, rejected ones are not',
   );
+});
+
+test('admin JSON and form bodies share the 1,000,000-byte limit and oversize bodies answer 413 without a trigger', async (t) => {
+  const directory = newDirectory();
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const service = await start({ directory, waitUntil: waits.waitUntil, logger });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+
+  const json = '{"force":false}';
+  const jsonAtLimit = ' '.repeat(1_000_000 - Buffer.byteLength(json)) + json;
+  assert.equal(Buffer.byteLength(jsonAtLimit), 1_000_000);
+  const acceptedJson = await runTaskWithBody(base, 'avatars', jsonAtLimit);
+  assert.equal(acceptedJson.status, 409, 'a JSON body of exactly the limit is read and parsed');
+
+  const formPrefix = 'force=false&pad=';
+  const formAtLimit = formPrefix + 'x'.repeat(1_000_000 - formPrefix.length);
+  const acceptedForm = await fetch(`${base}/admin/tasks/avatars/run`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
+    body: formAtLimit,
+  });
+  assert.equal(acceptedForm.status, 409, 'a URL-encoded body of exactly the limit is read and parsed');
+
+  const jsonOver = `${jsonAtLimit} `;
+  assert.equal(Buffer.byteLength(jsonOver), 1_000_001);
+  const overJson = await runTaskWithBody(base, 'avatars', jsonOver);
+  assert.equal(overJson.status, 413);
+  assert.deepEqual(await overJson.json(), { error: 'request body is too large' });
+
+  const formOver = `${formAtLimit}x`;
+  assert.equal(Buffer.byteLength(formOver), 1_000_001);
+  const overForm = await fetch(`${base}/admin/tasks/avatars/run`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
+    body: formOver,
+  });
+  assert.equal(overForm.status, 413);
+  assert.deepEqual(await overForm.json(), { error: 'request body is too large' });
+
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(triggers, [], 'no oversize or disabled-task body triggered a pass');
 });

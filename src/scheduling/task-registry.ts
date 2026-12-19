@@ -195,6 +195,31 @@ function count(record: Record<string, unknown>, key: string): number | undefined
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+interface OutcomeCounts<K extends string> {
+  readonly fields: Record<string, unknown>;
+  readonly counts: Record<K, number>;
+}
+
+/**
+ * Read an outcome as an object and require every named field to be a finite
+ * number. Any other shape (a non-object, a missing field, a non-number) has no
+ * summary.
+ */
+function outcomeCounts<K extends string>(
+  outcome: unknown,
+  keys: readonly K[],
+): OutcomeCounts<K> | undefined {
+  const fields = asRecord(outcome);
+  if (fields === undefined) return undefined;
+  const counts = {} as Record<K, number>;
+  for (const key of keys) {
+    const value = count(fields, key);
+    if (value === undefined) return undefined;
+    counts[key] = value;
+  }
+  return { fields, counts };
+}
+
 /** One poll pass: what was polled and what each attempt settled on. */
 export function summarizePoll(outcome: unknown): string | undefined {
   const report = asRecord(outcome);
@@ -229,69 +254,55 @@ export function summarizePoll(outcome: unknown): string | undefined {
 
 /** One delivery pass: the attempt counts. */
 export function summarizeDelivery(outcome: unknown): string | undefined {
-  const summary = asRecord(outcome);
-  if (summary === undefined) return undefined;
-  const attempted = count(summary, 'attempted');
-  const sent = count(summary, 'sent');
-  const skipped = count(summary, 'skipped');
-  const failed = count(summary, 'failed');
-  const errored = count(summary, 'errored');
-  if (
-    attempted === undefined ||
-    sent === undefined ||
-    skipped === undefined ||
-    failed === undefined ||
-    errored === undefined
-  ) {
-    return undefined;
-  }
+  const parsed = outcomeCounts(outcome, [
+    'attempted',
+    'sent',
+    'skipped',
+    'failed',
+    'errored',
+  ] as const);
+  if (parsed === undefined) return undefined;
+  const { attempted, sent, skipped, failed, errored } = parsed.counts;
   return `${attempted} attempted, ${sent} sent, ${skipped} skipped, ${failed} failed, ${errored} errored`;
 }
 
 /** One discovery run: fetched, examined, and what it claimed. */
 export function summarizeDiscovery(outcome: unknown): string | undefined {
-  const result = asRecord(outcome);
-  if (result === undefined) return undefined;
-  const documents = count(result, 'documentsFetched');
-  const entries = count(result, 'entriesExamined');
-  const mappings = count(result, 'mappingsSeen');
-  if (documents === undefined || entries === undefined || mappings === undefined) return undefined;
-  return `${documents} documents fetched, ${entries} entries examined, ${mappings} mappings seen`;
+  const parsed = outcomeCounts(outcome, [
+    'documentsFetched',
+    'entriesExamined',
+    'mappingsSeen',
+  ] as const);
+  if (parsed === undefined) return undefined;
+  const { documentsFetched, entriesExamined, mappingsSeen } = parsed.counts;
+  return `${documentsFetched} documents fetched, ${entriesExamined} entries examined, ${mappingsSeen} mappings seen`;
 }
 
 /** One author refresh pass: the per-author outcomes and what a later pass gets. */
 export function summarizeAuthorRefresh(outcome: unknown): string | undefined {
-  const report = asRecord(outcome);
-  if (report === undefined) return undefined;
-  const attempted = report['attempted'];
-  const deferred = count(report, 'deferred');
-  if (!Array.isArray(attempted) || deferred === undefined) return undefined;
+  const parsed = outcomeCounts(outcome, ['deferred'] as const);
+  if (parsed === undefined) return undefined;
+  const attempted = parsed.fields['attempted'];
+  if (!Array.isArray(attempted)) return undefined;
   let succeeded = 0;
   for (const entry of attempted) {
     const summary = asRecord(entry);
     if (summary !== undefined && summary['ok'] === true) succeeded += 1;
   }
   const failed = attempted.length - succeeded;
-  return `${attempted.length} attempted, ${succeeded} succeeded, ${failed} failed, ${deferred} deferred`;
+  return `${attempted.length} attempted, ${succeeded} succeeded, ${failed} failed, ${parsed.counts.deferred} deferred`;
 }
 
 /** One avatar pass: the job outcome counts. */
 export function summarizeAvatars(outcome: unknown): string | undefined {
-  const summary = asRecord(outcome);
-  if (summary === undefined) return undefined;
-  const attempted = count(summary, 'attempted');
-  const succeeded = count(summary, 'succeeded');
-  const failed = count(summary, 'failed');
-  const discarded = count(summary, 'discarded');
-  const skipped = count(summary, 'skipped');
-  if (
-    attempted === undefined ||
-    succeeded === undefined ||
-    failed === undefined ||
-    discarded === undefined ||
-    skipped === undefined
-  ) {
-    return undefined;
-  }
+  const parsed = outcomeCounts(outcome, [
+    'attempted',
+    'succeeded',
+    'failed',
+    'discarded',
+    'skipped',
+  ] as const);
+  if (parsed === undefined) return undefined;
+  const { attempted, succeeded, failed, discarded, skipped } = parsed.counts;
   return `${attempted} attempted, ${succeeded} succeeded, ${failed} failed, ${discarded} discarded, ${skipped} skipped`;
 }

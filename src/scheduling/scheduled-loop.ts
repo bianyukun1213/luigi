@@ -119,8 +119,8 @@ export class ScheduledLoop {
   #active = false;
   #running = false;
   #done: Promise<void> | undefined;
-  #pendingWake = false;
-  #pendingForce = false;
+  /** One coalesced wake requested while a pass is in flight; force is sticky. */
+  #pendingWake: { readonly force: boolean } | undefined;
   #nextCheckAt: Date | undefined;
   #lastStartedAt: Date | undefined;
   #lastFinishedAt: Date | undefined;
@@ -154,8 +154,8 @@ export class ScheduledLoop {
    */
   wake(options: ScheduledLoopWakeOptions = {}): void {
     if (!this.#active) return;
-    this.#pendingWake = true;
-    if (options.force === true) this.#pendingForce = true;
+    const force = options.force === true || this.#pendingWake?.force === true;
+    this.#pendingWake = { force };
     this.#nextCheckAt = undefined;
     this.#waitController?.abort();
   }
@@ -164,8 +164,8 @@ export class ScheduledLoop {
   status(): ScheduledLoopStatus {
     return {
       running: this.#running,
-      pendingWake: this.#pendingWake,
-      pendingForce: this.#pendingForce,
+      pendingWake: this.#pendingWake !== undefined,
+      pendingForce: this.#pendingWake?.force ?? false,
       nextCheckAt: this.#nextCheckAt,
       lastStartedAt: this.#lastStartedAt,
       lastFinishedAt: this.#lastFinishedAt,
@@ -177,8 +177,7 @@ export class ScheduledLoop {
   /** Stop the loop, cancel its wait, and wait for any in-flight work to settle. */
   async stop(): Promise<void> {
     this.#active = false;
-    this.#pendingWake = false;
-    this.#pendingForce = false;
+    this.#pendingWake = undefined;
     this.#nextCheckAt = undefined;
     this.#waitController?.abort();
     const done = this.#done;
@@ -195,8 +194,6 @@ export class ScheduledLoop {
     while (this.#active) {
       const passForce = force;
       force = false;
-      this.#pendingWake = false;
-      this.#pendingForce = false;
       this.#nextCheckAt = undefined;
       this.#running = true;
       this.#lastStartedAt = this.#clock.now();
@@ -217,8 +214,9 @@ export class ScheduledLoop {
         this.#lastError = undefined;
       }
       if (!this.#active) break;
-      if (this.#pendingWake) {
-        force = this.#pendingForce;
+      const pendingAfterPass = this.#takePendingWake();
+      if (pendingAfterPass !== undefined) {
+        force = pendingAfterPass;
         continue;
       }
 
@@ -234,8 +232,9 @@ export class ScheduledLoop {
         at = this.#idleTarget();
       }
       if (!this.#active || at === undefined) break;
-      if (this.#pendingWake) {
-        force = this.#pendingForce;
+      const pendingBeforeWait = this.#takePendingWake();
+      if (pendingBeforeWait !== undefined) {
+        force = pendingBeforeWait;
         continue;
       }
 
@@ -254,8 +253,21 @@ export class ScheduledLoop {
         this.#nextCheckAt = undefined;
       }
       if (!this.#active) break;
-      if (this.#pendingWake) force = this.#pendingForce;
+      const pendingAfterWait = this.#takePendingWake();
+      if (pendingAfterWait !== undefined) force = pendingAfterWait;
     }
+  }
+
+  /**
+   * Consume a pending wake for the next pass. Returns the pass's force flag
+   * when a pass was requested, or undefined when the loop should keep waiting.
+   * Wake promotion lives here so coalescing and sticky force have one owner.
+   */
+  #takePendingWake(): boolean | undefined {
+    const pending = this.#pendingWake;
+    if (pending === undefined) return undefined;
+    this.#pendingWake = undefined;
+    return pending.force;
   }
 
   #logFailure(error: unknown): void {

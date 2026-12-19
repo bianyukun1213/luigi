@@ -1129,7 +1129,8 @@ function requestUrl(raw: string | undefined): URL {
   }
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+/** Read one admin request body as UTF-8 text, refusing anything over the shared limit. */
+async function readBodyText(request: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
@@ -1140,7 +1141,11 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
     }
     chunks.push(buffer);
   }
-  const text = Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const text = await readBodyText(request);
   if (text.trim() === '') {
     return {};
   }
@@ -1186,17 +1191,7 @@ function formForce(value: string | null): boolean {
 
 /** Read a URL-encoded HTML form body; an absent or empty body yields no fields. */
 async function readFormBody(request: IncomingMessage): Promise<URLSearchParams> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer);
-    size += buffer.length;
-    if (size > 1_000_000) {
-      throw new HttpRequestError(413, 'request body is too large');
-    }
-    chunks.push(buffer);
-  }
-  return new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+  return new URLSearchParams(await readBodyText(request));
 }
 
 /** Map a redirect's notice query value to one of the fixed confirmation codes. */
