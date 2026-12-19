@@ -148,7 +148,7 @@ test('a disabled task with no loop reports empty runtime fields and keeps its ex
   registry.register(
     descriptor({
       id: 'avatars',
-      label: 'Avatar jobs',
+      label: 'Avatar work',
       enabled: false,
       kind: 'due-driven',
       intervalMs: 30_000,
@@ -196,7 +196,7 @@ test('a failed pass keeps the previous successful summary beside its last error'
 test('taskJson has exactly the agreed fields as ISO strings or null and never leaks the page-only reason', () => {
   const json = taskJson({
     id: 'avatars',
-    label: 'Avatar jobs',
+    label: 'Avatar work',
     enabled: true,
     forceSupported: false,
     kind: 'due-driven',

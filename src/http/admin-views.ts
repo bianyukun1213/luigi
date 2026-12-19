@@ -1,3 +1,4 @@
+import { formatChannelScope } from '../core/blocklist.ts';
 import { escapeHtml } from '../core/html.ts';
 import type { ExaminedItem } from '../core/pipeline.ts';
 import type { LossWindow, SiloIdentity } from '../extension/interface.ts';
@@ -242,7 +243,7 @@ export function taskRunPath(taskId: string, adminRoot = '/admin'): string {
 }
 
 function renderTaskRow(task: AdminTaskView, adminRoot: string): string {
-  const state = task.running ? 'running' : task.pendingWake ? 'queued' : 'idle';
+  const state = taskState(task);
   const pendingForce = task.pendingForce
     ? ' <span class="pending-force">forced wake pending</span>'
     : '';
@@ -268,7 +269,7 @@ function renderTaskRow(task: AdminTaskView, adminRoot: string): string {
     `<code class="task-id">${escapeHtml(task.id)}</code>` +
     `<div class="task-meta">${cadence} ${escapeHtml(formatInterval(task.intervalMs))}</div></td>` +
     `<td class="task-enabled">${enabled}</td>` +
-    `<td class="task-state"><span class="state ${state}">${state}</span>${pendingForce}</td>` +
+    `<td class="task-state">${state}${pendingForce}</td>` +
     `<td class="next-check">${timestamp(task.nextCheckAt, 'not scheduled')}</td>` +
     `<td class="next-due">${timestamp(task.nextDueAt, 'no persisted due time')}</td>` +
     `<td class="last-started">${timestamp(task.lastStartedAt, 'never')}</td>` +
@@ -278,6 +279,18 @@ function renderTaskRow(task: AdminTaskView, adminRoot: string): string {
     `<td class="task-actions">${task.enabled ? taskRunForm(task, adminRoot) : ''}</td>` +
     '</tr>'
   );
+}
+
+/**
+ * A task's runtime state: a running pass and a queued follow-up are both
+ * shown, so an in-flight pass with a requested extra pass reads as both.
+ */
+function taskState(task: AdminTaskView): string {
+  const states: string[] = [];
+  if (task.running) states.push('<span class="state running">running</span>');
+  if (task.pendingWake) states.push('<span class="state queued">queued</span>');
+  if (states.length === 0) states.push('<span class="state idle">idle</span>');
+  return states.join(' ');
 }
 
 /**
@@ -355,7 +368,10 @@ export function renderBlocklistPage(
       : `<p class="error" role="alert">${escapeHtml(state.error)}</p>`;
   const rows =
     entries.length === 0
-      ? '<tr class="blocklist-empty"><td colspan="4">The blocklist is empty. Every non-private, non-own interaction is allowed by default.</td></tr>'
+      ? filter === undefined
+        ? '<tr class="blocklist-empty"><td colspan="4">The blocklist is empty. Every non-private, non-own interaction is allowed by default.</td></tr>'
+        : '<tr class="blocklist-filtered-empty"><td colspan="4">No blocklist entries match channel scope ' +
+          `<code>${escapeHtml(filter)}</code>. Choose All to see every stored entry.</td></tr>`
       : entries.map((entry) => renderBlocklistRow(entry, adminRoot)).join('');
   const hiddenFilter =
     filter === undefined
@@ -415,7 +431,7 @@ function renderBlocklistRow(
   entry: AccountBlocklistEntryRecord,
   adminRoot: string,
 ): string {
-  const scope = formatScope(entry);
+  const scope = formatChannelScope(entry.scope);
   return (
     '<tr class="blocklist-entry">' +
     `<td class="scope"><code class="blocklist-scope">${escapeHtml(scope)}</code></td>` +
@@ -428,10 +444,6 @@ function renderBlocklistRow(
     '<button type="submit">Remove</button></form></td>' +
     '</tr>'
   );
-}
-
-function formatScope(entry: AccountBlocklistEntryRecord): string {
-  return `${entry.scope.extensionId}:${entry.scope.channelKey}`;
 }
 
 /** The read-only list of recorded interactions, plus examined items that sent nothing. */

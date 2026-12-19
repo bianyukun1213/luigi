@@ -163,8 +163,12 @@ interface UsableAuthorRefreshAccount {
 
 interface AutomaticAuthorRefreshCandidate {
   readonly author: AuthorRecord;
-  /** The due time, delayed by the earliest account-wide cooldown end when needed. */
-  readonly readyAt: Date;
+  /**
+   * The instant the author may next be requested: its persisted due time,
+   * delayed by the earliest account-wide cooldown end when needed. Undefined
+   * means it is ready immediately (a forced pass with no cooling account).
+   */
+  readonly readyAt: Date | undefined;
 }
 
 interface AccountReservation {
@@ -362,7 +366,10 @@ export class AuthorRefreshService {
     // earliest cooldown ends. Busy accounts are handled by the refresh call
     // itself, which waits for one of its extension's accounts to become free.
     const available = eligible
-      .filter((candidate) => candidate.readyAt.getTime() <= now.getTime())
+      .filter(
+        (candidate) =>
+          candidate.readyAt === undefined || candidate.readyAt.getTime() <= now.getTime(),
+      )
       .map((candidate) => candidate.author);
     const ready = force ? available : available.slice(0, this.#batchSize);
     const attempted: AuthorRefreshSummary[] = [];
@@ -401,8 +408,10 @@ export class AuthorRefreshService {
     const candidates = await this.#automaticRefreshCandidates({ stopAtEarliestReady: true });
     let earliest: Date | undefined;
     for (const candidate of candidates) {
-      if (earliest === undefined || candidate.readyAt.getTime() < earliest.getTime()) {
-        earliest = candidate.readyAt;
+      const readyAt = candidate.readyAt;
+      if (readyAt === undefined) continue;
+      if (earliest === undefined || readyAt.getTime() < earliest.getTime()) {
+        earliest = readyAt;
       }
     }
     return earliest;
@@ -444,7 +453,8 @@ export class AuthorRefreshService {
         !force &&
         options.stopAtEarliestReady === true &&
         earliestReady !== undefined &&
-        (dueAt?.getTime() ?? 0) >= earliestReady
+        dueAt !== undefined &&
+        dueAt.getTime() >= earliestReady
       ) {
         break;
       }
@@ -462,25 +472,14 @@ export class AuthorRefreshService {
       // A retry-after hint delays every author on the account: the effective
       // time is the due time or, while every usable account is cooling, the
       // earliest cooldown end.
-      const earliestAccountReady = Math.min(
-        ...usable.map(
-          ({ account }) =>
-            account.refreshRetryAfterAt?.getTime() ?? Number.NEGATIVE_INFINITY,
-        ),
-      );
       // A forced pass ignores the persisted due time (and a missing one): only
-      // the account cooldown/retry-after rule can delay it. A finite sentinel
-      // keeps a ready candidate at or before `now` without inventing a Date.
-      const dueMs = force || dueAt === undefined ? Number.NEGATIVE_INFINITY : dueAt.getTime();
-      const readyMs = Math.max(dueMs, earliestAccountReady);
-      const readyAt = new Date(
-        Number.isFinite(readyMs) ? readyMs : (options.now?.getTime() ?? 0),
-      );
+      // the account cooldown/retry-after rule can delay it.
+      const readyAt = authorReadyAt(force ? undefined : dueAt, earliestCooldownEnd(usable));
       candidates.push({ author, readyAt });
-      earliestReady =
-        earliestReady === undefined
-          ? readyAt.getTime()
-          : Math.min(earliestReady, readyAt.getTime());
+      const readyMs = readyAt?.getTime();
+      if (readyMs !== undefined) {
+        earliestReady = earliestReady === undefined ? readyMs : Math.min(earliestReady, readyMs);
+      }
     }
     return candidates;
   }
@@ -897,6 +896,36 @@ function accountCooling(account: SiloAccountRecord, now: Date): boolean {
     account.refreshRetryAfterAt !== undefined &&
     account.refreshRetryAfterAt.getTime() > now.getTime()
   );
+}
+
+/**
+ * The earliest instant an eligible author may be requested: the later of its
+ * persisted due time (undefined on a forced pass) and the earliest cooldown
+ * end among its usable accounts (undefined when no account is cooling).
+ * Undefined means the author is ready now.
+ */
+function authorReadyAt(
+  dueAt: Date | undefined,
+  coolingUntil: Date | undefined,
+): Date | undefined {
+  if (dueAt === undefined) return coolingUntil;
+  if (coolingUntil === undefined) return dueAt;
+  return coolingUntil.getTime() > dueAt.getTime() ? coolingUntil : dueAt;
+}
+
+/**
+ * The earliest retry-after end that delays the author. Any usable account
+ * without a cooldown can serve the request now, so the delay is absent then;
+ * with every account cooling, the earliest cooldown end wins.
+ */
+function earliestCooldownEnd(usable: readonly UsableAuthorRefreshAccount[]): Date | undefined {
+  let earliest: Date | undefined;
+  for (const { account } of usable) {
+    const until = account.refreshRetryAfterAt;
+    if (until === undefined) return undefined;
+    if (earliest === undefined || until.getTime() < earliest.getTime()) earliest = until;
+  }
+  return earliest;
 }
 
 function positiveLimit(value: number | undefined, fallback: number): number {

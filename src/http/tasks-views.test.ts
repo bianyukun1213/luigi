@@ -81,7 +81,7 @@ test('the renderer shows every task field, ISO time elements, clear placeholders
       }),
       task({
         id: 'avatars',
-        label: 'Avatar jobs',
+        label: 'Avatar work',
         enabled: false,
         disabledReason: 'Avatar storage is not configured, so avatar jobs are not enabled.',
       }),
@@ -135,8 +135,8 @@ test('the renderer shows every task field, ISO time elements, clear placeholders
   }
 });
 
-test('a running or pending-wake task emits a plain HTML meta refresh and the matching state word', () => {
-  const running = renderTasksPage(
+test('a running or pending-wake task emits a plain HTML meta refresh and shows running with queued when an extra pass is waiting', () => {
+  const both = renderTasksPage(
     [
       task({
         id: 'poll',
@@ -148,10 +148,32 @@ test('a running or pending-wake task emits a plain HTML meta refresh and the mat
     ],
     '/admin',
   );
-  assert.match(running, /<meta http-equiv="refresh" content="\d+">/);
-  const runningState = plain(cell(row(running, 'poll'), 'task-state'));
-  assert.match(runningState, /^running\b/);
-  assert.match(runningState, /forced/, 'a pending forced wake is visible on the page');
+  assert.match(both, /<meta http-equiv="refresh" content="\d+">/);
+  const bothStateCell = cell(row(both, 'poll'), 'task-state');
+  assert.match(bothStateCell, /<span class="state running">running<\/span>/);
+  assert.match(bothStateCell, /<span class="state queued">queued<\/span>/);
+  const bothState = plain(bothStateCell);
+  assert.match(bothState, /\brunning\b/);
+  assert.match(bothState, /\bqueued\b/, 'the queued extra pass stays visible while the current pass runs');
+  assert.ok(
+    bothState.indexOf('running') < bothState.indexOf('queued'),
+    'the running state leads and the queued extra pass follows',
+  );
+  assert.match(bothState, /forced/, 'a pending forced wake is visible on the page');
+
+  const runningOnly = renderTasksPage(
+    [task({ id: 'poll', label: 'Account poll', running: true })],
+    '/admin',
+  );
+  assert.match(runningOnly, /<meta http-equiv="refresh" content="\d+">/);
+  const runningOnlyCell = cell(row(runningOnly, 'poll'), 'task-state');
+  assert.match(runningOnlyCell, /<span class="state running">running<\/span>/);
+  assert.equal(
+    runningOnlyCell.includes('queued'),
+    false,
+    'a running pass with no pending wake shows no queued state',
+  );
+  assert.equal(plain(runningOnlyCell), 'running');
 
   const queued = renderTasksPage(
     [
@@ -165,6 +187,8 @@ test('a running or pending-wake task emits a plain HTML meta refresh and the mat
     '/admin',
   );
   assert.match(queued, /<meta http-equiv="refresh" content="\d+">/);
+  assert.match(cell(row(queued, 'poll'), 'task-state'), /<span class="state queued">queued<\/span>/);
+  assert.equal(cell(row(queued, 'poll'), 'task-state').includes('running'), false);
   assert.match(plain(cell(row(queued, 'poll'), 'task-state')), /^queued$/);
   assert.match(plain(cell(row(queued, 'delivery'), 'task-state')), /^idle$/);
   assert.equal(
@@ -197,7 +221,7 @@ test('every enabled task row has a Run now form posting to the task run path und
       task({ id: 'author-refresh', label: 'Author refresh', forceSupported: true }),
       task({
         id: 'avatars',
-        label: 'Avatar jobs',
+        label: 'Avatar work',
         enabled: false,
         disabledReason: 'Avatar storage is not configured.',
       }),
@@ -243,7 +267,7 @@ test('the Force full run checkbox appears on rows whose task supports force, sta
         task({ id: 'delivery', label: 'Webmention delivery', kind: 'fixed', forceSupported: true }),
         task({ id: 'discovery', label: 'Own-site discovery', kind: 'fixed', forceSupported: true }),
         task({ id: 'author-refresh', label: 'Author refresh', forceSupported: true }),
-        task({ id: 'avatars', label: 'Avatar jobs', forceSupported: false }),
+        task({ id: 'avatars', label: 'Avatar work', forceSupported: false }),
       ],
       '/admin',
     );
@@ -285,7 +309,7 @@ test('a task row gets the force checkbox when its own descriptor flag is on', ()
       task({ id: 'delivery', label: 'Webmention delivery', kind: 'fixed', forceSupported: true }),
       task({ id: 'discovery', label: 'Own-site discovery', kind: 'fixed', forceSupported: true }),
       task({ id: 'author-refresh', label: 'Author refresh', forceSupported: true }),
-      task({ id: 'avatars', label: 'Avatar jobs', forceSupported: true }),
+      task({ id: 'avatars', label: 'Avatar work', forceSupported: true }),
     ],
     '/admin',
   );
@@ -305,7 +329,7 @@ test('a disabled avatars row has no force checkbox or trigger even when its desc
     [
       task({
         id: 'avatars',
-        label: 'Avatar jobs',
+        label: 'Avatar work',
         enabled: false,
         forceSupported: true,
         disabledReason: 'Avatar storage is not configured, so avatar jobs are not enabled.',

@@ -232,6 +232,11 @@ async function releaseOwned(
   resources.lock.release();
 }
 
+/** The earliest queued avatar job's next attempt, read from the opened repository. */
+function avatarNextDueAt(repository: SqliteRepository): () => Promise<Date | undefined> {
+  return () => repository.nextAvatarJobAt();
+}
+
 /** Start one service process from validated settings. */
 export async function startService(options: ServiceOptions): Promise<ConfiguredService> {
   const config = options.config;
@@ -252,8 +257,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
   const controller = new AbortController();
 
   try {
-    const store = new SqliteRepository({ dataDirectory: config.dataDir, clock, logger });
-    repository = store;
+    repository = new SqliteRepository({ dataDirectory: config.dataDir, clock, logger });
 
     const guardedOptions = {
       isAddressAllowed: options.isAddressAllowed,
@@ -477,19 +481,19 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       avatarWorker = worker;
       tasks.register({
         id: 'avatars',
-        label: 'Avatar jobs',
+        label: 'Avatar work',
         enabled: true,
         forceSupported: true,
         kind: 'due-driven',
         intervalMs: avatarIdleMs,
         loop: worker,
-        nextDueAt: () => store.nextAvatarJobAt(),
+        nextDueAt: avatarNextDueAt(repository),
         summarize: summarizeAvatars,
       });
     } else {
       tasks.register({
         id: 'avatars',
-        label: 'Avatar jobs',
+        label: 'Avatar work',
         enabled: false,
         forceSupported: false,
         kind: 'due-driven',

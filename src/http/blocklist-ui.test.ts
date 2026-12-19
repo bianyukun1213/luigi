@@ -267,6 +267,16 @@ test('an empty blocklist explains the default allow-all and the page states the 
   assert.match(html, /every non-private, non-own interaction is allowed/i);
   assert.match(html, /default allow-all/i);
   assert.deepEqual(listRows(html), [], 'no entry rows are rendered');
+  assert.match(
+    html,
+    /<tr class="blocklist-empty"><td colspan="4">The blocklist is empty\. Every non-private, non-own interaction is allowed by default\.<\/td><\/tr>/,
+    'with no active filter the global empty state explains the default allow-all',
+  );
+  assert.equal(
+    html.includes('No blocklist entries match channel scope'),
+    false,
+    'the global empty state is not the filtered-empty message',
+  );
   assert.match(html, /Matching is exact and case-sensitive against the canonical author identity/i);
   assert.match(html, /apply only to newly observed interactions/i);
   assert.match(html, /existing interactions, source pages, targets, and deliveries stay untouched/i);
@@ -362,7 +372,19 @@ test('scope filter links offer All and every stored scope, and ?scope= narrows t
   );
   assert.equal(none.status, 200);
   assert.deepEqual(listRows(none.html), []);
-  assert.match(none.html, /empty/i);
+  const noneBar = /<tr class="blocklist-filtered-empty">([\s\S]*?)<\/tr>/.exec(none.html)?.[0] ?? '';
+  assert.match(
+    noneBar,
+    /No blocklist entries match channel scope/i,
+    'a valid filter with no matching rows says so for that channel scope',
+  );
+  assert.match(noneBar, /chat:channel:-9999999/);
+  assert.equal(
+    none.html.includes('The blocklist is empty. Every non-private'),
+    false,
+    'a filtered-empty list never claims the whole blocklist is empty',
+  );
+  assert.ok(filterLinks(none.html).some((link) => link.label === 'All'), 'All stays available');
 });
 
 test('an invalid scope filter answers an HTML 400 naming the problem instead of throwing', async (t) => {
