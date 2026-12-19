@@ -60,10 +60,14 @@ const LABELS: Record<string, string> = {
   avatars: 'Avatar jobs',
 };
 
-function configuration(directory: string, avatarStorage: boolean): Configuration {
+function configuration(
+  directory: string,
+  avatarStorage: boolean,
+  publicUrl = 'https://public.example',
+): Configuration {
   const config: Record<string, unknown> = {
     ownSites: ['own.example'],
-    publicUrl: 'https://public.example',
+    publicUrl,
     dataDir: join(directory, 'data'),
     listen: '127.0.0.1:0',
     adminToken: ADMIN_TOKEN,
@@ -96,6 +100,9 @@ interface StartOptions {
   readonly discoveryIntervalMs?: number;
   readonly avatarIdleSleepMs?: number;
   readonly authorRefreshIdleSleepMs?: number;
+  readonly transport?: ScriptedTransport;
+  readonly logger?: CollectingLogger;
+  readonly publicUrl?: string;
 }
 
 function newDirectory(): string {
@@ -122,13 +129,17 @@ async function start(options: StartOptions): Promise<ConfiguredService> {
   const registry = new ExtensionRegistry();
   registry.register(options.extension ?? fakeExtension({ id: 'fake', items: [] }));
   const service = await startService({
-    config: configuration(options.directory, options.avatarStorage === true),
+    config: configuration(
+      options.directory,
+      options.avatarStorage === true,
+      options.publicUrl,
+    ),
     credentialCipher: testCredentialCipher(),
     registry,
-    transport: new ScriptedTransport(),
+    transport: options.transport ?? new ScriptedTransport(),
     fetch: options.fetch ?? stubFetch(),
     clock: options.clock ?? new FakeClock(START),
-    logger: new CollectingLogger(),
+    logger: options.logger ?? new CollectingLogger(),
     waitUntil: options.waitUntil ?? dormantWait(),
     ...(options.idleSleepMs === undefined ? {} : { idleSleepMs: options.idleSleepMs }),
     ...(options.deliveryIntervalMs === undefined
@@ -401,7 +412,6 @@ test('the Tasks tab lists all five tasks, marks itself active between Mappings a
 
   assert.match(html, /^<!doctype html><html lang="en">/);
   assert.equal(/<script\b/i.test(html), false, 'the Tasks page stays script-free');
-  assert.equal(/<form\b|<input\b|<button\b/i.test(html), false, 'ticket 02 exposes no trigger controls');
   assert.equal(html.includes(ADMIN_TOKEN), false, 'the token never appears in the markup');
 
   const links = taskLinks(html);
@@ -883,4 +893,859 @@ test('after a real SQLite service stop and restart the runtime state is freshly 
     'next check is recomputed from the restart clock and the idle ceiling',
   );
   assert.notEqual(poll.nextCheckAt, oldNextCheck);
+});
+
+async function runTask(
+  base: string,
+  id: string,
+  headers: Record<string, string> = authHeaders(),
+): Promise<Response> {
+  return fetch(`${base}/admin/api/tasks/${id}/run`, {
+    method: 'POST',
+    headers,
+    signal: AbortSignal.timeout(3_000),
+  });
+}
+
+test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, shows running then queued, and coalesces queued wakes into one extra ordinary pass', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const siloUrl = 'https://silo.example/items';
+  const gate = deferred();
+  let hold = false;
+  let siloCalls = 0;
+  let activePolls = 0;
+  let maxActivePolls = 0;
+  const fetchImpl: typeof globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url === siloUrl) {
+      siloCalls += 1;
+      activePolls += 1;
+      maxActivePolls = Math.max(maxActivePolls, activePolls);
+      try {
+        if (hold) await gate.promise;
+      } finally {
+        activePolls -= 1;
+      }
+    }
+    return new Response('', { status: 200 });
+  };
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const service = await start({
+    directory,
+    clock,
+    waitUntil: waits.waitUntil,
+    fetch: fetchImpl,
+    extension,
+    logger,
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+
+  // Connect through the real admin API: this wakes poll once, which polls the new unscheduled account.
+  const connected = await fetch(`${base}/admin/api/accounts`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
+  });
+  assert.equal(connected.status, 200);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'poll');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      (task.lastSummary ?? '').startsWith('1 polled') &&
+      siloCalls === 1
+    );
+  }, 'the connect-triggered poll pass to finish');
+
+  const account = (await service.repository.listSiloAccounts())[0];
+  assert.ok(account !== undefined);
+  clock.advance(1_000);
+  await service.repository.updateSiloAccount({ ...account, nextPollAt: clock.now() });
+  hold = true;
+  const before = await taskOf(base, 'poll');
+  assert.ok((before.lastSummary ?? '').startsWith('1 polled'));
+
+  // The silo fetch blocks until the gate opens; the HTTP response must not wait for it.
+  const response = await fetch(`${base}/admin/api/tasks/poll/run`, {
+    method: 'POST',
+    headers: authHeaders(),
+    signal: AbortSignal.timeout(3_000),
+  });
+  const text = await response.text();
+  assert.equal(response.status, 202, text);
+  assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+  const body = JSON.parse(text) as { task: TaskJson };
+  assert.deepEqual(Object.keys(body), ['task']);
+  assert.deepEqual(Object.keys(body.task), TASK_KEYS);
+  assert.equal(body.task.id, 'poll');
+  assert.ok(
+    body.task.running || body.task.pendingWake,
+    'the task is already shown running or queued in the 202 body',
+  );
+  assert.equal(body.task.pendingForce, false);
+  assert.equal(body.task.lastFinishedAt, before.lastFinishedAt, 'the blocked pass has not finished yet');
+
+  await waitFor(async () => {
+    const task = await taskOf(base, 'poll');
+    return task.running && siloCalls === 2;
+  }, 'the triggered pass to block on the silo');
+  let poll = await taskOf(base, 'poll');
+  assert.equal(poll.running, true);
+  assert.equal(poll.pendingWake, false);
+  assert.equal(poll.pendingForce, false);
+  assert.equal(poll.nextCheckAt, null);
+  assert.equal(poll.lastStartedAt, clock.now().toISOString());
+  assert.equal(poll.lastFinishedAt, before.lastFinishedAt);
+
+  // Two more triggers during the in-flight pass coalesce into one pending ordinary pass.
+  const second = await runTask(base, 'poll');
+  assert.equal(second.status, 202);
+  const secondBody = (await second.json()) as { task: TaskJson };
+  assert.equal(secondBody.task.running, true);
+  assert.equal(secondBody.task.pendingWake, true);
+  assert.equal(secondBody.task.pendingForce, false);
+  const third = await runTask(base, 'poll');
+  assert.equal(third.status, 202);
+  const thirdBody = (await third.json()) as { task: TaskJson };
+  assert.equal(thirdBody.task.running, true);
+  assert.equal(thirdBody.task.pendingWake, true);
+  assert.equal(thirdBody.task.pendingForce, false);
+  assert.equal(siloCalls, 2, 'a queued wake starts no pass while the current pass is blocked');
+
+  const mid = await taskOf(base, 'poll');
+  assert.equal(mid.running, true);
+  assert.equal(mid.pendingWake, true);
+  assert.equal(mid.nextCheckAt, null);
+  const midHtml = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
+  assert.ok(midHtml.includes('http-equiv="refresh"'), 'the page refreshes while a pass is running or queued');
+  assert.match(plainText(cell(taskRows(midHtml).get('poll') ?? '', 'task-state')), /\brunning\b/);
+
+  gate.resolve();
+  await waitFor(async () => {
+    const task = await taskOf(base, 'poll');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastSummary === '0 polled'
+    );
+  }, 'the one extra pass to run and the loop to wait again');
+
+  poll = await taskOf(base, 'poll');
+  const expectedNextCheck = new Date(clock.now().getTime() + 30_000).toISOString();
+  assert.equal(poll.running, false);
+  assert.equal(poll.pendingWake, false);
+  assert.equal(poll.pendingForce, false);
+  assert.equal(poll.lastStartedAt, clock.now().toISOString());
+  assert.equal(poll.lastFinishedAt, clock.now().toISOString());
+  assert.equal(
+    poll.lastSummary,
+    '0 polled',
+    'the queued extra pass ran immediately and, as an ordinary pass, polled no non-due account',
+  );
+  assert.equal(poll.lastError, null);
+  assert.equal(poll.nextCheckAt, expectedNextCheck);
+  assert.ok(
+    waits.calls.some((call: WaitCall) => call.at.toISOString() === expectedNextCheck),
+    'the reported next check is the target handed to the new wait',
+  );
+  assert.equal(siloCalls, 2, 'only the due account was polled; the extra pass made no silo request');
+  assert.equal(maxActivePolls, 1, 'passes of one task never overlap');
+  assert.equal(activePolls, 0);
+
+  const idleHtml = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
+  assert.equal(idleHtml.includes('http-equiv="refresh"'), false, 'the page stops refreshing once idle');
+  const pollRow = taskRows(idleHtml).get('poll') ?? '';
+  assert.match(plainText(cell(pollRow, 'task-state')), /\bidle\b/);
+  assert.ok(plainText(cell(pollRow, 'last-summary')).includes('0 polled'));
+  assert.equal(
+    cell(pollRow, 'next-check'),
+    `<time datetime="${expectedNextCheck}">${expectedNextCheck}</time>`,
+  );
+  assert.match(cell(pollRow, 'task-actions'), /<form\b[^>]*action="\/admin\/tasks\/poll\/run"[^>]*>/);
+
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.equal(triggers.length, 3, 'every accepted trigger is logged once');
+  for (const entry of triggers) {
+    assert.deepEqual(entry.data, { taskId: 'poll', force: false });
+    const serialized = JSON.stringify(entry);
+    assert.equal(serialized.includes(ADMIN_TOKEN), false, 'the trigger log carries no admin token');
+    assert.equal(serialized.includes('silo-token'), false, 'the trigger log carries no credential');
+  }
+});
+
+test('POST /admin/api/tasks/:id/run answers 404 for unknown ids, 409 for a disabled task, 405 with Allow for other methods, 400 for malformed encoding, and 401 without authentication', async (t) => {
+  const directory = newDirectory();
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const service = await start({ directory, waitUntil: waits.waitUntil, logger });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+
+  // Missing and invalid authentication keep the existing JSON 401 guard.
+  for (const headers of [{}, { authorization: 'Bearer wrong' }]) {
+    const anonymous = await fetch(`${base}/admin/api/tasks/poll/run`, { method: 'POST', headers });
+    assert.equal(anonymous.status, 401);
+    assert.match(anonymous.headers.get('content-type') ?? '', /^application\/json/);
+    assert.deepEqual(await anonymous.json(), { error: 'unauthorized' });
+  }
+
+  const unknown = await runTask(base, 'no-such-task');
+  assert.equal(unknown.status, 404);
+  assert.match(unknown.headers.get('content-type') ?? '', /^application\/json/);
+  const unknownBody = (await unknown.json()) as { error: string };
+  assert.equal(typeof unknownBody.error, 'string');
+  assert.ok(unknownBody.error.includes('no-such-task'));
+
+  const disabled = await runTask(base, 'avatars');
+  assert.equal(disabled.status, 409, 'avatars without avatar storage is disabled');
+  const disabledBody = (await disabled.json()) as { error: string };
+  assert.equal(typeof disabledBody.error, 'string');
+  assert.match(disabledBody.error, /disabled/i);
+
+  const malformed = await runTask(base, '%E0%A4%A');
+  assert.equal(malformed.status, 400, 'a malformed path segment decodes safely');
+  const malformedBody = (await malformed.json()) as { error: string };
+  assert.equal(typeof malformedBody.error, 'string');
+
+  for (const method of ['GET', 'PUT', 'DELETE']) {
+    const rejected = await fetch(`${base}/admin/api/tasks/poll/run`, {
+      method,
+      headers: authHeaders(),
+    });
+    assert.equal(rejected.status, 405, `${method} is not allowed on the run route`);
+    assert.equal(rejected.headers.get('allow'), 'POST');
+    assert.deepEqual(await rejected.json(), { error: 'method not allowed' });
+  }
+  const head = await fetch(`${base}/admin/api/tasks/poll/run`, {
+    method: 'HEAD',
+    headers: authHeaders(),
+  });
+  assert.equal(head.status, 405);
+  assert.equal(head.headers.get('allow'), 'POST');
+
+  // Only the exact run path is a trigger: sibling and deeper paths stay unknown JSON routes.
+  for (const path of ['/admin/api/tasks/poll', '/admin/api/tasks/poll/run/extra', '/admin/api/tasks/run']) {
+    const response = await fetch(`${base}${path}`, { method: 'POST', headers: authHeaders() });
+    assert.equal(response.status, 404, `${path} is not a trigger route`);
+    assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+  }
+
+  // The id is percent-decoded with the shared safe decoder: an encoded known id still resolves.
+  const decoded = await runTask(base, 'p%6Fll');
+  assert.equal(decoded.status, 202);
+  const decodedBody = (await decoded.json()) as { task: TaskJson };
+  assert.equal(decodedBody.task.id, 'poll');
+
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.equal(triggers.length, 1, 'rejected triggers emit no lifecycle event');
+  assert.deepEqual(triggers[0]?.data, { taskId: 'poll', force: false });
+});
+
+test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks tab, show a slow pass running, and answer the same error statuses', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const discoveryGate = deferred();
+  let holdDiscovery = false;
+  const fetchImpl: typeof globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const parsed = new URL(url);
+    if (parsed.hostname === 'own.example') {
+      if (holdDiscovery) await discoveryGate.promise;
+      if (parsed.pathname.startsWith('/feed')) {
+        return new Response(
+          '<!doctype html><html><body><div class="h-feed"></div></body></html>',
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      return new Response(
+        '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+      );
+    }
+    return new Response('', { status: 200 });
+  };
+  const service = await start({ directory, clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+
+  const pageResponse = await fetch(`${base}/admin/tasks`, { headers: authHeaders() });
+  assert.equal(pageResponse.status, 200);
+  const html = await pageResponse.text();
+  assert.equal(html.includes(ADMIN_TOKEN), false);
+  for (const id of ['poll', 'delivery', 'discovery', 'author-refresh']) {
+    const rowHtml = taskRows(html).get(id) ?? '';
+    assert.match(
+      cell(rowHtml, 'task-actions'),
+      new RegExp(`<form class="task-run" method="post" action="/admin/tasks/${id}/run"><button type="submit">Run now</button></form>`),
+      `${id} row renders the plain Run now form`,
+    );
+  }
+  const avatarsRow = taskRows(html).get('avatars') ?? '';
+  assert.equal(/<form\b|<button\b|<input\b/i.test(avatarsRow), false, 'disabled avatars has no trigger control');
+  assert.equal(html.includes('name="force"'), false, 'ticket 03 renders no force checkbox');
+  assert.equal(/<input\b|<script\b/i.test(html), false);
+
+  // A trigger while the discovery fetch is blocked redirects before the pass finishes.
+  holdDiscovery = true;
+  clock.advance(500);
+  const before = await taskOf(base, 'discovery');
+  const triggered = await fetch(`${base}/admin/tasks/discovery/run`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
+    body: '',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(3_000),
+  });
+  assert.equal(triggered.status, 303);
+  assert.equal(triggered.headers.get('location'), '/admin/tasks');
+  assert.equal(await triggered.text(), '');
+  await waitFor(async () => (await taskOf(base, 'discovery')).running, 'the slow discovery pass to run');
+  const inFlight = await taskOf(base, 'discovery');
+  assert.equal(inFlight.pendingWake, false);
+  assert.equal(inFlight.nextCheckAt, null);
+  assert.equal(inFlight.lastStartedAt, clock.now().toISOString());
+  assert.equal(inFlight.lastFinishedAt, before.lastFinishedAt, 'the pass has not finished yet');
+  const runningHtml = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
+  assert.ok(runningHtml.includes('http-equiv="refresh"'), 'the redirected page refreshes while the pass is running');
+  const discoveryRow = taskRows(runningHtml).get('discovery') ?? '';
+  assert.match(plainText(cell(discoveryRow, 'task-state')), /\brunning\b/);
+  assert.match(cell(discoveryRow, 'task-actions'), /action="\/admin\/tasks\/discovery\/run"/);
+
+  // A browser cookie from the management link authenticates the form post without any token in markup.
+  const cookie = await enterAdmin(base);
+  const viaCookie = await fetch(`${base}/admin/tasks/poll/run`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: '',
+    redirect: 'manual',
+  });
+  assert.equal(viaCookie.status, 303);
+  assert.equal(viaCookie.headers.get('location'), '/admin/tasks');
+
+  discoveryGate.resolve();
+  await waitFor(async () => {
+    const task = await taskOf(base, 'discovery');
+    return !task.running && !task.pendingWake && task.nextCheckAt !== null;
+  }, 'the triggered discovery pass to finish and the loop to wait again');
+  const finished = await taskOf(base, 'discovery');
+  assert.equal(finished.lastStartedAt, clock.now().toISOString());
+  assert.equal(finished.lastFinishedAt, clock.now().toISOString());
+  assert.equal(finished.lastError, null);
+  assert.equal(finished.lastSummary, '2 documents fetched, 0 entries examined, 0 mappings seen');
+  const expectedNextCheck = new Date(clock.now().getTime() + 15 * 60_000).toISOString();
+  assert.equal(finished.nextCheckAt, expectedNextCheck);
+  const idleHtml = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
+  assert.equal(idleHtml.includes('http-equiv="refresh"'), false, 'the page stops refreshing when the pass ends');
+  const idleDiscoveryRow = taskRows(idleHtml).get('discovery') ?? '';
+  assert.match(plainText(cell(idleDiscoveryRow, 'task-state')), /\bidle\b/);
+  assert.ok(plainText(cell(idleDiscoveryRow, 'last-summary')).includes('2 documents fetched'));
+  assert.equal(
+    cell(idleDiscoveryRow, 'next-check'),
+    `<time datetime="${expectedNextCheck}">${expectedNextCheck}</time>`,
+  );
+
+  // Missing authentication keeps the existing HTML guard.
+  const anonymous = await fetch(`${base}/admin/tasks/poll/run`, { method: 'POST' });
+  assert.equal(anonymous.status, 401);
+  assert.equal(await anonymous.text(), 'unauthorized');
+
+  // The HTML trigger errors use the same statuses as the API.
+  const wrongMethod = await fetch(`${base}/admin/tasks/poll/run`, { headers: authHeaders() });
+  assert.equal(wrongMethod.status, 405);
+  assert.equal(wrongMethod.headers.get('allow'), 'POST');
+  const unknown = await fetch(`${base}/admin/tasks/no-such-task/run`, {
+    method: 'POST',
+    headers: authHeaders(),
+  });
+  assert.equal(unknown.status, 404);
+  const disabled = await fetch(`${base}/admin/tasks/avatars/run`, {
+    method: 'POST',
+    headers: authHeaders(),
+  });
+  assert.equal(disabled.status, 409);
+  const malformed = await fetch(`${base}/admin/tasks/%E0%A4%A/run`, {
+    method: 'POST',
+    headers: authHeaders(),
+  });
+  assert.equal(malformed.status, 400);
+
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(
+    triggers.map((entry) => entry.data),
+    [
+      { taskId: 'discovery', force: false },
+      { taskId: 'poll', force: false },
+    ],
+    'HTML triggers log the same event shape as the API',
+  );
+});
+
+test('a subdirectory deployment renders task run forms and redirects under the configured admin root', async (t) => {
+  const directory = newDirectory();
+  const waits = recordingWait();
+  const service = await start({
+    directory,
+    waitUntil: waits.waitUntil,
+    publicUrl: 'https://public.example/luigi/',
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+  const root = '/luigi/admin';
+
+  const page = await fetch(`${base}${root}/tasks`, { headers: authHeaders() });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  for (const id of ['poll', 'delivery', 'discovery', 'author-refresh']) {
+    assert.match(
+      cell(taskRows(html).get(id) ?? '', 'task-actions'),
+      new RegExp(`action="${root}/tasks/${id}/run"`),
+      `${id} form action carries the subdirectory admin root`,
+    );
+  }
+  assert.equal(html.includes('action="/admin/tasks/'), false, 'no unprefixed form action is rendered');
+
+  const login = await fetch(`${base}${root}?token=${encodeURIComponent(ADMIN_TOKEN)}`, {
+    redirect: 'manual',
+  });
+  assert.equal(login.status, 302);
+  const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+  assert.match(login.headers.get('set-cookie') ?? '', /Path=\/luigi\/admin/i);
+  const triggered = await fetch(`${base}${root}/tasks/poll/run`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: '',
+    redirect: 'manual',
+  });
+  assert.equal(triggered.status, 303);
+  assert.equal(triggered.headers.get('location'), `${root}/tasks`);
+  const unknown = await fetch(`${base}${root}/tasks/no-such-task/run`, {
+    method: 'POST',
+    headers: authHeaders(),
+  });
+  assert.equal(unknown.status, 404);
+});
+
+test('Run now on poll wakes an ordinary pass: the due account is polled and the not-due account is left alone', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const siloUrl = 'https://silo.example/items';
+  let siloCalls = 0;
+  const fetchImpl: typeof globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url === siloUrl) siloCalls += 1;
+    return new Response('', { status: 200 });
+  };
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const service = await start({
+    directory,
+    clock,
+    waitUntil: waits.waitUntil,
+    fetch: fetchImpl,
+    extension,
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+
+  const connected = await fetch(`${base}/admin/api/accounts`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
+  });
+  assert.equal(connected.status, 200);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'poll');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      (task.lastSummary ?? '').startsWith('1 polled') &&
+      siloCalls === 1
+    );
+  }, 'the connect-triggered poll pass to finish');
+
+  const account = (await service.repository.listSiloAccounts())[0];
+  assert.ok(account !== undefined);
+  assert.ok(account.nextPollAt !== undefined);
+  assert.ok(account.nextPollAt.getTime() > clock.now().getTime(), 'the cadence keeps the account not due');
+
+  // An ordinary trigger right after a poll leaves the not-due account untouched.
+  const firstTrigger = await runTask(base, 'poll');
+  assert.equal(firstTrigger.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'poll');
+    return !task.running && !task.pendingWake && task.lastSummary === '0 polled';
+  }, 'the ordinary pass to skip the not-due account');
+  assert.equal(siloCalls, 1, 'the not-due account made no silo request');
+  assert.equal((await taskOf(base, 'poll')).nextDueAt, account.nextPollAt.toISOString());
+
+  // Make the account due; the next trigger polls it and writes cadence normally.
+  clock.advance(1_000);
+  await service.repository.updateSiloAccount({ ...account, nextPollAt: clock.now() });
+  const dueTrigger = await runTask(base, 'poll');
+  assert.equal(dueTrigger.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'poll');
+    return !task.running && !task.pendingWake && (task.lastSummary ?? '').startsWith('1 polled');
+  }, 'the due account to be polled');
+  assert.equal(siloCalls, 2);
+  const after = await taskOf(base, 'poll');
+  assert.equal(after.lastError, null);
+  const updated = (await service.repository.listSiloAccounts())[0];
+  assert.ok(updated?.nextPollAt !== undefined && updated.nextPollAt.getTime() > clock.now().getTime());
+  assert.equal(after.nextDueAt, updated.nextPollAt.toISOString(), 'the updated cadence shows as the next due time');
+});
+
+test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now are attempted, a future retry stays untouched', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const transport = new ScriptedTransport();
+  const ownPost = 'https://own.example/post/1';
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [item({ id: 'like-1', classified: 'like-of', links: [link(ownPost)] })],
+  });
+  const service = await start({ directory, clock, waitUntil: waits.waitUntil, transport, extension });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+
+  const connected = await fetch(`${base}/admin/api/accounts`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
+  });
+  assert.equal(connected.status, 200);
+  await waitFor(() => transport.requests.length === 1, 'the poll pass to deliver its target once');
+  await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
+  assert.equal(transport.requests[0]?.target, ownPost);
+
+  const account = (await service.repository.listSiloAccounts())[0];
+  assert.ok(account !== undefined);
+  const interaction = (await service.repository.listInteractions(account.id))[0];
+  assert.ok(interaction !== undefined);
+  const page = await service.repository.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  const target = (await service.repository.listTargets(page.id))[0];
+  assert.ok(target !== undefined && target.state === 'sent');
+
+  // A retry scheduled for the future is not due: the ordinary delivery pass must leave it alone.
+  clock.advance(1_000);
+  await service.repository.updateTarget({
+    ...target,
+    state: 'error',
+    attempts: 1,
+    nextAttemptAt: new Date(clock.now().getTime() + 60_000),
+  });
+  const notDue = await runTask(base, 'delivery');
+  assert.equal(notDue.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'delivery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === clock.now().toISOString() &&
+      task.nextCheckAt !== null
+    );
+  }, 'the ordinary delivery pass to finish');
+  assert.equal((await taskOf(base, 'delivery')).lastSummary, '0 attempted, 0 sent, 0 skipped, 0 failed, 0 errored');
+  assert.equal(transport.requests.length, 1, 'the future retry was not attempted');
+  assert.equal((await service.repository.getTarget(target.id))?.state, 'error');
+
+  // An unsent target is awaiting delivery now, even with a leftover retry time.
+  const current = await service.repository.getTarget(target.id);
+  assert.ok(current !== undefined);
+  await service.repository.updateTarget({ ...current, state: 'unsent' });
+  clock.advance(1_000);
+  const due = await runTask(base, 'delivery');
+  assert.equal(due.status, 202);
+  await waitFor(async () => transport.requests.length === 2, 'the unsent target to be attempted');
+  await waitFor(async () => {
+    const task = await taskOf(base, 'delivery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === clock.now().toISOString() &&
+      task.nextCheckAt !== null
+    );
+  }, 'the triggered delivery pass to finish');
+  assert.equal(transport.requests[1]?.target, ownPost);
+  assert.equal((await taskOf(base, 'delivery')).lastSummary, '1 attempted, 1 sent, 0 skipped, 0 failed, 0 errored');
+  assert.equal((await service.repository.getTarget(target.id))?.state, 'sent');
+});
+
+test('Run now on discovery wakes an ordinary crawl that keeps the persisted negative-result cache', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const permalink = 'https://own.example/posts/negative';
+  const requests: string[] = [];
+  const feed =
+    '<!doctype html><html><body><div class="h-feed">' +
+    `<article class="h-entry"><a class="u-url" href="${permalink}">post</a></article>` +
+    '</div></body></html>';
+  const fetchImpl: typeof globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const parsed = new URL(url);
+    requests.push(`${parsed.origin}${parsed.pathname}`);
+    if (parsed.hostname === 'own.example') {
+      if (parsed.pathname === '/feed') {
+        return new Response(feed, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+      }
+      if (parsed.pathname === '/posts/negative') {
+        return new Response('<!doctype html><html><body>nothing yet</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    }
+    return new Response('', { status: 200 });
+  };
+  const service = await start({ directory, clock, waitUntil: waits.waitUntil, fetch: fetchImpl });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+  assert.equal(requests.filter((url) => url === permalink).length, 1, 'the startup crawl fetched the permalink once');
+  const startup = await taskOf(base, 'discovery');
+  assert.equal(startup.lastSummary, '2 documents fetched, 1 entries examined, 0 mappings seen');
+  assert.equal((await service.repository.listSyndicationMappings()).length, 0);
+
+  clock.advance(1_000);
+  const response = await runTask(base, 'discovery');
+  assert.equal(response.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'discovery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === clock.now().toISOString() &&
+      task.nextCheckAt !== null
+    );
+  }, 'the triggered ordinary discovery pass to finish');
+  const after = await taskOf(base, 'discovery');
+  assert.equal(after.lastError, null);
+  assert.equal(after.lastSummary, '2 documents fetched, 1 entries examined, 0 mappings seen');
+  assert.equal(
+    requests.filter((url) => url === permalink).length,
+    1,
+    'the negative result kept the unchanged permalink from being fetched again',
+  );
+  assert.equal(
+    requests.filter((url) => url === 'https://own.example/feed').length,
+    2,
+    'the ordinary crawl still read the feed again',
+  );
+  assert.equal((await service.repository.listSyndicationMappings()).length, 0);
+});
+
+test('Run now on author-refresh wakes an ordinary pass: a due eligible author is refreshed and a not-due author is skipped', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const profile = {
+    displayName: 'Bob B.',
+    handle: '@bob@fake.example',
+    profileUrl: 'https://fake.example/@bob',
+  };
+  let profileCalls = 0;
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [
+      item({
+        id: 'reply-1',
+        classified: 'in-reply-to',
+        nativeId: 'bob-native',
+        author: 'fake:bob',
+        links: [link('https://own.example/post/1')],
+        profile,
+      }),
+    ],
+    fetchAuthorProfile: async () => {
+      profileCalls += 1;
+      return { kind: 'ok', profile };
+    },
+  });
+  const service = await start({ directory, clock, waitUntil: waits.waitUntil, extension });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+
+  const connected = await fetch(`${base}/admin/api/accounts`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
+  });
+  assert.equal(connected.status, 200);
+  await waitFor(async () => (await service.repository.listAuthors()).length === 1, 'the author to be recorded');
+  await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
+  const author = (await service.repository.listAuthors())[0];
+  assert.ok(author !== undefined);
+
+  await service.repository.setAuthorRefreshState(author.id, {
+    nextDueAt: new Date(clock.now().getTime() + 24 * 60 * 60 * 1_000),
+    consecutiveFailures: 0,
+  });
+  const notDue = await runTask(base, 'author-refresh');
+  assert.equal(notDue.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'author-refresh');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === clock.now().toISOString() &&
+      task.nextCheckAt !== null
+    );
+  }, 'the ordinary author refresh pass to finish');
+  assert.equal(
+    (await taskOf(base, 'author-refresh')).lastSummary,
+    '0 attempted, 0 succeeded, 0 failed, 0 deferred',
+  );
+  assert.equal(profileCalls, 0, 'the not-due author was not refreshed');
+
+  await service.repository.setAuthorRefreshState(author.id, {
+    nextDueAt: clock.now(),
+    consecutiveFailures: 0,
+  });
+  clock.advance(1_000);
+  const due = await runTask(base, 'author-refresh');
+  assert.equal(due.status, 202);
+  await waitFor(async () => profileCalls === 1, 'the due author to be refreshed');
+  await waitFor(async () => {
+    const task = await taskOf(base, 'author-refresh');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === clock.now().toISOString() &&
+      task.nextCheckAt !== null
+    );
+  }, 'the triggered author refresh pass to finish');
+  const after = await taskOf(base, 'author-refresh');
+  assert.equal(after.lastError, null);
+  assert.equal(after.lastSummary, '1 attempted, 1 succeeded, 0 failed, 0 deferred');
+  assert.equal(profileCalls, 1);
+  const updated = await service.repository.getAuthor(author.id);
+  assert.ok(updated?.refresh.nextDueAt !== undefined);
+  assert.ok(updated.refresh.nextDueAt.getTime() > clock.now().getTime(), 'normal bookkeeping wrote the next due time');
+  assert.equal(after.nextDueAt, updated.refresh.nextDueAt.toISOString());
+});
+
+test('Run now on avatars wakes an ordinary pass: a future job is skipped and a due job is processed', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  let avatarCalls = 0;
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [item({ id: 'like-1', classified: 'like-of', nativeId: 'bob-native', author: 'fake:bob' })],
+    fetchAvatar: async () => {
+      avatarCalls += 1;
+      return { kind: 'unavailable' };
+    },
+  });
+  const service = await start({
+    directory,
+    clock,
+    waitUntil: waits.waitUntil,
+    extension,
+    avatarStorage: true,
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 5, 'all five loops to wait');
+  const base = baseOf(service);
+
+  const connected = await fetch(`${base}/admin/api/accounts`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
+  });
+  assert.equal(connected.status, 200);
+  await waitFor(async () => (await service.repository.listAuthors()).length === 1, 'the author to be recorded');
+  await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
+  const author = (await service.repository.listAuthors())[0];
+  assert.ok(author !== undefined);
+
+  const future = new Date(clock.now().getTime() + 60_000);
+  const job = await service.repository.replaceAvatarJob({
+    authorId: author.id,
+    mode: 'download',
+    descriptor: 'descriptor',
+    snapshotVersion: author.avatarVersion,
+    nextAttemptAt: future,
+  });
+
+  clock.advance(1_000);
+  const notDue = await runTask(base, 'avatars');
+  assert.equal(notDue.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'avatars');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === clock.now().toISOString() &&
+      task.nextCheckAt !== null
+    );
+  }, 'the ordinary avatar pass to finish');
+  assert.equal(
+    (await taskOf(base, 'avatars')).lastSummary,
+    '0 attempted, 0 succeeded, 0 failed, 0 discarded, 0 skipped',
+  );
+  assert.equal(avatarCalls, 0, 'the future job was not attempted');
+  const untouched = await service.repository.getAvatarJob(author.id);
+  assert.equal(untouched?.id, job.id);
+  assert.equal(untouched?.attempts, 0);
+  assert.equal(untouched?.nextAttemptAt.toISOString(), future.toISOString());
+  assert.equal((await taskOf(base, 'avatars')).nextDueAt, future.toISOString());
+
+  const current = await service.repository.getAvatarJob(author.id);
+  assert.ok(current !== undefined);
+  await service.repository.updateAvatarJob({ ...current, nextAttemptAt: clock.now() });
+  clock.advance(1_000);
+  const due = await runTask(base, 'avatars');
+  assert.equal(due.status, 202);
+  await waitFor(async () => avatarCalls === 1, 'the due job to be processed');
+  await waitFor(async () => {
+    const task = await taskOf(base, 'avatars');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === clock.now().toISOString() &&
+      task.nextCheckAt !== null &&
+      task.lastSummary === '1 attempted, 0 succeeded, 0 failed, 1 discarded, 0 skipped'
+    );
+  }, 'the triggered avatar pass to finish');
+  const after = await taskOf(base, 'avatars');
+  assert.equal(after.lastError, null);
+  assert.equal(after.nextDueAt, null, 'the processed job is gone from persisted due times');
+  assert.equal(await service.repository.getAvatarJob(author.id), undefined);
 });

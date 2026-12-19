@@ -212,8 +212,8 @@ export function renderTasksPage(
 ): string {
   const rows =
     tasks.length === 0
-      ? '<tr><td colspan="9">No scheduled tasks are registered.</td></tr>'
-      : tasks.map(renderTaskRow).join('');
+      ? '<tr><td colspan="10">No scheduled tasks are registered.</td></tr>'
+      : tasks.map((task) => renderTaskRow(task, adminRoot)).join('');
   const refreshing = tasks.some((task) => task.running || task.pendingWake);
   return page(
     'Scheduled tasks',
@@ -226,6 +226,7 @@ export function renderTasksPage(
       '<thead><tr>' +
       '<th>Task</th><th>Enabled</th><th>State</th><th>Next check</th><th>Next due</th>' +
       '<th>Last started</th><th>Last finished</th><th>Last result</th><th>Last error</th>' +
+      '<th>Actions</th>' +
       '</tr></thead>' +
       `<tbody>${rows}</tbody>` +
       '</table>',
@@ -235,7 +236,12 @@ export function renderTasksPage(
   );
 }
 
-function renderTaskRow(task: AdminTaskView): string {
+/** The path a task row's `Run now` form posts to, under the configured admin root. */
+export function taskRunPath(taskId: string, adminRoot = '/admin'): string {
+  return `${adminRoot}/tasks/${encodeURIComponent(taskId)}/run`;
+}
+
+function renderTaskRow(task: AdminTaskView, adminRoot: string): string {
   const state = task.running ? 'running' : task.pendingWake ? 'queued' : 'idle';
   const enabled = task.enabled
     ? '<span class="task-enabled enabled">enabled</span>'
@@ -266,7 +272,17 @@ function renderTaskRow(task: AdminTaskView): string {
     `<td class="last-finished">${timestamp(task.lastFinishedAt, 'never')}</td>` +
     `<td class="last-summary">${summary}</td>` +
     `<td class="last-error">${error}</td>` +
+    `<td class="task-actions">${task.enabled ? taskRunForm(task.id, adminRoot) : ''}</td>` +
     '</tr>'
+  );
+}
+
+/** One task's ordinary `Run now` form: a plain POST that works without JavaScript. */
+function taskRunForm(taskId: string, adminRoot: string): string {
+  return (
+    `<form class="task-run" method="post" action="${escapeHtml(taskRunPath(taskId, adminRoot))}">` +
+    '<button type="submit">Run now</button>' +
+    '</form>'
   );
 }
 

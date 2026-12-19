@@ -172,6 +172,46 @@ test('a running or pending-wake task emits a plain HTML meta refresh and the mat
   assert.equal(idle.includes('http-equiv="refresh"'), false);
 });
 
+test('every enabled task row has a Run now form posting to the task run path under the admin root, and disabled rows have no trigger', () => {
+  const html = renderTasksPage(
+    [
+      task({ id: 'poll', label: 'Account poll' }),
+      task({ id: 'author-refresh', label: 'Author refresh' }),
+      task({
+        id: 'avatars',
+        label: 'Avatar jobs',
+        enabled: false,
+        disabledReason: 'Avatar storage is not configured.',
+      }),
+    ],
+    '/sub/admin',
+  );
+
+  for (const id of ['poll', 'author-refresh']) {
+    const rowHtml = row(html, id);
+    const form = /<form\b([^>]*)>([\s\S]*?)<\/form>/.exec(rowHtml);
+    assert.ok(form !== null, `${id} row renders a form`);
+    const attrs = form[1] ?? '';
+    assert.match(attrs, /\bmethod="post"/i, `${id} form posts`);
+    assert.equal(
+      /\baction="([^"]*)"/.exec(attrs)?.[1],
+      `/sub/admin/tasks/${id}/run`,
+      `${id} form action carries the admin root and the task id`,
+    );
+    assert.match(
+      form[2] ?? '',
+      /<button\b[^>]*type="submit"[^>]*>Run now<\/button>/,
+      `${id} form has a Run now submit button`,
+    );
+    assert.equal(/<input\b/i.test(rowHtml), false, `${id} has no checkbox or other input yet`);
+    assert.equal(rowHtml.includes('name="force"'), false, `${id} has no force control yet`);
+  }
+
+  const disabled = row(html, 'avatars');
+  assert.equal(/<form\b|<button\b/i.test(disabled), false, 'a disabled task has no trigger control');
+  assert.equal(html.includes('token'), false, 'the forms carry no token');
+});
+
 test('the Tasks page marks Tasks active, builds its link from the configured admin root, and escapes every shown value', () => {
   const html = renderTasksPage(
     [
