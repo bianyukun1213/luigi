@@ -128,12 +128,19 @@ function assertTabHeader(html: string, activeLabel: string, root = '/admin'): vo
   const links = tabLinks(html);
   assert.deepEqual(
     links.map((link) => link.label),
-    ['Accounts', 'Interactions', 'Mappings', 'Tasks', 'Own sites'],
+    ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
     'the tabs render in the agreed order',
   );
   assert.deepEqual(
     links.map((link) => link.href),
-    [root, `${root}/interactions`, `${root}/mappings`, `${root}/tasks`, `${root}/own-sites`],
+    [
+      root,
+      `${root}/interactions`,
+      `${root}/blocklist`,
+      `${root}/mappings`,
+      `${root}/tasks`,
+      `${root}/own-sites`,
+    ],
   );
   for (const link of links) {
     const active = link.label === activeLabel;
@@ -142,7 +149,7 @@ function assertTabHeader(html: string, activeLabel: string, root = '/admin'): vo
   }
 }
 
-test('the shared tab header renders Accounts, Interactions, Mappings, Tasks, Own sites in order with Accounts active on the landing page', async (t) => {
+test('the shared tab header renders Accounts, Interactions, Blocklist, Mappings, Tasks, Own sites in order with Accounts active on the landing page', async (t) => {
   const { base } = await adminFixture(t);
   const cookie = await enterAdmin(base);
 
@@ -261,6 +268,7 @@ test('each view marks its own tab active and an interaction detail keeps Interac
     await viewHtml(base, `/admin/interactions/${encodeURIComponent(interaction.id)}`, cookie),
     'Interactions',
   );
+  assertTabHeader(await viewHtml(base, '/admin/blocklist', cookie), 'Blocklist');
   assertTabHeader(await viewHtml(base, '/admin/mappings', cookie), 'Mappings');
   assertTabHeader(await viewHtml(base, '/admin/tasks', cookie), 'Tasks');
   assertTabHeader(await viewHtml(base, '/admin/own-sites', cookie), 'Own sites');

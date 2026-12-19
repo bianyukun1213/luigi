@@ -1,7 +1,12 @@
 import { escapeHtml } from '../core/html.ts';
 import type { ExaminedItem } from '../core/pipeline.ts';
 import type { LossWindow, SiloIdentity } from '../extension/interface.ts';
+import {
+  BLOCKLIST_AUTHOR_EXAMPLE,
+  BLOCKLIST_SCOPE_EXAMPLE,
+} from '../extensions/blocklist-examples.ts';
 import type {
+  AccountBlocklistEntryRecord,
   DeliveryState,
   InteractionRecord,
   SourcePageRecord,
@@ -60,10 +65,7 @@ export interface AdminExaminedView {
 /** One scheduled task as the Tasks tab shows it. */
 export type AdminTaskView = TaskView;
 
-/**
- * The admin tabs the shell can mark as current. The blocklist ticket adds
- * `blocklist` to {@link ADMIN_TABS} at its agreed position.
- */
+/** The admin tabs the shell can mark as current. */
 export type AdminTabKey =
   | 'accounts'
   | 'interactions'
@@ -84,6 +86,7 @@ export interface AdminTab {
 export const ADMIN_TABS: readonly AdminTab[] = [
   { key: 'accounts', label: 'Accounts', path: '' },
   { key: 'interactions', label: 'Interactions', path: 'interactions' },
+  { key: 'blocklist', label: 'Blocklist', path: 'blocklist' },
   { key: 'mappings', label: 'Mappings', path: 'mappings' },
   { key: 'tasks', label: 'Tasks', path: 'tasks' },
   { key: 'own-sites', label: 'Own sites', path: 'own-sites' },
@@ -265,6 +268,144 @@ function renderTaskRow(task: AdminTaskView): string {
     `<td class="last-error">${error}</td>` +
     '</tr>'
   );
+}
+
+/** The fixed confirmation codes the add and remove redirects may carry. */
+export type BlocklistNotice = 'added' | 'exists' | 'removed' | 'absent';
+
+/** The fixed English confirmation shown for each {@link BlocklistNotice}. */
+export const BLOCKLIST_NOTICE_TEXT: Readonly<Record<BlocklistNotice, string>> = {
+  added: 'The blocklist entry was added.',
+  exists: 'That blocklist entry already exists; its creation time is unchanged.',
+  removed: 'The blocklist entry was removed.',
+  absent: 'That blocklist entry was not present; nothing was removed.',
+};
+
+/** The one-time state a Blocklist page render carries besides the stored entries. */
+export interface BlocklistViewState {
+  /** The active valid channel scope filter, absent when showing every entry. */
+  readonly filter?: string;
+  readonly notice?: BlocklistNotice;
+  readonly error?: string;
+  /** The submitted add-form values, retained when validation failed. */
+  readonly submittedScope?: string;
+  readonly submittedAuthorIdentity?: string;
+}
+
+/**
+ * The Blocklist tab: the stored entries with their canonical scope, canonical
+ * author identity, creation time, and a per-row Remove form, plus the scope
+ * filter links and the add form. The renderer is pure and embeds no token.
+ */
+export function renderBlocklistPage(
+  entries: readonly AccountBlocklistEntryRecord[],
+  scopes: readonly string[],
+  state: BlocklistViewState = {},
+  adminRoot = '/admin',
+): string {
+  const filter = state.filter;
+  const filterLinks =
+    filterLink('All', `${adminRoot}/blocklist`, filter === undefined) +
+    scopes
+      .map((scope) =>
+        filterLink(
+          scope,
+          `${adminRoot}/blocklist?scope=${encodeURIComponent(scope)}`,
+          filter === scope,
+        ),
+      )
+      .join(' ');
+  const activeFilter =
+    filter === undefined
+      ? '<p class="active-filter">Showing all blocklist entries.</p>'
+      : `<p class="active-filter">Showing entries for channel scope <code>${escapeHtml(filter)}</code>.</p>`;
+  const notice =
+    state.notice === undefined
+      ? ''
+      : `<p class="notice notice-${state.notice}" role="status">${escapeHtml(BLOCKLIST_NOTICE_TEXT[state.notice])}</p>`;
+  const error =
+    state.error === undefined
+      ? ''
+      : `<p class="error" role="alert">${escapeHtml(state.error)}</p>`;
+  const rows =
+    entries.length === 0
+      ? '<tr class="blocklist-empty"><td colspan="4">The blocklist is empty. Every non-private, non-own interaction is allowed by default.</td></tr>'
+      : entries.map((entry) => renderBlocklistRow(entry, adminRoot)).join('');
+  const hiddenFilter =
+    filter === undefined
+      ? ''
+      : `<input type="hidden" name="filter" value="${escapeHtml(filter)}">`;
+  const suggestions = scopes
+    .map((scope) => `<option value="${escapeHtml(scope)}"></option>`)
+    .join('');
+  return page(
+    'Blocklist',
+    '<h1>Account blocklist</h1>' +
+      '<p class="intro">The account blocklist is empty by default, which gives the default ' +
+      'allow-all: every non-private, non-own interaction is allowed unless its author is listed ' +
+      'for the interaction&#39;s channel scope. Matching is exact and case-sensitive against the ' +
+      'canonical author identity. Entries apply only to newly observed interactions; existing ' +
+      'interactions, source pages, targets, and deliveries stay untouched. Blocked observations ' +
+      'appear in the examined-without-a-Webmention window on the ' +
+      `<a href="${escapeHtml(`${adminRoot}/interactions`)}">Interactions</a> tab.</p>` +
+      notice +
+      error +
+      '<h2>Filter by channel scope</h2>' +
+      `<nav class="blocklist-filters" aria-label="Blocklist scope filters">${filterLinks}</nav>` +
+      activeFilter +
+      '<table class="blocklist">' +
+      '<thead><tr><th>Channel scope</th><th>Author identity</th><th>Created</th>' +
+      '<th>Remove</th></tr></thead>' +
+      `<tbody>${rows}</tbody></table>` +
+      '<h2>Add an entry</h2>' +
+      '<form class="add-entry" method="post" ' +
+      `action="${escapeHtml(`${adminRoot}/blocklist`)}">` +
+      hiddenFilter +
+      '<p><label for="blocklist-scope">Channel scope</label><br>' +
+      '<input id="blocklist-scope" name="scope" type="text" list="blocklist-scopes" ' +
+      `placeholder="${escapeHtml(BLOCKLIST_SCOPE_EXAMPLE)}" ` +
+      `value="${escapeHtml(state.submittedScope ?? '')}" size="40"></p>` +
+      `<datalist id="blocklist-scopes">${suggestions}</datalist>` +
+      '<p><label for="blocklist-author">Author identity</label><br>' +
+      '<input id="blocklist-author" name="authorIdentity" type="text" ' +
+      `placeholder="${escapeHtml(BLOCKLIST_AUTHOR_EXAMPLE)}" ` +
+      `value="${escapeHtml(state.submittedAuthorIdentity ?? '')}" size="40"></p>` +
+      '<p><button type="submit">Add entry</button></p>' +
+      '</form>',
+    adminRoot,
+    'blocklist',
+  );
+}
+
+function filterLink(label: string, href: string, active: boolean): string {
+  return (
+    `<a class="filter${active ? ' active' : ''}"` +
+    (active ? ' aria-current="page"' : '') +
+    ` href="${escapeHtml(href)}">${escapeHtml(label)}</a>`
+  );
+}
+
+function renderBlocklistRow(
+  entry: AccountBlocklistEntryRecord,
+  adminRoot: string,
+): string {
+  const scope = formatScope(entry);
+  return (
+    '<tr class="blocklist-entry">' +
+    `<td class="scope"><code class="blocklist-scope">${escapeHtml(scope)}</code></td>` +
+    `<td class="author"><code class="blocklist-author">${escapeHtml(entry.authorIdentity)}</code></td>` +
+    `<td class="created">${timestamp(entry.createdAt, 'unknown')}</td>` +
+    '<td class="remove">' +
+    `<form class="remove-entry" method="post" action="${escapeHtml(`${adminRoot}/blocklist/remove`)}">` +
+    `<input type="hidden" name="scope" value="${escapeHtml(scope)}">` +
+    `<input type="hidden" name="authorIdentity" value="${escapeHtml(entry.authorIdentity)}">` +
+    '<button type="submit">Remove</button></form></td>' +
+    '</tr>'
+  );
+}
+
+function formatScope(entry: AccountBlocklistEntryRecord): string {
+  return `${entry.scope.extensionId}:${entry.scope.channelKey}`;
 }
 
 /** The read-only list of recorded interactions, plus examined items that sent nothing. */

@@ -407,11 +407,18 @@ test('the Tasks tab lists all five tasks, marks itself active between Mappings a
   const links = taskLinks(html);
   assert.deepEqual(
     links.map((link) => link.label),
-    ['Accounts', 'Interactions', 'Mappings', 'Tasks', 'Own sites'],
+    ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
   );
   assert.deepEqual(
     links.map((link) => link.href),
-    ['/admin', '/admin/interactions', '/admin/mappings', '/admin/tasks', '/admin/own-sites'],
+    [
+      '/admin',
+      '/admin/interactions',
+      '/admin/blocklist',
+      '/admin/mappings',
+      '/admin/tasks',
+      '/admin/own-sites',
+    ],
   );
   assert.equal(links.find((link) => link.label === 'Tasks')?.current, true);
   assert.equal(links.filter((link) => link.current).length, 1);

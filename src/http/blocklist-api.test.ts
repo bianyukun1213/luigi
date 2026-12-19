@@ -369,7 +369,7 @@ test('invalid blocklist input is rejected with a 400 naming the problem and stor
   );
 });
 
-test('add and remove emit sanitized lifecycle logs and the admin HTML pages stay unchanged', async (t) => {
+test('add and remove emit sanitized lifecycle logs and only the Blocklist tab carries management controls', async (t) => {
   const logger = new CollectingLogger();
   const { base } = await (await runningService(t)).start({ logger });
 
@@ -413,8 +413,9 @@ test('add and remove emit sanitized lifecycle logs and the admin HTML pages stay
     'a missing API removal emits no lifecycle event',
   );
 
-  // Each existing read-only admin page still renders, with and without entries,
-  // and none gains a blocklist management section.
+  // Each existing read-only admin page still renders with entries stored. Its
+  // shared tab header links to the Blocklist tab, while the add form and the
+  // per-row Remove forms live on the Blocklist tab alone.
   await post(base, { scope: 'chat:channel:-1001111', authorIdentity: 'chat:520334623' });
   for (const path of ['/admin', '/admin/interactions', '/admin/mappings', '/admin/own-sites']) {
     const response = await fetch(`${base}${path}`, { headers: authHeaders() });
@@ -422,8 +423,18 @@ test('add and remove emit sanitized lifecycle logs and the admin HTML pages stay
     assert.match(response.headers.get('content-type') ?? '', /^text\/html/, path);
     const html = await response.text();
     assert.equal(html.includes('api/blocklist'), false, `${path} carries no blocklist API call`);
-    assert.equal(/blocklist/i.test(html), false, `${path} carries no blocklist management section`);
+    assert.ok(html.includes('href="/admin/blocklist"'), `${path} links to the Blocklist tab`);
+    assert.equal(
+      /blocklist-entry|add-entry|blocklist\/remove/.test(html),
+      false,
+      `${path} carries no blocklist management control`,
+    );
   }
+  const blocklistTab = await fetch(`${base}/admin/blocklist`, { headers: authHeaders() });
+  assert.equal(blocklistTab.status, 200);
+  const blocklistHtml = await blocklistTab.text();
+  assert.ok(blocklistHtml.includes('add-entry'), 'the add form lives on the Blocklist tab');
+  assert.ok(blocklistHtml.includes('blocklist/remove'), 'the Remove forms live on the Blocklist tab');
 });
 
 test('a block written through the API suppresses the very next poll without restart, and the state survives a service restart', async (t) => {
