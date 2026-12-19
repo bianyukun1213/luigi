@@ -49,23 +49,40 @@ async function waitFor(predicate: () => boolean, what: string, timeoutMs = 8_000
 }
 
 async function startWith(
-  intervals: { deliveryIntervalMs: number; discoveryIntervalMs: number; idleSleepMs?: number },
+  intervals: {
+    deliveryIntervalMs: number;
+    discoveryIntervalMs: number;
+    idleSleepMs?: number;
+    avatarIdleSleepMs?: number;
+  },
   waitUntil: WaitUntil,
+  avatarStorage = false,
 ): Promise<{ service: ConfiguredService; directory: string }> {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-scheduled-loops-'));
   const registry = new ExtensionRegistry();
   registry.register(fakeExtension({ id: 'fake', items: [] }));
+  const config: Record<string, unknown> = {
+    ownSites: ['own.example'],
+    publicUrl: 'https://public.example',
+    dataDir: join(directory, 'data'),
+    listen: '127.0.0.1:0',
+    adminToken: 'management-secret',
+  };
+  let env: Record<string, string | undefined> | undefined;
+  if (avatarStorage) {
+    config['avatarStorage'] = {
+      endpoint: 'http://127.0.0.1:1',
+      bucket: 'bucket-name',
+      publicBaseUrl: 'https://cdn.example/avatars',
+    };
+    env = {
+      AWS_ACCESS_KEY_ID: 'AKIDTESTEXAMPLE',
+      AWS_SECRET_ACCESS_KEY: 'SECRETTESTEXAMPLE',
+    };
+  }
   try {
     const service = await startService({
-      config: parseConfiguration(
-        JSON.stringify({
-          ownSites: ['own.example'],
-          publicUrl: 'https://public.example',
-          dataDir: join(directory, 'data'),
-          listen: '127.0.0.1:0',
-          adminToken: 'management-secret',
-        }),
-      ),
+      config: parseConfiguration(JSON.stringify(config), env === undefined ? {} : { env }),
       credentialCipher: testCredentialCipher(),
       registry,
       transport: new ScriptedTransport(),
@@ -166,5 +183,44 @@ test('service waitUntil receives the poll scheduler wait target and shutdown can
     wait.calls.every((call) => call.signal.aborted),
     true,
     'stopping the service cancels the poll wait too',
+  );
+});
+
+test('service waitUntil receives the avatar worker wait target and shutdown cancels it', async () => {
+  const wait = recordingWait();
+  const { service, directory } = await startWith(
+    { deliveryIntervalMs: 25, discoveryIntervalMs: 75, idleSleepMs: 40, avatarIdleSleepMs: 55 },
+    wait.waitUntil,
+    true,
+  );
+  try {
+    await waitFor(() => wait.calls.length >= 4, 'all four service loops to wait', 3_000);
+    assert.ok(service.avatarWorker !== undefined, 'the configured avatar storage started the worker');
+
+    const targets = wait.calls.map((call) => call.at.toISOString()).sort();
+    assert.deepEqual(
+      targets,
+      [
+        '2030-01-01T00:00:00.025Z',
+        '2030-01-01T00:00:00.040Z',
+        '2030-01-01T00:00:00.055Z',
+        '2030-01-01T00:00:00.075Z',
+      ],
+      'the avatar worker waits its idle ceiling, measured from the injected clock',
+    );
+    assert.equal(
+      wait.calls.every((call) => !call.signal.aborted),
+      true,
+      'all four waits are live while the service runs',
+    );
+  } finally {
+    await service.stop();
+    rmSync(directory, { recursive: true, force: true });
+  }
+
+  assert.equal(
+    wait.calls.every((call) => call.signal.aborted),
+    true,
+    'stopping the service cancels the avatar wait too',
   );
 });
