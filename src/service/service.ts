@@ -59,8 +59,7 @@ export interface ServiceOptions {
   readonly requestTimeoutMs?: number;
   /** Jitter source for the poll scheduler. Defaults to Math.random. */
   readonly random?: () => number;
-  readonly sleep?: Sleep;
-  /** Wait used by the delivery and discovery loops. Defaults to a Croner one-shot timer. */
+  /** Wait used by the delivery, discovery and poll loops. Defaults to a Croner one-shot timer. */
   readonly waitUntil?: WaitUntil;
   readonly idleSleepMs?: number;
   /** How often the delivery loop looks for due targets. Defaults to 30 seconds. */
@@ -69,7 +68,7 @@ export interface ServiceOptions {
   readonly discoveryIntervalMs?: number;
   /** Upper bound on the avatar loop's sleep between checks. Defaults to 30 seconds. */
   readonly avatarIdleSleepMs?: number;
-  /** Sleep used by the avatar loop; defaults to the service `sleep` or a real timer. */
+  /** Sleep used by the avatar loop until it moves onto the shared wait seam. */
   readonly avatarSleep?: Sleep;
 }
 
@@ -296,7 +295,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
         logger,
         signal: controller.signal,
         idleSleepMs: options.avatarIdleSleepMs,
-        sleep: options.avatarSleep ?? options.sleep,
+        sleep: options.avatarSleep,
       });
     }
 
@@ -338,7 +337,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       signal: controller.signal,
       poll: (siloAccountId) => pipeline.recordPoll(siloAccountId),
       random: options.random,
-      sleep: options.sleep,
+      waitUntil: options.waitUntil,
       idleSleepMs: options.idleSleepMs,
     });
 
