@@ -35,8 +35,11 @@ _Avoid_: plugin, adapter, driver, connector
 **silo account**: One authenticated identity on one silo, such as a Mastodon account on one instance or a Telegram bot with access to one channel. A silo account is what `luigi` polls.
 _Avoid_: source, connection, profile
 
-**channel scope**: The extension id plus a stable native channel key, written `<extensionId>:<channelKey>`. It identifies the channel whose **account blocklist** is stored, independently of the current silo account connection.
+**channel scope**: The extension id plus a stable native channel key, written `<extensionId>:<channelKey>`. It identifies the channel or account whose per-scope **account blocklist** entries are stored, independently of the current silo account connection. A Telegram broadcast channel has its own scope; its linked discussion group has none.
 _Avoid_: channel, chat scope, bot account
+
+**extension-wide blocklist entry**: An **account blocklist** entry for one author identity that applies in every **channel scope** of one extension. Telegram represents it with the scope `telegram:*` and lets an author add or remove it for themselves through a private-chat command.
+_Avoid_: global blocklist, author preference
 
 **user**: The one person a `luigi` instance serves: the person who runs it and who connects its **silo accounts**. A user may have several silo accounts across several silos.
 _Avoid_: account, tenant, owner
@@ -65,8 +68,11 @@ _Avoid_: interactor
 **author identity**: The comparable key derived from an author's **author native id** for deduplication, **account blocklist** matching, and other identity comparisons. It stays internal and never replaces the visible author name.
 _Avoid_: username, display name, author profile
 
-**account blocklist**: The set of canonical **author identity** values denied in one **channel scope**. It is the only author-level admission rule: a public interaction is admitted unless its author identity is listed exactly in its channel scope.
+**account blocklist**: The sole author-level admission rule: a public interaction is admitted unless its canonical **author identity** is listed in its **channel scope** or in an **extension-wide blocklist entry** for its extension. Telegram authors add and remove their own entries through private-chat commands, sharing this one list with the operator.
 _Avoid_: ban list, denylist, mute list, filter
+
+**Telegram blocklist command**: A newly sent private-chat instruction from a real Telegram user, `/webmention off` or `/webmention on`, that adds or removes that author's own Telegram **account blocklist** entries. Its fixed vocabulary is independent of the language used for menu descriptions and replies.
+_Avoid_: preference command, settings command
 
 **author profile**: The presentation data an extension supplies for an author: optional display name, handle, profile URL and avatar. An author record holds the latest observed profile; each **interaction** keeps the profile snapshot its source page renders.
 _Avoid_: silo account, account identity

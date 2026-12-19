@@ -25,6 +25,11 @@ Amended by ADR-0023: the account blocklist is the sole author-level refusal and
 the own-action check is removed. Non-public refusal remains a separate gate
 ahead of the blocklist.
 
+Amended by ADR-0027: an extension may report ordered Telegram blocklist
+control events and send their configured confirmations. The core still owns
+the blocklist and computes every transition and outcome; the extension gains
+no capability to read or change blocklist state.
+
 ## Context
 
 ADR-0002 fixed the split — the extension normalizes, the core interprets and delivers. This records the contract's actual shape, which was settled by five follow-on decisions about where individual judgements live.

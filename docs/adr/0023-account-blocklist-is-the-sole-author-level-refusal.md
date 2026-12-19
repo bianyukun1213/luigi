@@ -17,6 +17,12 @@ immediate-parent directness of ADR-0020. The non-empty text or caption condition
 and the classification of contentless media comments as nothing are removed,
 and comment bodies use the extension's single content rule.
 
+Amended by ADR-0027: Telegram gains extension-wide blocklist entries with the
+scope `telegram:*`, and Telegram authors can add or remove their own entries
+through private-chat commands. The blocklist remains the sole author-level
+admission rule and remains prospective; its management is no longer limited
+to the operator surfaces described below.
+
 ## Context
 
 The core refused a public interaction whose author identity equalled the
