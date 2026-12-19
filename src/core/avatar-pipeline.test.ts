@@ -1,4 +1,4 @@
-﻿import { test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mf2 } from 'microformats-parser';
@@ -520,6 +520,16 @@ test('an observation without an avatar stops pending work while keeping the last
   assert.ok(rendered !== undefined);
   assert.ok(rendered.html.includes(firstUrl));
   assert.ok(rendered.html.includes('Bob B.'));
+
+  // A further observation without any candidate, and with no pending work to
+  // cancel, keeps the last uploaded URL and advances no version.
+  w.extension.setItems([postItem()]);
+  await w.pipeline.recordPoll(w.account.id);
+  assert.equal((await authorOf(w)).avatarUrl, firstUrl, 'the author keeps the last uploaded URL');
+  assert.equal((await authorOf(w)).avatarVersion, 3, 'no pending work means no version churn');
+  const afterSecondAbsent = await interactionOf(w);
+  assert.equal(afterSecondAbsent.authorAvatarUrl, firstUrl);
+  assert.equal(afterSecondAbsent.avatarVersion, 3);
 });
 
 test('a tombstone deletes pending work, keeps the last card and avatar, and rejects an in-flight completion', async () => {

@@ -6,6 +6,8 @@ import type { SQLInputValue, StatementResultingChanges } from 'node:sqlite';
 
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
+import { sameAuthorProfileValues } from '../core/author-profile.ts';
+import type { AuthorProfileValues } from '../core/author-profile.ts';
 import { INTERACTION_KINDS } from '../core/interaction-types.ts';
 import { parseLossWindow } from '../core/loss-windows.ts';
 import type { Logger } from '../core/logger.ts';
@@ -16,6 +18,7 @@ import { DELIVERY_STATES, SOURCE_PAGE_STATES } from './interface.ts';
 import type {
   AccountBlocklistEntryRecord,
   AddBlocklistEntryResult,
+  AuthorProfileApplication,
   AuthorRecord,
   AvatarJobRecord,
   BlocklistEntryKey,
@@ -390,6 +393,72 @@ export class SqliteRepository implements Repository {
         )
         .run(url, version, now, authorId);
       return true;
+    });
+  }
+
+  async applyAuthorProfile(
+    authorId: string,
+    profile: AuthorProfileValues,
+  ): Promise<AuthorProfileApplication> {
+    return this.#write(() => {
+      const existing = this.#must(this.#readAuthor(authorId), 'author', authorId);
+      const now = toEpoch(this.#clock.now());
+      const authorChanged = !sameAuthorProfileValues(existing, profile);
+      if (authorChanged) {
+        this.#db
+          .prepare(
+            `UPDATE authors SET
+               display_name = ?, handle = ?, profile_url = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            bindText(profile.displayName),
+            bindText(profile.handle),
+            bindText(profile.profileUrl),
+            now,
+            authorId,
+          );
+      }
+      // Fan-out reaches exactly the live source pages of this author; a
+      // tombstone and another author's page are outside the join.
+      const live = this.#all(
+        `SELECT i.* FROM interactions i
+           JOIN source_pages p ON p.interaction_id = i.id
+          WHERE i.author_id = ? AND p.state = 'live'
+          ORDER BY i.rowid`,
+        authorId,
+      ).map(toInteraction);
+      const updateSnapshot = this.#db.prepare(
+        `UPDATE interactions SET
+           author_display_name = ?, author_handle = ?, author_profile_url = ?, updated_at = ?
+         WHERE id = ?`,
+      );
+      let interactionsUpdated = 0;
+      for (const interaction of live) {
+        if (
+          interaction.authorDisplayName === profile.displayName &&
+          interaction.authorHandle === profile.handle &&
+          interaction.authorProfileUrl === profile.profileUrl
+        ) {
+          continue;
+        }
+        updateSnapshot.run(
+          bindText(profile.displayName),
+          bindText(profile.handle),
+          bindText(profile.profileUrl),
+          now,
+          interaction.id,
+        );
+        interactionsUpdated += 1;
+      }
+      const author = authorChanged
+        ? this.#must(this.#readAuthor(authorId), 'author', authorId)
+        : existing;
+      return {
+        author,
+        changed: authorChanged || interactionsUpdated > 0,
+        interactionsUpdated,
+      };
     });
   }
 

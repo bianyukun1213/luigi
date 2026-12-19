@@ -1,5 +1,6 @@
 import type { LinkRef, LossWindow, SiloIdentity } from '../extension/interface.ts';
 import type { AvatarMediaType } from '../core/avatar.ts';
+import type { AuthorProfileValues } from '../core/author-profile.ts';
 import type { InteractionKind } from '../core/interaction-types.ts';
 
 /**
@@ -109,8 +110,9 @@ export interface InteractionRecord {
  * tombstoning of all of its source pages.
  *
  * The three text fields hold the latest observed values only; an absent value
- * means the page falls through display name, handle and author identity. Avatar
- * work and refresh bookkeeping are added by later tickets and own the same row.
+ * means the page falls through display name, handle and author identity. The
+ * avatar URL and version are the author's current uploaded avatar, copied into
+ * every live interaction snapshot; refresh bookkeeping is added by later tickets.
  */
 export interface AuthorRecord {
   readonly id: string;
@@ -141,6 +143,19 @@ export type NewAuthor = Omit<AuthorRecord, 'id' | 'createdAt' | 'updatedAt' | 'a
 export interface ListAuthorsOptions {
   /** Return only authors recorded for this extension id. */
   readonly extensionId?: string;
+}
+
+/**
+ * What one application of an observed author profile did. `author` is the
+ * author record afterwards. `changed` is false when the author already held
+ * these values and every live snapshot matched: nothing was written and no
+ * timestamp advanced. `interactionsUpdated` counts the live interaction
+ * snapshots rewritten.
+ */
+export interface AuthorProfileApplication {
+  readonly author: AuthorRecord;
+  readonly changed: boolean;
+  readonly interactionsUpdated: number;
 }
 
 /**
@@ -426,6 +441,22 @@ export interface Repository {
    * completion, a missing author or a version mismatch.
    */
   completeAuthorAvatar(authorId: string, version: number, url: string): Promise<boolean>;
+  /**
+   * Apply one observed author profile: replace the author's latest display
+   * name, handle and profile URL, and copy the values into every live
+   * interaction snapshot of that author. The read, the author write and the
+   * fan-out are one serialized step, so two observations cannot leave the
+   * author and its live pages on different versions. Absent values clear the
+   * field on the author and on every live snapshot; avatar URL and avatar
+   * version are untouched. Tombstoned interactions, other authors and
+   * interactions without a live source page are not written. An unchanged
+   * profile writes nothing and advances no timestamp. Throws
+   * `NoSuchRecordError` when the author is gone.
+   */
+  applyAuthorProfile(
+    authorId: string,
+    profile: AuthorProfileValues,
+  ): Promise<AuthorProfileApplication>;
 
   // Interactions.
   createInteraction(interaction: NewInteraction): Promise<InteractionRecord>;

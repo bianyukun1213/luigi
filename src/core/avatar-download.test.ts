@@ -1,4 +1,4 @@
-﻿import { test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mf2 } from 'microformats-parser';
 
@@ -753,6 +753,44 @@ test('a dangling download job for a missing author or missing account is deleted
     );
     assert.equal(deliveries(w), 1, missing);
   }
+});
+
+test('a durable job whose author has only tombstoned pages is discarded without download, upload or snapshot changes', async () => {
+  const bytes = pngBytes(96);
+  let downloads = 0;
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [postItem({ avatar: descriptorAvatar('https://silo.example/avatars/tombstoned') })],
+    fetchAvatar: async () => {
+      downloads += 1;
+      return { kind: 'bytes', bytes };
+    },
+  });
+  const uploader = new FakeUploader();
+  const w = await walkthrough({ extension, avatarStorage: uploader });
+  await w.pipeline.recordPoll(w.account.id);
+  const author = await authorOf(w);
+  const interaction = await interactionOf(w);
+  assert.ok((await w.repo.getAvatarJob(author.id)) !== undefined);
+  const storedPage = await w.repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(storedPage !== undefined);
+  // Tombstone directly in storage, bypassing the pipeline's own cancel, so
+  // the worker itself must refuse work for an author with no live page.
+  await w.repo.updateSourcePage({ ...storedPage, state: 'tombstone' });
+
+  const summary = await w.pipeline.runAvatarJobs();
+  assert.equal(summary.discarded, 1);
+  assert.equal(summary.attempted, 0);
+  assert.equal(downloads, 0, 'no deferred avatar download runs');
+  assert.equal(uploader.uploads.length, 0, 'no upload runs');
+  assert.equal(await w.repo.getAvatarJob(author.id), undefined, 'the orphaned job is removed');
+  const authorAfter = await authorOf(w);
+  assert.equal(authorAfter.avatarUrl, undefined);
+  assert.equal(authorAfter.avatarVersion, 1, 'the failed job leaves the author avatar version alone');
+  const interactionAfter = await interactionOf(w);
+  assert.equal(interactionAfter.authorAvatarUrl, undefined);
+  assert.equal(interactionAfter.avatarVersion, 1);
+  assert.equal(deliveries(w), 1, 'no avatar work ever redelivers');
 });
 
 test('a successful download transitions the same job row in place to upload before an upload failure, keeping its id and snapshot version', async () => {
