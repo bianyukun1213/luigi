@@ -961,6 +961,47 @@ function localExtension(fake: FakeMastodon): ReturnType<typeof mastodonExtension
   });
 }
 
+interface MastodonPipelineOptions {
+  readonly fetch?: typeof globalThis.fetch;
+  readonly logger?: CollectingLogger;
+  readonly avatarStorage?: AvatarUploader;
+}
+
+/**
+ * Real local Mastodon extension and pipeline against `fake`, with the ordinary
+ * in-memory repository, scripted transport and optional logger or uploader.
+ */
+async function mastodonPipelineHarness(
+  fake: FakeMastodon,
+  options: MastodonPipelineOptions = {},
+) {
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const registry = new ExtensionRegistry();
+  registry.register(localExtension(fake));
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const transport = new ScriptedTransport();
+  const logger = options.logger ?? new CollectingLogger();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: options.fetch ?? globalThis.fetch,
+    ...(options.avatarStorage === undefined ? {} : { avatarStorage: options.avatarStorage }),
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const host = new URL(fake.server.origin).host;
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  return { clock, repo, transport, logger, pipeline, host, account };
+}
+
 test('Mastodon exchanges the redirect code, derives the authenticated instance identity, and authenticates its API calls with the credential', async (t) => {
   const fake = await startFakeMastodon(t);
   const ext = localExtension(fake);
@@ -1455,24 +1496,24 @@ test('Mastodon admits public self-reply, self-favourite and self-boost as ordina
   const fake = await startFakeMastodon(t);
   const ext = localExtension(fake);
   const own = fake.state.ownStatuses[0]!;
-  const ownerAccount = { ...fake.state.owner, acct: 'alice' };
+  const connectedAccount = { ...fake.state.owner, acct: 'alice' };
   const selfReply = reply({
     id: '204',
     in_reply_to_id: '100',
-    account: ownerAccount,
+    account: connectedAccount,
     content: '<p>My own reply.</p>',
   });
   const unlistedReply = reply({
     id: '205',
     in_reply_to_id: '100',
-    account: ownerAccount,
+    account: connectedAccount,
     visibility: 'unlisted',
     content: '<p>An unlisted interaction.</p>',
   });
   const ownNestedReply = reply({
     id: '206',
     in_reply_to_id: '201',
-    account: ownerAccount,
+    account: connectedAccount,
     content: '<p>My own nested reply.</p>',
   });
   fake.state.catalog.set(selfReply.id, selfReply);
@@ -1482,8 +1523,8 @@ test('Mastodon admits public self-reply, self-favourite and self-boost as ordina
   fake.state.ownStatuses = [
     { ...own, favourites_count: 2, reblogs_count: 2, replies_count: 5 },
   ];
-  fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }, ownerAccount]);
-  fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, ownerAccount]);
+  fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }, connectedAccount]);
+  fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, connectedAccount]);
 
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
   const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
@@ -1778,29 +1819,29 @@ test('Mastodon self-interactions stay admitted with the stable identity after th
   });
   assert.equal(account.identity.accountId, `mastodon:${host}:1`);
 
-  const renamedOwner: MastodonAccount = {
+  const renamedAccount: MastodonAccount = {
     ...fake.state.owner,
     username: 'alice-renamed',
     acct: 'alice-renamed',
     display_name: 'Alice Renamed',
     url: `${fake.server.origin}/@alice-renamed`,
   };
-  fake.state.owner = renamedOwner;
+  fake.state.owner = renamedAccount;
   assert.equal((await localIdentity(fake, ext)).accountId, account.identity.accountId);
   const own = fake.state.ownStatuses[0]!;
   fake.state.ownStatuses = [
-    { ...own, account: renamedOwner, replies_count: 3, favourites_count: 2, reblogs_count: 2 },
+    { ...own, account: renamedAccount, replies_count: 3, favourites_count: 2, reblogs_count: 2 },
   ];
   const selfReply = reply({
     id: '204',
     in_reply_to_id: '100',
-    account: renamedOwner,
+    account: renamedAccount,
     content: '<p>My own renamed reply.</p>',
   });
   fake.state.catalog.set('204', selfReply);
   fake.state.contexts.set('100', [...(fake.state.contexts.get('100') ?? []), selfReply]);
-  fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }, renamedOwner]);
-  fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, renamedOwner]);
+  fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }, renamedAccount]);
+  fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, renamedAccount]);
 
   const result = await pipeline.recordPoll(account.id);
   assert.equal(result.ownPosts, 1, 'the renamed account own post stays an own post');
@@ -1832,58 +1873,38 @@ test('Mastodon self-interactions stay admitted with the stable identity after th
 
 test('a Mastodon blocklist entry for the connected author suppresses new self-interactions after a rename with the blocklist reason and account scope', async (t) => {
   const fake = await startFakeMastodon(t);
-  const ext = localExtension(fake);
-  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
-  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
-  const registry = new ExtensionRegistry();
-  registry.register(ext);
-  const transport = new ScriptedTransport();
   const logger = new CollectingLogger();
   const uploader = new FakeAvatarUploader();
-  const pipeline = new Pipeline({
-    repo,
-    registry,
-    transport,
-    credentialCipher: testCredentialCipher(),
-    baseUrl: 'https://luigi.example',
-    ownSites: ['own.example'],
-    clock,
-    logger,
-    fetch: globalThis.fetch,
-    avatarStorage: uploader,
-    mintOpaqueId: countingIds('opaque'),
-  });
-  const host = new URL(fake.server.origin).host;
-  const account = await pipeline.connectAccount({
-    extensionId: 'mastodon',
-    credential: fake.state.token,
-  });
+  const { clock, repo, transport, pipeline, host, account } = await mastodonPipelineHarness(
+    fake,
+    { logger, avatarStorage: uploader },
+  );
   assert.equal(account.identity.accountId, `mastodon:${host}:1`);
   const scope = `mastodon:${account.identity.accountId}`;
   await pipeline.blocklist.add({ scope, authorIdentity: account.identity.accountId });
 
-  const renamedOwner: MastodonAccount = {
+  const renamedAccount: MastodonAccount = {
     ...fake.state.owner,
     username: 'alice-renamed',
     acct: 'alice-renamed',
     display_name: 'Alice Renamed',
     url: `${fake.server.origin}/@alice-renamed`,
   };
-  fake.state.owner = renamedOwner;
+  fake.state.owner = renamedAccount;
   const own = fake.state.ownStatuses[0]!;
   fake.state.ownStatuses = [
-    { ...own, account: renamedOwner, replies_count: 4, favourites_count: 2, reblogs_count: 2 },
+    { ...own, account: renamedAccount, replies_count: 4, favourites_count: 2, reblogs_count: 2 },
   ];
   const selfReply = reply({
     id: '204',
     in_reply_to_id: '100',
-    account: renamedOwner,
+    account: renamedAccount,
     content: '<p>My own renamed reply.</p>',
   });
   const unlistedSelfReply = reply({
     id: '205',
     in_reply_to_id: '100',
-    account: renamedOwner,
+    account: renamedAccount,
     visibility: 'unlisted',
     content: '<p>My unlisted own reply.</p>',
   });
@@ -1894,8 +1915,8 @@ test('a Mastodon blocklist entry for the connected author suppresses new self-in
     selfReply,
     unlistedSelfReply,
   ]);
-  fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }, renamedOwner]);
-  fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, renamedOwner]);
+  fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }, renamedAccount]);
+  fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, renamedAccount]);
 
   const result = await pipeline.recordPoll(account.id);
   assert.equal(result.fetched, 9);
@@ -2006,13 +2027,12 @@ test('a Mastodon blocklist entry for the connected author suppresses new self-in
 
 test('an admitted self-interaction author is refreshed like any other author with a live source page', async (t) => {
   const fake = await startFakeMastodon(t);
-  const ext = localExtension(fake);
-  const owner = fake.state.owner;
+  const connectedAccount = fake.state.owner;
   const own = fake.state.ownStatuses[0]!;
   const selfReply = reply({
     id: '204',
     in_reply_to_id: '100',
-    account: owner,
+    account: connectedAccount,
     content: '<p>My own reply before the author refresh.</p>',
   });
   fake.state.catalog.set('204', selfReply);
@@ -2020,28 +2040,8 @@ test('an admitted self-interaction author is refreshed like any other author wit
   fake.state.ownStatuses = [{ ...own, replies_count: 1, favourites_count: 0, reblogs_count: 0 }];
   fake.state.favourites.set('100', []);
   fake.state.reblogs.set('100', []);
-  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
-  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
-  const registry = new ExtensionRegistry();
-  registry.register(ext);
-  const transport = new ScriptedTransport();
-  const pipeline = new Pipeline({
-    repo,
-    registry,
-    transport,
-    credentialCipher: testCredentialCipher(),
-    baseUrl: 'https://luigi.example',
-    ownSites: ['own.example'],
-    clock,
-    logger: new CollectingLogger(),
-    fetch: globalThis.fetch,
-    mintOpaqueId: countingIds('opaque'),
-  });
-  const account = await pipeline.connectAccount({
-    extensionId: 'mastodon',
-    credential: fake.state.token,
-  });
-  const host = new URL(fake.server.origin).host;
+  const { clock, repo, transport, pipeline, host, account } =
+    await mastodonPipelineHarness(fake);
   const poll = await pipeline.recordPoll(account.id);
   assert.equal(poll.created, 1);
   const selfAuthor = await repo.findAuthorByNativeId('mastodon', `${host}:1`);
@@ -2053,15 +2053,15 @@ test('an admitted self-interaction author is refreshed like any other author wit
   const page = await repo.findSourcePageByInteraction(interaction.id);
   assert.ok(page !== undefined);
 
-  const renamedOwner: MastodonAccount = {
-    ...owner,
+  const renamedAccount: MastodonAccount = {
+    ...connectedAccount,
     username: 'alice-refreshed',
     acct: 'alice-refreshed',
     display_name: 'Alice Refreshed',
     url: `${fake.server.origin}/@alice-refreshed`,
   };
-  fake.state.owner = renamedOwner;
-  const renamedReply = { ...selfReply, account: renamedOwner };
+  fake.state.owner = renamedAccount;
+  const renamedReply = { ...selfReply, account: renamedAccount };
   fake.state.catalog.set('204', renamedReply);
   fake.state.contexts.set('100', [renamedReply]);
   clock.advance(60_000);
@@ -3000,16 +3000,16 @@ test('Mastodon fetchItem resolves the connected author avatar for a self reply a
   const fake = await startFakeMastodon(t);
   const ext = localExtension(fake);
   const identity = await localIdentity(fake, ext);
-  const owner = fake.state.owner;
+  const connectedAccount = fake.state.owner;
   const selfReply = reply({
     id: '204',
     in_reply_to_id: '100',
-    account: owner,
+    account: connectedAccount,
     content: '<p>My own reply fetched on its own.</p>',
   });
   fake.state.catalog.set('204', selfReply);
-  fake.state.favourites.set('100', [owner]);
-  fake.state.reblogs.set('100', [owner]);
+  fake.state.favourites.set('100', [connectedAccount]);
+  fake.state.reblogs.set('100', [connectedAccount]);
   const avatarPaths = (): string[] =>
     fake.server.requests
       .map((request) => new URL(request.path, fake.server.origin).pathname)
@@ -3288,45 +3288,24 @@ test('an avatar-enabled Mastodon poll creates one avatar job per author, uploads
 
 test('a Mastodon poll resolves the connected author avatar for admitted self-reply, self-favourite and self-boost and renders it on each source page', async (t) => {
   const fake = await startFakeMastodon(t);
-  const ext = localExtension(fake);
-  const owner = fake.state.owner;
+  const connectedAccount = fake.state.owner;
   const own = fake.state.ownStatuses[0]!;
   const selfReply = reply({
     id: '204',
     in_reply_to_id: '100',
-    account: owner,
+    account: connectedAccount,
     content: '<p>My own reply with an avatar.</p>',
   });
   fake.state.catalog.set('204', selfReply);
   fake.state.contexts.set('100', [selfReply]);
   fake.state.ownStatuses = [{ ...own, replies_count: 1, favourites_count: 1, reblogs_count: 1 }];
-  fake.state.favourites.set('100', [{ ...owner }]);
-  fake.state.reblogs.set('100', [{ ...owner }]);
-  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
-  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
-  const registry = new ExtensionRegistry();
-  registry.register(ext);
-  const transport = new ScriptedTransport();
-  const logger = new CollectingLogger();
+  fake.state.favourites.set('100', [{ ...connectedAccount }]);
+  fake.state.reblogs.set('100', [{ ...connectedAccount }]);
   const uploader = new FakeAvatarUploader();
-  const pipeline = new Pipeline({
-    repo,
-    registry,
-    transport,
-    credentialCipher: testCredentialCipher(),
-    baseUrl: 'https://luigi.example',
-    ownSites: ['own.example'],
-    clock,
-    logger,
-    fetch: globalThis.fetch,
-    avatarStorage: uploader,
-    mintOpaqueId: countingIds('opaque'),
-  });
-  const account = await pipeline.connectAccount({
-    extensionId: 'mastodon',
-    credential: fake.state.token,
-  });
-  const host = new URL(fake.server.origin).host;
+  const { clock, repo, transport, pipeline, host, account } = await mastodonPipelineHarness(
+    fake,
+    { avatarStorage: uploader },
+  );
   const poll = await pipeline.recordPoll(account.id);
   assert.equal(poll.ownPosts, 1);
   assert.equal(poll.created, 3, 'the self reply, self favourite and self boost are all admitted');
@@ -3595,13 +3574,12 @@ test('a transient Mastodon avatar failure records a retry descriptor; the durabl
 
 test('a transient connected-author avatar failure keeps the admitted self-interaction delivered and recovers through the durable avatar job', async (t) => {
   const fake = await startFakeMastodon(t);
-  const ext = localExtension(fake);
-  const owner = fake.state.owner;
+  const connectedAccount = fake.state.owner;
   const own = fake.state.ownStatuses[0]!;
   const selfReply = reply({
     id: '204',
     in_reply_to_id: '100',
-    account: owner,
+    account: connectedAccount,
     content: '<p>My own reply while the avatar is unavailable.</p>',
   });
   fake.state.catalog.set('204', selfReply);
@@ -3617,29 +3595,12 @@ test('a transient connected-author avatar failure keeps the admitted self-intera
         ? failedResponse(503)
         : avatarResponse(avatarBytes, { headers: { 'content-type': 'image/jpeg' } }),
   });
-  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
-  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
-  const registry = new ExtensionRegistry();
-  registry.register(ext);
-  const transport = new ScriptedTransport();
   const logger = new CollectingLogger();
   const uploader = new FakeAvatarUploader();
-  const pipeline = new Pipeline({
-    repo,
-    registry,
-    transport,
-    credentialCipher: testCredentialCipher(),
-    baseUrl: 'https://luigi.example',
-    ownSites: ['own.example'],
-    clock,
-    logger,
+  const { clock, repo, transport, pipeline, account } = await mastodonPipelineHarness(fake, {
     fetch: routed.fetch,
+    logger,
     avatarStorage: uploader,
-    mintOpaqueId: countingIds('opaque'),
-  });
-  const account = await pipeline.connectAccount({
-    extensionId: 'mastodon',
-    credential: fake.state.token,
   });
   const poll = await pipeline.recordPoll(account.id);
   assert.equal(poll.ownPosts, 1);

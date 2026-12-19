@@ -185,17 +185,17 @@ test('an interaction that was examined and produced no Webmention has a visible 
   assert.equal(records.length, 2, 'the private observation still gets no stored record');
   const outside = records.find((record) => record.siloItemId === 'outside-1');
   assert.ok(outside !== undefined);
-  const ownAction = records.find((record) => record.siloItemId === 'connected-like-1');
+  const connectedLike = records.find((record) => record.siloItemId === 'connected-like-1');
   assert.ok(
-    ownAction !== undefined,
+    connectedLike !== undefined,
     'the public interaction by the connected identity is recorded like any other author',
   );
-  assert.equal(ownAction.kind, 'like-of');
-  assert.equal(ownAction.authorIdentity, '@alice@fake.example');
-  const ownActionPage = await w.repo.findSourcePageByInteraction(ownAction.id);
-  assert.ok(ownActionPage !== undefined);
+  assert.equal(connectedLike.kind, 'like-of');
+  assert.equal(connectedLike.authorIdentity, '@alice@fake.example');
+  const connectedLikePage = await w.repo.findSourcePageByInteraction(connectedLike.id);
+  assert.ok(connectedLikePage !== undefined);
   assert.deepEqual(
-    (await w.repo.listTargets(ownActionPage.id)).map((target) => target.targetUrl),
+    (await w.repo.listTargets(connectedLikePage.id)).map((target) => target.targetUrl),
     ['https://own.example/post/1'],
   );
   assert.equal(

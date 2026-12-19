@@ -18,19 +18,20 @@ The core refused a public interaction whose author identity equalled the
 connected silo account's identity as `the user's own action`. That refusal ran
 ahead of the account blocklist, had no setting and could not be managed through
 the blocklist. It made the connected account the one author whose admission the
-site owner could not control through the normal list.
+user could not control through the normal list.
 
 The two silos also behaved differently under the implicit rule. On Mastodon the
-connected identity is the owner's Mastodon account, so the owner's own replies,
-favourites and boosts under their own posts never became interactions or source
-pages. On Telegram the connected identity is the bot, so the owner's personal
-comments under their own channel post propagated while a direct comment written
-by the bot itself was refused. Both extensions additionally skipped avatar
-resolution for the connected author during polling and source-page refresh.
+connected identity is the user's Mastodon **silo account**, so the user's own
+replies, favourites and boosts under their own posts never became interactions
+or source pages. On Telegram the connected identity is the bot, so the user's
+personal comments under their own channel post propagated while a direct
+comment written by the bot itself was refused. Both extensions additionally
+skipped avatar resolution for the connected author during polling and
+source-page refresh.
 
-The site owner wants one author-admission rule they manage themselves. An owner
-who does not want their own account's interactions recorded can add their own
-author identity to the account blocklist like any other author.
+The user wants one author-admission rule they manage themselves. A user who
+does not want their own **silo account**'s interactions recorded can add their
+own author identity to the account blocklist like any other author.
 
 ## Decision
 
@@ -81,7 +82,7 @@ other identity comparisons. For Mastodon the identity is
 author identity. One entry covers the account's future public self-replies,
 self-favourites and self-boosts. For Telegram the identity is
 `telegram:<numeric user id>` and the scope is per channel,
-`telegram:channel:<channelChatId>`. The bot's numeric user id and the owner's
+`telegram:channel:<channelChatId>`. The bot's numeric user id and the user's
 personal numeric user id are distinct authors, and an entry in one channel
 scope does not affect another channel.
 
@@ -95,8 +96,8 @@ added.
 ### No seeding, no backfill and prospective effect
 
 The blocklist stays empty by default. No automatic entries are added or derived
-on upgrade, including for the connected silo account, the bot, a channel owner
-or a personal account. The new default allows every otherwise eligible public
+on upgrade, including for the connected silo account, the bot or the user's
+personal account. The new default allows every otherwise eligible public
 interaction whose author is absent from the blocklist, so own-authored public
 interactions propagate immediately after upgrade unless the operator has
 already listed the connected identity.
@@ -161,7 +162,7 @@ blocklist, with no implicit identity shortcut left in the extensions or core.
 ## Alternatives considered
 
 **Keep the implicit own-action refusal.** Rejected: it is a second
-author-level rule the owner cannot see in the blocklist or change through the
+author-level rule the user cannot see in the blocklist or change through the
 ordinary forms, and it treats the two silos' connected identities
 inconsistently.
 
