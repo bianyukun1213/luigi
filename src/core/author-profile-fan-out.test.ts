@@ -267,6 +267,88 @@ test('a poll observation fans its changed profile out to every live page of that
   }
 });
 
+test('a poll of a tombstoned interaction without an author native id keeps its stored profile snapshot and text bytes', async (t) => {
+  const authorlessItem = (id: string, profile: AuthorProfile): FakeItem =>
+    item({
+      id,
+      classified: 'in-reply-to',
+      author: IDENTITY,
+      links: [link(`${OWN}/post/${id}`)],
+      profile,
+    });
+
+  for (const backend of backends(t)) {
+    const tag = `${backend.name}: `;
+    const transport = new ScriptedTransport();
+    const w = await walkthrough({
+      repo: backend.repo,
+      clock: backend.clock,
+      transport,
+      items: [authorlessItem('reply-1', PROFILE)],
+    });
+    const first = await w.pipeline.recordPoll(w.account.id);
+    assert.equal(first.created, 1, tag);
+    const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1');
+    assert.ok(interaction !== undefined, tag);
+    assert.equal(interaction.authorId, undefined, `${tag}the interaction is authorless`);
+    assert.deepEqual(await w.repo.listAuthors(), [], tag);
+    const page = await w.repo.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined, tag);
+    await w.repo.updateInteraction({
+      ...interaction,
+      authorAvatarUrl: 'https://avatars.example/bob-original.jpg',
+      avatarVersion: 5,
+    });
+
+    // Tombstone the page through the source-page refetch path. It keeps this
+    // card and its avatar snapshot forever, even though no author record exists.
+    w.extension.setItems([]);
+    const tombstoned = await w.pipeline.renderSourcePage(page.opaqueId);
+    assert.equal(tombstoned?.statusCode, 410, tag);
+    assert.equal(tombstoned?.state, 'tombstone', tag);
+
+    const before = {
+      interaction: await w.repo.getInteraction(interaction.id),
+      page: await w.repo.getSourcePage(page.id),
+      targets: await w.repo.listTargets(page.id),
+      render: await w.pipeline.renderSourcePage(page.opaqueId),
+      requests: transport.requests.length,
+    };
+    assert.ok(before.interaction !== undefined && before.render !== undefined, tag);
+    assert.equal(before.interaction.authorDisplayName, PROFILE.displayName, tag);
+    assert.equal(before.interaction.authorHandle, PROFILE.handle, tag);
+    assert.equal(before.interaction.authorProfileUrl, PROFILE.profileUrl, tag);
+    assert.equal(before.interaction.authorAvatarUrl, 'https://avatars.example/bob-original.jpg', tag);
+    assert.equal(before.interaction.avatarVersion, 5, tag);
+
+    backend.clock.advance(60_000);
+    w.extension.setItems([authorlessItem('reply-1', RENAMED)]);
+    const later = await w.pipeline.recordPoll(w.account.id);
+    assert.equal(later.fetched, 1, tag);
+    assert.equal(later.created, 0, tag);
+    assert.equal(later.updated, 0, `${tag}a tombstoned snapshot is not an updated interaction`);
+    assert.equal(later.unchanged, 1, tag);
+    assert.equal(later.delivery.attempted, 0, `${tag}the poll stages no delivery`);
+
+    assert.deepEqual(
+      await w.repo.getInteraction(interaction.id),
+      before.interaction,
+      `${tag}authorless tombstone keeps its stored text and write timestamp`,
+    );
+    assert.deepEqual(await w.repo.getSourcePage(page.id), before.page, tag);
+    assert.deepEqual(await w.repo.listTargets(page.id), before.targets, tag);
+    assert.equal(transport.requests.length, before.requests, `${tag}no delivery request is sent`);
+    assert.deepEqual(await w.repo.listAuthors(), [], `${tag}still no author record`);
+
+    const after = await w.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(after !== undefined, tag);
+    assert.equal(after.statusCode, 410, tag);
+    assert.equal(after.html, before.render.html, `${tag}stored page bytes stay frozen`);
+    assert.equal(after.etag, before.render.etag, `${tag}stored page ETag stays frozen`);
+    assert.equal(after.html.includes('Bobby'), false, tag);
+  }
+});
+
 test('a source-page refetch fans its changed profile out to every live page of that author only', async (t) => {
   for (const backend of backends(t)) {
     const tag = `${backend.name}: `;

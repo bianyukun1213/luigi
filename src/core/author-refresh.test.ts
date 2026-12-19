@@ -904,14 +904,11 @@ test('concurrent refreshes of one author share one in-flight lookup and result; 
   const service = w.pipeline.authorRefresh;
   const scheduled = service.refreshAuthor(bob.id, 'scheduled');
   await started.promise;
-  assert.equal(service.isRefreshing(bob.id), true);
-  assert.equal(service.inFlight(bob.id), scheduled);
   const manual = service.refreshAuthor(bob.id, 'manual');
   const manualAgain = service.refreshAuthor(bob.id, 'manual');
   assert.equal(manual, scheduled, 'a manual request meeting a refresh in flight joins it');
   assert.equal(manualAgain, scheduled);
   assert.equal(f.lookups.length, 1, 'only one silo lookup is in flight');
-  assert.equal(service.isRefreshing(bob.id), true);
 
   gate.resolve();
   const [r1, r2, r3] = await Promise.all([scheduled, manual, manualAgain]);
@@ -922,8 +919,6 @@ test('concurrent refreshes of one author share one in-flight lookup and result; 
   assert.equal(r1?.updatedPages, 2);
   assert.equal(r1?.trigger, 'scheduled', 'the joined result is the one in-flight refresh result');
   assert.equal(f.lookups.length, 1);
-  assert.equal(service.isRefreshing(bob.id), false);
-  assert.equal(service.inFlight(bob.id), undefined);
 
   // After completion a later request runs a fresh lookup and applies its result.
   mode = 'direct';
@@ -937,7 +932,6 @@ test('concurrent refreshes of one author share one in-flight lookup and result; 
   assert.equal(later.updatedPages, 2);
   assert.equal(f.lookups.length, 2, 'a request after completion triggers a new lookup');
   assert.equal((await authorOf(w)).displayName, 'Robert');
-  assert.equal(service.isRefreshing(bob.id), false);
 
   // A second author has its own in-flight slot: with a second usable account of
   // the extension, one author's lookup does not serialize the other's refresh
@@ -963,10 +957,13 @@ test('concurrent refreshes of one author share one in-flight lookup and result; 
   });
   const bobPending = service.refreshAuthor(bob.id);
   await bobStarted.promise;
+  let bobSettled = false;
+  void bobPending.then(() => {
+    bobSettled = true;
+  });
   const carolDone = await service.refreshAuthor(carol.id);
   assert.equal(carolDone.ok, true);
-  assert.equal(service.isRefreshing(carol.id), false);
-  assert.equal(service.isRefreshing(bob.id), true, 'another author refreshes while this one is in flight');
+  assert.equal(bobSettled, false, 'another author refreshes while this one is in flight');
   assert.equal(
     f.lookups[3]?.identity.accountId,
     'fake:second',

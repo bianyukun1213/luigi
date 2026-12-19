@@ -131,7 +131,7 @@ test('interaction avatar fields default to no URL and version 0, round-trip, and
   }
 });
 
-test('author avatar fields default to version 0 and no URL, round-trip through listing, and update', async (t) => {
+test('author avatar fields default to version 0 and no URL, and advance and complete through author operations', async (t) => {
   for (const backend of backends(t)) {
     const author = await createAuthor(backend);
     assert.equal(author.avatarVersion, 0, backend.name);
@@ -139,20 +139,20 @@ test('author avatar fields default to version 0 and no URL, round-trip through l
     assert.deepEqual(await backend.repo.getAuthor(author.id), author, backend.name);
 
     backend.clock.advance(1_000);
-    const updated: AuthorRecord = {
-      ...author,
-      avatarUrl: 'https://avatars.example.com/avatars/author.jpg',
-      avatarVersion: 2,
-    };
-    await backend.repo.updateAuthor(updated);
+    const versioned = await backend.repo.advanceAuthorAvatarVersion(author.id, 0);
+    assert.ok(versioned !== undefined, backend.name);
+    assert.equal(versioned.avatarVersion, 1, backend.name);
+    assert.equal(versioned.avatarUrl, undefined, backend.name);
+    assert.deepEqual(await backend.repo.getAuthor(author.id), versioned, backend.name);
+
+    backend.clock.advance(1_000);
+    const url = 'https://avatars.example.com/avatars/author.jpg';
+    assert.equal(await backend.repo.completeAuthorAvatar(author.id, 1, url), true, backend.name);
     const stored = await backend.repo.getAuthor(author.id);
-    assert.equal(stored?.avatarUrl, updated.avatarUrl, backend.name);
-    assert.equal(stored?.avatarVersion, 2, backend.name);
+    assert.equal(stored?.avatarUrl, url, backend.name);
+    assert.equal(stored?.avatarVersion, 1, backend.name);
     assert.deepEqual(await backend.repo.findAuthorByNativeId('fake', author.authorNativeId), stored, backend.name);
     assert.deepEqual(await backend.repo.listAuthors(), [stored], backend.name);
-
-    await backend.repo.updateAuthor({ ...stored!, avatarUrl: undefined });
-    assert.equal((await backend.repo.getAuthor(author.id))?.avatarUrl, undefined, backend.name);
   }
 });
 
@@ -464,8 +464,10 @@ test('a download job with attempts and backoff survives a real SQLite close and 
   const backend: Backend = { name: 'sqlite', repo: first, clock };
   const author = await createAuthor(backend);
   const interaction = await liveInteraction(backend, author.id, 'durable-download');
-  await first.updateInteraction({ ...(await first.getInteraction(interaction.interactionId))!, avatarVersion: 4 });
-  await first.updateAuthor({ ...author, avatarVersion: 4 });
+  for (let expectedVersion = 0; expectedVersion < 4; expectedVersion += 1) {
+    const advanced = await first.advanceAuthorAvatarVersion(author.id, expectedVersion);
+    assert.equal(advanced?.avatarVersion, expectedVersion + 1);
+  }
 
   const createdAt = clock.now();
   const job = await first.replaceAvatarJob({

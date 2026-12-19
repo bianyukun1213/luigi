@@ -15,7 +15,6 @@ import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
   AuthorRecord,
   AvatarJobRecord,
-  InteractionRecord,
   Repository,
   SiloAccountRecord,
 } from '../repository/interface.ts';
@@ -129,24 +128,8 @@ interface PassContext {
 
 interface CurrentJobContext {
   readonly author: AuthorRecord;
-  /** Live source-page interactions of the author; a tombstoned-only author runs no work. */
-  readonly liveInteractions: readonly InteractionRecord[];
   readonly account: SiloAccountRecord;
   readonly uploader: AvatarUploader;
-}
-
-/** The author's non-own interactions whose source page is still live. */
-async function liveAuthorInteractions(
-  repo: Repository,
-  authorId: string,
-): Promise<InteractionRecord[]> {
-  const live: InteractionRecord[] = [];
-  for (const interaction of await repo.listInteractionsByAuthor(authorId)) {
-    if (interaction.kind === 'own-post') continue;
-    const page = await repo.findSourcePageByInteraction(interaction.id);
-    if (page?.state === 'live') live.push(interaction);
-  }
-  return live;
 }
 
 /**
@@ -204,8 +187,7 @@ async function loadCurrentJobContext(
     return undefined;
   }
 
-  const liveInteractions = await liveAuthorInteractions(repo, author.id);
-  if (liveInteractions.length === 0) {
+  if (!(await repo.authorHasLiveSourcePage(author.id))) {
     await repo.deleteAvatarJob(job.id);
     logger.info('avatar job discarded as stale', {
       jobId: job.id,
@@ -253,7 +235,7 @@ async function loadCurrentJobContext(
     return undefined;
   }
 
-  return { author, liveInteractions, account, uploader };
+  return { author, account, uploader };
 }
 
 /**
@@ -451,9 +433,7 @@ async function processDownloadJob(
   const latestJob = await repo.getAvatarJob(job.authorId);
   const latestAuthor = await repo.getAuthor(job.authorId);
   const stillHasLivePage =
-    latestAuthor === undefined
-      ? false
-      : (await liveAuthorInteractions(repo, latestAuthor.id)).length > 0;
+    latestAuthor !== undefined && (await repo.authorHasLiveSourcePage(latestAuthor.id));
   if (
     latestJob === undefined ||
     latestJob.id !== job.id ||
@@ -683,9 +663,7 @@ async function processUploadJob(
     const latestJob = await repo.getAvatarJob(job.authorId);
     const latestAuthor = await repo.getAuthor(job.authorId);
     const stillHasLivePage =
-      latestAuthor === undefined
-        ? false
-        : (await liveAuthorInteractions(repo, latestAuthor.id)).length > 0;
+      latestAuthor !== undefined && (await repo.authorHasLiveSourcePage(latestAuthor.id));
     if (
       latestJob === undefined ||
       latestJob.id !== job.id ||

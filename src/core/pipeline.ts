@@ -882,7 +882,7 @@ export class Pipeline implements AuthorAvatarObserver {
     if (
       authorId !== undefined &&
       (this.#avatarStorage !== undefined || pendingAvatarWork !== undefined) &&
-      !(await this.#authorHasLivePage(authorId))
+      !(await this.#repo.authorHasLiveSourcePage(authorId))
     ) {
       await this.#withAuthorAvatarLock(authorId, () =>
         this.#cancelAuthorAvatarWork(
@@ -988,8 +988,13 @@ export class Pipeline implements AuthorAvatarObserver {
     // presentation snapshot: a new one refreshes the stored row and its page
     // without turning into a redelivery.
     const contentChanged = existing !== undefined && existing.contentHash !== hash;
+    // A tombstoned page keeps its rendered card, so a different observed
+    // profile is not a change to that interaction (whether or not it has an
+    // author record).
     const profileChanged =
-      existing !== undefined && !sameAuthorProfileText(existing, profileFields);
+      existing !== undefined &&
+      !snapshotFrozen &&
+      !sameAuthorProfileText(existing, profileFields);
     const avatarSnapshotChanged =
       existing !== undefined &&
       author !== undefined &&
@@ -1043,7 +1048,9 @@ export class Pipeline implements AuthorAvatarObserver {
     if (existing === undefined) {
       interaction = await this.#repo.createInteraction({ ...fields, ...profileFields });
     } else if (authorId === undefined) {
-      interaction = { ...withoutAuthorProfile(existing), ...fields, ...profileFields };
+      interaction = snapshotFrozen
+        ? { ...existing, ...fields }
+        : { ...withoutAuthorProfile(existing), ...fields, ...profileFields };
     } else {
       // The shared author owns the text snapshot through the profile fan-out
       // below; this write only carries the interaction's own fields and the
@@ -1248,16 +1255,6 @@ export class Pipeline implements AuthorAvatarObserver {
     return author;
   }
 
-  /** Whether the author still has at least one live source page. */
-  async #authorHasLivePage(authorId: string): Promise<boolean> {
-    for (const interaction of await this.#repo.listInteractionsByAuthor(authorId)) {
-      if (interaction.kind === 'own-post') continue;
-      const page = await this.#repo.findSourcePageByInteraction(interaction.id);
-      if (page?.state === 'live') return true;
-    }
-    return false;
-  }
-
   /**
    * Serialize avatar writes for one author. A newer observation, a tombstone
    * and an upload completion for the same person can then never interleave
@@ -1316,7 +1313,7 @@ export class Pipeline implements AuthorAvatarObserver {
       }
       // An author with no live source page runs no avatar work: no download,
       // no upload, no job and no version change.
-      if (!(await this.#authorHasLivePage(authorId))) {
+      if (!(await this.#repo.authorHasLiveSourcePage(authorId))) {
         return { outcome: 'skipped', reason: 'the author has no live source page' };
       }
       const pending = await this.#repo.getAvatarJob(authorId);
@@ -1635,7 +1632,7 @@ export class Pipeline implements AuthorAvatarObserver {
     target: TargetRecord,
     cause: 'interaction edited' | 'subject deleted' | 'manual resend',
   ): Promise<TargetRecord> {
-    const staged = stagedForRedelivery(target);
+    const staged = dueForRedelivery(target);
     await this.#repo.updateTarget(staged);
     this.#logger.info('target queued for redelivery', {
       targetId: target.id,
@@ -1721,7 +1718,7 @@ function lossWindowKey(window: LossWindow): string {
  * attempt; callers staging a re-notification also tell the delivery service to
  * rediscover the endpoint on the next attempt.
  */
-function stagedForRedelivery(target: TargetRecord): TargetRecord {
+function dueForRedelivery(target: TargetRecord): TargetRecord {
   return { ...target, ...clearedAttemptFields() };
 }
 

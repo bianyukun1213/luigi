@@ -438,10 +438,13 @@ export interface Repository {
   ): Promise<AuthorRecord | undefined>;
   /** Authors in `(extensionId, authorNativeId)` ascending order, optionally filtered. */
   listAuthors(options?: ListAuthorsOptions): Promise<AuthorRecord[]>;
-  /** Replace an author by id. Throws `NoSuchRecordError` when it is gone. */
-  updateAuthor(author: AuthorRecord): Promise<void>;
   /** Every interaction that points at this author, in creation order. */
   listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]>;
+  /**
+   * Whether this author has at least one live source page for a non-own
+   * interaction. Own posts and tombstoned source pages do not count.
+   */
+  authorHasLiveSourcePage(authorId: string): Promise<boolean>;
   /**
    * Advance an author's avatar version by one when it is still
    * `expectedVersion`, copying the new version into every live interaction
