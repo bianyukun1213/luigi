@@ -1,8 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { CollectingLogger, FakeClock, one } from '../fixtures/test-doubles.ts';
-import type { WaitUntil } from './scheduled-loop.ts';
+import {
+  CollectingLogger,
+  ControllableWait,
+  FakeClock,
+  deferred,
+  one,
+  settle,
+} from '../fixtures/test-doubles.ts';
 import { ScheduledLoop } from './scheduled-loop.ts';
 
 /**
@@ -13,51 +19,6 @@ import { ScheduledLoop } from './scheduled-loop.ts';
 
 const START = '2026-01-01T00:00:00.000Z';
 const INTERVAL_MS = 30_000;
-
-interface Deferred<T> {
-  readonly promise: Promise<T>;
-  readonly resolve: (value: T | PromiseLike<T>) => void;
-}
-
-function deferred<T = void>(): Deferred<T> {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  const promise = new Promise<T>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve };
-}
-
-interface WaitCall {
-  readonly at: Date;
-  readonly signal: AbortSignal;
-  readonly resolve: () => void;
-}
-
-/** A wait the test drives by hand, resolving early on abort like the real contract. */
-class ControllableWait {
-  readonly calls: WaitCall[] = [];
-  readonly waitUntil: WaitUntil = (at, signal) =>
-    new Promise<void>((resolve) => {
-      this.calls.push({ at, signal, resolve });
-      signal.addEventListener('abort', () => resolve(), { once: true });
-    });
-
-  /** Let the date of the latest wait arrive. */
-  async fire(clock: FakeClock, index = this.calls.length - 1): Promise<void> {
-    const call = this.calls[index];
-    assert.ok(call !== undefined, `there is a wait at index ${index}`);
-    clock.set(call.at);
-    call.resolve();
-    await settle();
-  }
-}
-
-/** Let the loop's promise chain reach its next suspension point. */
-async function settle(): Promise<void> {
-  for (let turn = 0; turn < 8; turn += 1) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-}
 
 test('start runs the first pass immediately and waits the full interval after the pass completes', async () => {
   const clock = new FakeClock(START);
@@ -407,6 +368,102 @@ test('a failing due-time query is logged with the same failure message and falls
   assert.equal(logger.entries.length, 1);
 
   await loop.stop();
+});
+
+test('a rejected wait is logged with the configured failure message and the loop keeps working', async () => {
+  const clock = new FakeClock(START);
+  const logger = new CollectingLogger();
+  const controllable = new ControllableWait();
+  const unhandled: unknown[] = [];
+  const recordUnhandled = (reason: unknown): void => {
+    unhandled.push(reason);
+  };
+  let waits = 0;
+  let passes = 0;
+  const loop = new ScheduledLoop({
+    run: async () => {
+      passes += 1;
+    },
+    intervalMs: INTERVAL_MS,
+    failureMessage: 'a delivery pass failed',
+    clock,
+    logger,
+    waitUntil: (at, signal) => {
+      waits += 1;
+      if (waits === 1) return Promise.reject(new Error('the timer could not be scheduled'));
+      return controllable.waitUntil(at, signal);
+    },
+  });
+
+  process.on('unhandledRejection', recordUnhandled);
+  try {
+    loop.start();
+    await settle();
+
+    const failure = one(logger.entries, 'a delivery pass failed');
+    assert.equal(failure.level, 'error');
+    assert.deepEqual(failure.data, { error: 'Error: the timer could not be scheduled' });
+    assert.deepEqual(unhandled, [], 'the loop handled the rejection; none escaped start()');
+    assert.equal(passes, 2, 'after the rejected wait the loop ran another pass at once');
+    assert.equal(controllable.calls.length, 1, 'the next iteration waits again');
+    assert.equal(
+      controllable.calls[0]?.at.toISOString(),
+      '2026-01-01T00:00:30.000Z',
+      'the pass that follows the rejected wait waits normally',
+    );
+
+    await controllable.fire(clock);
+    assert.equal(passes, 3, 'the loop kept working once waits succeed again');
+    assert.equal(logger.entries.length, 1, 'the successful wait and pass log nothing');
+  } finally {
+    process.off('unhandledRejection', recordUnhandled);
+    await loop.stop();
+  }
+});
+
+test('a wait rejected because the loop was stopped logs nothing and starts no further pass', async () => {
+  const logger = new CollectingLogger();
+  const unhandled: unknown[] = [];
+  const recordUnhandled = (reason: unknown): void => {
+    unhandled.push(reason);
+  };
+  let rejected = false;
+  let passes = 0;
+  const loop = new ScheduledLoop({
+    run: async () => {
+      passes += 1;
+    },
+    intervalMs: INTERVAL_MS,
+    failureMessage: 'a pass failed',
+    logger,
+    waitUntil: (_at, signal) =>
+      new Promise<void>((_resolve, reject) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            rejected = true;
+            reject(new Error('the wait was aborted'));
+          },
+          { once: true },
+        );
+      }),
+  });
+
+  process.on('unhandledRejection', recordUnhandled);
+  try {
+    loop.start();
+    await settle();
+    assert.equal(passes, 1);
+
+    await loop.stop();
+    await settle();
+    assert.equal(rejected, true, 'stop aborted the pending wait, which rejected');
+    assert.equal(passes, 1, 'no pass ran after stop');
+    assert.equal(logger.entries.length, 0, 'a wait rejection caused by stop is not logged as a failure');
+    assert.deepEqual(unhandled, [], 'the loop handled the rejection');
+  } finally {
+    process.off('unhandledRejection', recordUnhandled);
+  }
 });
 
 test('stop cancels the current wait, is idempotent, and starts no further pass', async () => {

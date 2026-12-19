@@ -5,8 +5,8 @@ import { getEventListeners } from 'node:events';
 import { ScheduledLoop, cronerWaitUntil } from './scheduled-loop.ts';
 
 /**
- * The production wait seam. These are the only tests that exercise real time,
- * and the only place besides the module itself that knows Croner is involved.
+ * The default Croner wait adapter against real time: a date that arrives, an
+ * abort that cuts the wait short, and no timer left behind either way.
  */
 
 /** Pending Node timers right now, used to prove an aborted wait left none behind. */

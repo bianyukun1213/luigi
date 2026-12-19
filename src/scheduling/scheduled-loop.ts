@@ -8,6 +8,11 @@ import { silentLogger } from '../core/logger.ts';
 /**
  * Wait until an absolute instant or until the signal aborts, whichever comes first.
  * Aborting is a normal early return, never a rejection.
+ *
+ * A rejection is treated as a failed iteration while the loop is running: it is
+ * logged with the configured failure message, and the loop runs another pass
+ * straight away instead of waiting again. A rejection after `stop()` is ignored
+ * and the loop exits.
  */
 export type WaitUntil = (at: Date, signal: AbortSignal) => Promise<void>;
 
@@ -55,12 +60,16 @@ export const cronerWaitUntil: WaitUntil = (at, signal) => {
       job = new Cron(at, { allowPast: true }, () => settle());
     } catch (error) {
       signal.removeEventListener('abort', onAbort);
-      reject(error as Error);
+      reject(error);
     }
   });
 };
 
-/** A repeating pass, started immediately, that never overlaps itself. */
+/**
+ * A repeating pass, started immediately, that never overlaps itself. A failed
+ * pass, due-time query or wait is logged with the configured failure message
+ * and the loop keeps running.
+ */
 export class ScheduledLoop {
   readonly #run: () => Promise<unknown>;
   readonly #nextDueAt: (() => Promise<Date | undefined>) | undefined;
@@ -145,6 +154,11 @@ export class ScheduledLoop {
       this.#waitController = wait;
       try {
         await this.#waitUntil(at, wait.signal);
+      } catch (error) {
+        // A rejected wait is a failed iteration, not the end of the loop: log
+        // it like a failed pass and let the next iteration run a pass at once.
+        // A rejection caused by stop() is left silent and the loop exits.
+        if (this.#running) this.#logFailure(error);
       } finally {
         if (this.#waitController === wait) this.#waitController = undefined;
       }

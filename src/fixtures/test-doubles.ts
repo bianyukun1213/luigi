@@ -8,10 +8,12 @@ import type {
   DeliveryRequest,
   DeliveryTransport,
 } from '../delivery/transport.ts';
+import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
 
 /**
  * Test doubles that are not shipped behaviour: a clock a test moves by hand, a
- * transport that answers from a script, and a logger that keeps what it was told.
+ * wait a test ends by hand, a transport that answers from a script, and a logger
+ * that keeps what it was told.
  */
 
 export class FakeClock implements Clock {
@@ -31,6 +33,64 @@ export class FakeClock implements Clock {
 
   set(instant: Date | string): void {
     this.#now = new Date(instant);
+  }
+}
+
+export interface Deferred<T> {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T | PromiseLike<T>) => void;
+}
+
+/** A promise the test resolves when it chooses. */
+export function deferred<T = void>(): Deferred<T> {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+/** One call to a `WaitUntil`: its target, the loop's signal, and how to end it. */
+export interface WaitCall {
+  readonly at: Date;
+  readonly signal: AbortSignal;
+  readonly resolve: () => void;
+}
+
+/** A wait the test drives by hand, resolving early on abort like the real contract. */
+export class ControllableWait {
+  readonly calls: WaitCall[] = [];
+  readonly waitUntil: WaitUntil = (at, signal) =>
+    new Promise<void>((resolve) => {
+      this.calls.push({ at, signal, resolve });
+      signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+
+  /** Let the date of the latest wait arrive. */
+  async fire(clock: FakeClock, index = this.calls.length - 1): Promise<void> {
+    const call = this.calls[index];
+    assert.ok(call !== undefined, `there is a wait at index ${index}`);
+    clock.set(call.at);
+    call.resolve();
+    await settle();
+  }
+}
+
+/** Record every wait call; the test ends a wait by resolving its `WaitCall`. */
+export function recordingWait(): { calls: WaitCall[]; waitUntil: WaitUntil } {
+  const calls: WaitCall[] = [];
+  const waitUntil: WaitUntil = (at, signal) =>
+    new Promise<void>((resolve) => {
+      calls.push({ at, signal, resolve });
+      signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+  return { calls, waitUntil };
+}
+
+/** Let a loop's promise chain reach its next suspension point. */
+export async function settle(): Promise<void> {
+  for (let turn = 0; turn < 8; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
   }
 }
 

@@ -7,11 +7,10 @@ import { SiloError } from '../extension/interface.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { Walkthrough } from '../fixtures/harness.ts';
 import { walkthrough } from '../fixtures/harness.ts';
-import { fields, one } from '../fixtures/test-doubles.ts';
+import { fields, one, recordingWait, settle } from '../fixtures/test-doubles.ts';
 import type { SiloAccountRecord } from '../repository/interface.ts';
 import type { PollAccount, PollSchedulerOptions } from './poll-scheduler.ts';
 import { PollScheduler } from './poll-scheduler.ts';
-import type { WaitUntil } from './scheduled-loop.ts';
 
 /**
  * The poll cadence: when each account is next asked, and what is remembered
@@ -45,22 +44,6 @@ function countingPoll(seen: string[], outcome = { created: 1, updated: 0 }): Pol
     seen.push(siloAccountId);
     return outcome;
   };
-}
-
-interface WaitCall {
-  readonly at: Date;
-  readonly signal: AbortSignal;
-}
-
-/** A wait the test controls by hand, resolving early on abort like the shipped one. */
-function recordingWait(): { calls: WaitCall[]; waitUntil: WaitUntil } {
-  const calls: WaitCall[] = [];
-  const waitUntil: WaitUntil = (at, signal) =>
-    new Promise<void>((resolve) => {
-      calls.push({ at, signal });
-      signal.addEventListener('abort', () => resolve(), { once: true });
-    });
-  return { calls, waitUntil };
 }
 
 /** A poll that found nothing new, which is what lengthens the interval. */
@@ -483,10 +466,3 @@ test('the shipped wait is cut short by a stop rather than waited out', async () 
   giveUp.abort();
   assert.equal(outcome, 'stopped', 'the loop let go of its wait instead of holding shutdown for it');
 });
-
-/** Let the loop's own promise chain reach its next suspension point. */
-async function settle(): Promise<void> {
-  for (let turn = 0; turn < 5; turn += 1) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-}
