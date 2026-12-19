@@ -200,7 +200,7 @@ test('only a reply whose immediate parent is the tracked own post is a reply; ne
   }
 });
 
-test('a direct reply quoting one of the user own articles remains a reply and keeps the article as a target', () => {
+test('a direct comment quoting one of the user own articles remains an in-reply-to interaction and keeps the article as a target', () => {
   const quotedReply: MastodonItem = {
     kind: 'status',
     status: reply({
@@ -908,13 +908,13 @@ test('a Mastodon poll reads own posts before reactions, expands nested replies, 
   assert.deepEqual(
     replies.map((entry) => entry.itemId),
     ['201'],
-    'only the direct reply becomes a reply interaction',
+    'only the direct comment becomes an in-reply-to interaction',
   );
   assert.ok(
     ext.normalize(replies[0]!.item, identity).links.some(
       (link) => link.url === 'https://own.example/posts/1',
     ),
-    'the direct reply targets the article linked by the own post',
+    'the direct comment targets the article linked by the own post',
   );
   const nested = first.items.find((entry) => entry.itemId === '202');
   assert.ok(nested !== undefined, 'the nested reply is still fetched for classification');
@@ -1071,7 +1071,7 @@ test('Mastodon maps API failures into SiloError with the status and retry hint',
   );
 });
 
-test('Mastodon fetchItem applies the direct-comment rule to direct and nested replies, keeps reaction items, and reports removed statuses as deleted', async (t) => {
+test('Mastodon fetchItem applies the direct-comment rule to direct comments and nested replies, keeps favourite and boost items, and reports removed statuses as deleted', async (t) => {
   const fake = await startFakeMastodon(t);
   const ext = localExtension(fake);
   const identity = await localIdentity(fake, ext);
@@ -1254,7 +1254,7 @@ test('the shipped registry registers Mastodon and applies its optional configure
   assert.equal(workUrl.searchParams.get('client_id'), 'work-client');
 });
 
-test('Mastodon interactions reach the own site through the pipeline: a like, a boost, and only the direct reply', async (t) => {
+test('Mastodon interactions reach the own site through the pipeline: a like, a boost, and only the direct comment', async (t) => {
   const fake = await startFakeMastodon(t);
   const ext = localExtension(fake);
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
@@ -1432,7 +1432,7 @@ test('a historical Mastodon nested-reply page stays live and unchanged when the 
   const jobBefore = await repo.getAvatarJob(legacyInteraction.id);
 
   const poll = await pipeline.recordPoll(account.id);
-  assert.equal(poll.created, 1, 'the new direct reply is the only created interaction');
+  assert.equal(poll.created, 1, 'the new direct comment is the only created interaction');
   assert.equal(poll.dropped, 1, 'the legacy nested reply re-observed now counts as dropped');
   assert.equal(poll.suppressed, 0);
   assert.equal(poll.sourcePagesMinted.length, 1);
@@ -2104,7 +2104,7 @@ function avatarOf(
   return ext.normalize(entry.item, identity).authorProfile;
 }
 
-test('a nested Mastodon reply performs no avatar lookup or download and carries no avatar candidate, while a direct reply keeps its avatar', async (t) => {
+test('a nested Mastodon reply performs no avatar lookup or download and carries no avatar candidate, while a direct comment keeps its avatar', async (t) => {
   const fake = await startFakeMastodon(t);
   installAvatarThread(fake);
   const ext = localExtension(fake);
@@ -2555,7 +2555,7 @@ test('Mastodon fetchAvatar uses the injected client without credentials, returni
   assert.equal(neverFetched.calls.length, 0, 'an invalid descriptor is never fetched');
 });
 
-test('an avatar-enabled Mastodon poll creates avatar work for the direct reply and reactions and none for the nested reply', async (t) => {
+test('an avatar-enabled Mastodon poll creates avatar work for the direct comment, one favourite and one boost, and none for the nested reply', async (t) => {
   const fake = await startFakeMastodon(t);
   installAvatarThread(fake);
   const own = fake.state.ownStatuses[0]!;
@@ -2612,7 +2612,7 @@ test('an avatar-enabled Mastodon poll creates avatar work for the direct reply a
   assert.deepEqual(
     jobs.map((job) => job.interactionId).sort(),
     [direct.id, like.id, repost.id].sort(),
-    'the direct reply and both reactions have avatar jobs; the nested reply has none',
+    'the direct comment, favourite and boost have avatar jobs; the nested reply has none',
   );
   assert.ok(jobs.every((job) => job.mode === 'upload'));
   const avatarPaths = fake.server.requests

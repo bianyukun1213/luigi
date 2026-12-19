@@ -149,7 +149,7 @@ your tracked own posts. A reply to another comment stays in the poll but is
 classified as nothing, so it counts in the poll's `dropped` total and creates
 no interaction, source page, target, avatar job or delivery. This rule applies
 to polls and single-item page refreshes. Favourites and boosts remain `like-of`
-and `repost-of` interactions, and a direct reply that also quotes another
+and `repost-of` interactions, and a direct comment that also quotes another
 status remains one `in-reply-to` interaction with its quote links. Nested-reply
 pages published before this rule keep their permanent URLs, stored profiles,
 avatars and pending work unchanged.
