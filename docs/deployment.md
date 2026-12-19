@@ -1032,19 +1032,17 @@ node --test src/demo/local-demo.test.ts src/service/deployment.test.ts src/servi
 
 ## Data lifetime
 
-This is pre-release software. The build creates one fresh single-user schema
-with the tables `silo_accounts`, `interactions`, `source_pages`, `targets`,
-`syndication_mappings`, `crawled_pages`, `discovery_state`, `avatar_jobs`, and
-`account_blocklist`. There is no migration chain and no upgrade path from any
-earlier database. Startup accepts an empty database or one already at the
-current schema version. Any other database is refused with an error naming the
-data directory to delete.
+Schema version 14 is the migration baseline. An empty data directory is
+initialized at the current single-user schema. From version 14 onward, every
+schema change must increment the version and ship an explicit forward migration
+script; startup applies pending migrations inside a transaction so stored
+accounts, credentials, interactions, source pages, targets, mappings, account
+blocklist entries, avatar jobs, and delivery history survive upgrades. See
+[ADR-0026](adr/0026-schema-migrations-from-version-14.md).
 
-To recover, stop the service, delete that data directory, start the service
-again, and connect the silo accounts again. There is no in-place conversion.
-Keep `LUIGI_ENCRYPTION_KEY` available if a copy of the data directory is kept;
-the same key is required to read its stored account credentials.
-
-The fresh-schema policy is temporary during pre-release development. Before a
-stable or production release, versioned schema migrations must return from
-that release's baseline schema so released data survives future upgrades.
+A database older than version 14 or newer than the running build is refused
+without modification. Recovering pre-baseline data means stopping the service,
+deleting that data directory, starting the service again, and connecting the
+silo accounts again. Keep `LUIGI_ENCRYPTION_KEY` available if a copy of the
+data directory is kept; the same key is required to read its stored account
+credentials.

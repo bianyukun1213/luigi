@@ -3,13 +3,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { inTransaction } from './sqlite-transaction.ts';
 
 /**
- * The one schema this pre-release build creates.
+ * The current single-user schema and the migration baseline.
  *
- * There is no upgrade mechanism. A database is either empty or already at
- * {@link SCHEMA_VERSION}; every other state is refused with instructions to
- * delete the data directory. The number stays above the historical single-user
- * versions so a database from any earlier build is refused without inspecting
- * its tables.
+ * An empty database is created at this version. Every later schema change
+ * increments it and adds an explicit forward migration from the previous
+ * version (ADR-0026). Databases older than baseline version 14 or newer than
+ * this build are refused with instructions to delete the data directory.
  */
 export const SCHEMA_VERSION = 14;
 
@@ -198,7 +197,8 @@ export interface SchemaInitialization {
 
 /**
  * Create the schema on an empty database, accept a current one, and refuse
- * everything else. The caller owns closing the database on failure.
+ * pre-baseline or newer databases. The caller owns closing the database on
+ * failure.
  */
 export function initializeSchema(
   db: DatabaseSync,

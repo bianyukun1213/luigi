@@ -11,14 +11,9 @@ Amended by ADR-0023: the account blocklist is the sole author-level refusal;
 admitted own-authored interactions receive ordinary author records, refresh and
 avatar treatment, so author identity is not used for own-action detection.
 
-For the pre-release phase this decision targets fresh data. A database written
-before it is refused, and the operator deletes the data directory and connects
-silo accounts again. There is no legacy compatibility path.
-
-This fresh-data policy is temporary. Before a stable or production release,
-`luigi` must have versioned schema migrations again, starting from that
-release's baseline schema, so released data survives later upgrades. The
-removed pre-release migration chain does not need to be restored.
+Amended by ADR-0026: schema version 14 is the migration baseline. The fresh-data
+policy now applies only to databases from before that baseline; later schema
+changes ship forward migrations.
 
 ## Context
 
@@ -126,48 +121,25 @@ avatar work, then returns; upload continues in the background.
 
 ### Surfaces
 
-The service exposes `GET /api/authors` and `POST /api/authors/refresh` on its
-local admin API. The CLI is a client of that API and adds
-`luigi authors list [--extension <id>]` and
-`luigi authors refresh <extension> <author>`, where `<author>` accepts the
-author native id, its canonical author identity, or the handle stored on the
-current author record. Ambiguity reports candidates. The CLI prints how many
-pages were updated, the avatar job outcome and any failure reason. No new
-web admin view is added.
+Author listing and refresh are exposed through the local admin API and the
+`luigi authors` CLI commands. They add no dedicated web admin view. The
+operator-facing routes, arguments and output live in `docs/deployment.md`.
 
-### Fresh data during pre-release
+### Migration baseline
 
-For now the build creates its schema from scratch. Startup accepts an empty
-database or one already at the current schema version; any older or
-unrecognised database is refused with a message telling the operator to delete
-the data directory and reconnect accounts. There is no migration from the
-previous single-user schema, no adoption of old interactions, no historical
-alias table, no Telegram backfill and no old per-interaction avatar job to
-move.
-
-Before stable or production use, schema migrations must return. The restored
-mechanism owns forward schema upgrades from the production baseline and
-preserves released data through later versions. Pre-release databases need
-not be included in that history.
-
-Optional extension capabilities and optional profile fields remain because
-they express what a silo or deployment provides: absent profile data falls
-back to handle and then identity, avatar storage may be disabled, and a
-silo extension may lack an optional operation. These are capability
-differences, not compatibility with an older version of `luigi`.
+Before schema version 14, this build created its schema from scratch and refused earlier databases. ADR-0026 ends that policy: version 14 is the migration baseline and every later schema change ships a forward migration. Optional extension capabilities and optional profile fields remain because they express what a silo or deployment provides, not compatibility with an older version of `luigi`.
 
 ## Consequences
 
 Profile changes reach every live page of an author without refetching each
 interaction, while delivery history stays untouched. Renaming a Mastodon
-account no longer changes its identity. The cost is a new durable entity,
-author-level avatar state, and schema resets during pre-release development.
+account no longer changes its identity. The cost is a new durable entity and
+author-level avatar state.
 
 Extensions that supply neither a native id nor `fetchAuthorProfile` remain
 valid and keep per-interaction profiles. Refresh traffic is bounded by the
-cadence and one request per author. Discarding data loses connected
-credentials, mappings, blocklist entries and permanent source URLs; the
-operator accepts that during pre-release development.
+cadence and one request per author. Databases from before schema version 14
+still have to be discarded; ADR-0026 preserves data from the baseline onward.
 
 ## Alternatives considered
 
