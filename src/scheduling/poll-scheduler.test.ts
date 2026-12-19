@@ -7,7 +7,7 @@ import { SiloError } from '../extension/interface.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { Walkthrough } from '../fixtures/harness.ts';
 import { walkthrough } from '../fixtures/harness.ts';
-import { fields, one, recordingWait, settle } from '../fixtures/test-doubles.ts';
+import { deferred, fields, one, recordingWait, settle } from '../fixtures/test-doubles.ts';
 import type { SiloAccountRecord } from '../repository/interface.ts';
 import type { PollAccount, PollSchedulerOptions } from './poll-scheduler.ts';
 import { PollScheduler } from './poll-scheduler.ts';
@@ -465,4 +465,198 @@ test('the shipped wait is cut short by a stop rather than waited out', async () 
   ]);
   giveUp.abort();
   assert.equal(outcome, 'stopped', 'the loop let go of its wait instead of holding shutdown for it');
+});
+
+test('a forced tick polls every enabled credential-valid account regardless of nextPollAt and writes cadence normally', async () => {
+  const w = await walkthrough({ extension: fakeExtension({ pollBounds: FAST }) });
+  const polled: string[] = [];
+  const scheduler = schedulerFor(w, countingPoll(polled, { created: 0, updated: 0 }), {
+    random: () => 0,
+  });
+
+  // Give the default account a schedule in the future, using the ordinary path once.
+  await scheduler.tick();
+  assert.deepEqual(polled, [w.account.id]);
+  polled.length = 0;
+  w.clock.advance(100);
+
+  const now = w.clock.now();
+  const farFuture = new Date(now.getTime() + 60 * 60_000);
+  const notDue = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@not-due@fake.example', displayName: 'Not due' },
+    credential: 'not-due-credential',
+    pollIntervalMs: 2_000,
+    nextPollAt: farFuture,
+  });
+  const unscheduled = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@unscheduled@fake.example', displayName: 'Unscheduled' },
+    credential: 'unscheduled-credential',
+  });
+  const disabled = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@disabled@fake.example', displayName: 'Disabled' },
+    credential: 'disabled-credential',
+    nextPollAt: new Date(now.getTime() - 1_000),
+    disabledAt: new Date(now.getTime() - 5_000),
+    disabledReason: 'the silo revoked the credential',
+  });
+  const credentialError = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@credential-error@fake.example', displayName: 'Credential error' },
+    credential: 'credential-error-credential',
+    nextPollAt: new Date(now.getTime() - 1_000),
+    credentialError: 'the stored credential could not be decrypted',
+  });
+
+  const report = await scheduler.tick(now, { force: true });
+
+  assert.deepEqual(
+    polled.slice().sort(),
+    [w.account.id, notDue.id, unscheduled.id].sort(),
+    'every enabled credential-valid account is polled, including those not yet due',
+  );
+  assert.deepEqual(
+    report.runs.map((run) => run.siloAccountId).sort(),
+    [w.account.id, notDue.id, unscheduled.id].sort(),
+    'disabled and credential-error accounts are never polled',
+  );
+  assert.ok(report.runs.every((run) => run.outcome === 'quiet'));
+  assert.deepEqual(report.skippedInFlight, []);
+
+  // The normal quiet-poll cadence writes double the previous interval, or start
+  // from the floor for an account that has never been polled. With no jitter
+  // the next run is exactly the interval after the tick's clock reading.
+  const afterDefault = await accountOf(w);
+  assert.equal(afterDefault.pollIntervalMs, 4_000);
+  assert.equal(afterDefault.nextPollAt?.getTime(), now.getTime() + 4_000);
+  const afterNotDue = await accountOf(w, notDue.id);
+  assert.equal(afterNotDue.pollIntervalMs, 4_000, 'a forced poll advances a not-due account through the normal policy');
+  assert.equal(afterNotDue.nextPollAt?.getTime(), now.getTime() + 4_000);
+  const afterUnscheduled = await accountOf(w, unscheduled.id);
+  assert.equal(afterUnscheduled.pollIntervalMs, 2_000);
+  assert.equal(afterUnscheduled.nextPollAt?.getTime(), now.getTime() + 2_000);
+
+  const afterDisabled = await accountOf(w, disabled.id);
+  assert.equal(afterDisabled.pollIntervalMs, undefined, 'a disabled account keeps its record untouched');
+  assert.equal(afterDisabled.nextPollAt?.getTime(), disabled.nextPollAt?.getTime());
+  const afterCredentialError = await accountOf(w, credentialError.id);
+  assert.equal(afterCredentialError.pollIntervalMs, undefined, 'a credential-error account keeps its record untouched');
+  assert.equal(afterCredentialError.nextPollAt?.getTime(), credentialError.nextPollAt?.getTime());
+  assert.equal(afterCredentialError.credentialError, credentialError.credentialError);
+});
+
+test('an ordinary tick with force false or absent still polls only due accounts', async () => {
+  const w = await walkthrough({ extension: fakeExtension({ pollBounds: FAST }) });
+  const polled: string[] = [];
+  const scheduler = schedulerFor(w, countingPoll(polled), { random: () => 0 });
+  await scheduler.tick();
+  polled.length = 0;
+
+  const notDue = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@not-due@fake.example', displayName: 'Not due' },
+    credential: 'not-due-credential',
+    pollIntervalMs: 2_000,
+    nextPollAt: new Date(w.clock.now().getTime() + 60 * 60_000),
+  });
+  const due = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@due@fake.example', displayName: 'Due' },
+    credential: 'due-credential',
+    nextPollAt: new Date(w.clock.now().getTime() - 1_000),
+  });
+
+  await scheduler.tick(w.clock.now(), { force: false });
+  assert.deepEqual(polled, [due.id], 'only the due account is polled');
+  assert.equal(polled.includes(notDue.id), false);
+  assert.equal(polled.includes(w.account.id), false, 'the default account is not due either');
+
+  polled.length = 0;
+  await scheduler.tick(w.clock.now());
+  assert.deepEqual(polled, [], 'an absent force option behaves as an ordinary tick');
+});
+
+test('a forced tick skips an account already being polled while polling the other pollable accounts', async () => {
+  const w = await walkthrough({ extension: fakeExtension({ pollBounds: FAST }) });
+  const gate = deferred();
+  let attempts = 0;
+  let held = false;
+  const polled: string[] = [];
+  const scheduler = schedulerFor(
+    w,
+    async (siloAccountId) => {
+      attempts += 1;
+      polled.push(siloAccountId);
+      if (held && siloAccountId === w.account.id) await gate.promise;
+      return { created: 0, updated: 0 };
+    },
+    { random: () => 0 },
+  );
+  await scheduler.tick();
+  polled.length = 0;
+  w.clock.set((await accountOf(w)).nextPollAt ?? w.clock.now());
+  held = true;
+
+  const other = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@other@fake.example', displayName: 'Other' },
+    credential: 'other-credential',
+    pollIntervalMs: 2_000,
+    nextPollAt: new Date(w.clock.now().getTime() + 60 * 60_000),
+  });
+
+  const overrunning = scheduler.tick();
+  await settle();
+  assert.deepEqual(polled, [w.account.id], 'the ordinary pass is polling the due account');
+
+  const before = attempts;
+  const forced = await scheduler.tick(w.clock.now(), { force: true });
+  assert.deepEqual(forced.skippedInFlight, [w.account.id]);
+  assert.deepEqual(
+    forced.runs.map((run) => run.siloAccountId),
+    [other.id],
+    'the forced pass polls the other pollable account and leaves the in-flight one alone',
+  );
+  assert.equal(attempts, before + 1, 'no second poll of the in-flight account was started');
+
+  gate.resolve();
+  await overrunning;
+  assert.equal(
+    polled.filter((id) => id === w.account.id).length,
+    1,
+    'the in-flight account was polled exactly once across both passes',
+  );
+});
+
+test('the poll loop forwards a forced wake to its tick and a bare wake remains ordinary', async () => {
+  const w = await walkthrough({ extension: fakeExtension({ pollBounds: FAST }) });
+  await w.repo.updateSiloAccount({
+    ...w.account,
+    pollIntervalMs: 2_000,
+    nextPollAt: new Date(w.clock.now().getTime() + 60 * 60_000),
+  });
+  const polled: string[] = [];
+  const wait = recordingWait();
+  const scheduler = schedulerFor(w, countingPoll(polled, { created: 0, updated: 0 }), {
+    waitUntil: wait.waitUntil,
+    random: () => 0,
+  });
+
+  scheduler.start();
+  await settle();
+  assert.deepEqual(polled, [], 'the startup pass is ordinary and the account is not due');
+  assert.equal(wait.calls.length, 1);
+
+  scheduler.wake({ force: true });
+  await settle();
+  assert.deepEqual(polled, [w.account.id], 'the forced wake polled the not-due account');
+  assert.equal(wait.calls.length, 2);
+
+  scheduler.wake();
+  await settle();
+  assert.deepEqual(polled, [w.account.id], 'the ordinary wake left the account alone until it is due');
+  assert.equal(wait.calls.length, 3);
+  await scheduler.stop();
 });

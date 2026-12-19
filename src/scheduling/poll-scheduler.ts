@@ -67,10 +67,16 @@ export interface PollRun {
 /** One pass over the store: what was attempted, what was left to another pass, what is next. */
 export interface TickReport {
   readonly runs: readonly PollRun[];
-  /** Due accounts another pass was already polling. */
+  /** Accounts selected by this pass that another pass was already polling. */
   readonly skippedInFlight: readonly string[];
   /** The earliest run the store now holds, or absent when nothing is scheduled. */
   readonly nextDueAt?: Date;
+}
+
+/** Options for one poll tick. A bare tick is ordinary and respects `nextPollAt`. */
+export interface PollTickOptions {
+  /** Poll every enabled, credential-valid account regardless of its next poll time. */
+  readonly force?: boolean;
 }
 
 export interface PollSchedulerOptions extends CoreServices {
@@ -112,7 +118,7 @@ export class PollScheduler {
     this.#random = options.random ?? Math.random;
     this.#idleSleepMs = options.idleSleepMs ?? DEFAULT_POLL_IDLE_SLEEP_MS;
     this.#loop = new ScheduledLoop({
-      run: () => this.tick(),
+      run: (context) => this.tick(this.#clock.now(), { force: context.force }),
       nextDueAt: () => this.nextDueAt(),
       intervalMs: this.#idleSleepMs,
       failureMessage: 'the poll loop could not complete a pass',
@@ -123,12 +129,22 @@ export class PollScheduler {
     });
   }
 
-  /** Poll every account that is due, once. */
-  async tick(now: Date = this.#clock.now()): Promise<TickReport> {
+  /**
+   * Poll every account selected by this pass, once. An ordinary pass selects
+   * only due accounts; a forced pass selects every enabled account without a
+   * credential error, ignoring `nextPollAt`. Disabled and credential-error
+   * accounts never poll, and an account already in flight is skipped either way.
+   */
+  async tick(
+    now: Date = this.#clock.now(),
+    options: PollTickOptions = {},
+  ): Promise<TickReport> {
     const accounts = await this.#repo.listSiloAccounts();
-    const due = accounts.filter((account) => isDue(account, now));
-    const ready = due.filter((account) => !this.#inFlight.has(account.id));
-    const skippedInFlight = due
+    const selected = accounts.filter((account) =>
+      options.force === true ? isPollable(account) : isDue(account, now),
+    );
+    const ready = selected.filter((account) => !this.#inFlight.has(account.id));
+    const skippedInFlight = selected
       .filter((account) => this.#inFlight.has(account.id))
       .map((account) => account.id);
 

@@ -349,10 +349,12 @@ export class AdminSurface {
         methodNotAllowed(response, method, 'POST');
         return;
       }
-      // The plain form carries no fields yet; consume its URL-encoded body.
-      await readFormBody(request);
+      // The `Run now` form may carry a checked `force` checkbox; the rest of
+      // its URL-encoded body is not used.
+      const form = await readFormBody(request);
+      const force = formForce(form.get('force'));
       const id = decodePathPart(taskRunFormRoute[1]);
-      this.#triggerTask(id);
+      this.#triggerTask(id, { force });
       sendRedirect303(response, `${this.#adminRoot}/tasks`);
       return;
     }
@@ -557,8 +559,10 @@ export class AdminSurface {
         methodNotAllowed(response, method, 'POST');
         return;
       }
+      const body = await readJsonBody(request);
+      const force = readForce(body);
       const id = decodePathPart(taskRunApiRoute[1]);
-      const descriptor = this.#triggerTask(id);
+      const descriptor = this.#triggerTask(id, { force });
       sendJson(response, method, 202, { task: taskJson(await taskView(descriptor)) });
       return;
     }
@@ -756,6 +760,9 @@ export class AdminSurface {
     }
     if (!descriptor.enabled || descriptor.loop === undefined) {
       throw new HttpRequestError(409, `scheduled task is disabled: ${id}`);
+    }
+    if (options.force === true && !descriptor.forceSupported) {
+      throw new HttpRequestError(400, `scheduled task does not support force: ${id}`);
     }
     this.#logger.info('task run requested', {
       taskId: descriptor.id,
@@ -1155,6 +1162,26 @@ function requireString(body: Record<string, unknown>, name: string): string {
     throw new HttpRequestError(400, `${name} is required and must be a non-empty string`);
   }
   return value;
+}
+
+/** Read the optional `force` field of a task run body: only a boolean is accepted. */
+function readForce(body: Record<string, unknown>): boolean {
+  const value = body['force'];
+  if (value === undefined) return false;
+  if (typeof value !== 'boolean') {
+    throw new HttpRequestError(400, 'force must be a boolean');
+  }
+  return value;
+}
+
+/**
+ * Read a submitted checkbox: absence is ordinary, and the usual "not checked"
+ * spellings stay ordinary too. Any checked value (`on`, `true`, `1`, …) forces.
+ */
+function formForce(value: string | null): boolean {
+  if (value === null) return false;
+  const normalized = value.trim().toLowerCase();
+  return !['', 'false', '0', 'off', 'no'].includes(normalized);
 }
 
 /** Read a URL-encoded HTML form body; an absent or empty body yields no fields. */

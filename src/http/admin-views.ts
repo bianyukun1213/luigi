@@ -243,6 +243,9 @@ export function taskRunPath(taskId: string, adminRoot = '/admin'): string {
 
 function renderTaskRow(task: AdminTaskView, adminRoot: string): string {
   const state = task.running ? 'running' : task.pendingWake ? 'queued' : 'idle';
+  const pendingForce = task.pendingForce
+    ? ' <span class="pending-force">forced wake pending</span>'
+    : '';
   const enabled = task.enabled
     ? '<span class="task-enabled enabled">enabled</span>'
     : '<span class="task-enabled disabled">disabled</span>' +
@@ -265,23 +268,30 @@ function renderTaskRow(task: AdminTaskView, adminRoot: string): string {
     `<code class="task-id">${escapeHtml(task.id)}</code>` +
     `<div class="task-meta">${cadence} ${escapeHtml(formatInterval(task.intervalMs))}</div></td>` +
     `<td class="task-enabled">${enabled}</td>` +
-    `<td class="task-state"><span class="state ${state}">${state}</span></td>` +
+    `<td class="task-state"><span class="state ${state}">${state}</span>${pendingForce}</td>` +
     `<td class="next-check">${timestamp(task.nextCheckAt, 'not scheduled')}</td>` +
     `<td class="next-due">${timestamp(task.nextDueAt, 'no persisted due time')}</td>` +
     `<td class="last-started">${timestamp(task.lastStartedAt, 'never')}</td>` +
     `<td class="last-finished">${timestamp(task.lastFinishedAt, 'never')}</td>` +
     `<td class="last-summary">${summary}</td>` +
     `<td class="last-error">${error}</td>` +
-    `<td class="task-actions">${task.enabled ? taskRunForm(task.id, adminRoot) : ''}</td>` +
+    `<td class="task-actions">${task.enabled ? taskRunForm(task, adminRoot) : ''}</td>` +
     '</tr>'
   );
 }
 
-/** One task's ordinary `Run now` form: a plain POST that works without JavaScript. */
-function taskRunForm(taskId: string, adminRoot: string): string {
+/**
+ * One task's `Run now` form: a plain POST that works without JavaScript. A
+ * task that supports force also gets an unchecked `Force full run` checkbox.
+ */
+function taskRunForm(task: AdminTaskView, adminRoot: string): string {
+  const force = task.forceSupported
+    ? '<label class="task-force"><input type="checkbox" name="force" value="on"> Force full run</label>'
+    : '';
   return (
-    `<form class="task-run" method="post" action="${escapeHtml(taskRunPath(taskId, adminRoot))}">` +
+    `<form class="task-run" method="post" action="${escapeHtml(taskRunPath(task.id, adminRoot))}">` +
     '<button type="submit">Run now</button>' +
+    force +
     '</form>'
   );
 }

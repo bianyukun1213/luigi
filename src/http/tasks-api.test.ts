@@ -536,8 +536,13 @@ test('running and pending-wake states show up in the API and page, and meta refr
   assert.ok(html.includes('http-equiv="refresh"'), 'a running task makes the page refresh itself');
   assert.match(plainText(cell(taskRows(html).get('poll') ?? '', 'task-state')), /\brunning\b/);
 
-  // A wake during the in-flight pass queues exactly one more pass, forced here to observe stickiness.
-  service.scheduler.wake({ force: true });
+  // A forced trigger during the in-flight pass queues exactly one more forced pass.
+  const queuedResponse = await runTaskWithBody(base, 'poll', '{"force":true}');
+  assert.equal(queuedResponse.status, 202);
+  const queuedBody = (await queuedResponse.json()) as { task: TaskJson };
+  assert.equal(queuedBody.task.running, true, 'the current pass is still in flight');
+  assert.equal(queuedBody.task.pendingWake, true);
+  assert.equal(queuedBody.task.pendingForce, true, 'the 202 body reports the queued pass as forced');
   await waitFor(
     async () => {
       const task = await taskOf(base, 'poll');
@@ -550,6 +555,9 @@ test('running and pending-wake states show up in the API and page, and meta refr
 
   html = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
   assert.ok(html.includes('http-equiv="refresh"'), 'a pending wake keeps the refresh on');
+  const queuedState = plainText(cell(taskRows(html).get('poll') ?? '', 'task-state'));
+  assert.match(queuedState, /\brunning\b/);
+  assert.match(queuedState, /forced/, 'the page shows the queued pass is forced, as the API reports');
 
   gate.resolve();
   await waitFor(
@@ -557,7 +565,7 @@ test('running and pending-wake states show up in the API and page, and meta refr
       const task = await taskOf(base, 'poll');
       return !task.running && !task.pendingWake && task.nextCheckAt !== null;
     },
-    'the queued ordinary follow-up pass to run and the loop to wait again',
+    'the queued forced follow-up pass to run and the loop to wait again',
   );
   poll = await taskOf(base, 'poll');
   assert.equal(poll.pendingWake, false);
@@ -565,9 +573,10 @@ test('running and pending-wake states show up in the API and page, and meta refr
   assert.equal(poll.running, false);
   assert.equal(
     poll.lastSummary,
-    '0 polled',
-    'the queued follow-up pass ran immediately and found nothing due',
+    '1 polled, 1 quiet',
+    'the queued forced follow-up pass ran immediately and polled the account even though it was not due',
   );
+  assert.equal(siloCalls, 2, 'the forced follow-up pass made a second silo request');
   assert.equal(poll.lastError, null);
   assert.equal(
     poll.nextCheckAt,
@@ -592,7 +601,10 @@ test('running and pending-wake states show up in the API and page, and meta refr
     cell(pollRow, 'next-check'),
     `<time datetime="${poll.nextCheckAt}">${poll.nextCheckAt}</time>`,
   );
-  assert.ok(plainText(cell(pollRow, 'last-summary')).includes('0 polled'));
+  assert.ok(
+    plainText(cell(pollRow, 'last-summary')).includes('1 polled, 1 quiet'),
+    'the page shows the summary of the forced pass that actually ran',
+  );
 });
 
 test('poll nextDueAt is the earliest nextPollAt among enabled credential-valid accounts and nextCheckAt caps it at the idle ceiling', async (t) => {
@@ -907,6 +919,23 @@ async function runTask(
   });
 }
 
+async function runTaskWithBody(
+  base: string,
+  id: string,
+  body: string | undefined,
+  contentType = 'application/json',
+): Promise<Response> {
+  return fetch(`${base}/admin/api/tasks/${id}/run`, {
+    method: 'POST',
+    headers: {
+      ...authHeaders(),
+      ...(body === undefined ? {} : { 'content-type': contentType }),
+    },
+    ...(body === undefined ? {} : { body }),
+    signal: AbortSignal.timeout(3_000),
+  });
+}
+
 test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, shows running then queued, and coalesces queued wakes into one extra ordinary pass', async (t) => {
   const directory = newDirectory();
   const clock = new FakeClock(START);
@@ -1189,18 +1218,28 @@ test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks
   assert.equal(pageResponse.status, 200);
   const html = await pageResponse.text();
   assert.equal(html.includes(ADMIN_TOKEN), false);
-  for (const id of ['poll', 'delivery', 'discovery', 'author-refresh']) {
+  for (const id of ['delivery', 'discovery', 'author-refresh']) {
     const rowHtml = taskRows(html).get(id) ?? '';
     assert.match(
       cell(rowHtml, 'task-actions'),
       new RegExp(`<form class="task-run" method="post" action="/admin/tasks/${id}/run"><button type="submit">Run now</button></form>`),
-      `${id} row renders the plain Run now form`,
+      `${id} row renders the plain Run now form with no force control`,
     );
+    assert.equal((taskRows(html).get(id) ?? '').includes('Force full run'), false);
   }
+  const pollRowHtml = taskRows(html).get('poll') ?? '';
+  const pollActions = cell(pollRowHtml, 'task-actions');
+  assert.match(
+    pollActions,
+    /^<form class="task-run" method="post" action="\/admin\/tasks\/poll\/run"><button type="submit">Run now<\/button><label class="task-force"><input type="checkbox" name="force" value="on"> Force full run<\/label><\/form>$/,
+    'the poll row renders Run now plus an unchecked Force full run checkbox inside the form',
+  );
+  assert.equal(/\bchecked\b/.test(pollActions), false, 'the force checkbox is unchecked by default');
+  assert.equal((html.match(/name="force"/g) ?? []).length, 1, 'only the poll row has a force checkbox');
   const avatarsRow = taskRows(html).get('avatars') ?? '';
   assert.equal(/<form\b|<button\b|<input\b/i.test(avatarsRow), false, 'disabled avatars has no trigger control');
-  assert.equal(html.includes('name="force"'), false, 'ticket 03 renders no force checkbox');
-  assert.equal(/<input\b|<script\b/i.test(html), false);
+  assert.equal(/<script\b/i.test(html), false);
+  assert.equal((html.match(/<input\b/g) ?? []).length, 1, 'the poll checkbox is the only input on the page');
 
   // A trigger while the discovery fetch is blocked redirects before the pass finishes.
   holdDiscovery = true;
@@ -1748,4 +1787,362 @@ test('Run now on avatars wakes an ordinary pass: a future job is skipped and a d
   assert.equal(after.lastError, null);
   assert.equal(after.nextDueAt, null, 'the processed job is gone from persisted due times');
   assert.equal(await service.repository.getAvatarJob(author.id), undefined);
+});
+
+test('POST /admin/api/tasks/:id/run validates the optional force field and refuses force for tasks without force support', async (t) => {
+  const directory = newDirectory();
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const service = await start({ directory, waitUntil: waits.waitUntil, logger });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+  const before = new Map((await getTasks(base)).map((task) => [task.id, task]));
+
+  const expectNoTrigger = async (label: string): Promise<void> => {
+    for (const task of await getTasks(base)) {
+      const original = before.get(task.id);
+      assert.ok(original !== undefined);
+      assert.equal(task.running, false, `${label}: ${task.id} is not running`);
+      assert.equal(task.pendingWake, false, `${label}: ${task.id} has no pending wake`);
+      assert.equal(task.pendingForce, false, `${label}: ${task.id} has no pending force`);
+      assert.equal(task.lastStartedAt, original.lastStartedAt, `${label}: ${task.id} did not start a pass`);
+      assert.equal(task.lastFinishedAt, original.lastFinishedAt, `${label}: ${task.id} did not finish a pass`);
+    }
+  };
+
+  for (const body of ['{', '{"force":true', 'not json']) {
+    const response = await runTaskWithBody(base, 'poll', body);
+    assert.equal(response.status, 400, `${JSON.stringify(body)} is invalid JSON`);
+    assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+    const parsed = (await response.json()) as { error: string };
+    assert.equal(typeof parsed.error, 'string');
+    assert.match(parsed.error, /json/i);
+  }
+  await expectNoTrigger('invalid JSON');
+
+  for (const body of ['[]', 'null', 'true', '"force"', '42']) {
+    const response = await runTaskWithBody(base, 'poll', body);
+    assert.equal(response.status, 400, `${body} is not a JSON object`);
+    const parsed = (await response.json()) as { error: string };
+    assert.match(parsed.error, /object/i);
+  }
+  await expectNoTrigger('non-object JSON');
+
+  for (const body of [
+    '{"force":"true"}',
+    '{"force":1}',
+    '{"force":0}',
+    '{"force":null}',
+    '{"force":{}}',
+    '{"force":[]}',
+  ]) {
+    const response = await runTaskWithBody(base, 'poll', body);
+    assert.equal(response.status, 400, `${body} has a non-boolean force`);
+    const parsed = (await response.json()) as { error: string };
+    assert.equal(typeof parsed.error, 'string');
+    assert.match(parsed.error, /force/);
+  }
+  await expectNoTrigger('non-boolean force');
+
+  // These enabled tasks have no force semantics yet: a forced request is refused, never treated as ordinary.
+  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+    const response = await runTaskWithBody(base, id, '{"force":true}');
+    assert.equal(response.status, 400, `${id} refuses force`);
+    assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+    const parsed = (await response.json()) as { error: string };
+    assert.match(parsed.error, /force/i);
+  }
+  await expectNoTrigger('force on a task without force support');
+
+  // A disabled task answers 409 before force support is considered.
+  const disabled = await runTaskWithBody(base, 'avatars', '{"force":true}');
+  assert.equal(disabled.status, 409, 'disabled avatars answers 409 even with force true');
+  assert.match(((await disabled.json()) as { error: string }).error, /disabled/i);
+  const unknown = await runTaskWithBody(base, 'no-such-task', '{"force":true}');
+  assert.equal(unknown.status, 404, 'an unknown id is still 404 with force true');
+
+  const rejected = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(rejected, [], 'a rejected request never logs an accepted trigger');
+
+  // Every accepted body shape answers 202 with the current task state, and
+  // omitted, empty, {} and false all remain ordinary while true is forced.
+  const settled = async (): Promise<void> => {
+    await waitFor(async () => {
+      const task = await taskOf(base, 'poll');
+      return !task.running && !task.pendingWake;
+    }, 'the poll pass to finish');
+  };
+  const accepted: Array<{ body: string | undefined; force: boolean }> = [
+    { body: undefined, force: false },
+    { body: '', force: false },
+    { body: '{}', force: false },
+    { body: '{"force":false}', force: false },
+    { body: '{"force":true}', force: true },
+  ];
+  for (const variant of accepted) {
+    const response = await runTaskWithBody(base, 'poll', variant.body);
+    const text = await response.text();
+    assert.equal(response.status, 202, `${JSON.stringify(variant.body)}: ${text}`);
+    assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+    const body = JSON.parse(text) as { task: TaskJson };
+    assert.deepEqual(Object.keys(body), ['task']);
+    assert.deepEqual(Object.keys(body.task), TASK_KEYS);
+    assert.equal(body.task.id, 'poll');
+    await settled();
+  }
+
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(
+    triggers.map((entry) => entry.data),
+    accepted.map((variant) => ({ taskId: 'poll', force: variant.force })),
+    'the lifecycle log records the force flag of each accepted request',
+  );
+});
+
+test('POST /admin/api/tasks/poll/run with force true polls a not-due account through the loop and writes normal cadence', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const siloUrl = 'https://silo.example/items';
+  let siloCalls = 0;
+  const fetchImpl: typeof globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url === siloUrl) siloCalls += 1;
+    return new Response('', { status: 200 });
+  };
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const service = await start({
+    directory,
+    clock,
+    waitUntil: waits.waitUntil,
+    fetch: fetchImpl,
+    extension,
+    logger,
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+
+  const connected = await fetch(`${base}/admin/api/accounts`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
+  });
+  assert.equal(connected.status, 200);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'poll');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      (task.lastSummary ?? '').startsWith('1 polled') &&
+      siloCalls === 1
+    );
+  }, 'the connect-triggered ordinary pass to poll once');
+
+  const account = (await service.repository.listSiloAccounts())[0];
+  assert.ok(account?.nextPollAt !== undefined);
+  const firstNextPollAt = account.nextPollAt.toISOString();
+  assert.ok(account.nextPollAt.getTime() > clock.now().getTime(), 'the account is not yet due');
+
+  clock.advance(1_000);
+  const response = await runTaskWithBody(base, 'poll', '{"force": true}');
+  const text = await response.text();
+  assert.equal(response.status, 202, text);
+  const body = JSON.parse(text) as { task: TaskJson };
+  assert.equal(body.task.id, 'poll');
+  assert.ok(
+    body.task.running || body.task.pendingWake,
+    'the current state in the 202 body already reflects the accepted trigger',
+  );
+
+  await waitFor(async () => {
+    const task = await taskOf(base, 'poll');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastStartedAt === clock.now().toISOString() &&
+      task.lastSummary === '1 polled, 1 quiet' &&
+      siloCalls === 2
+    );
+  }, 'the forced poll pass to poll the not-due account and finish');
+
+  const after = await taskOf(base, 'poll');
+  assert.equal(after.lastError, null);
+  assert.equal(siloCalls, 2, 'the not-due account was polled again');
+  assert.equal(after.pendingForce, false);
+
+  const updated = (await service.repository.listSiloAccounts())[0];
+  assert.ok(updated?.nextPollAt !== undefined && updated.pollIntervalMs !== undefined);
+  assert.ok(updated.nextPollAt.getTime() > clock.now().getTime(), 'the forced pass wrote a future cadence');
+  assert.notEqual(updated.nextPollAt.toISOString(), firstNextPollAt);
+  assert.ok(updated.pollIntervalMs >= 60_000, 'the cadence stays inside the extension bounds');
+  assert.equal(
+    after.nextDueAt,
+    updated.nextPollAt.toISOString(),
+    'next due reports the cadence the forced pass wrote',
+  );
+
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(
+    triggers.map((entry) => entry.data),
+    [{ taskId: 'poll', force: true }],
+  );
+  const serialized = JSON.stringify(triggers);
+  assert.equal(serialized.includes(ADMIN_TOKEN), false);
+  assert.equal(serialized.includes('silo-token'), false);
+
+  // An ordinary trigger straight after the forced pass finds nothing due.
+  const ordinary = await runTaskWithBody(base, 'poll', undefined);
+  assert.equal(ordinary.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'poll');
+    return !task.running && !task.pendingWake && task.lastSummary === '0 polled';
+  }, 'the ordinary follow-up pass to leave the not-due account alone');
+  assert.equal(siloCalls, 2, 'the ordinary follow-up made no silo request');
+});
+
+test('the poll row force checkbox posts a forced pass through the HTML form and is unchecked again on every render', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const siloUrl = 'https://silo.example/items';
+  let siloCalls = 0;
+  const fetchImpl: typeof globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url === siloUrl) siloCalls += 1;
+    return new Response('', { status: 200 });
+  };
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const service = await start({
+    directory,
+    clock,
+    waitUntil: waits.waitUntil,
+    fetch: fetchImpl,
+    extension,
+    logger,
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+
+  const connected = await fetch(`${base}/admin/api/accounts`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
+  });
+  assert.equal(connected.status, 200);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'poll');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      (task.lastSummary ?? '').startsWith('1 polled') &&
+      siloCalls === 1
+    );
+  }, 'the connect-triggered ordinary pass to poll once');
+
+  const pageHtml = async (): Promise<string> =>
+    (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
+  const initial = await pageHtml();
+  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+    const rowHtml = taskRows(initial).get(id) ?? '';
+    assert.equal(rowHtml.includes('name="force"'), false, `${id} has no force checkbox`);
+    assert.equal(rowHtml.includes('Force full run'), false, `${id} has no force label`);
+  }
+  const initialPoll = cell(taskRows(initial).get('poll') ?? '', 'task-actions');
+  assert.match(initialPoll, /<form\b[^>]*action="\/admin\/tasks\/poll\/run"[^>]*>[\s\S]*<input\b[^>]*type="checkbox"[^>]*name="force"[^>]*>[\s\S]*Force full run[\s\S]*<\/form>/);
+  assert.equal(/\bchecked\b/.test(initialPoll), false, 'the checkbox starts unchecked');
+
+  const postForm = async (id: string, body: string): Promise<Response> =>
+    fetch(`${base}/admin/tasks/${id}/run`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(3_000),
+    });
+  const settled = async (startedAt: string): Promise<void> => {
+    await waitFor(async () => {
+      const task = await taskOf(base, 'poll');
+      return (
+        !task.running &&
+        !task.pendingWake &&
+        task.nextCheckAt !== null &&
+        task.lastStartedAt === startedAt
+      );
+    }, 'the triggered poll pass to finish');
+  };
+
+  // An unchecked form (an empty body) stays ordinary and leaves the not-due account alone.
+  clock.advance(1_000);
+  const ordinary = await postForm('poll', '');
+  assert.equal(ordinary.status, 303);
+  assert.equal(ordinary.headers.get('location'), '/admin/tasks');
+  await settled(clock.now().toISOString());
+  assert.equal(siloCalls, 1, 'the ordinary form post did not poll the not-due account');
+  assert.equal((await taskOf(base, 'poll')).lastSummary, '0 polled');
+
+  // Each checked checkbox value recognised as true forces a pass on the not-due account.
+  for (const value of ['on', 'true', '1']) {
+    clock.advance(1_000);
+    const forced = await postForm('poll', `force=${value}`);
+    assert.equal(forced.status, 303, `force=${value} is accepted`);
+    assert.equal(forced.headers.get('location'), '/admin/tasks');
+    assert.equal(await forced.text(), '');
+    await settled(clock.now().toISOString());
+    const task = await taskOf(base, 'poll');
+    assert.equal(task.lastError, null);
+    assert.equal(task.lastSummary, '1 polled, 1 quiet', `force=${value} polled the not-due account`);
+    const html = await pageHtml();
+    const pollActions = cell(taskRows(html).get('poll') ?? '', 'task-actions');
+    assert.match(pollActions, /name="force"/, 'the checkbox is rendered again after the redirect');
+    assert.equal(/\bchecked\b/.test(pollActions), false, 'every render resets the checkbox to unchecked');
+  }
+  assert.equal(siloCalls, 4, 'the three forced form posts each polled the not-due account');
+
+  // An explicit false value keeps the ordinary meaning.
+  clock.advance(1_000);
+  const falsePost = await postForm('poll', 'force=false');
+  assert.equal(falsePost.status, 303);
+  await settled(clock.now().toISOString());
+  assert.equal(siloCalls, 4, 'force=false stays ordinary');
+  assert.equal((await taskOf(base, 'poll')).lastSummary, '0 polled');
+
+  // The same unsupported-force error statuses apply to the form route.
+  const unsupported = await postForm('delivery', 'force=on');
+  assert.equal(unsupported.status, 400);
+  assert.match(((await unsupported.json()) as { error: string }).error, /force/i);
+  assert.equal((await taskOf(base, 'delivery')).pendingWake, false, 'the refused form post did not wake delivery');
+  const disabled = await postForm('avatars', 'force=on');
+  assert.equal(disabled.status, 409);
+  const unknown = await postForm('no-such-task', 'force=on');
+  assert.equal(unknown.status, 404);
+
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(
+    triggers.map((entry) => entry.data),
+    [
+      { taskId: 'poll', force: false },
+      { taskId: 'poll', force: true },
+      { taskId: 'poll', force: true },
+      { taskId: 'poll', force: true },
+      { taskId: 'poll', force: false },
+    ],
+    'every accepted HTML trigger is logged with its force flag, rejected ones are not',
+  );
 });
