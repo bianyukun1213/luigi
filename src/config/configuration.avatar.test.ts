@@ -143,6 +143,23 @@ test('credentials in the JSON document are used and take precedence over the env
   });
   assert.equal('sessionToken' in (noMixedSession.avatarStorage?.credentials ?? {}), false);
 
+  const blankSession = parseConfiguration(
+    text({
+      avatarStorage: validStorage({
+        credentials: {
+          accessKeyId: 'FILEKEY',
+          secretAccessKey: 'FILESECRET',
+          sessionToken: '   ',
+        },
+      }),
+    }),
+    { env: AWS_ENV },
+  );
+  assert.deepEqual(blankSession.avatarStorage?.credentials, {
+    accessKeyId: 'FILEKEY',
+    secretAccessKey: 'FILESECRET',
+  });
+
   const envFallback = parseConfiguration(
     text({ avatarStorage: validStorage({ credentials: null }) }),
     { env: AWS_ENV },
@@ -164,11 +181,15 @@ test('malformed credentials in the JSON document fail naming the setting without
     ['avatarStorage.credentials.secretAccessKey', { accessKeyId: 'k', secretAccessKey: 42 }],
     [
       'avatarStorage.credentials.sessionToken',
-      { accessKeyId: 'k', secretAccessKey: 's', sessionToken: '  ' },
+      { accessKeyId: 'k', secretAccessKey: 's', sessionToken: 42 },
     ],
     [
-      'avatarStorage.credentials.sessionToken',
-      { accessKeyId: 'k', secretAccessKey: 's', sessionToken: 42 },
+      'avatarStorage.credentials.sessiontoken',
+      { accessKeyId: 'k', secretAccessKey: 's', sessiontoken: 'typo' },
+    ],
+    [
+      'avatarStorage.credentials.accessKey',
+      { accessKey: 'k', accessKeyId: 'k', secretAccessKey: 's' },
     ],
   ];
   for (const [setting, credentials] of cases) {

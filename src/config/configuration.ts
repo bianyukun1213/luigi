@@ -582,7 +582,7 @@ function parseAvatarStorage(
   const region = parseAvatarRegion(object['region']);
   const keyPrefix = parseAvatarKeyPrefix(object['keyPrefix']);
   const forcePathStyle = parseAvatarForcePathStyle(object['forcePathStyle']);
-  const credentials = parseAvatarCredentials(object['credentials'], env);
+  const credentials = resolveAvatarCredentials(object['credentials'], env);
 
   return {
     endpoint,
@@ -759,7 +759,35 @@ function parseAvatarForcePathStyle(value: unknown): boolean {
   return value;
 }
 
-function parseAvatarCredentials(
+const AVATAR_CREDENTIAL_FIELDS: ReadonlySet<string> = new Set([
+  'accessKeyId',
+  'secretAccessKey',
+  'sessionToken',
+]);
+
+function nonEmptyCredential(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function avatarCredentials(
+  accessKeyId: string,
+  secretAccessKey: string,
+  sessionToken: string | undefined,
+): AvatarStorageCredentials {
+  return {
+    accessKeyId,
+    secretAccessKey,
+    ...(sessionToken === undefined ? {} : { sessionToken }),
+  };
+}
+
+/**
+ * Pick the credential source: the JSON block wins when present, otherwise the
+ * AWS environment variables. The two sources are never mixed.
+ */
+function resolveAvatarCredentials(
   value: unknown,
   env: Readonly<Record<string, string | undefined>>,
 ): AvatarStorageCredentials {
@@ -771,63 +799,58 @@ function parseAvatarCredentials(
       );
     }
     const object = value as Record<string, unknown>;
+    for (const name of Object.keys(object)) {
+      if (!AVATAR_CREDENTIAL_FIELDS.has(name)) {
+        const setting = `avatarStorage.credentials.${name}`;
+        throw new ConfigurationError(setting, `${setting} is not a recognized setting`);
+      }
+    }
     const required = (name: 'accessKeyId' | 'secretAccessKey'): string => {
-      const raw = object[name];
-      const setting = `avatarStorage.credentials.${name}`;
-      if (typeof raw !== 'string' || raw.trim() === '') {
+      const credential = nonEmptyCredential(object[name]);
+      if (credential === undefined) {
+        const setting = `avatarStorage.credentials.${name}`;
         throw new ConfigurationError(
           setting,
           `${setting} must be a non-empty string when avatarStorage.credentials is present`,
         );
       }
-      return raw.trim();
+      return credential;
     };
     const accessKeyId = required('accessKeyId');
     const secretAccessKey = required('secretAccessKey');
     const rawSessionToken = object['sessionToken'];
     let sessionToken: string | undefined;
     if (rawSessionToken !== undefined && rawSessionToken !== null) {
-      if (typeof rawSessionToken !== 'string' || rawSessionToken.trim() === '') {
+      if (typeof rawSessionToken !== 'string') {
         throw new ConfigurationError(
           'avatarStorage.credentials.sessionToken',
-          'avatarStorage.credentials.sessionToken must be a non-empty string when present',
+          'avatarStorage.credentials.sessionToken must be a string when present',
         );
       }
-      sessionToken = rawSessionToken.trim();
+      sessionToken = nonEmptyCredential(rawSessionToken);
     }
-    return {
-      accessKeyId,
-      secretAccessKey,
-      ...(sessionToken === undefined ? {} : { sessionToken }),
-    };
+    return avatarCredentials(accessKeyId, secretAccessKey, sessionToken);
   }
 
-  const read = (name: string): string | undefined => {
-    const raw = env[name];
-    if (typeof raw !== 'string') return undefined;
-    const trimmed = raw.trim();
-    return trimmed === '' ? undefined : trimmed;
-  };
-  const accessKeyId = read('AWS_ACCESS_KEY_ID');
+  const accessKeyId = nonEmptyCredential(env['AWS_ACCESS_KEY_ID']);
   if (accessKeyId === undefined) {
     throw new ConfigurationError(
       'AWS_ACCESS_KEY_ID',
       'AWS_ACCESS_KEY_ID is required in the environment when avatarStorage is configured without avatarStorage.credentials',
     );
   }
-  const secretAccessKey = read('AWS_SECRET_ACCESS_KEY');
+  const secretAccessKey = nonEmptyCredential(env['AWS_SECRET_ACCESS_KEY']);
   if (secretAccessKey === undefined) {
     throw new ConfigurationError(
       'AWS_SECRET_ACCESS_KEY',
       'AWS_SECRET_ACCESS_KEY is required in the environment when avatarStorage is configured without avatarStorage.credentials',
     );
   }
-  const sessionToken = read('AWS_SESSION_TOKEN');
-  return {
+  return avatarCredentials(
     accessKeyId,
     secretAccessKey,
-    ...(sessionToken === undefined ? {} : { sessionToken }),
-  };
+    nonEmptyCredential(env['AWS_SESSION_TOKEN']),
+  );
 }
 
 function requireNonEmptyString(object: Record<string, unknown>, name: string): string {

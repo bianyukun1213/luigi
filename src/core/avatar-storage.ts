@@ -44,7 +44,7 @@ export interface AvatarUploader {
   publicUrl(key: string): string;
 }
 
-/** The S3 credentials read from the environment; never part of the JSON file. */
+/** S3 credentials supplied by the JSON configuration or the AWS environment. */
 export interface AvatarStorageCredentials {
   readonly accessKeyId: string;
   readonly secretAccessKey: string;

@@ -30,8 +30,9 @@ npm run typecheck
 ## Running the service
 
 `luigi serve` starts one process that owns the HTTP listener, polling, and
-delivery. Non-secret settings live in one hand-written JSON file passed with
-`--config`; the default is `./luigi.config.json` in the working directory.
+delivery. Settings live in one hand-written JSON file passed with `--config`;
+the default is `./luigi.config.json` in the working directory. Optional avatar
+storage credentials may live in that file or in the AWS environment variables.
 [`luigi.config.example.json`](luigi.config.example.json) is the starter sample
 used by the deployment procedure in [`docs/deployment.md`](docs/deployment.md);
 optional settings are described in the table below.
