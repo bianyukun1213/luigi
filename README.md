@@ -306,7 +306,7 @@ service is not running.
 `blocklist add`, `blocklist remove` and `blocklist list` manage the
 per-channel account blocklist through the running service's authenticated admin
 API. A scope is `<extensionId>:<channelKey>` (for example
-`telegram:channel:-1001111` or `mastodon:@alice@instance`) and an author
+`telegram:channel:-1001111` or `mastodon:mastodon:instance.example:123`) and an author
 identity is the extension's canonical value (for example `telegram:520334623`).
 `list` prints one `<scope> <authorIdentity>` line per entry in deterministic
 order and says so when empty; add and remove print confirmations. Invalid input

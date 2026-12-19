@@ -288,6 +288,13 @@ export interface AuthorProfile {
 export interface NormalizedInteraction {
   /** Comparable to `SiloIdentity.accountId`, to drop the user's own actions. */
   readonly authorIdentity: string;
+  /**
+   * Optional stable native identifier of the author, unique within this
+   * extension and opaque to the core. It survives changes to the author's
+   * handle, display name and avatar; an extension whose silo supplies none
+   * omits it and keeps per-interaction profiles.
+   */
+  readonly authorNativeId?: string;
   /** Optional presentation data; an extension that omits it stays valid. */
   readonly authorProfile?: AuthorProfile;
   /** Rendered into the source page. */
