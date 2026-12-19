@@ -3,6 +3,7 @@ import { MASTODON_DISPLAY_NAME, mastodonExtension } from './mastodon.ts';
 import type { MastodonExtensionOptions } from './mastodon.ts';
 import { telegramExtension } from './telegram.ts';
 import type { TelegramExtensionOptions } from './telegram.ts';
+import { parseTelegramCommandMessages } from './command-messages.ts';
 
 /**
  * The extensions a shipped `luigi serve` process knows.
@@ -44,11 +45,14 @@ function mastodonSettings(value: unknown): MastodonExtensionOptions {
 }
 
 function telegramSettings(value: unknown): TelegramExtensionOptions {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return {};
-  }
-  const record = value as Record<string, unknown>;
+  const record =
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
   const string = (name: string): string | undefined =>
     typeof record[name] === 'string' ? record[name] : undefined;
-  return { apiBaseUrl: string('apiBaseUrl') };
+  return {
+    apiBaseUrl: string('apiBaseUrl'),
+    commandMessages: parseTelegramCommandMessages(record['commandMessages']),
+  };
 }

@@ -12,6 +12,7 @@ import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import type { CredentialFlow, SiloIdentity } from '../extension/interface.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension } from '../fixtures/fake-extension.ts';
 import { TEST_ENCRYPTION_KEY, testCredentialCipher } from '../fixtures/harness.ts';
@@ -47,6 +48,7 @@ function configuration(dataDirectory: string, overrides: Record<string, unknown>
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: ADMIN_TOKEN,
+      extensions: REQUIRED_EXTENSIONS,
       ...overrides,
     }),
   );
@@ -128,6 +130,7 @@ async function startConfigured(
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
       adminToken: ADMIN_TOKEN,
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );
@@ -262,6 +265,7 @@ test('with the service not running, CLI commands exit non-zero with a clear mess
       dataDir: join(directory, 'data'),
       listen: `127.0.0.1:${port}`,
       adminToken: ADMIN_TOKEN,
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );
@@ -336,6 +340,7 @@ test('every admin request the CLI makes carries the management token in its Auth
       dataDir: join(directory, 'data'),
       listen: `127.0.0.1:${port}`,
       adminToken: ADMIN_TOKEN,
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );

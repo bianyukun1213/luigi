@@ -16,6 +16,7 @@ import { inspectAvatarImage } from '../core/avatar.ts';
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import {
@@ -101,6 +102,7 @@ function configuration(
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: 'management-secret',
+      extensions: REQUIRED_EXTENSIONS,
       ...overrides,
     }),
     { env },
@@ -757,6 +759,7 @@ test('startConfiguredService passes environment credentials to avatarStorage and
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: 'management-secret',
+      extensions: REQUIRED_EXTENSIONS,
       avatarStorage: {
         endpoint: s3.origin,
         bucket: 'bucket-name',

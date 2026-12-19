@@ -12,6 +12,7 @@ import { normalizeBasePath } from '../core/opaque-id.ts';
 export type { AvatarStorageCredentials } from '../core/avatar-storage.ts';
 import { canonicalDomain } from '../core/own-sites.ts';
 import type { OutboundProxy } from '../delivery/guarded-fetch.ts';
+import { validateExtensionSettings } from '../extensions/configuration.ts';
 
 /**
  * The one hand-written JSON configuration file (ADR-0009).
@@ -504,13 +505,24 @@ function parseLogZippedArchive(value: unknown): boolean {
 }
 
 function parseExtensions(value: unknown): Readonly<Record<string, unknown>> | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined) {
+    // Required extension settings are validated even when the whole block is absent.
+    validateExtensionSettings(
+      {},
+      (setting, message) => new ConfigurationError(setting, message),
+    );
+    return undefined;
+  }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new ConfigurationError(
       'extensions',
       'extensions must be a JSON object keyed by extension id',
     );
   }
+  validateExtensionSettings(
+    value as Readonly<Record<string, unknown>>,
+    (setting, message) => new ConfigurationError(setting, message),
+  );
   return value as Readonly<Record<string, unknown>>;
 }
 

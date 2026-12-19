@@ -9,6 +9,7 @@ import { parseConfiguration } from '../config/configuration.ts';
 import { adminRootPath, publicBasePath } from '../core/opaque-id.ts';
 import type { AnyExtension } from '../extension/registry.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { ADMIN_COOKIE_NAME } from '../http/admin.ts';
 import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
 import type { ServiceOptions } from '../service/service.ts';
@@ -186,6 +187,7 @@ export function runningService<E extends object = Record<string, FakeExtension>>
         dataDir: dataDirectory,
         listen: '127.0.0.1:0',
         adminToken,
+        extensions: REQUIRED_EXTENSIONS,
         ...(avatarStorage === undefined
           ? {}
           : {
@@ -232,6 +234,7 @@ export function runningService<E extends object = Record<string, FakeExtension>>
           dataDir: dataDirectory,
           listen: `127.0.0.1:${service.address.port}`,
           adminToken,
+          extensions: REQUIRED_EXTENSIONS,
         }),
         'utf8',
       );

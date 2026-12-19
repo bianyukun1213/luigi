@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { TEST_ENCRYPTION_KEY } from '../fixtures/harness.ts';
 import { ConfigurationError, loadConfiguration, loadServiceSettings, parseConfiguration } from './configuration.ts';
 
@@ -21,6 +22,7 @@ function text(overrides: Record<string, unknown> = {}): string {
     dataDir: 'data',
     listen: '127.0.0.1:3000',
     adminToken: 'management-secret',
+    extensions: REQUIRED_EXTENSIONS,
     ...overrides,
   });
 }

@@ -13,6 +13,7 @@ import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { isLoopbackAddress } from '../core/address-guard.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { TEST_ENCRYPTION_KEY, countingIds, item, link, testCredentialCipher } from '../fixtures/harness.ts';
 import { CollectingLogger, ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
@@ -293,6 +294,7 @@ function deploymentConfig(dataDirectory: string) {
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: 'deployment-management-token',
+      extensions: REQUIRED_EXTENSIONS,
     }),
   );
 }
@@ -313,6 +315,7 @@ test('a second process on a live data directory is refused and a restart does no
         dataDir: dataDirectory,
         listen: '127.0.0.1:0',
         adminToken: 'deployment-management-token',
+        extensions: REQUIRED_EXTENSIONS,
       }),
       'utf8',
     );

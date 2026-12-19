@@ -700,6 +700,10 @@ export class InMemoryRepository implements Repository {
   }
 
   async addBlocklistEntry(key: BlocklistEntryKey): Promise<AddBlocklistEntryResult> {
+    return this.addBlocklistEntryIfAbsent(key);
+  }
+
+  async addBlocklistEntryIfAbsent(key: BlocklistEntryKey): Promise<AddBlocklistEntryResult> {
     const mapKey = this.#blocklistKey(key);
     const existing = this.#blocklistEntries.get(mapKey);
     if (existing !== undefined) {

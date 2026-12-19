@@ -9,6 +9,7 @@ import { parseConfiguration } from '../config/configuration.ts';
 import type { Configuration } from '../config/configuration.ts';
 import { runCli } from '../cli.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { TEST_ENCRYPTION_KEY, testCredentialCipher } from '../fixtures/harness.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
@@ -34,6 +35,7 @@ function configuration(dataDirectory: string, overrides: Record<string, unknown>
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: ADMIN_TOKEN,
+      extensions: REQUIRED_EXTENSIONS,
       ...overrides,
     }),
   );
@@ -66,6 +68,7 @@ async function startConfigured(
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
       adminToken: ADMIN_TOKEN,
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );
@@ -247,6 +250,7 @@ test('import-mappings with the service not running exits non-zero and names the 
       dataDir: join(directory, 'data'),
       listen: `127.0.0.1:${port}`,
       adminToken: ADMIN_TOKEN,
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );

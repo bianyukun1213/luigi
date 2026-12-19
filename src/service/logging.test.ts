@@ -22,6 +22,7 @@ import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { NoopTransport } from '../delivery/noop-transport.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import {
   TEST_ENCRYPTION_KEY,
@@ -85,6 +86,7 @@ function writeConfig(directory: string, extra: Record<string, unknown> = {}): st
         dataDir: 'data',
         listen: '127.0.0.1:0',
         adminToken: 'management-secret',
+        extensions: REQUIRED_EXTENSIONS,
         ...extra,
       },
       null,
@@ -898,6 +900,7 @@ function directConfig(directory: string, logging: Record<string, unknown>) {
       dataDir: 'data',
       listen: '127.0.0.1:0',
       adminToken: 'management-secret',
+      extensions: REQUIRED_EXTENSIONS,
       logging,
     }),
     { baseDir: directory },

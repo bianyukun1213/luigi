@@ -182,8 +182,53 @@ export interface Fetched<Item> {
   readonly item: Item;
 }
 
+/** The account-wide state change an extension can report for the polled account's own author. */
+export type AccountControlIntent = 'disable' | 'enable';
+
+/** The four stable outcomes of an account-control transition the core applied. */
+export type AccountControlOutcome =
+  | 'newlyDisabled'
+  | 'alreadyDisabled'
+  | 'newlyEnabled'
+  | 'alreadyEnabled';
+
+/**
+ * An extension-reported request to change the blocklist state of the author
+ * who sent it. The extension never reads or writes blocklist state itself: the
+ * core applies the transition and supplies the outcome back when it asks the
+ * extension to write the confirmation.
+ */
+export interface AccountControlRequest {
+  /** Canonical author identity of the authenticated sender. */
+  readonly authorIdentity: string;
+  readonly intent: AccountControlIntent;
+  /**
+   * Extension-owned opaque reference the core hands back unchanged when it asks
+   * for the confirmation, e.g. the reply chat and language. The core never
+   * interprets it.
+   */
+  readonly replyRef?: string;
+}
+
+/**
+ * One element of the ordered fetch stream: an ordinary fetched item or a
+ * generic account-control request. Extensions that emit only items keep using
+ * `FetchResult.items` and may leave the stream absent.
+ */
+export type FetchStreamEntry<Item> =
+  | { readonly kind: 'item'; readonly item: Fetched<Item> }
+  | { readonly kind: 'account-control'; readonly request: AccountControlRequest };
+
 export interface FetchResult<Item> {
   readonly items: readonly Fetched<Item>[];
+  /**
+   * Optional ordered stream of ordinary items and account-control requests.
+   * When present, the core consumes this stream in order instead of `items`;
+   * an earlier element is never affected by a later control request. `items`
+   * still lists the ordinary fetched items in the same order. An extension
+   * that emits only items leaves this absent and remains valid.
+   */
+  readonly stream?: readonly FetchStreamEntry<Item>[];
   /**
    * The cursor to hand back verbatim on the next poll. Absent leaves the stored
    * cursor alone: the core does not interpret the cursor, so it cannot decide
@@ -458,6 +503,25 @@ export interface SiloExtension<Item> {
     authorNativeId: string,
     credential: string,
   ): Promise<AuthorProfileResult>;
+
+  /**
+   * Optional write-back of the confirmation for an account-control request the
+   * core applied. The core calls this after the blocklist transition has
+   * committed, once for the computed outcome, with the original request
+   * (including its opaque `replyRef`) and the outcome. The extension selects
+   * any configured text and performs its own silo/API call; the core supplies
+   * no wording and never learns the silo's command syntax or message shape.
+   * A confirmation failure must not undo or fail the already-committed
+   * transition, and the extension owns redacting its diagnostics. Extensions
+   * that never emit account-control requests may omit this method.
+   */
+  writeAccountControlConfirmation?(
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    request: AccountControlRequest,
+    outcome: AccountControlOutcome,
+    credential: string,
+  ): Promise<void>;
 
   readonly classify: Classify<Item>;
   readonly normalize: Normalize<Item>;
