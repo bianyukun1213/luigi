@@ -57,6 +57,16 @@ export interface WalkthroughOptions {
   readonly credentialCipher?: CredentialCipher;
   readonly avatarStorage?: AvatarUploader;
   readonly onAvatarWork?: () => void;
+  /** Jitter source for author refresh due times. Defaults to Math.random. */
+  readonly random?: () => number;
+  /** The most due authors one automatic author refresh pass starts. */
+  readonly authorRefreshBatchSize?: number;
+  /** The most automatic author refreshes one pass keeps in flight together. */
+  readonly authorRefreshConcurrency?: number;
+  /** Supply the storage (for example SQLite) instead of the default in-memory repository. */
+  readonly repo?: Repository;
+  /** Supply the clock the supplied repository also uses. */
+  readonly clock?: FakeClock;
 }
 
 export interface Walkthrough {
@@ -113,6 +123,8 @@ export interface ItemSpec {
   readonly id?: string;
   readonly classified?: Classification | string;
   readonly author?: string;
+  /** Extension-supplied stable author native id; absent keeps per-interaction behaviour. */
+  readonly nativeId?: string;
   readonly body?: string;
   readonly siloUrl?: string;
   readonly publishedAt?: Date | string;
@@ -132,6 +144,7 @@ export function item(spec: ItemSpec = {}): FakeItem {
     classification: spec.classified === undefined ? 'like-of' : spec.classified,
     normalized: {
       authorIdentity: spec.author ?? '@bob@fake.example',
+      ...(spec.nativeId === undefined ? {} : { authorNativeId: spec.nativeId }),
       body: spec.body ?? 'What a lovely post.',
       siloUrl: spec.siloUrl ?? 'https://fake.example/@bob/1',
       publishedAt: new Date(spec.publishedAt ?? '2026-01-01T00:00:00.000Z'),
@@ -144,8 +157,8 @@ export function item(spec: ItemSpec = {}): FakeItem {
 }
 
 export async function walkthrough(options: WalkthroughOptions = {}): Promise<Walkthrough> {
-  const clock = new FakeClock(options.now ?? '2026-01-01T00:00:00.000Z');
-  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const clock = options.clock ?? new FakeClock(options.now ?? '2026-01-01T00:00:00.000Z');
+  const repo = options.repo ?? new InMemoryRepository({ clock, newId: countingIds('rec') });
   const registry = new ExtensionRegistry();
   const logger = new CollectingLogger();
   const transport = options.transport ?? new ScriptedTransport();
@@ -175,6 +188,13 @@ export async function walkthrough(options: WalkthroughOptions = {}): Promise<Wal
     credentialCipher,
     ...(options.avatarStorage === undefined ? {} : { avatarStorage: options.avatarStorage }),
     ...(options.onAvatarWork === undefined ? {} : { onAvatarWork: options.onAvatarWork }),
+    ...(options.random === undefined ? {} : { random: options.random }),
+    ...(options.authorRefreshBatchSize === undefined
+      ? {}
+      : { authorRefreshBatchSize: options.authorRefreshBatchSize }),
+    ...(options.authorRefreshConcurrency === undefined
+      ? {}
+      : { authorRefreshConcurrency: options.authorRefreshConcurrency }),
   });
 
   const account = await pipeline.connectAccount({

@@ -1,5 +1,7 @@
 import type { LinkRef, LossWindow, SiloIdentity } from '../extension/interface.ts';
 import type { AvatarMediaType } from '../core/avatar.ts';
+import type { AuthorProfileValues } from '../core/author-profile.ts';
+import type { AuthorRefreshState } from '../core/author-refresh.ts';
 import type { InteractionKind } from '../core/interaction-types.ts';
 
 /**
@@ -13,8 +15,9 @@ import type { InteractionKind } from '../core/interaction-types.ts';
  * detail: the pipeline relies on `(extension, identity account)` being unique
  * globally, on `(silo account, silo item id)` and
  * `(source page, target url)` being unique, on one source page per interaction,
- * and on a source page's opaque identifier being unique. Silently accepting a
- * second row is how a duplicate mention starts.
+ * on a source page's opaque identifier being unique, and on one author per
+ * `(extension, author native id)`. Silently accepting a second row is how a
+ * duplicate mention starts.
  */
 
 export interface SiloAccountRecord {
@@ -56,6 +59,13 @@ export interface SiloAccountRecord {
    */
   readonly credentialError?: string;
   /**
+   * Earliest time this account may make another author refresh request, from a
+   * `SiloError.retryAfterMs` hint the silo sent for this account. Absent or in
+   * the past means no active provider-requested cooldown. Persisted so a restart
+   * keeps honouring the provider's limit.
+   */
+  readonly refreshRetryAfterAt?: Date;
+  /**
    * Periods of unrecoverable interaction loss reported by the extension and
    * merged by the poll pipeline. Kept on the account so the admin view can show
    * the gap after a restart as well as during the run that discovered it.
@@ -73,6 +83,12 @@ export interface InteractionRecord {
    * classified as nothing gets no record at all (ADR-0008). */
   readonly kind: InteractionKind;
   readonly authorIdentity: string;
+  /**
+   * The shared author record this interaction belongs to, when the extension
+   * supplied a stable author native id. Absent for extensions without one.
+   * The interaction keeps its own rendered profile snapshot either way.
+   */
+  readonly authorId?: string;
   /** Presentation data captured with the interaction; undefined when absent or empty. */
   readonly authorDisplayName?: string;
   readonly authorHandle?: string;
@@ -93,6 +109,86 @@ export interface InteractionRecord {
   readonly contentHash: string;
   readonly createdAt: Date;
   readonly updatedAt: Date;
+}
+
+/**
+ * One durable author record: the latest observed profile of one silo author,
+ * keyed within an extension by the extension's opaque author native id. Every
+ * silo account of the extension shares the record, and it survives the
+ * tombstoning of all of its source pages.
+ *
+ * The three text fields hold the latest observed values only; an absent value
+ * means the page falls through display name, handle and author identity. The
+ * avatar URL and version are the author's current uploaded avatar, copied into
+ * every live interaction snapshot. `refresh` is the author refresh bookkeeping:
+ * the last attempt and last success, the next due time, the consecutive
+ * temporary-failure count with its last error, and the permanent-unavailable
+ * mark. Refresh bookkeeping writes never move `updatedAt`, which stays the
+ * last profile/avatar write time.
+ */
+export interface AuthorRecord {
+  readonly id: string;
+  readonly extensionId: string;
+  /** Extension-supplied stable native id, unique within the extension. */
+  readonly authorNativeId: string;
+  /** The canonical comparable author identity derived from the native id. */
+  readonly authorIdentity: string;
+  readonly displayName?: string;
+  readonly handle?: string;
+  readonly profileUrl?: string;
+  /** Final public URL of the uploaded avatar; kept when later observations omit a candidate. */
+  readonly avatarUrl?: string;
+  /**
+   * Monotonic author avatar version. A pending avatar job records the version
+   * it was created for; a completion for an older version is discarded.
+   */
+  readonly avatarVersion: number;
+  /** Persisted author refresh state; `consecutiveFailures` is always present. */
+  readonly refresh: AuthorRefreshState;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+/** The fields a caller supplies when recording a new author. */
+export type NewAuthor = Omit<
+  AuthorRecord,
+  'id' | 'createdAt' | 'updatedAt' | 'avatarVersion' | 'refresh'
+> & {
+  readonly avatarVersion?: number;
+  /** Starting refresh bookkeeping; omitted means a zero failure count and no schedule. */
+  readonly refresh?: Partial<AuthorRefreshState>;
+};
+
+export interface ListAuthorsOptions {
+  /** Return only authors recorded for this extension id. */
+  readonly extensionId?: string;
+}
+
+/**
+ * What one application of an observed author profile did. `author` is the
+ * author record afterwards. `changed` is false when the author already held
+ * these values and every live snapshot matched: nothing was written and no
+ * timestamp advanced. `interactionsUpdated` counts the live interaction
+ * snapshots rewritten.
+ */
+export interface AuthorProfileApplication {
+  readonly author: AuthorRecord;
+  readonly changed: boolean;
+  readonly interactionsUpdated: number;
+}
+
+/**
+ * The one author listing order both repositories share: extension id, then
+ * author native id, all ascending by code unit.
+ */
+export function compareAuthors(
+  left: Pick<AuthorRecord, 'extensionId' | 'authorNativeId'>,
+  right: Pick<AuthorRecord, 'extensionId' | 'authorNativeId'>,
+): number {
+  return (
+    compareText(left.extensionId, right.extensionId) ||
+    compareText(left.authorNativeId, right.authorNativeId)
+  );
 }
 
 /**
@@ -276,13 +372,13 @@ export const AVATAR_JOB_MODES = ['download', 'upload'] as const;
 export type AvatarJobMode = (typeof AVATAR_JOB_MODES)[number];
 
 /**
- * One durable unit of pending avatar work for an interaction: either a
- * descriptor still to download, or validated bytes waiting to be uploaded.
- * There is at most one job per interaction.
+ * One durable unit of pending avatar work for an author: either a descriptor
+ * still to download, or validated bytes waiting to be uploaded. There is at
+ * most one job per author.
  */
 export interface AvatarJobRecord {
   readonly id: string;
-  readonly interactionId: string;
+  readonly authorId: string;
   readonly mode: AvatarJobMode;
   /** Download mode: an extension-owned, credential-free retry descriptor. */
   readonly descriptor?: string;
@@ -329,6 +425,83 @@ export interface Repository {
   listSiloAccounts(): Promise<SiloAccountRecord[]>;
   updateSiloAccount(account: SiloAccountRecord): Promise<void>;
 
+  // Authors.
+  /**
+   * Insert a new author. Throws `UniqueViolationError` when
+   * `(extensionId, authorNativeId)` is already recorded.
+   */
+  createAuthor(author: NewAuthor): Promise<AuthorRecord>;
+  getAuthor(id: string): Promise<AuthorRecord | undefined>;
+  findAuthorByNativeId(
+    extensionId: string,
+    authorNativeId: string,
+  ): Promise<AuthorRecord | undefined>;
+  /** Authors in `(extensionId, authorNativeId)` ascending order, optionally filtered. */
+  listAuthors(options?: ListAuthorsOptions): Promise<AuthorRecord[]>;
+  /** Every interaction that points at this author, in creation order. */
+  listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]>;
+  /**
+   * Whether this author has at least one live source page for a non-own
+   * interaction. Own posts and tombstoned source pages do not count.
+   */
+  authorHasLiveSourcePage(authorId: string): Promise<boolean>;
+  /**
+   * Advance an author's avatar version by one when it is still
+   * `expectedVersion`, copying the new version into every live interaction
+   * snapshot of that author. Tombstoned snapshots are left untouched. Returns
+   * the updated author, or undefined when the author is gone or its version
+   * moved on (in which case nothing is written).
+   */
+  advanceAuthorAvatarVersion(
+    authorId: string,
+    expectedVersion: number,
+  ): Promise<AuthorRecord | undefined>;
+  /**
+   * Write the public URL of a completed avatar upload onto the author and on
+   * every live interaction snapshot of that author, when the author's avatar
+   * version is still `version`. Returns false and writes nothing for a stale
+   * completion, a missing author or a version mismatch.
+   */
+  completeAuthorAvatar(authorId: string, version: number, url: string): Promise<boolean>;
+  /**
+   * Apply one observed author profile: replace the author's latest display
+   * name, handle and profile URL, and copy the values into every live
+   * interaction snapshot of that author. The read, the author write and the
+   * fan-out are one serialized step, so two observations cannot leave the
+   * author and its live pages on different versions. Absent values clear the
+   * field on the author and on every live snapshot; avatar URL and avatar
+   * version are untouched. Tombstoned interactions, other authors and
+   * interactions without a live source page are not written. An unchanged
+   * profile writes nothing and advances no timestamp. Throws
+   * `NoSuchRecordError` when the author is gone.
+   */
+  applyAuthorProfile(
+    authorId: string,
+    profile: AuthorProfileValues,
+  ): Promise<AuthorProfileApplication>;
+
+  /**
+   * Replace one author's refresh bookkeeping: last attempt, last success, next
+   * due time, consecutive failure count with its last error, and the permanent
+   * unavailable mark. Profile values, avatar state and `updatedAt` are
+   * untouched. Optional fields left undefined are cleared. Throws
+   * `NoSuchRecordError` when the author is gone.
+   */
+  setAuthorRefreshState(
+    authorId: string,
+    refresh: AuthorRefreshState,
+  ): Promise<AuthorRecord>;
+  /**
+   * Clear an author's permanent-unavailable mark after a successful ordinary
+   * observation (a poll item or a source-page refetch) and resume the
+   * automatic schedule at `nextDueAt`; the failure count and last error clear
+   * with the mark. When the author is not marked unavailable this is a no-op
+   * that returns the record unchanged, so an ordinary observation never
+   * postpones an already scheduled refresh. Throws `NoSuchRecordError` when
+   * the author is gone.
+   */
+  clearAuthorUnavailable(authorId: string, nextDueAt: Date): Promise<AuthorRecord>;
+
   // Interactions.
   createInteraction(interaction: NewInteraction): Promise<InteractionRecord>;
   getInteraction(id: string): Promise<InteractionRecord | undefined>;
@@ -340,9 +513,9 @@ export interface Repository {
   updateInteraction(interaction: InteractionRecord): Promise<void>;
 
   // Avatar jobs.
-  /** Remove any existing job for the interaction and insert this one with a new id. */
+  /** Remove any existing job for the author and insert this one with a new id. */
   replaceAvatarJob(job: NewAvatarJob): Promise<AvatarJobRecord>;
-  getAvatarJob(interactionId: string): Promise<AvatarJobRecord | undefined>;
+  getAvatarJob(authorId: string): Promise<AvatarJobRecord | undefined>;
   /** Jobs whose next attempt is due, ascending nextAttemptAt then createdAt and id. */
   listDueAvatarJobs(now: Date): Promise<AvatarJobRecord[]>;
   /** The earliest next attempt across all jobs, or undefined when there are none. */

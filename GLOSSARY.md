@@ -35,7 +35,7 @@ _Avoid_: plugin, adapter, driver, connector
 **silo account**: One authenticated identity on one silo — a Mastodon account on one instance, a Telegram bot with access to one channel. A silo account is what `luigi` polls.
 _Avoid_: source, connection, profile
 
-**channel scope**: The identity under which one channel's **account blocklist** is stored: the extension id plus a stable native channel key supplied by the extension. The canonical spelling is `<extensionId>:<channelKey>`, split at the first colon; the native key may contain further colons. Telegram's key is `channel:<channelChatId>`, so a channel's scope is `telegram:channel:-1001111`. An extension without a channel structure falls back to the authenticated silo account's stable `identity.accountId` as the native key: a Mastodon account on the default extension is `mastodon:@alice@instance`, and an extension alias such as `mastodon-work` is a distinct scope. The scope is independent of the current bot connection, so reconnecting or replacing an account preserves its list.
+**channel scope**: The identity under which one channel's **account blocklist** is stored: the extension id plus a stable native channel key supplied by the extension. The canonical spelling is `<extensionId>:<channelKey>`, split at the first colon; the native key may contain further colons. Telegram's key is `channel:<channelChatId>`, so a channel's scope is `telegram:channel:-1001111`. An extension without a channel structure falls back to the authenticated silo account's stable `identity.accountId` as the native key: a Mastodon account on the default extension is `mastodon:mastodon:instance.example:123`, and an extension alias such as `mastodon-work` is a distinct scope. The scope is independent of the current bot connection, so reconnecting or replacing an account preserves its list.
 _Avoid_: channel, chat scope, bot account
 
 **user**: The one person a `luigi` instance serves: the person who runs it and who connects its **silo accounts**. A user may have several silo accounts across several silos.
@@ -56,7 +56,7 @@ _Avoid_: sub-comment, child mention
 **normalization**: An extension's pure, network-free transformation of one silo-native item into an **interaction**. Pure means the same input always yields the same output, which is what makes it testable in isolation.
 _Avoid_: conversion, mapping, adaptation
 
-**author native id**: A silo's stable identifier for one author, supplied by the extension: a Mastodon account's numeric id or a Telegram user's numeric id. It survives changes to the author's handle, display name and avatar.
+**author native id**: A silo's stable identifier for one author, supplied by the extension: a Mastodon account's `<instance host>:<account.id>` or a Telegram user's numeric id. It survives changes to the author's handle, display name and avatar.
 _Avoid_: username, handle, author identity
 
 **author**: A person or sender identity observed as the author of a recorded **interaction**. `luigi` keeps one author record for each author it has observed, holding the latest **author profile** and refresh bookkeeping; source pages render per-interaction profile snapshots.

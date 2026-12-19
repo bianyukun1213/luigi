@@ -6,13 +6,39 @@ The default `waitUntil` uses a Croner one-shot job at the absolute date. Abortin
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A caller can construct `ScheduledLoop` with the documented options and start it; the first pass runs immediately and later passes never overlap.
-- [ ] Fixed-cadence waiting is measured after the previous pass completes, and due-driven waiting chooses the earlier of the due time and idle ceiling while treating missing or past due times as the full idle wait.
-- [ ] `wake()` interrupts a wait, a wake during a pass causes exactly one immediate follow-up pass, repeated wakes collapse, and waking a non-running loop does nothing.
-- [ ] A failing pass or due-time query logs the configured failure message with `{ error: String(error) }`, stays alive and waits the idle interval; the four existing failure messages remain unchanged.
-- [ ] Start twice, stop before start, idempotent stop, stop during a wait/pass/query, restart after stop and external signal abort behave as specified.
-- [ ] `waitUntil` receives the exact absolute date and a fresh abort signal per wait; abort is a normal return; the Croner adapter uses one-shot dates, creates no job for an aborted signal and stops its job when aborted.
-- [ ] Delivery and discovery run through `ScheduledLoop` with their existing immediate start, intervals, error logs, shutdown and in-flight completion behaviour; `RepeatingLoop` is removed and `ServiceOptions.waitUntil` reaches both loops.
-- [ ] Focused tests cover the loop contract and adapter with a fake clock and controllable wait, plus one short real Croner delay/abort; existing service, delivery, discovery, admin and demo tests pass; typecheck passes; no production module outside the scheduling module imports Croner.
+- [x] A caller can construct `ScheduledLoop` with the documented options and start it; the first pass runs immediately and later passes never overlap.
+- [x] Fixed-cadence waiting is measured after the previous pass completes, and due-driven waiting chooses the earlier of the due time and idle ceiling while treating missing or past due times as the full idle wait.
+- [x] `wake()` interrupts a wait, a wake during a pass causes exactly one immediate follow-up pass, repeated wakes collapse, and waking a non-running loop does nothing.
+- [x] A failing pass or due-time query logs the configured failure message with `{ error: String(error) }`, stays alive and waits the idle interval; the four existing failure messages remain unchanged.
+- [x] Start twice, stop before start, idempotent stop, stop during a wait/pass/query, restart after stop and external signal abort behave as specified.
+- [x] `waitUntil` receives the exact absolute date and a fresh abort signal per wait; abort is a normal return; the Croner adapter uses one-shot dates, creates no job for an aborted signal and stops its job when aborted.
+- [x] Delivery and discovery run through `ScheduledLoop` with their existing immediate start, intervals, error logs, shutdown and in-flight completion behaviour; `RepeatingLoop` is removed and `ServiceOptions.waitUntil` reaches both loops.
+- [x] Focused tests cover the loop contract and adapter with a fake clock and controllable wait, plus one short real Croner delay/abort; existing service, delivery, discovery, admin and demo tests pass; typecheck passes; no production module outside the scheduling module imports Croner.
+
+## Comments
+
+Implemented on ticket commit `74b263921273827b3f7fd1991cb2ebf5635a7e06` and merged
+into `feat/scheduled-loop` in merge commit
+`bb2bb97eaed78f4c2b43101ea3f147b40175cc52` (no conflicts).
+
+Added `src/scheduling/scheduled-loop.ts` with `WaitUntil`, `ScheduledLoopOptions`,
+`ScheduledLoop` and the Croner-backed default wait, plus contract/adapter tests
+and service wiring tests. Delivery and own-site discovery now own `ScheduledLoop`
+instances; the private `RepeatingLoop` is removed and `ServiceOptions.waitUntil`
+reaches both loops. `croner` `^11.2.0` is a declared runtime dependency with the
+lockfile updated. `PollScheduler` and `AvatarWorker` were left for tickets 02/03.
+
+Verification after ticket merge: `npm run typecheck` passed; `npm test` passed
+605/605 tests.
+
+Code-review fixes landed on ticket commit
+`3908a9734a965efa44573d37caa46eddcd35e558` and were merged in
+`848be5a09a709e2a7d0f0cf6caedc8a3bf6fb7bf` (no conflicts): shared scheduling test
+doubles moved into `src/fixtures/test-doubles.ts`, the avatar-loop suite trimmed
+to its seam, stale comments corrected, and a rejected `waitUntil` now logs the
+configured failure instead of escaping as an unhandled rejection.
+
+Final verification on the merged integration branch: `npm run typecheck` passed;
+`npm test` passed 622/622 tests with 0 failures, 0 cancelled, 0 skipped, 0 todo.

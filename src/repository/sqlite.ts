@@ -6,6 +6,10 @@ import type { SQLInputValue, StatementResultingChanges } from 'node:sqlite';
 
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
+import { sameAuthorProfileValues } from '../core/author-profile.ts';
+import type { AuthorProfileValues } from '../core/author-profile.ts';
+import { normalizedAuthorRefreshState } from '../core/author-refresh.ts';
+import type { AuthorRefreshState } from '../core/author-refresh.ts';
 import { INTERACTION_KINDS } from '../core/interaction-types.ts';
 import { parseLossWindow } from '../core/loss-windows.ts';
 import type { Logger } from '../core/logger.ts';
@@ -16,6 +20,8 @@ import { DELIVERY_STATES, SOURCE_PAGE_STATES } from './interface.ts';
 import type {
   AccountBlocklistEntryRecord,
   AddBlocklistEntryResult,
+  AuthorProfileApplication,
+  AuthorRecord,
   AvatarJobRecord,
   BlocklistEntryKey,
   CrawledPageRecord,
@@ -23,7 +29,9 @@ import type {
   DiscoveryStateRecord,
   InteractionRecord,
   ListAccountBlocklistOptions,
+  ListAuthorsOptions,
   ListSyndicationMappingsOptions,
+  NewAuthor,
   NewAvatarJob,
   NewInteraction,
   NewSiloAccount,
@@ -36,7 +44,7 @@ import type {
   SyndicationMappingRecord,
   TargetRecord,
 } from './interface.ts';
-import { AVATAR_JOB_MODES, compareAccountBlocklistEntries } from './interface.ts';
+import { AVATAR_JOB_MODES, compareAccountBlocklistEntries, compareAuthors } from './interface.ts';
 import { SCHEMA_VERSION, initializeSchema } from './schema.ts';
 import type { Row } from './sqlite-values.ts';
 import {
@@ -154,11 +162,12 @@ export class SqliteRepository implements Repository {
       try {
         this.#db
           .prepare(
-            `INSERT INTO silo_accounts
+             `INSERT INTO silo_accounts
                (id, extension_id, identity_account, identity_json, credential,
                 cursor, last_polled_at, next_poll_at, poll_interval_ms, disabled_at,
-                disabled_reason, credential_error, loss_windows_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                disabled_reason, credential_error, loss_windows_json,
+                refresh_retry_after_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -174,6 +183,7 @@ export class SqliteRepository implements Repository {
             bindText(account.disabledReason),
             bindText(account.credentialError),
             bindOptionalJson(account.lossWindows),
+            bindInstant(account.refreshRetryAfterAt),
             toEpoch(this.#clock.now()),
           );
       } catch (error) {
@@ -210,7 +220,7 @@ export class SqliteRepository implements Repository {
              extension_id = ?, identity_account = ?, identity_json = ?,
              credential = ?, cursor = ?, last_polled_at = ?, next_poll_at = ?,
              poll_interval_ms = ?, disabled_at = ?, disabled_reason = ?,
-             credential_error = ?, loss_windows_json = ?
+             credential_error = ?, loss_windows_json = ?, refresh_retry_after_at = ?
            WHERE id = ?`,
         )
         .run(
@@ -226,9 +236,274 @@ export class SqliteRepository implements Repository {
           bindText(account.disabledReason),
           bindText(account.credentialError),
           bindOptionalJson(account.lossWindows),
+          bindInstant(account.refreshRetryAfterAt),
           account.id,
         );
       requireChanged(result, 'silo account', account.id);
+    });
+  }
+
+  // -- authors ---------------------------------------------------------------
+
+  async createAuthor(author: NewAuthor): Promise<AuthorRecord> {
+    return this.#write(() => {
+      const id = this.#newId();
+      const now = toEpoch(this.#clock.now());
+      const refresh = normalizedAuthorRefreshState(author.refresh);
+      try {
+        this.#db
+          .prepare(
+            `INSERT INTO authors
+               (id, extension_id, author_native_id, author_identity,
+                display_name, handle, profile_url, avatar_url, avatar_version,
+                last_refresh_attempt_at, last_refresh_success_at, next_refresh_at,
+                refresh_failures, last_refresh_error, unavailable_at,
+                created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            id,
+            author.extensionId,
+            author.authorNativeId,
+            author.authorIdentity,
+            bindText(author.displayName),
+            bindText(author.handle),
+            bindText(author.profileUrl),
+            bindText(author.avatarUrl),
+            author.avatarVersion ?? 0,
+            bindInstant(refresh.lastAttemptAt),
+            bindInstant(refresh.lastSuccessAt),
+            bindInstant(refresh.nextDueAt),
+            refresh.consecutiveFailures,
+            bindText(refresh.lastError),
+            bindInstant(refresh.unavailableAt),
+            now,
+            now,
+          );
+      } catch (error) {
+        if (!isUniqueViolationOn(error, 'authors.extension_id, authors.author_native_id')) {
+          throw error;
+        }
+        throw new UniqueViolationError(
+          'author',
+          `${author.extensionId} ${author.authorNativeId}`,
+        );
+      }
+      return this.#must(this.#readAuthor(id), 'author', id);
+    });
+  }
+
+  async getAuthor(id: string): Promise<AuthorRecord | undefined> {
+    return this.#readAuthor(id);
+  }
+
+  async findAuthorByNativeId(
+    extensionId: string,
+    authorNativeId: string,
+  ): Promise<AuthorRecord | undefined> {
+    const row = this.#one(
+      'SELECT * FROM authors WHERE extension_id = ? AND author_native_id = ?',
+      extensionId,
+      authorNativeId,
+    );
+    return row === undefined ? undefined : toAuthor(row);
+  }
+
+  async listAuthors(options: ListAuthorsOptions = {}): Promise<AuthorRecord[]> {
+    const rows =
+      options.extensionId === undefined
+        ? this.#all('SELECT * FROM authors')
+        : this.#all('SELECT * FROM authors WHERE extension_id = ?', options.extensionId);
+    return rows.map(toAuthor).sort(compareAuthors);
+  }
+
+  async listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]> {
+    return this.#all(
+      'SELECT * FROM interactions WHERE author_id = ? ORDER BY rowid',
+      authorId,
+    ).map(toInteraction);
+  }
+
+  async authorHasLiveSourcePage(authorId: string): Promise<boolean> {
+    const row = this.#one(
+      `SELECT 1 AS present
+         FROM interactions i
+         JOIN source_pages p ON p.interaction_id = i.id
+        WHERE i.author_id = ? AND i.kind != 'own-post' AND p.state = 'live'
+        LIMIT 1`,
+      authorId,
+    );
+    return row !== undefined;
+  }
+
+  async advanceAuthorAvatarVersion(
+    authorId: string,
+    expectedVersion: number,
+  ): Promise<AuthorRecord | undefined> {
+    return this.#write(() => {
+      const existing = this.#readAuthor(authorId);
+      if (existing === undefined || existing.avatarVersion !== expectedVersion) {
+        return undefined;
+      }
+      const now = toEpoch(this.#clock.now());
+      const nextVersion = expectedVersion + 1;
+      const result = this.#db
+        .prepare(
+          `UPDATE authors SET avatar_version = ?, updated_at = ?
+            WHERE id = ? AND avatar_version = ?`,
+        )
+        .run(nextVersion, now, authorId, expectedVersion);
+      if (changesOf(result) === 0) return undefined;
+      this.#db
+        .prepare(
+          `UPDATE interactions SET avatar_version = ?, updated_at = ?
+            WHERE author_id = ?
+              AND EXISTS (
+                SELECT 1 FROM source_pages
+                 WHERE source_pages.interaction_id = interactions.id
+                   AND source_pages.state = 'live'
+              )`,
+        )
+        .run(nextVersion, now, authorId);
+      return this.#readAuthor(authorId);
+    });
+  }
+
+  async completeAuthorAvatar(
+    authorId: string,
+    version: number,
+    url: string,
+  ): Promise<boolean> {
+    return this.#write(() => {
+      const existing = this.#readAuthor(authorId);
+      if (existing === undefined || existing.avatarVersion !== version) return false;
+      const now = toEpoch(this.#clock.now());
+      this.#db
+        .prepare('UPDATE authors SET avatar_url = ?, updated_at = ? WHERE id = ?')
+        .run(url, now, authorId);
+      this.#db
+        .prepare(
+          `UPDATE interactions SET author_avatar_url = ?, avatar_version = ?, updated_at = ?
+            WHERE author_id = ?
+              AND EXISTS (
+                SELECT 1 FROM source_pages
+                 WHERE source_pages.interaction_id = interactions.id
+                   AND source_pages.state = 'live'
+              )`,
+        )
+        .run(url, version, now, authorId);
+      return true;
+    });
+  }
+
+  async applyAuthorProfile(
+    authorId: string,
+    profile: AuthorProfileValues,
+  ): Promise<AuthorProfileApplication> {
+    return this.#write(() => {
+      const existing = this.#must(this.#readAuthor(authorId), 'author', authorId);
+      const now = toEpoch(this.#clock.now());
+      const authorChanged = !sameAuthorProfileValues(existing, profile);
+      if (authorChanged) {
+        this.#db
+          .prepare(
+            `UPDATE authors SET
+               display_name = ?, handle = ?, profile_url = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            bindText(profile.displayName),
+            bindText(profile.handle),
+            bindText(profile.profileUrl),
+            now,
+            authorId,
+          );
+      }
+      // Fan-out reaches exactly the live source pages of this author; a
+      // tombstone and another author's page are outside the join.
+      const live = this.#all(
+        `SELECT i.* FROM interactions i
+           JOIN source_pages p ON p.interaction_id = i.id
+          WHERE i.author_id = ? AND p.state = 'live'
+          ORDER BY i.rowid`,
+        authorId,
+      ).map(toInteraction);
+      const updateSnapshot = this.#db.prepare(
+        `UPDATE interactions SET
+           author_display_name = ?, author_handle = ?, author_profile_url = ?, updated_at = ?
+         WHERE id = ?`,
+      );
+      let interactionsUpdated = 0;
+      for (const interaction of live) {
+        if (
+          interaction.authorDisplayName === profile.displayName &&
+          interaction.authorHandle === profile.handle &&
+          interaction.authorProfileUrl === profile.profileUrl
+        ) {
+          continue;
+        }
+        updateSnapshot.run(
+          bindText(profile.displayName),
+          bindText(profile.handle),
+          bindText(profile.profileUrl),
+          now,
+          interaction.id,
+        );
+        interactionsUpdated += 1;
+      }
+      const author = authorChanged
+        ? this.#must(this.#readAuthor(authorId), 'author', authorId)
+        : existing;
+      return {
+        author,
+        changed: authorChanged || interactionsUpdated > 0,
+        interactionsUpdated,
+      };
+    });
+  }
+
+  async setAuthorRefreshState(
+    authorId: string,
+    refresh: AuthorRefreshState,
+  ): Promise<AuthorRecord> {
+    return this.#write(() => {
+      this.#must(this.#readAuthor(authorId), 'author', authorId);
+      const state = normalizedAuthorRefreshState(refresh);
+      this.#db
+        .prepare(
+          `UPDATE authors SET
+             last_refresh_attempt_at = ?, last_refresh_success_at = ?, next_refresh_at = ?,
+             refresh_failures = ?, last_refresh_error = ?, unavailable_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          bindInstant(state.lastAttemptAt),
+          bindInstant(state.lastSuccessAt),
+          bindInstant(state.nextDueAt),
+          state.consecutiveFailures,
+          bindText(state.lastError),
+          bindInstant(state.unavailableAt),
+          authorId,
+        );
+      return this.#must(this.#readAuthor(authorId), 'author', authorId);
+    });
+  }
+
+  async clearAuthorUnavailable(authorId: string, nextDueAt: Date): Promise<AuthorRecord> {
+    return this.#write(() => {
+      const existing = this.#must(this.#readAuthor(authorId), 'author', authorId);
+      if (existing.refresh.unavailableAt === undefined) {
+        return existing;
+      }
+      this.#db
+        .prepare(
+          `UPDATE authors SET
+             next_refresh_at = ?, refresh_failures = 0,
+             last_refresh_error = NULL, unavailable_at = NULL
+           WHERE id = ?`,
+        )
+        .run(toEpoch(nextDueAt), authorId);
+      return this.#must(this.#readAuthor(authorId), 'author', authorId);
     });
   }
 
@@ -238,15 +513,18 @@ export class SqliteRepository implements Repository {
     return this.#write(() => {
       const id = this.#newId();
       const now = toEpoch(this.#clock.now());
+      if (interaction.authorId !== undefined && this.#readAuthor(interaction.authorId) === undefined) {
+        throw new NoSuchRecordError('author', interaction.authorId);
+      }
       try {
         this.#db
           .prepare(
             `INSERT INTO interactions
-               (id, silo_account_id, silo_item_id, kind, author_identity,
+               (id, silo_account_id, silo_item_id, kind, author_identity, author_id,
                 author_display_name, author_handle, author_profile_url,
                 author_avatar_url, avatar_version, body,
                 silo_url, published_at, links_json, content_hash, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -254,6 +532,7 @@ export class SqliteRepository implements Repository {
             interaction.siloItemId,
             interaction.kind,
             interaction.authorIdentity,
+            bindText(interaction.authorId),
             bindText(interaction.authorDisplayName),
             bindText(interaction.authorHandle),
             bindText(interaction.authorProfileUrl),
@@ -305,10 +584,13 @@ export class SqliteRepository implements Repository {
 
   async updateInteraction(interaction: InteractionRecord): Promise<void> {
     await this.#write(() => {
+      if (interaction.authorId !== undefined && this.#readAuthor(interaction.authorId) === undefined) {
+        throw new NoSuchRecordError('author', interaction.authorId);
+      }
       const result = this.#db
         .prepare(
             `UPDATE interactions SET
-             silo_account_id = ?, silo_item_id = ?, kind = ?, author_identity = ?,
+             silo_account_id = ?, silo_item_id = ?, kind = ?, author_identity = ?, author_id = ?,
              author_display_name = ?, author_handle = ?, author_profile_url = ?,
              author_avatar_url = ?, avatar_version = ?, body = ?, silo_url = ?,
              published_at = ?, links_json = ?, content_hash = ?,
@@ -320,6 +602,7 @@ export class SqliteRepository implements Repository {
           interaction.siloItemId,
           interaction.kind,
           interaction.authorIdentity,
+          bindText(interaction.authorId),
           bindText(interaction.authorDisplayName),
           bindText(interaction.authorHandle),
           bindText(interaction.authorProfileUrl),
@@ -343,28 +626,24 @@ export class SqliteRepository implements Repository {
 
   async replaceAvatarJob(job: NewAvatarJob): Promise<AvatarJobRecord> {
     return this.#write(() => {
-      const interaction = this.#one(
-        'SELECT id FROM interactions WHERE id = ?',
-        job.interactionId,
-      );
-      if (interaction === undefined) {
-        throw new NoSuchRecordError('interaction', job.interactionId);
+      if (this.#readAuthor(job.authorId) === undefined) {
+        throw new NoSuchRecordError('author', job.authorId);
       }
       const id = this.#newId();
       const now = toEpoch(this.#clock.now());
       this.#db
-        .prepare('DELETE FROM avatar_jobs WHERE interaction_id = ?')
-        .run(job.interactionId);
+        .prepare('DELETE FROM avatar_jobs WHERE author_id = ?')
+        .run(job.authorId);
       this.#db
         .prepare(
           `INSERT INTO avatar_jobs
-             (id, interaction_id, mode, descriptor, bytes_blob, media_type, content_hash,
+             (id, author_id, mode, descriptor, bytes_blob, media_type, content_hash,
               snapshot_version, attempts, last_error, next_attempt_at, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
-          job.interactionId,
+          job.authorId,
           job.mode,
           bindText(job.descriptor),
           bindBytes(job.bytes),
@@ -381,10 +660,10 @@ export class SqliteRepository implements Repository {
     });
   }
 
-  async getAvatarJob(interactionId: string): Promise<AvatarJobRecord | undefined> {
+  async getAvatarJob(authorId: string): Promise<AvatarJobRecord | undefined> {
     const row = this.#one(
-      'SELECT * FROM avatar_jobs WHERE interaction_id = ?',
-      interactionId,
+      'SELECT * FROM avatar_jobs WHERE author_id = ?',
+      authorId,
     );
     return row === undefined ? undefined : toAvatarJob(row);
   }
@@ -409,13 +688,13 @@ export class SqliteRepository implements Repository {
       const result = this.#db
         .prepare(
           `UPDATE avatar_jobs SET
-             interaction_id = ?, mode = ?, descriptor = ?, bytes_blob = ?, media_type = ?,
+             author_id = ?, mode = ?, descriptor = ?, bytes_blob = ?, media_type = ?,
              content_hash = ?, snapshot_version = ?, attempts = ?, last_error = ?,
              next_attempt_at = ?, updated_at = ?
            WHERE id = ?`,
         )
         .run(
-          job.interactionId,
+          job.authorId,
           job.mode,
           bindText(job.descriptor),
           bindBytes(job.bytes),
@@ -882,6 +1161,11 @@ export class SqliteRepository implements Repository {
     return row === undefined ? undefined : toSiloAccount(row);
   }
 
+  #readAuthor(id: string): AuthorRecord | undefined {
+    const row = this.#one('SELECT * FROM authors WHERE id = ?', id);
+    return row === undefined ? undefined : toAuthor(row);
+  }
+
   #readInteraction(id: string): InteractionRecord | undefined {
     const row = this.#one('SELECT * FROM interactions WHERE id = ?', id);
     return row === undefined ? undefined : toInteraction(row);
@@ -926,6 +1210,7 @@ export class SqliteRepository implements Repository {
  */
 function toSiloAccount(row: Row): SiloAccountRecord {
   const lossWindows = lossWindowsAt(row, 'loss_windows_json');
+  const refreshRetryAfterAt = optionalInstantAt(row, 'refresh_retry_after_at');
   return {
     id: textAt(row, 'id'),
     extensionId: textAt(row, 'extension_id'),
@@ -938,6 +1223,7 @@ function toSiloAccount(row: Row): SiloAccountRecord {
     disabledAt: optionalInstantAt(row, 'disabled_at'),
     disabledReason: optionalTextAt(row, 'disabled_reason'),
     credentialError: optionalTextAt(row, 'credential_error'),
+    ...(refreshRetryAfterAt === undefined ? {} : { refreshRetryAfterAt }),
     ...(lossWindows === undefined ? {} : { lossWindows }),
     createdAt: instantAt(row, 'created_at'),
   };
@@ -969,12 +1255,14 @@ function toInteraction(row: Row): InteractionRecord {
   const authorHandle = optionalTextAt(row, 'author_handle');
   const authorProfileUrl = optionalTextAt(row, 'author_profile_url');
   const authorAvatarUrl = optionalTextAt(row, 'author_avatar_url');
+  const authorId = optionalTextAt(row, 'author_id');
   return {
     id: textAt(row, 'id'),
     siloAccountId: textAt(row, 'silo_account_id'),
     siloItemId: textAt(row, 'silo_item_id'),
     kind: oneOfAt(row, 'kind', INTERACTION_KINDS),
     authorIdentity: textAt(row, 'author_identity'),
+    ...(authorId === undefined ? {} : { authorId }),
     ...(authorDisplayName === undefined ? {} : { authorDisplayName }),
     ...(authorHandle === undefined ? {} : { authorHandle }),
     ...(authorProfileUrl === undefined ? {} : { authorProfileUrl }),
@@ -990,6 +1278,39 @@ function toInteraction(row: Row): InteractionRecord {
   };
 }
 
+function toAuthor(row: Row): AuthorRecord {
+  const displayName = optionalTextAt(row, 'display_name');
+  const handle = optionalTextAt(row, 'handle');
+  const profileUrl = optionalTextAt(row, 'profile_url');
+  const avatarUrl = optionalTextAt(row, 'avatar_url');
+  const lastAttemptAt = optionalInstantAt(row, 'last_refresh_attempt_at');
+  const lastSuccessAt = optionalInstantAt(row, 'last_refresh_success_at');
+  const nextDueAt = optionalInstantAt(row, 'next_refresh_at');
+  const lastError = optionalTextAt(row, 'last_refresh_error');
+  const unavailableAt = optionalInstantAt(row, 'unavailable_at');
+  return {
+    id: textAt(row, 'id'),
+    extensionId: textAt(row, 'extension_id'),
+    authorNativeId: textAt(row, 'author_native_id'),
+    authorIdentity: textAt(row, 'author_identity'),
+    ...(displayName === undefined ? {} : { displayName }),
+    ...(handle === undefined ? {} : { handle }),
+    ...(profileUrl === undefined ? {} : { profileUrl }),
+    ...(avatarUrl === undefined ? {} : { avatarUrl }),
+    avatarVersion: integerAt(row, 'avatar_version'),
+    refresh: {
+      ...(lastAttemptAt === undefined ? {} : { lastAttemptAt }),
+      ...(lastSuccessAt === undefined ? {} : { lastSuccessAt }),
+      ...(nextDueAt === undefined ? {} : { nextDueAt }),
+      consecutiveFailures: integerAt(row, 'refresh_failures'),
+      ...(lastError === undefined ? {} : { lastError }),
+      ...(unavailableAt === undefined ? {} : { unavailableAt }),
+    },
+    createdAt: instantAt(row, 'created_at'),
+    updatedAt: instantAt(row, 'updated_at'),
+  };
+}
+
 function toAvatarJob(row: Row): AvatarJobRecord {
   const descriptor = optionalTextAt(row, 'descriptor');
   const bytes = optionalBytesAt(row, 'bytes_blob');
@@ -998,7 +1319,7 @@ function toAvatarJob(row: Row): AvatarJobRecord {
   const lastError = optionalTextAt(row, 'last_error');
   return {
     id: textAt(row, 'id'),
-    interactionId: textAt(row, 'interaction_id'),
+    authorId: textAt(row, 'author_id'),
     mode: oneOfAt(row, 'mode', AVATAR_JOB_MODES),
     ...(descriptor === undefined ? {} : { descriptor }),
     ...(bytes === undefined ? {} : { bytes }),
@@ -1085,8 +1406,11 @@ function isUniqueViolationOn(error: unknown, columns: string): boolean {
 
 /** An update that matched no row named a record that is not there. */
 function requireChanged(result: StatementResultingChanges, what: string, id: string): void {
-  const changes = typeof result.changes === 'number' ? result.changes : Number(result.changes);
-  if (changes === 0) {
+  if (changesOf(result) === 0) {
     throw new NoSuchRecordError(what, id);
   }
+}
+
+function changesOf(result: StatementResultingChanges): number {
+  return typeof result.changes === 'number' ? result.changes : Number(result.changes);
 }

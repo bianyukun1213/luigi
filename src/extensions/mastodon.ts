@@ -8,6 +8,7 @@ import { errorText, fetchAvatarBytes, retryAfterMs, trimmedText } from './avatar
 import type {
   AuthorAvatar,
   AuthorProfile,
+  AuthorProfileResult,
   Capabilities,
   Classification,
   CredentialFlow,
@@ -205,11 +206,15 @@ export function mastodonExtension(
         `${base}/api/v1/accounts/verify_credentials`,
         'identity lookup',
       );
-      if (typeof account.id !== 'string' || typeof account.username !== 'string') {
+      if (
+        typeof account.id !== 'string' ||
+        account.id.trim() === '' ||
+        typeof account.username !== 'string'
+      ) {
         throw new Error('Mastodon verify_credentials returned no account');
       }
       return {
-        accountId: mastodonAccountId(account, instanceHost),
+        accountId: mastodonAuthorIdentity(account, instanceHost),
         displayName: account.display_name || account.username,
         ...(account.avatar || account.avatar_static
           ? { avatarUrl: account.avatar ?? account.avatar_static }
@@ -399,7 +404,7 @@ export function mastodonExtension(
         }
         const actor = actors.find((entry) => {
           const host = hostFromIdentity(identity, instanceHost);
-          return mastodonAccountId(entry, host) === parsedReaction.actorIdentity;
+          return mastodonAuthorIdentity(entry, host) === parsedReaction.actorIdentity;
         });
         if (actor === undefined) return { kind: 'deleted' };
         const accountHost = hostFromIdentity(identity, instanceHost);
@@ -479,6 +484,51 @@ export function mastodonExtension(
       return { kind: 'bytes', bytes: outcome.bytes, mediaType: outcome.mediaType };
     },
 
+    async fetchAuthorProfile(
+      ctx: ExtensionContext,
+      identity: SiloIdentity,
+      authorNativeId: string,
+      credential: string,
+    ): Promise<AuthorProfileResult> {
+      const accountHost = hostFromIdentity(identity, instanceHost);
+      const parsed = parseMastodonAuthorNativeId(authorNativeId);
+      // A native id names the instance host together with the account id. An
+      // id that is malformed or belongs to another instance can never be
+      // answered by this extension's instance, so it is permanently unknown.
+      if (parsed === undefined || parsed.host !== accountHost) return { kind: 'unavailable' };
+      const url = `${base}/api/v1/accounts/${encodeURIComponent(parsed.accountId)}`;
+      // The credential travels only in the Authorization header through the
+      // injected client; it never appears in the URL or in an error message.
+      const response = await mastodonCall(ctx, credential, url);
+      if (!response.ok) {
+        // A permanently missing or suspended account is the silo's opaque
+        // `unavailable`. Every other failure stays a thrown SiloError so the
+        // core classifies and retries it; this includes an invalid token.
+        if (response.status === 404 || response.status === 410) {
+          return { kind: 'unavailable' };
+        }
+        throw mastodonError(response, 'author lookup');
+      }
+      const account = (await response.json()) as MastodonAccount;
+      if (
+        typeof account.id !== 'string' ||
+        account.id.trim() === '' ||
+        typeof account.username !== 'string'
+      ) {
+        throw new Error('Mastodon author lookup returned no account');
+      }
+      let profile = mastodonAuthorProfile(account, accountHost);
+      if (ctx.avatarsEnabled === true) {
+        // The same candidate resolver the poll paths use: one download per
+        // account and URL, with a credential-free retry descriptor when a
+        // candidate is transiently unavailable. With avatar storage
+        // unconfigured no avatar request is made.
+        const avatar = await createAvatarResolver(ctx).resolve(account);
+        profile = withAvatar(profile, avatar);
+      }
+      return { kind: 'ok', profile };
+    },
+
     classify: mastodonClassify,
     normalize: mastodonNormalize,
 
@@ -547,7 +597,7 @@ export function mastodonClassify(
       : null;
   }
   const host = hostFromIdentity(identity, 'localhost');
-  if (mastodonAccountId(item.status.account, host) === identity.accountId.toLowerCase()) {
+  if (mastodonAuthorIdentity(item.status.account, host) === identity.accountId.toLowerCase()) {
     return 'own-post';
   }
   return null;
@@ -574,7 +624,8 @@ export function mastodonNormalize(
   const instanceBase = baseFromIdentity(identity, accountHost);
   if (item.kind === 'favourite' || item.kind === 'reblog') {
     return {
-      authorIdentity: mastodonAccountId(item.actor, accountHost),
+      authorIdentity: mastodonAuthorIdentity(item.actor, accountHost),
+      authorNativeId: mastodonAuthorNativeId(item.actor, accountHost),
       authorProfile: withAvatar(mastodonAuthorProfile(item.actor, accountHost), item.avatar),
       body: '',
       siloUrl: statusUrl(item.status, instanceBase),
@@ -601,7 +652,8 @@ export function mastodonNormalize(
     append(statusLinks(item.status.quote, 'quoted-post'));
   }
   return {
-    authorIdentity: mastodonAccountId(item.status.account, accountHost),
+    authorIdentity: mastodonAuthorIdentity(item.status.account, accountHost),
+    authorNativeId: mastodonAuthorNativeId(item.status.account, accountHost),
     authorProfile: withAvatar(
       mastodonAuthorProfile(item.status.account, accountHost),
       item.avatar,
@@ -671,7 +723,7 @@ function isOwnAccount(
   accountHost: string,
   identity: SiloIdentity,
 ): boolean {
-  return mastodonAccountId(account, accountHost) === identity.accountId.toLowerCase();
+  return mastodonAuthorIdentity(account, accountHost) === identity.accountId.toLowerCase();
 }
 
 type AvatarDownloadOutcome =
@@ -766,11 +818,32 @@ function absoluteSiloHttpUrl(value: unknown): string | undefined {
   }
 }
 
-/** The comparable account identity: `@user@instance`, case-insensitively. */
-export function mastodonAccountId(account: MastodonAccount, instanceHost: string): string {
-  const acct = account.acct.trim().replace(/^@+/, '');
-  const withDomain = acct.includes('@') ? acct : `${acct}@${instanceHost}`;
-  return `@${withDomain.toLowerCase()}`;
+/** The stable native author id: `<instance host>:<account.id>`. */
+export function mastodonAuthorNativeId(account: MastodonAccount, instanceHost: string): string {
+  return `${instanceHost.trim().toLowerCase()}:${account.id.trim()}`;
+}
+
+/** Split `<instance host>:<account.id>` at its last colon; undefined when malformed. */
+function parseMastodonAuthorNativeId(
+  nativeId: string,
+): { readonly host: string; readonly accountId: string } | undefined {
+  if (typeof nativeId !== 'string') return undefined;
+  const trimmed = nativeId.trim();
+  const colon = trimmed.lastIndexOf(':');
+  if (colon <= 0 || colon === trimmed.length - 1) return undefined;
+  const host = trimmed.slice(0, colon).trim().toLowerCase();
+  const accountId = trimmed.slice(colon + 1).trim();
+  if (host === '' || accountId === '') return undefined;
+  return { host, accountId };
+}
+
+/**
+ * The comparable author identity: `mastodon:<instance host>:<account.id>`.
+ * Both the authenticated instance host and the numeric account id survive a
+ * username or handle change.
+ */
+export function mastodonAuthorIdentity(account: MastodonAccount, instanceHost: string): string {
+  return `${MASTODON_EXTENSION_ID}:${mastodonAuthorNativeId(account, instanceHost)}`;
 }
 
 export function isPublicStatus(status: MastodonStatus): boolean {
@@ -848,10 +921,11 @@ function clampInteger(
 }
 
 function hostFromIdentity(identity: SiloIdentity, fallback: string): string {
-  const accountId = identity.accountId.replace(/^@+/, '');
-  const at = accountId.lastIndexOf('@');
-  if (at > 0 && at < accountId.length - 1) {
-    return accountId.slice(at + 1).toLowerCase();
+  const nativeId = nativeIdFromAccountId(identity.accountId);
+  if (nativeId !== undefined) {
+    const colon = nativeId.lastIndexOf(':');
+    const host = nativeId.slice(0, colon).toLowerCase();
+    if (host !== '') return host;
   }
   if (identity.profileUrl !== undefined) {
     try {
@@ -861,6 +935,16 @@ function hostFromIdentity(identity: SiloIdentity, fallback: string): string {
     }
   }
   return fallback;
+}
+
+/** The `<instance host>:<account.id>` part of a connected account's stable identity. */
+function nativeIdFromAccountId(accountId: string): string | undefined {
+  const prefix = `${MASTODON_EXTENSION_ID}:`;
+  if (!accountId.startsWith(prefix)) return undefined;
+  const nativeId = accountId.slice(prefix.length);
+  const colon = nativeId.lastIndexOf(':');
+  if (colon <= 0 || colon === nativeId.length - 1) return undefined;
+  return nativeId;
 }
 
 function baseFromIdentity(identity: SiloIdentity, host: string): string {
@@ -1083,7 +1167,7 @@ function appendReactionItems(
   accountHost: string,
 ): void {
   for (const actor of actors) {
-    const actorIdentity = mastodonAccountId(actor, accountHost);
+    const actorIdentity = mastodonAuthorIdentity(actor, accountHost);
     const itemId = siloItemId(`${kind}:${ownStatus.id}:${actorIdentity}`);
     if (items.has(itemId)) continue;
     items.set(itemId, {
@@ -1213,7 +1297,7 @@ async function resolveOwnSubject(
     const parent = await fetchOneStatus(ctx, credential, base, parentId);
     if (parent.kind !== 'ok') return parent;
     if (
-      mastodonAccountId(parent.status.account, accountHost) === ownIdentity &&
+      mastodonAuthorIdentity(parent.status.account, accountHost) === ownIdentity &&
       (parent.status.in_reply_to_id === undefined || parent.status.in_reply_to_id === null)
     ) {
       return parent;

@@ -2,17 +2,32 @@ import { randomUUID } from 'node:crypto';
 
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
+import {
+  authorProfileFromSnapshot,
+  authorProfileSnapshot,
+  sameAuthorProfileText,
+  sameAuthorProfileValues,
+  withoutAuthorProfile,
+  withoutAuthorProfileValues,
+} from '../core/author-profile.ts';
+import type { AuthorProfileValues } from '../core/author-profile.ts';
+import { normalizedAuthorRefreshState } from '../core/author-refresh.ts';
+import type { AuthorRefreshState } from '../core/author-refresh.ts';
 import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import type {
   AccountBlocklistEntryRecord,
   AddBlocklistEntryResult,
+  AuthorProfileApplication,
+  AuthorRecord,
   AvatarJobRecord,
   BlocklistEntryKey,
   CrawledPageRecord,
   DiscoveredSyndicationUpdate,
   DiscoveryStateRecord,
   ListAccountBlocklistOptions,
+  ListAuthorsOptions,
   NewAvatarJob,
+  NewAuthor,
   NewInteraction,
   NewSiloAccount,
   NewSourcePage,
@@ -26,7 +41,11 @@ import type {
   SyndicationMappingRecord,
   TargetRecord,
 } from './interface.ts';
-import { compareAccountBlocklistEntries, isActiveSyndicationMapping } from './interface.ts';
+import {
+  compareAccountBlocklistEntries,
+  compareAuthors,
+  isActiveSyndicationMapping,
+} from './interface.ts';
 
 export interface InMemoryRepositoryOptions {
   readonly newId?: () => string;
@@ -50,10 +69,11 @@ export class InMemoryRepository implements Repository {
   readonly #clock: Clock;
 
   readonly #accounts = new Map<string, SiloAccountRecord>();
+  readonly #authors = new Map<string, AuthorRecord>();
   readonly #interactions = new Map<string, InteractionRecord>();
   readonly #interactionBySiloItem = new Map<string, string>();
   readonly #avatarJobs = new Map<string, AvatarJobRecord>();
-  readonly #avatarJobByInteraction = new Map<string, string>();
+  readonly #avatarJobByAuthor = new Map<string, string>();
   readonly #sourcePages = new Map<string, SourcePageRecord>();
   readonly #sourcePageByInteraction = new Map<string, string>();
   readonly #sourcePageByOpaqueId = new Map<string, string>();
@@ -102,9 +122,192 @@ export class InMemoryRepository implements Repository {
     this.#accounts.set(account.id, copy(account));
   }
 
+  // -- authors ---------------------------------------------------------------
+
+  async createAuthor(author: NewAuthor): Promise<AuthorRecord> {
+    for (const existing of this.#authors.values()) {
+      if (
+        existing.extensionId === author.extensionId &&
+        existing.authorNativeId === author.authorNativeId
+      ) {
+        throw new UniqueViolationError(
+          'author',
+          `${author.extensionId} ${author.authorNativeId}`,
+        );
+      }
+    }
+    const now = this.#clock.now();
+    const record: AuthorRecord = {
+      ...copy(author),
+      avatarVersion: author.avatarVersion ?? 0,
+      refresh: normalizedAuthorRefreshState(author.refresh),
+      id: this.#newId(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.#authors.set(record.id, record);
+    return copy(record);
+  }
+
+  async getAuthor(id: string): Promise<AuthorRecord | undefined> {
+    return this.#maybe(this.#authors.get(id));
+  }
+
+  async findAuthorByNativeId(
+    extensionId: string,
+    authorNativeId: string,
+  ): Promise<AuthorRecord | undefined> {
+    for (const author of this.#authors.values()) {
+      if (author.extensionId === extensionId && author.authorNativeId === authorNativeId) {
+        return copy(author);
+      }
+    }
+    return undefined;
+  }
+
+  async listAuthors(options: ListAuthorsOptions = {}): Promise<AuthorRecord[]> {
+    return [...this.#authors.values()]
+      .filter(
+        (author) => options.extensionId === undefined || author.extensionId === options.extensionId,
+      )
+      .sort(compareAuthors)
+      .map((author) => copy(author));
+  }
+
+  async listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]> {
+    return [...this.#interactions.values()]
+      .filter((interaction) => interaction.authorId === authorId)
+      .map((interaction) => copy(interaction));
+  }
+
+  async authorHasLiveSourcePage(authorId: string): Promise<boolean> {
+    for (const interaction of this.#interactions.values()) {
+      if (interaction.authorId !== authorId || interaction.kind === 'own-post') continue;
+      if (this.#isLiveInteraction(interaction.id)) return true;
+    }
+    return false;
+  }
+
+  async advanceAuthorAvatarVersion(
+    authorId: string,
+    expectedVersion: number,
+  ): Promise<AuthorRecord | undefined> {
+    const author = this.#authors.get(authorId);
+    if (author === undefined || author.avatarVersion !== expectedVersion) return undefined;
+    const now = this.#clock.now();
+    const nextVersion = expectedVersion + 1;
+    const updated: AuthorRecord = { ...author, avatarVersion: nextVersion, updatedAt: now };
+    this.#authors.set(authorId, updated);
+    for (const interaction of this.#interactions.values()) {
+      if (interaction.authorId !== authorId || !this.#isLiveInteraction(interaction.id)) continue;
+      this.#interactions.set(interaction.id, {
+        ...interaction,
+        avatarVersion: nextVersion,
+        updatedAt: now,
+      });
+    }
+    return copy(updated);
+  }
+
+  async completeAuthorAvatar(authorId: string, version: number, url: string): Promise<boolean> {
+    const author = this.#authors.get(authorId);
+    if (author === undefined || author.avatarVersion !== version) return false;
+    const now = this.#clock.now();
+    this.#authors.set(authorId, { ...author, avatarUrl: url, updatedAt: now });
+    for (const interaction of this.#interactions.values()) {
+      if (interaction.authorId !== authorId || !this.#isLiveInteraction(interaction.id)) continue;
+      this.#interactions.set(interaction.id, {
+        ...interaction,
+        authorAvatarUrl: url,
+        avatarVersion: version,
+        updatedAt: now,
+      });
+    }
+    return true;
+  }
+
+  async applyAuthorProfile(
+    authorId: string,
+    profile: AuthorProfileValues,
+  ): Promise<AuthorProfileApplication> {
+    const existing = this.#authors.get(authorId);
+    if (existing === undefined) {
+      throw new NoSuchRecordError('author', authorId);
+    }
+    // Normalize to the exact shape both repositories read back: an explicitly
+    // undefined key is the same as an absent one.
+    const snapshot = authorProfileSnapshot(profile);
+    const values = authorProfileFromSnapshot(snapshot);
+    const now = this.#clock.now();
+    const authorChanged = !sameAuthorProfileValues(existing, values);
+    let author = existing;
+    if (authorChanged) {
+      author = { ...withoutAuthorProfileValues(existing), ...values, updatedAt: now };
+      this.#authors.set(author.id, author);
+    }
+    let interactionsUpdated = 0;
+    for (const [id, interaction] of this.#interactions) {
+      if (interaction.authorId !== authorId) continue;
+      if (sameAuthorProfileText(interaction, snapshot)) continue;
+      const pageId = this.#sourcePageByInteraction.get(id);
+      const page = pageId === undefined ? undefined : this.#sourcePages.get(pageId);
+      if (page === undefined || page.state !== 'live') continue;
+      const updated: InteractionRecord = {
+        ...withoutAuthorProfile(interaction),
+        ...snapshot,
+        updatedAt: now,
+      };
+      this.#interactions.set(id, updated);
+      interactionsUpdated += 1;
+    }
+    return {
+      author: copy(author),
+      changed: authorChanged || interactionsUpdated > 0,
+      interactionsUpdated,
+    };
+  }
+
+  async setAuthorRefreshState(
+    authorId: string,
+    refresh: AuthorRefreshState,
+  ): Promise<AuthorRecord> {
+    this.#require(this.#authors, authorId, 'author');
+    const existing = this.#authors.get(authorId) as AuthorRecord;
+    const updated: AuthorRecord = {
+      ...existing,
+      refresh: normalizedAuthorRefreshState(refresh),
+    };
+    this.#authors.set(authorId, updated);
+    return copy(updated);
+  }
+
+  async clearAuthorUnavailable(authorId: string, nextDueAt: Date): Promise<AuthorRecord> {
+    this.#require(this.#authors, authorId, 'author');
+    const existing = this.#authors.get(authorId) as AuthorRecord;
+    if (existing.refresh.unavailableAt === undefined) {
+      return copy(existing);
+    }
+    const { unavailableAt, lastError, ...rest } = existing.refresh;
+    void unavailableAt;
+    void lastError;
+    const updated: AuthorRecord = {
+      ...existing,
+      refresh: {
+        ...rest,
+        nextDueAt,
+        consecutiveFailures: 0,
+      },
+    };
+    this.#authors.set(authorId, updated);
+    return copy(updated);
+  }
+
   // -- interactions ----------------------------------------------------------
 
   async createInteraction(interaction: NewInteraction): Promise<InteractionRecord> {
+    if (interaction.authorId !== undefined && !this.#authors.has(interaction.authorId)) {
+      throw new NoSuchRecordError('author', interaction.authorId);
+    }
     const key = interaction.siloAccountId + SEP + interaction.siloItemId;
     if (this.#interactionBySiloItem.has(key)) {
       throw new UniqueViolationError(
@@ -145,6 +348,9 @@ export class InMemoryRepository implements Repository {
 
   async updateInteraction(interaction: InteractionRecord): Promise<void> {
     this.#require(this.#interactions, interaction.id, 'interaction');
+    if (interaction.authorId !== undefined && !this.#authors.has(interaction.authorId)) {
+      throw new NoSuchRecordError('author', interaction.authorId);
+    }
     const record: InteractionRecord = { ...copy(interaction), updatedAt: this.#clock.now() };
     this.#interactions.set(record.id, record);
   }
@@ -152,18 +358,18 @@ export class InMemoryRepository implements Repository {
   // -- avatar jobs -----------------------------------------------------------
 
   async replaceAvatarJob(job: NewAvatarJob): Promise<AvatarJobRecord> {
-    if (!this.#interactions.has(job.interactionId)) {
-      throw new NoSuchRecordError('interaction', job.interactionId);
+    if (!this.#authors.has(job.authorId)) {
+      throw new NoSuchRecordError('author', job.authorId);
     }
-    const previousId = this.#avatarJobByInteraction.get(job.interactionId);
+    const previousId = this.#avatarJobByAuthor.get(job.authorId);
     if (previousId !== undefined) {
       this.#avatarJobs.delete(previousId);
-      this.#avatarJobByInteraction.delete(job.interactionId);
+      this.#avatarJobByAuthor.delete(job.authorId);
     }
     const now = this.#clock.now();
     const record: AvatarJobRecord = {
       id: this.#newId(),
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       mode: job.mode,
       ...(job.descriptor === undefined ? {} : { descriptor: job.descriptor }),
       ...(job.bytes === undefined ? {} : { bytes: copy(job.bytes) }),
@@ -177,12 +383,12 @@ export class InMemoryRepository implements Repository {
       updatedAt: now,
     };
     this.#avatarJobs.set(record.id, record);
-    this.#avatarJobByInteraction.set(record.interactionId, record.id);
+    this.#avatarJobByAuthor.set(record.authorId, record.id);
     return copy(record);
   }
 
-  async getAvatarJob(interactionId: string): Promise<AvatarJobRecord | undefined> {
-    const id = this.#avatarJobByInteraction.get(interactionId);
+  async getAvatarJob(authorId: string): Promise<AvatarJobRecord | undefined> {
+    const id = this.#avatarJobByAuthor.get(authorId);
     return id === undefined ? undefined : this.#maybe(this.#avatarJobs.get(id));
   }
 
@@ -214,27 +420,27 @@ export class InMemoryRepository implements Repository {
       throw new NoSuchRecordError('avatar job', job.id);
     }
     const existing = this.#avatarJobs.get(job.id) as AvatarJobRecord;
-    const otherId = this.#avatarJobByInteraction.get(job.interactionId);
+    const otherId = this.#avatarJobByAuthor.get(job.authorId);
     if (otherId !== undefined && otherId !== job.id) {
-      throw new UniqueViolationError('avatar job for interaction', job.interactionId);
+      throw new UniqueViolationError('avatar job for author', job.authorId);
     }
-    if (existing.interactionId !== job.interactionId) {
-      this.#avatarJobByInteraction.delete(existing.interactionId);
+    if (existing.authorId !== job.authorId) {
+      this.#avatarJobByAuthor.delete(existing.authorId);
     }
     const record: AvatarJobRecord = {
       ...copy(job),
       updatedAt: this.#clock.now(),
     };
     this.#avatarJobs.set(record.id, record);
-    this.#avatarJobByInteraction.set(record.interactionId, record.id);
+    this.#avatarJobByAuthor.set(record.authorId, record.id);
   }
 
   async deleteAvatarJob(id: string): Promise<void> {
     const existing = this.#avatarJobs.get(id);
     if (existing === undefined) return;
     this.#avatarJobs.delete(id);
-    if (this.#avatarJobByInteraction.get(existing.interactionId) === id) {
-      this.#avatarJobByInteraction.delete(existing.interactionId);
+    if (this.#avatarJobByAuthor.get(existing.authorId) === id) {
+      this.#avatarJobByAuthor.delete(existing.authorId);
     }
   }
 
@@ -507,6 +713,11 @@ export class InMemoryRepository implements Repository {
   }
 
   // -- internals -------------------------------------------------------------
+
+  #isLiveInteraction(interactionId: string): boolean {
+    const pageId = this.#sourcePageByInteraction.get(interactionId);
+    return pageId !== undefined && this.#sourcePages.get(pageId)?.state === 'live';
+  }
 
   #maybe<T>(record: T | undefined): T | undefined {
     return record === undefined ? undefined : copy(record);

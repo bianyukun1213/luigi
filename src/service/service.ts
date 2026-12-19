@@ -1,9 +1,9 @@
-import { setTimeout as delay } from 'node:timers/promises';
-
 import type { Configuration } from '../config/configuration.ts';
 import { formatClientListenAddress, loadServiceSettings } from '../config/configuration.ts';
 import { S3AvatarStorage } from '../core/avatar-storage.ts';
 import { AvatarWorker } from '../core/avatar-worker.ts';
+import type { AuthorRefreshService } from '../core/author-refresh.ts';
+import { AuthorRefreshScheduler } from '../core/author-refresh-scheduler.ts';
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import type { CredentialCipher } from '../core/credential-cipher.ts';
@@ -24,8 +24,9 @@ import type { BoundAddress } from '../http/http-server.ts';
 import { LuigiHttpServer } from '../http/http-server.ts';
 import { AdminSurface } from '../http/admin.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
-import type { Sleep } from '../scheduling/poll-scheduler.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
+import { ScheduledLoop } from '../scheduling/scheduled-loop.ts';
+import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
 import { DataDirectoryLock } from './data-directory-lock.ts';
 
 /** How often the h-feed crawler refreshes the syndication mapping store. */
@@ -59,16 +60,21 @@ export interface ServiceOptions {
   readonly requestTimeoutMs?: number;
   /** Jitter source for the poll scheduler. Defaults to Math.random. */
   readonly random?: () => number;
-  readonly sleep?: Sleep;
+  /** Wait used by the delivery, discovery, poll and avatar loops. Defaults to a Croner one-shot timer. */
+  readonly waitUntil?: WaitUntil;
   readonly idleSleepMs?: number;
   /** How often the delivery loop looks for due targets. Defaults to 30 seconds. */
   readonly deliveryIntervalMs?: number;
   /** How often the crawler runs discovery. Defaults to {@link DEFAULT_DISCOVERY_INTERVAL_MS}. */
   readonly discoveryIntervalMs?: number;
-  /** Upper bound on the avatar loop's sleep between checks. Defaults to 30 seconds. */
+  /** Upper bound on the avatar loop's wait between checks. Defaults to 30 seconds. */
   readonly avatarIdleSleepMs?: number;
-  /** Sleep used by the avatar loop; defaults to the service `sleep` or a real timer. */
-  readonly avatarSleep?: Sleep;
+  /** Upper bound on the author refresh loop's wait between due checks. Defaults to 60 seconds. */
+  readonly authorRefreshIdleSleepMs?: number;
+  /** The most due authors one automatic author refresh pass starts. Defaults to 10. */
+  readonly authorRefreshBatchSize?: number;
+  /** The most automatic author refreshes one pass keeps in flight together. Defaults to 4. */
+  readonly authorRefreshConcurrency?: number;
 }
 
 export interface ConfiguredServiceOptions
@@ -81,6 +87,10 @@ export class ConfiguredService {
   readonly config: Configuration;
   readonly repository: SqliteRepository;
   readonly pipeline: Pipeline;
+  /** The shared author refresh service; the admin API and any scheduler use this instance. */
+  readonly authorRefresh: AuthorRefreshService;
+  /** The automatic author refresh loop: wake timing only; policy lives on authorRefresh. */
+  readonly authorRefreshScheduler: AuthorRefreshScheduler;
   readonly scheduler: PollScheduler;
   readonly server: LuigiHttpServer;
   readonly lock: DataDirectoryLock;
@@ -89,8 +99,8 @@ export class ConfiguredService {
   /** Present only when `avatarStorage` is configured. */
   readonly avatarWorker?: AvatarWorker;
   readonly #controller: AbortController;
-  readonly #deliveryLoop: RepeatingLoop;
-  readonly #discoveryLoop: RepeatingLoop;
+  readonly #deliveryLoop: ScheduledLoop;
+  readonly #discoveryLoop: ScheduledLoop;
   readonly #logger: Logger;
   #stopping: Promise<void> | undefined;
 
@@ -99,19 +109,22 @@ export class ConfiguredService {
     repository: SqliteRepository;
     pipeline: Pipeline;
     scheduler: PollScheduler;
+    authorRefreshScheduler: AuthorRefreshScheduler;
     server: LuigiHttpServer;
     lock: DataDirectoryLock;
     address: BoundAddress;
     controller: AbortController;
-    deliveryLoop: RepeatingLoop;
-    discoveryLoop: RepeatingLoop;
+    deliveryLoop: ScheduledLoop;
+    discoveryLoop: ScheduledLoop;
     avatarWorker?: AvatarWorker;
     logger: Logger;
   }) {
     this.config = fields.config;
     this.repository = fields.repository;
     this.pipeline = fields.pipeline;
+    this.authorRefresh = fields.pipeline.authorRefresh;
     this.scheduler = fields.scheduler;
+    this.authorRefreshScheduler = fields.authorRefreshScheduler;
     this.server = fields.server;
     this.lock = fields.lock;
     this.address = fields.address;
@@ -140,6 +153,7 @@ export class ConfiguredService {
     await releaseOwned(
       {
         scheduler: this.scheduler,
+        authorRefreshScheduler: this.authorRefreshScheduler,
         deliveryLoop: this.#deliveryLoop,
         discoveryLoop: this.#discoveryLoop,
         ...(this.avatarWorker === undefined ? {} : { avatarWorker: this.avatarWorker }),
@@ -156,8 +170,9 @@ export class ConfiguredService {
 
 interface OwnedResources {
   readonly scheduler?: PollScheduler;
-  readonly deliveryLoop?: RepeatingLoop;
-  readonly discoveryLoop?: RepeatingLoop;
+  readonly authorRefreshScheduler?: AuthorRefreshScheduler;
+  readonly deliveryLoop?: ScheduledLoop;
+  readonly discoveryLoop?: ScheduledLoop;
   readonly avatarWorker?: AvatarWorker;
   readonly server?: LuigiHttpServer;
   readonly repository?: SqliteRepository;
@@ -179,6 +194,7 @@ async function releaseOwned(
   controller.abort();
   const results = await Promise.allSettled([
     resources.scheduler?.stop(),
+    resources.authorRefreshScheduler?.stop(),
     resources.deliveryLoop?.stop(),
     resources.discoveryLoop?.stop(),
     resources.avatarWorker?.stop(),
@@ -219,8 +235,9 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
   let repository: SqliteRepository | undefined;
   let server: LuigiHttpServer | undefined;
   let scheduler: PollScheduler | undefined;
-  let deliveryLoop: RepeatingLoop | undefined;
-  let discoveryLoop: RepeatingLoop | undefined;
+  let authorRefreshScheduler: AuthorRefreshScheduler | undefined;
+  let deliveryLoop: ScheduledLoop | undefined;
+  let discoveryLoop: ScheduledLoop | undefined;
   let avatarWorker: AvatarWorker | undefined;
   const controller = new AbortController();
 
@@ -281,6 +298,13 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       fetch: extensionFetch,
       ...(avatarStorage === undefined ? {} : { avatarStorage }),
       onAvatarWork: () => avatarWorker?.wake(),
+      random: options.random,
+      ...(options.authorRefreshBatchSize === undefined
+        ? {}
+        : { authorRefreshBatchSize: options.authorRefreshBatchSize }),
+      ...(options.authorRefreshConcurrency === undefined
+        ? {}
+        : { authorRefreshConcurrency: options.authorRefreshConcurrency }),
     });
 
     if (avatarStorage !== undefined) {
@@ -294,7 +318,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
         logger,
         signal: controller.signal,
         idleSleepMs: options.avatarIdleSleepMs,
-        sleep: options.avatarSleep ?? options.sleep,
+        waitUntil: options.waitUntil,
       });
     }
 
@@ -309,7 +333,10 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       localBaseUrl: () => localUrl,
       basePath,
       logger,
-      onAccountsChanged: () => scheduler?.wake(),
+      onAccountsChanged: () => {
+        scheduler?.wake();
+        authorRefreshScheduler?.wake();
+      },
     });
     server = new LuigiHttpServer({
       pipeline,
@@ -336,17 +363,19 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       signal: controller.signal,
       poll: (siloAccountId) => pipeline.recordPoll(siloAccountId),
       random: options.random,
-      sleep: options.sleep,
+      waitUntil: options.waitUntil,
       idleSleepMs: options.idleSleepMs,
     });
 
-    deliveryLoop = new RepeatingLoop(
-      () => pipeline.deliverPending(),
-      Math.max(1, options.deliveryIntervalMs ?? 30_000),
-      controller.signal,
+    deliveryLoop = new ScheduledLoop({
+      run: () => pipeline.deliverPending(),
+      intervalMs: Math.max(1, options.deliveryIntervalMs ?? 30_000),
+      failureMessage: 'a delivery pass failed',
+      clock,
       logger,
-      'a delivery pass failed',
-    );
+      signal: controller.signal,
+      waitUntil: options.waitUntil,
+    });
     const crawler = new DiscoveryCrawler({
       pipeline,
       repository,
@@ -356,20 +385,33 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       logger,
       signal: controller.signal,
     });
-    discoveryLoop = new RepeatingLoop(
-      async () => {
+    discoveryLoop = new ScheduledLoop({
+      run: async () => {
         const result = await crawler.run();
         logger.info('discovery run complete', { ...result });
       },
-      Math.max(1, options.discoveryIntervalMs ?? DEFAULT_DISCOVERY_INTERVAL_MS),
-      controller.signal,
+      intervalMs: Math.max(1, options.discoveryIntervalMs ?? DEFAULT_DISCOVERY_INTERVAL_MS),
+      failureMessage: 'a discovery run failed',
+      clock,
       logger,
-      'a discovery run failed',
-    );
+      signal: controller.signal,
+      waitUntil: options.waitUntil,
+    });
+    authorRefreshScheduler = new AuthorRefreshScheduler({
+      authorRefresh: pipeline.authorRefresh,
+      clock,
+      logger,
+      signal: controller.signal,
+      waitUntil: options.waitUntil,
+      ...(options.authorRefreshIdleSleepMs === undefined
+        ? {}
+        : { idleSleepMs: options.authorRefreshIdleSleepMs }),
+    });
 
     scheduler.start();
     deliveryLoop.start();
     discoveryLoop.start();
+    authorRefreshScheduler.start();
     avatarWorker?.start();
 
     return new ConfiguredService({
@@ -377,6 +419,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       repository,
       pipeline,
       scheduler,
+      authorRefreshScheduler,
       server,
       lock,
       address,
@@ -388,7 +431,16 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
     });
   } catch (error) {
     await releaseOwned(
-      { scheduler, deliveryLoop, discoveryLoop, avatarWorker, server, repository, lock },
+      {
+        scheduler,
+        authorRefreshScheduler,
+        deliveryLoop,
+        discoveryLoop,
+        avatarWorker,
+        server,
+        repository,
+        lock,
+      },
       controller,
       logger,
       false,
@@ -408,61 +460,4 @@ export async function startConfiguredService(
   const { configPath, env, ...rest } = options;
   const { config, credentialCipher } = loadServiceSettings(configPath, env);
   return startService({ ...rest, config, credentialCipher });
-}
-
-/** A repeating pass, started immediately, that never overlaps itself. */
-class RepeatingLoop {
-  readonly #task: () => Promise<unknown>;
-  readonly #intervalMs: number;
-  readonly #signal: AbortSignal;
-  readonly #logger: Logger;
-  readonly #failureMessage: string;
-  readonly #localStop = new AbortController();
-  #done: Promise<void> | undefined;
-  #running = false;
-
-  constructor(
-    task: () => Promise<unknown>,
-    intervalMs: number,
-    signal: AbortSignal,
-    logger: Logger,
-    failureMessage: string,
-  ) {
-    this.#task = task;
-    this.#intervalMs = intervalMs;
-    this.#signal = signal;
-    this.#logger = logger;
-    this.#failureMessage = failureMessage;
-  }
-
-  start(): void {
-    if (this.#done !== undefined) return;
-    this.#running = true;
-    this.#done = this.#run();
-  }
-
-  async stop(): Promise<void> {
-    this.#running = false;
-    this.#localStop.abort();
-    await this.#done;
-    this.#done = undefined;
-  }
-
-  async #run(): Promise<void> {
-    while (this.#running && !this.#signal.aborted) {
-      try {
-        await this.#task();
-      } catch (error) {
-        if (!this.#signal.aborted && !this.#localStop.signal.aborted) {
-          this.#logger.error(this.#failureMessage, { error: String(error) });
-        }
-      }
-      if (!this.#running || this.#signal.aborted) break;
-      try {
-        await delay(this.#intervalMs, undefined, { signal: this.#localStop.signal });
-      } catch {
-        break;
-      }
-    }
-  }
 }

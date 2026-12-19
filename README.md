@@ -293,6 +293,8 @@ node src/cli.ts import-mappings ./mappings.json --config ./luigi.config.json
 node src/cli.ts blocklist add <scope> <authorIdentity> --config ./luigi.config.json
 node src/cli.ts blocklist list [<scope>] --config ./luigi.config.json
 node src/cli.ts blocklist remove <scope> <authorIdentity> --config ./luigi.config.json
+node src/cli.ts authors list [--extension <id>] --config ./luigi.config.json
+node src/cli.ts authors refresh <extension> <author> --config ./luigi.config.json
 ```
 
 `connect` follows the extension's declared credential flow. A redirect flow
@@ -306,13 +308,96 @@ service is not running.
 `blocklist add`, `blocklist remove` and `blocklist list` manage the
 per-channel account blocklist through the running service's authenticated admin
 API. A scope is `<extensionId>:<channelKey>` (for example
-`telegram:channel:-1001111` or `mastodon:@alice@instance`) and an author
+`telegram:channel:-1001111` or `mastodon:mastodon:instance.example:123`) and an author
 identity is the extension's canonical value (for example `telegram:520334623`).
 `list` prints one `<scope> <authorIdentity>` line per entry in deterministic
 order and says so when empty; add and remove print confirmations. Invalid input
 or an API error exits non-zero with the problem named. Writes take effect for
 the next poll without a restart and survive a service restart; see
 [`docs/deployment.md`](docs/deployment.md#account-blocklist).
+
+`authors list` reads the authors recorded for non-own interactions that carry
+an extension-supplied author native id, optionally filtered to one extension.
+It prints one line per author in deterministic extension id then native id
+order: `<extensionId> <authorNativeId> <authorIdentity>` followed by
+`displayName="…"`, `handle="…"` and `profileUrl="…"` for whichever current
+values exist. An empty list prints `no authors` (or
+`no authors for <extension>` when filtered). It is a read-only client of the
+running service's authenticated admin API.
+
+Both author routes use the existing admin token or browser-cookie
+authentication and return JSON. Missing or invalid authentication answers
+`401` with `{"error":"unauthorized"}`. `GET <admin root>/api/authors` accepts
+an optional `?extension=<id>` filter (the `extensionId` query name is also
+accepted) and returns `{"count":N,"authors":[…]}` sorted by extension id and
+author native id. Each entry contains the stable `id`, `extensionId`,
+`authorNativeId` and `authorIdentity`; the current `displayName`, `handle`,
+`profileUrl`, `avatarUrl` (each a string or `null`), `avatarVersion`;
+`refresh`; and ISO-8601 `createdAt` and `updatedAt`. The `refresh` object is:
+
+```json
+{
+  "state": "scheduled",
+  "lastAttemptAt": null,
+  "lastSuccessAt": null,
+  "nextDueAt": "2026-01-02T00:00:00.000Z",
+  "consecutiveFailures": 0,
+  "lastError": null,
+  "unavailableAt": null
+}
+```
+
+Timestamps and absent failures are `null` as shown. `refresh.state` is
+`unavailable` when the author is marked unavailable, otherwise `retrying`
+while consecutive failures are recorded, `never` when it has neither a next
+due time nor a successful refresh, and `scheduled` otherwise. `nextDueAt` is
+the persisted next automatic refresh time; a cooling silo account can delay
+the effective wake time beyond it.
+
+`POST <admin root>/api/authors/refresh` takes the JSON body
+`{"extensionId":"…","author":"…"}` with two non-empty strings. It runs one
+manual refresh through the running service. Within that extension, `author`
+matches the current stored name in this order: author native id, canonical
+author identity, then the current stored handle. A stale handle matches
+nothing. Unknown extension or author references answer `404` with
+`{"error":"…"}`. A handle shared by several authors answers `409` with
+`{"error":"…","candidates":[…]}`; candidates use the full author-entry shape
+above and no lookup runs. Malformed JSON, missing or blank fields and other
+invalid input answer `400` with `{"error":"…"}`. Only `POST` is accepted for
+this route (`GET`, `HEAD`, `PUT` and `DELETE` answer `405`), and only `GET` and
+`HEAD` are accepted for the listing.
+
+Every resolved manual refresh answers `200` with
+`ok`, `outcome`, `trigger` (`manual`), `extensionId`, `authorId`,
+`authorNativeId`, `authorIdentity`, `updatedPages`, `profileChanged`,
+`avatar`, `reason` (a string or `null`) and the refreshed `author` entry.
+`updatedPages` counts live interaction snapshots whose profile text was
+rewritten. `avatar` reports `outcome` (`enqueued`, `kept`, `cancelled`,
+`discarded`, `none` or `skipped`) and, when relevant, `mode`, `jobId`,
+`version` and `reason`. `outcome` is `updated` or `unchanged` with `ok:true`;
+it is `unavailable`, `failed` or `rejected` with `ok:false` and a `reason`.
+Domain failures therefore use the same `200` summary shape. Text profile
+changes and a new avatar version reach every live page of the author without
+staging Webmention redelivery; tombstoned pages keep their snapshots. A
+successful refresh writes profile text and durably enqueues author-level
+avatar work before returning; avatar download and upload continue in the
+background.
+
+`authors refresh <extension> <author> [--config <path>]` is a client of that
+route. It prints one summary line. On `ok:true` the prefix is `refreshed` and
+the exit status is `0`; on `ok:false` the prefix is `refresh failed`, the
+summary includes `reason="…"`, and the exit status is `1`. A line has this
+shape, with the optional avatar `mode` and `version` appended when reported:
+
+```text
+refreshed <extensionId> <authorNativeId> (<authorIdentity>) outcome=<outcome> updatedPages=<N> profileChanged=<true|false> avatar=outcome=<outcome>[:mode=<mode>][:version=<N>][ reason="<reason>"]
+```
+
+Resolution errors such as an unknown extension, unknown author or ambiguous
+handle are written to stderr with no stdout summary and exit `1`; no silo
+lookup is made. Invalid usage, a wrong admin token and an unreachable service
+also exit `1` with the error on stderr. [`docs/deployment.md`](docs/deployment.md#authors)
+has the operator-facing reference for these routes and commands.
 
 ### Local demonstration and logs
 

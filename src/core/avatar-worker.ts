@@ -1,5 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
-
 import type { Logger } from './logger.ts';
 import { silentLogger } from './logger.ts';
 import type { Clock } from './clock.ts';
@@ -15,13 +13,14 @@ import { errorMessage } from './errors.ts';
 import type { ExtensionContext, DeferredAvatarResult } from '../extension/interface.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
+  AuthorRecord,
   AvatarJobRecord,
-  InteractionRecord,
   Repository,
   SiloAccountRecord,
 } from '../repository/interface.ts';
 import { NoSuchRecordError } from '../repository/errors.ts';
-import type { Sleep } from '../scheduling/poll-scheduler.ts';
+import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
+import { ScheduledLoop } from '../scheduling/scheduled-loop.ts';
 
 /**
  * Durable avatar work: upload validated bytes, retry transient failures without
@@ -128,17 +127,18 @@ interface PassContext {
 }
 
 interface CurrentJobContext {
-  readonly interaction: InteractionRecord;
+  readonly author: AuthorRecord;
   readonly account: SiloAccountRecord;
   readonly uploader: AvatarUploader;
 }
 
 /**
  * The guard shared by both job kinds: the job must still be the one this pass
- * listed, its interaction and silo account must still exist, the account must
- * be usable, the snapshot must still be current, and avatar storage must be
- * configured. Returns undefined when the caller should stop without doing more
- * work; the skip or discard has already been counted and logged.
+ * listed, its author must still exist with at least one live source page, the
+ * author avatar version must still be current, a usable silo account of the
+ * extension must exist, and avatar storage must be configured. Returns
+ * undefined when the caller should stop without doing more work; the skip or
+ * discard has already been counted and logged.
  */
 async function loadCurrentJobContext(
   job: AvatarJobRecord,
@@ -148,11 +148,11 @@ async function loadCurrentJobContext(
 
   // The job row must still be the one this pass listed; a replaced or deleted
   // job means the snapshot moved on.
-  const current = await repo.getAvatarJob(job.interactionId);
+  const current = await repo.getAvatarJob(job.authorId);
   if (current === undefined || current.id !== job.id) {
     logger.info(`avatar ${job.mode} discarded as stale`, {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       mode: job.mode,
       reason: 'the job was replaced or deleted before its attempt started',
     });
@@ -160,54 +160,71 @@ async function loadCurrentJobContext(
     return undefined;
   }
 
-  const interaction = await repo.getInteraction(job.interactionId);
-  if (interaction === undefined) {
+  const author = await repo.getAuthor(job.authorId);
+  if (author === undefined) {
     await repo.deleteAvatarJob(job.id);
     logger.warn('avatar permanently discarded', {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       mode: job.mode,
-      reason: 'the interaction no longer exists',
+      reason: 'the author no longer exists',
     });
     summary.discarded += 1;
     return undefined;
   }
 
-  const account = await repo.getSiloAccount(interaction.siloAccountId);
-  if (account === undefined) {
+  if (author.avatarVersion !== job.snapshotVersion) {
+    await repo.deleteAvatarJob(job.id);
+    logger.info('avatar job discarded as stale', {
+      jobId: job.id,
+      authorId: job.authorId,
+      mode: job.mode,
+      jobVersion: job.snapshotVersion,
+      currentVersion: author.avatarVersion,
+      reason: 'a newer observation superseded this job',
+    });
+    summary.discarded += 1;
+    return undefined;
+  }
+
+  if (!(await repo.authorHasLiveSourcePage(author.id))) {
+    await repo.deleteAvatarJob(job.id);
+    logger.info('avatar job discarded as stale', {
+      jobId: job.id,
+      authorId: job.authorId,
+      mode: job.mode,
+      jobVersion: job.snapshotVersion,
+      reason: 'the author has no live source page',
+    });
+    summary.discarded += 1;
+    return undefined;
+  }
+
+  // Every silo account of the extension is a candidate; prefer the earliest
+  // usable one. A disabled or undecryptable account leaves its jobs untouched
+  // for a later connection, while another usable account may still run them.
+  const accounts = (await repo.listSiloAccounts()).filter(
+    (candidate) => candidate.extensionId === author.extensionId,
+  );
+  if (accounts.length === 0) {
     await repo.deleteAvatarJob(job.id);
     logger.warn('avatar permanently discarded', {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       mode: job.mode,
       reason: 'the silo account no longer exists',
     });
     summary.discarded += 1;
     return undefined;
   }
-
-  // A disconnected, disabled, or undecryptable account leaves its jobs
-  // untouched for a later connection; the row keeps its attempt state.
-  if (
-    account.disabledAt !== undefined ||
-    account.credentialError !== undefined ||
-    account.credential === ''
-  ) {
+  const account = accounts.find(
+    (candidate) =>
+      candidate.disabledAt === undefined &&
+      candidate.credentialError === undefined &&
+      candidate.credential !== '',
+  );
+  if (account === undefined) {
     summary.skipped += 1;
-    return undefined;
-  }
-
-  if (interaction.kind === 'own-post' || interaction.avatarVersion !== job.snapshotVersion) {
-    await repo.deleteAvatarJob(job.id);
-    logger.info('avatar job discarded as stale', {
-      jobId: job.id,
-      interactionId: job.interactionId,
-      mode: job.mode,
-      jobVersion: job.snapshotVersion,
-      currentVersion: interaction.avatarVersion,
-      reason: 'a newer observation superseded this job',
-    });
-    summary.discarded += 1;
     return undefined;
   }
 
@@ -218,7 +235,7 @@ async function loadCurrentJobContext(
     return undefined;
   }
 
-  return { interaction, account, uploader };
+  return { author, account, uploader };
 }
 
 /**
@@ -232,13 +249,13 @@ async function processDownloadJob(
   const { repo, clock, logger, summary, registry, credentialCipher } = context;
   const ready = await loadCurrentJobContext(job, context);
   if (ready === undefined) return undefined;
-  const { interaction, account, uploader } = ready;
+  const { author, account, uploader } = ready;
 
   if (typeof job.descriptor !== 'string' || job.descriptor.trim() === '') {
     await repo.deleteAvatarJob(job.id);
     logger.warn('avatar permanently discarded', {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       mode: job.mode,
       reason: 'invalid-descriptor',
       detail: 'the download job does not carry a usable descriptor',
@@ -259,7 +276,7 @@ async function processDownloadJob(
     await repo.deleteAvatarJob(job.id);
     logger.warn('avatar permanently discarded', {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       siloAccountId: account.id,
       mode: job.mode,
       reason: 'the silo extension is not registered',
@@ -271,7 +288,7 @@ async function processDownloadJob(
     await repo.deleteAvatarJob(job.id);
     logger.warn('avatar permanently discarded', {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       siloAccountId: account.id,
       mode: job.mode,
       reason: 'the silo extension has no deferred avatar operation',
@@ -297,8 +314,8 @@ async function processDownloadJob(
   const now = clock.now();
   logger.info('avatar download attempted', {
     jobId: job.id,
-    interactionId: job.interactionId,
-    siloAccountId: interaction.siloAccountId,
+    authorId: job.authorId,
+    siloAccountId: account.id,
     mode: 'download',
     attempt: attempts,
     snapshotVersion: job.snapshotVersion,
@@ -322,7 +339,7 @@ async function processDownloadJob(
     result = await extension.fetchAvatar(
       extensionContext,
       account.identity,
-      interaction.authorIdentity,
+      author.authorIdentity,
       job.descriptor,
       credential,
     );
@@ -347,7 +364,7 @@ async function processDownloadJob(
     await repo.deleteAvatarJob(job.id);
     logger.warn('avatar permanently discarded', {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       siloAccountId: account.id,
       mode: 'download',
       attempt: attempts,
@@ -360,7 +377,7 @@ async function processDownloadJob(
     await repo.deleteAvatarJob(job.id);
     logger.warn('avatar permanently discarded', {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       siloAccountId: account.id,
       mode: 'download',
       attempt: attempts,
@@ -377,7 +394,7 @@ async function processDownloadJob(
     await repo.deleteAvatarJob(job.id);
     logger.warn('avatar permanently discarded', {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       siloAccountId: account.id,
       mode: 'download',
       attempt: attempts,
@@ -395,7 +412,7 @@ async function processDownloadJob(
     await repo.deleteAvatarJob(job.id);
     logger.warn('avatar permanently discarded', {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       siloAccountId: account.id,
       mode: 'download',
       attempt: attempts,
@@ -412,27 +429,29 @@ async function processDownloadJob(
 
   // The download is asynchronous and a newer observation or a tombstone could
   // have replaced the job while it was in flight. Only the still-current job
-  // for the still-current snapshot may become the upload job.
-  const latestJob = await repo.getAvatarJob(job.interactionId);
-  const latestInteraction = await repo.getInteraction(job.interactionId);
+  // for the still-current author avatar version may become the upload job.
+  const latestJob = await repo.getAvatarJob(job.authorId);
+  const latestAuthor = await repo.getAuthor(job.authorId);
+  const stillHasLivePage =
+    latestAuthor !== undefined && (await repo.authorHasLiveSourcePage(latestAuthor.id));
   if (
     latestJob === undefined ||
     latestJob.id !== job.id ||
     latestJob.mode !== 'download' ||
     latestJob.snapshotVersion !== job.snapshotVersion ||
-    latestInteraction === undefined ||
-    latestInteraction.kind === 'own-post' ||
-    latestInteraction.avatarVersion !== job.snapshotVersion
+    latestAuthor === undefined ||
+    latestAuthor.avatarVersion !== job.snapshotVersion ||
+    !stillHasLivePage
   ) {
     logger.info('avatar download completion discarded as stale', {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       mode: 'download',
       attempt: attempts,
       snapshotVersion: job.snapshotVersion,
       currentJobId: latestJob?.id ?? null,
-      currentVersion: latestInteraction?.avatarVersion ?? null,
-      reason: 'the interaction snapshot moved on while the download was in flight',
+      currentVersion: latestAuthor?.avatarVersion ?? null,
+      reason: 'the author avatar moved on while the download was in flight',
     });
     summary.discarded += 1;
     return undefined;
@@ -442,7 +461,7 @@ async function processDownloadJob(
   // fields filled, download fields cleared, due immediately with attempts reset.
   const uploadJob: AvatarJobRecord = {
     id: job.id,
-    interactionId: job.interactionId,
+    authorId: job.authorId,
     mode: 'upload',
     bytes: rawBytes,
     mediaType: inspection.avatar.mediaType,
@@ -459,7 +478,7 @@ async function processDownloadJob(
     if (error instanceof NoSuchRecordError) {
       logger.info('avatar download completion discarded as stale', {
         jobId: job.id,
-        interactionId: job.interactionId,
+        authorId: job.authorId,
         mode: 'download',
         attempt: attempts,
         reason: 'the job was replaced or deleted while the download was in flight',
@@ -471,7 +490,7 @@ async function processDownloadJob(
   }
   logger.info('avatar download recovered', {
     jobId: job.id,
-    interactionId: job.interactionId,
+    authorId: job.authorId,
     siloAccountId: account.id,
     mode: 'download',
     attempt: attempts,
@@ -510,7 +529,7 @@ async function recordDownloadFailure(input: {
     if (updateError instanceof NoSuchRecordError) {
       logger.info('avatar download completion discarded as stale', {
         jobId: job.id,
-        interactionId: job.interactionId,
+        authorId: job.authorId,
         mode: 'download',
         attempt: attempts,
         reason: 'the job was replaced or deleted while the download was in flight',
@@ -527,7 +546,7 @@ async function recordDownloadFailure(input: {
   summary.failed += 1;
   logger.warn('avatar download failed', {
     jobId: job.id,
-    interactionId: job.interactionId,
+    authorId: job.authorId,
     siloAccountId: accountId,
     mode: 'download',
     attempt: attempts,
@@ -578,7 +597,7 @@ async function processUploadJob(
   const { repo, clock, logger, summary } = context;
   const ready = await loadCurrentJobContext(job, context);
   if (ready === undefined) return;
-  const { interaction, uploader } = ready;
+  const { account, uploader } = ready;
 
   if (
     job.bytes === undefined ||
@@ -588,7 +607,7 @@ async function processUploadJob(
     await repo.deleteAvatarJob(job.id);
     logger.warn('avatar permanently discarded', {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       mode: job.mode,
       reason: 'missing-upload-data',
       detail: 'the upload job does not carry bytes, a media type, and a content hash',
@@ -606,7 +625,7 @@ async function processUploadJob(
     await repo.deleteAvatarJob(job.id);
     logger.warn('avatar permanently discarded', {
       jobId: job.id,
-      interactionId: job.interactionId,
+      authorId: job.authorId,
       mode: job.mode,
       ...(inspection.ok
         ? { reason: 'content-mismatch', detail: 'the job bytes do not match its recorded hash or media type' }
@@ -620,8 +639,8 @@ async function processUploadJob(
   const now = clock.now();
   logger.info('avatar upload attempted', {
     jobId: job.id,
-    interactionId: job.interactionId,
-    siloAccountId: interaction.siloAccountId,
+    authorId: job.authorId,
+    siloAccountId: account.id,
     mode: 'upload',
     attempt: attempts,
     snapshotVersion: job.snapshotVersion,
@@ -640,36 +659,57 @@ async function processUploadJob(
 
     // The upload is asynchronous and a newer observation or a tombstone could
     // have replaced the job while it was in flight. Only the still-current job
-    // for the still-current snapshot may write the URL.
-    const latestJob = await repo.getAvatarJob(job.interactionId);
-    const latestInteraction = await repo.getInteraction(job.interactionId);
+    // for the still-current author avatar version may write the URL.
+    const latestJob = await repo.getAvatarJob(job.authorId);
+    const latestAuthor = await repo.getAuthor(job.authorId);
+    const stillHasLivePage =
+      latestAuthor !== undefined && (await repo.authorHasLiveSourcePage(latestAuthor.id));
     if (
       latestJob === undefined ||
       latestJob.id !== job.id ||
-      latestInteraction === undefined ||
-      latestInteraction.avatarVersion !== job.snapshotVersion
+      latestAuthor === undefined ||
+      latestAuthor.avatarVersion !== job.snapshotVersion ||
+      !stillHasLivePage
     ) {
       logger.info('avatar upload completion discarded as stale', {
         jobId: job.id,
-        interactionId: job.interactionId,
+        authorId: job.authorId,
         mode: 'upload',
         attempt: attempts,
         snapshotVersion: job.snapshotVersion,
         currentJobId: latestJob?.id ?? null,
-        currentVersion: latestInteraction?.avatarVersion ?? null,
-        reason: 'the interaction snapshot moved on while the upload was in flight',
+        currentVersion: latestAuthor?.avatarVersion ?? null,
+        reason: 'the author avatar moved on while the upload was in flight',
       });
       summary.discarded += 1;
       return;
     }
 
-    await repo.updateInteraction({ ...latestInteraction, authorAvatarUrl: result.url });
+    // The repository applies the URL to the author and every live snapshot of
+    // that author in one write, refusing a completion whose version moved on.
+    const applied = await repo.completeAuthorAvatar(
+      job.authorId,
+      job.snapshotVersion,
+      result.url,
+    );
+    if (!applied) {
+      logger.info('avatar upload completion discarded as stale', {
+        jobId: job.id,
+        authorId: job.authorId,
+        mode: 'upload',
+        attempt: attempts,
+        snapshotVersion: job.snapshotVersion,
+        reason: 'the author avatar moved on while the upload was in flight',
+      });
+      summary.discarded += 1;
+      return;
+    }
     await repo.deleteAvatarJob(job.id);
     summary.succeeded += 1;
     logger.info('avatar upload recovered', {
       jobId: job.id,
-      interactionId: job.interactionId,
-      siloAccountId: interaction.siloAccountId,
+      authorId: job.authorId,
+      siloAccountId: account.id,
       mode: 'upload',
       attempt: attempts,
       snapshotVersion: job.snapshotVersion,
@@ -678,13 +718,13 @@ async function processUploadJob(
     });
   } catch (error) {
     if (error instanceof NoSuchRecordError) {
-      // The interaction or job vanished under the attempt (tombstone/replace).
+      // The author or job vanished under the attempt (tombstone/replace).
       logger.info('avatar upload completion discarded as stale', {
         jobId: job.id,
-        interactionId: job.interactionId,
+        authorId: job.authorId,
         mode: 'upload',
         attempt: attempts,
-        reason: 'the job or interaction was removed while the upload was in flight',
+        reason: 'the job or author was removed while the upload was in flight',
       });
       summary.discarded += 1;
       return;
@@ -705,7 +745,7 @@ async function processUploadJob(
       if (updateError instanceof NoSuchRecordError) {
         logger.info('avatar upload completion discarded as stale', {
           jobId: job.id,
-          interactionId: job.interactionId,
+          authorId: job.authorId,
           mode: 'upload',
           attempt: attempts,
           reason: 'the job was replaced or deleted while the upload was in flight',
@@ -718,8 +758,8 @@ async function processUploadJob(
     summary.failed += 1;
     logger.warn('avatar upload failed', {
       jobId: job.id,
-      interactionId: job.interactionId,
-      siloAccountId: interaction.siloAccountId,
+      authorId: job.authorId,
+      siloAccountId: account.id,
       mode: 'upload',
       attempt: attempts,
       ...(error instanceof AvatarUploadError && error.status !== undefined
@@ -755,14 +795,15 @@ export interface AvatarWorkerOptions {
   readonly logger?: Logger;
   /** Aborted on service shutdown. */
   readonly signal?: AbortSignal;
-  /** Upper bound on how long the loop sleeps between checks. */
+  /** Upper bound on how long the loop waits between checks. */
   readonly idleSleepMs?: number;
-  readonly sleep?: Sleep;
+  /** How the loop waits. Defaults to the Croner one-shot timer. */
+  readonly waitUntil?: WaitUntil;
 }
 
 /**
  * The background loop that starts and stops with the service. `wake()` cuts a
- * sleep short for newly enqueued work; startup runs a pass immediately, so due
+ * wait short for newly enqueued work; startup runs a pass immediately, so due
  * jobs persisted by a previous process resume without a new poll.
  */
 export class AvatarWorker {
@@ -775,12 +816,7 @@ export class AvatarWorker {
   readonly #logger: Logger;
   readonly #shutdown: AbortSignal | undefined;
   readonly #idleSleepMs: number;
-  readonly #sleep: Sleep;
-  #running = false;
-  #stopped: AbortController | undefined;
-  #loop: Promise<void> | undefined;
-  #wakeController: AbortController | undefined;
-  #wakeRequested = false;
+  readonly #loop: ScheduledLoop;
 
   constructor(options: AvatarWorkerOptions) {
     this.#repo = options.repo;
@@ -792,8 +828,16 @@ export class AvatarWorker {
     this.#logger = options.logger ?? silentLogger;
     this.#shutdown = options.signal;
     this.#idleSleepMs = options.idleSleepMs ?? DEFAULT_AVATAR_IDLE_SLEEP_MS;
-    this.#sleep = options.sleep ?? abortableSleep;
-    options.signal?.addEventListener('abort', () => void this.stop(), { once: true });
+    this.#loop = new ScheduledLoop({
+      run: () => this.runOnce(),
+      nextDueAt: () => this.#repo.nextAvatarJobAt(),
+      intervalMs: this.#idleSleepMs,
+      failureMessage: 'an avatar pass failed',
+      clock: this.#clock,
+      logger: this.#logger,
+      signal: this.#shutdown,
+      waitUntil: options.waitUntil,
+    });
   }
 
   /** One pass over due jobs, exposed so a caller can drive it directly. */
@@ -813,61 +857,17 @@ export class AvatarWorker {
   }
 
   start(): void {
-    if (this.#running || this.#shutdown?.aborted === true) return;
-    this.#running = true;
-    this.#stopped = new AbortController();
-    this.#loop = this.#run(this.#stopped.signal);
+    this.#loop.start();
   }
 
   wake(): void {
-    this.#wakeRequested = true;
-    this.#wakeController?.abort();
+    this.#loop.wake();
   }
 
   async stop(): Promise<void> {
-    this.#running = false;
-    this.#stopped?.abort();
-    await this.#loop;
-    this.#loop = undefined;
-  }
-
-  async #run(stopping: AbortSignal): Promise<void> {
-    while (this.#running) {
-      this.#wakeRequested = false;
-      let waitMs = this.#idleSleepMs;
-      try {
-        await this.runOnce();
-        const next = await this.#repo.nextAvatarJobAt();
-        if (next !== undefined) {
-          const delta = next.getTime() - this.#clock.now().getTime();
-          // A job already in the past that this pass intentionally skipped
-          // (download mode, disabled account) waits on the idle cadence so the
-          // loop never spins.
-          waitMs = delta <= 0 ? this.#idleSleepMs : Math.min(delta, this.#idleSleepMs);
-        }
-      } catch (error) {
-        this.#logger.error('an avatar pass failed', { error: errorMessage(error) });
-      }
-      if (!this.#running) break;
-      if (this.#wakeRequested) continue;
-      const wake = new AbortController();
-      this.#wakeController = wake;
-      try {
-        await this.#sleep(waitMs, AbortSignal.any([stopping, wake.signal]));
-      } finally {
-        this.#wakeController = undefined;
-      }
-    }
+    await this.#loop.stop();
   }
 }
-
-const abortableSleep: Sleep = async (ms, signal) => {
-  try {
-    await delay(ms, undefined, { signal });
-  } catch {
-    // The wait was interrupted, which is what stopping or waking looks like.
-  }
-};
 
 // Re-exported so the pipeline and tests share one spelling of the job type.
 export type { AvatarMediaType };

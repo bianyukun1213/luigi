@@ -1,4 +1,5 @@
 import type {
+  AuthorProfileResult,
   Capabilities,
   Classification,
   CredentialFlow,
@@ -61,6 +62,13 @@ export interface FakeExtensionOptions {
     descriptor: string,
     credential: string,
   ) => Promise<DeferredAvatarResult>;
+  /** Author profile lookup. Absent leaves the extension without the optional method. */
+  readonly fetchAuthorProfile?: (
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    authorNativeId: string,
+    credential: string,
+  ) => Promise<AuthorProfileResult>;
 }
 
 export interface FakeExtension extends SiloExtension<FakeItem> {
@@ -85,6 +93,7 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
   };
   const find = (id: string): FakeItem | undefined => items.find((entry) => entry.id === id);
   const fetchAvatar = options.fetchAvatar;
+  const fetchAuthorProfile = options.fetchAuthorProfile;
 
   return {
     id: options.id ?? 'fake',
@@ -151,6 +160,25 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
               ...collectStrings(ctx),
             ]);
             return fetchAvatar(ctx, who, authorIdentity, descriptor, credential);
+          },
+        }),
+
+    ...(fetchAuthorProfile === undefined
+      ? {}
+      : {
+          async fetchAuthorProfile(
+            ctx: ExtensionContext,
+            who: SiloIdentity,
+            authorNativeId: string,
+            credential: string,
+          ): Promise<AuthorProfileResult> {
+            log.record('fetchAuthorProfile', [
+              authorNativeId,
+              who.accountId,
+              credential,
+              ...collectStrings(ctx),
+            ]);
+            return fetchAuthorProfile(ctx, who, authorNativeId, credential);
           },
         }),
 

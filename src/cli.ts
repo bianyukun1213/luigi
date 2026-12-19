@@ -96,6 +96,13 @@ const HELP = [
   '  blocklist list [<scope>] [--config <path>]',
   '                                      list blocklisted authors, optionally for',
   '                                      one channel scope',
+  '  authors list [--extension <id>] [--config <path>]',
+  '                                      list recorded authors with their current',
+  '                                      profile summary',
+  '  authors refresh <extension> <author> [--config <path>]',
+  '                                      refresh one author now through the',
+  '                                      running service; <author> is a native id,',
+  '                                      author identity or current stored handle',
   '',
   `  --config, -c defaults to ./${DEFAULT_CONFIG_PATH}`,
   `The single required environment variable for serve is ${ENCRYPTION_KEY_ENV}.`,
@@ -246,6 +253,9 @@ export async function runCli(
     if (command === 'blocklist') {
       return await runBlocklist(positionals, configPath, stdout, dependencies);
     }
+    if (command === 'authors') {
+      return await runAuthors(positionals, parsed, configPath, stdout, dependencies);
+    }
 
     throw new CliUsageError(`unknown command: ${command}\n\n${HELP}`);
   } catch (error) {
@@ -334,6 +344,33 @@ interface AdminAccount {
 interface AdminBlocklistEntry {
   readonly scope: string;
   readonly authorIdentity: string;
+}
+
+/** The subset of an admin API author entry the CLI prints. */
+interface AdminAuthor {
+  readonly extensionId: string;
+  readonly authorNativeId: string;
+  readonly authorIdentity: string;
+  readonly displayName?: string | null;
+  readonly handle?: string | null;
+  readonly profileUrl?: string | null;
+}
+
+/** The subset of the refresh summary the CLI prints. */
+interface AdminAuthorRefresh {
+  readonly ok?: unknown;
+  readonly outcome?: unknown;
+  readonly extensionId?: unknown;
+  readonly authorNativeId?: unknown;
+  readonly authorIdentity?: unknown;
+  readonly updatedPages?: unknown;
+  readonly profileChanged?: unknown;
+  readonly avatar?: {
+    readonly outcome?: unknown;
+    readonly mode?: unknown;
+    readonly version?: unknown;
+  };
+  readonly reason?: unknown;
 }
 
 interface AdminClientContext {
@@ -558,6 +595,94 @@ async function runBlocklist(
   }
 
   throw new CliUsageError('blocklist requires a subcommand: add, remove or list');
+}
+
+async function runAuthors(
+  positionals: readonly string[],
+  parsed: ParsedArgs,
+  configPath: string,
+  stdout: (text: string) => void,
+  dependencies: CliDependencies,
+): Promise<number> {
+  const subcommand = positionals[0];
+  const args = positionals.slice(1);
+  if (subcommand === 'refresh') {
+    const extensionId = args[0];
+    const author = args[1];
+    if (extensionId === undefined || extensionId === '' || author === undefined || author === '') {
+      throw new CliUsageError(
+        'authors refresh requires an extension and an author: ' +
+          'luigi authors refresh <extension> <author>',
+      );
+    }
+    if (args.length > 2) {
+      throw new CliUsageError(`unexpected argument for authors refresh: ${args[2]}`);
+    }
+    const context = adminContext(configPath, stdout, dependencies);
+    await requireService(context);
+    const result = (await context.client.request('POST', '/api/authors/refresh', {
+      extensionId,
+      author,
+    })) as AdminAuthorRefresh;
+    stdout(`${describeRefresh(result)}\n`);
+    return result.ok === true ? 0 : 1;
+  }
+  if (subcommand !== 'list') {
+    throw new CliUsageError('authors requires a subcommand: list or refresh');
+  }
+  if (args.length > 0) {
+    throw new CliUsageError(`unexpected argument for authors list: ${args[0]}`);
+  }
+  const extension = parsed.values.get('extension');
+  const context = adminContext(configPath, stdout, dependencies);
+  await requireService(context);
+  const query = extension === undefined ? '' : `?${new URLSearchParams({ extension }).toString()}`;
+  const listed = (await context.client.request('GET', `/api/authors${query}`)) as {
+    authors?: AdminAuthor[];
+  };
+  const authors = Array.isArray(listed.authors) ? listed.authors : [];
+  if (authors.length === 0) {
+    stdout(extension === undefined ? 'no authors\n' : `no authors for ${extension}\n`);
+    return 0;
+  }
+  for (const author of authors) {
+    stdout(`${describeAuthor(author)}\n`);
+  }
+  return 0;
+}
+
+function describeAuthor(author: AdminAuthor): string {
+  const parts = [author.extensionId, author.authorNativeId, author.authorIdentity];
+  const fields: readonly (readonly [string, string | null | undefined])[] = [
+    ['displayName', author.displayName],
+    ['handle', author.handle],
+    ['profileUrl', author.profileUrl],
+  ];
+  for (const [label, value] of fields) {
+    if (value !== null && value !== undefined && value !== '') {
+      parts.push(`${label}=${JSON.stringify(value)}`);
+    }
+  }
+  return parts.join(' ');
+}
+
+function describeRefresh(result: AdminAuthorRefresh): string {
+  const avatar = result.avatar ?? {};
+  const avatarParts = [`outcome=${String(avatar.outcome ?? 'unknown')}`];
+  if (avatar.mode !== undefined) avatarParts.push(`mode=${String(avatar.mode)}`);
+  if (avatar.version !== undefined) avatarParts.push(`version=${String(avatar.version)}`);
+  const parts = [
+    `${result.ok === true ? 'refreshed' : 'refresh failed'} ${String(result.extensionId)} ` +
+      `${String(result.authorNativeId)} (${String(result.authorIdentity)})`,
+    `outcome=${String(result.outcome)}`,
+    `updatedPages=${String(result.updatedPages)}`,
+    `profileChanged=${result.profileChanged === true}`,
+    `avatar=${avatarParts.join(':')}`,
+  ];
+  if (typeof result.reason === 'string' && result.reason !== '') {
+    parts.push(`reason=${JSON.stringify(result.reason)}`);
+  }
+  return parts.join(' ');
 }
 
 async function runConnect(
