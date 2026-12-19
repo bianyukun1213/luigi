@@ -237,11 +237,40 @@ languages are not resent. A permanent failure (including a 401/403 response)
 is logged with token-redacted diagnostics for operator action and is not
 retried on every poll; it is attempted again after restart or reconnect. Menu
 failures never disable the account or block comments, blocklist changes or
-Webmention delivery. Text, language or menu-description changes take effect
-after restart. Removing a language from configuration stops registering it
-after restart; the previously registered dedicated Telegram menu is retained
-for now, with durable deletion of removed-language menus planned as a later
-cleanup capability.
+Webmention delivery.
+
+luigi keeps a durable per-bot ledger in the repository of the dedicated
+two-letter language codes it has actually registered. The ledger is keyed by
+the bot's stable Telegram identity (for example `telegram:900`), independent of
+the account row's polling cursor and credential, so it survives restart,
+disconnect, reconnect and token replacement. A language is recorded only after
+its `setMyCommands` call succeeds. `default` is always reasserted by the
+language-less call and is never recorded or deleted.
+
+When a previously registered language is removed from `commandMessages`,
+restart makes luigi call `deleteMyCommands` for that bot,
+`scope={"type":"all_private_chats"}` and that `language_code` until the call
+succeeds. The ledger record is removed only after a successful delete; Telegram
+then falls back to luigi's current `default` menu for that language. A further
+restart does not repeat the deletion, and adding the language back registers it
+again. Transient or rate-limited delete failures retry on later polls for that
+bot and language only; successful sibling languages are not resent and the
+pending cleanup does not affect polling, comments, blocklist commands or
+Webmention delivery. A permanent delete failure stays recorded and logged for
+operator action and is attempted again after restart or reconnect without a
+tight retry loop.
+
+If the bot is disconnected while a cleanup is pending, its ledger rows are
+retained; the next reconnect or token replacement finishes the pending
+deletions with the current credential. A process failure between a Bot API
+call and the ledger write is safe to replay: setting and deleting are
+idempotent, a repeated set re-records the language, and a successful delete
+with a stale ledger row converges to no row after the replayed delete. A
+failed ledger write after a successful Bot API call keeps the work pending so
+a later poll repeats the call and records or prunes the row. Cleanup only
+targets languages luigi recorded; unmanaged dedicated languages, group scopes
+and other scopes are never deleted or modified. Text, language or
+menu-description changes take effect after restart.
 
 The one required environment variable is `LUIGI_ENCRYPTION_KEY`. It holds the
 single AES-256-GCM key as exactly 64 hexadecimal characters (32 bytes). A
@@ -939,8 +968,10 @@ Bot API base; without avatar storage it makes only the `getMe` and `getUpdates`
 calls, one `sendMessage` per applied private-chat command confirmation,
 `setMyCommands` when registering the configured private-chat menus at service
 startup or connect/reconnect and when retrying a transient menu-registration
-failure on a later poll, and an extra `getMe` only when a private message needs
-the bot-username suffix compared, and performs no photo lookup or download.
+failure on a later poll, `deleteMyCommands` for a recorded dedicated language
+that is no longer configured and when retrying a failed cleanup on a later
+poll, and an extra `getMe` only when a private message needs the bot-username
+suffix compared, and performs no photo lookup or download.
 Registration failures never disable the account or stop comment polling or
 delivery. The Bot API has no history or back-fill call
 for a bot and no channel-post reaction list, so the extension declares both
@@ -1326,17 +1357,21 @@ node --test src/demo/local-demo.test.ts src/service/deployment.test.ts src/servi
 
 ## Data lifetime
 
-Schema version 14 is the migration baseline. An empty data directory is
-initialized at the current single-user schema. From version 14 onward, every
+Schema version 15 is the current schema version; version 14 is the migration
+baseline. An empty data directory is initialized directly at the current
+single-user schema, including the `extension_registration_ledger` table that
+stores the per-bot language codes luigi registered. Opening a populated
+version 14 database applies the explicit transactional forward migration to
+version 15 in place, creating that table and preserving every stored account,
+encrypted credential, interaction, source page, target, mapping, account
+blocklist entry, avatar job and delivery row. From version 14 onward, every
 schema change must increment the version and ship an explicit forward migration
-script; startup applies pending migrations inside a transaction so stored
-accounts, credentials, interactions, source pages, targets, mappings, account
-blocklist entries, avatar jobs, and delivery history survive upgrades. See
+script; startup applies pending migrations inside a transaction. See
 [ADR-0026](adr/0026-schema-migrations-from-version-14.md).
 
-A database older than version 14 or newer than the running build is refused
-without modification. Recovering pre-baseline data means stopping the service,
-deleting that data directory, starting the service again, and connecting the
-silo accounts again. Keep `LUIGI_ENCRYPTION_KEY` available if a copy of the
-data directory is kept; the same key is required to read its stored account
-credentials.
+A database older than version 14 or newer than the running build (currently
+version 15) is refused without modification. Recovering pre-baseline data
+means stopping the service, deleting that data directory, starting the service
+again, and connecting the silo accounts again. Keep `LUIGI_ENCRYPTION_KEY`
+available if a copy of the data directory is kept; the same key is required to
+read its stored account credentials.

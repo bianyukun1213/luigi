@@ -26,6 +26,7 @@ import type {
   DiscoveryStateRecord,
   ListAccountBlocklistOptions,
   ListAuthorsOptions,
+  ListRegistrationLedgerOptions,
   NewAvatarJob,
   NewAuthor,
   NewInteraction,
@@ -36,14 +37,18 @@ import type {
   InteractionRecord,
   ListSyndicationMappingsOptions,
   Repository,
+  RegistrationLedgerEntryRecord,
+  RegistrationLedgerKey,
   SiloAccountRecord,
   SourcePageRecord,
   SyndicationMappingRecord,
   TargetRecord,
 } from './interface.ts';
 import {
+  assertRecordableRegistrationKey,
   compareAccountBlocklistEntries,
   compareAuthors,
+  compareRegistrationLedgerEntries,
   isActiveSyndicationMapping,
 } from './interface.ts';
 
@@ -91,6 +96,7 @@ export class InMemoryRepository implements Repository {
   readonly #syndicationMappingByPair = new Map<string, string>();
   readonly #crawledPages = new Map<string, CrawledPageRecord>();
   readonly #blocklistEntries = new Map<string, AccountBlocklistEntryRecord>();
+  readonly #registrationLedger = new Map<string, RegistrationLedgerEntryRecord>();
   #discoveryState: DiscoveryStateRecord = {};
 
   constructor(options: InMemoryRepositoryOptions = {}) {
@@ -756,6 +762,55 @@ export class InMemoryRepository implements Repository {
 
   #blocklistKey(key: BlocklistEntryKey): string {
     return [key.scope.extensionId, key.scope.channelKey, key.authorIdentity].join(SEP);
+  }
+
+  // -- extension registration ledger -----------------------------------------
+
+  async listRegistrationLedgerEntries(
+    options: ListRegistrationLedgerOptions = {},
+  ): Promise<RegistrationLedgerEntryRecord[]> {
+    return [...this.#registrationLedger.values()]
+      .filter(
+        (entry) =>
+          (options.extensionId === undefined || entry.extensionId === options.extensionId) &&
+          (options.identityAccount === undefined ||
+            entry.identityAccount === options.identityAccount),
+      )
+      .sort(compareRegistrationLedgerEntries)
+      .map((entry) => copy(entry));
+  }
+
+  async getRegistrationLedgerEntry(
+    key: RegistrationLedgerKey,
+  ): Promise<RegistrationLedgerEntryRecord | undefined> {
+    return this.#maybe(this.#registrationLedger.get(this.#registrationLedgerKey(key)));
+  }
+
+  async addRegistrationLedgerEntry(
+    key: RegistrationLedgerKey,
+  ): Promise<RegistrationLedgerEntryRecord> {
+    assertRecordableRegistrationKey(key.registrationKey);
+    const mapKey = this.#registrationLedgerKey(key);
+    const existing = this.#registrationLedger.get(mapKey);
+    if (existing !== undefined) {
+      return copy(existing);
+    }
+    const record: RegistrationLedgerEntryRecord = {
+      extensionId: key.extensionId,
+      identityAccount: key.identityAccount,
+      registrationKey: key.registrationKey,
+      createdAt: this.#clock.now(),
+    };
+    this.#registrationLedger.set(mapKey, record);
+    return copy(record);
+  }
+
+  async removeRegistrationLedgerEntry(key: RegistrationLedgerKey): Promise<boolean> {
+    return this.#registrationLedger.delete(this.#registrationLedgerKey(key));
+  }
+
+  #registrationLedgerKey(key: RegistrationLedgerKey): string {
+    return [key.extensionId, key.identityAccount, key.registrationKey].join(SEP);
   }
 
   // -- internals -------------------------------------------------------------

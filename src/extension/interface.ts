@@ -529,7 +529,11 @@ export interface SiloExtension<Item> {
    * configuration (for example, one key per configured language). The core
    * treats the keys as opaque and owns when to apply and retry them. The
    * fallback key `'default'` is always reasserted and is never recorded for
-   * later removal. Extensions with no external registrations omit this.
+   * later removal. Successfully applied non-default keys are recorded in a
+   * durable per-identity repository ledger; when a recorded key is no longer
+   * returned here the core calls `applyRegistration` with `desired` false
+   * until it succeeds, then prunes the record. Extensions with no external
+   * registrations omit this.
    */
   desiredRegistrations?(identity: SiloIdentity): readonly string[];
 
@@ -541,6 +545,9 @@ export interface SiloExtension<Item> {
    * the error with `classifyError` and owns retry state without disabling the
    * account. The extension owns redaction of any diagnostics it throws or logs.
    * Removing `'default'` is a no-op because the fallback is never removed.
+   * Repeating a successful set or delete must be safe: a failed ledger write
+   * after the external call succeeded leaves the work pending, so a later poll
+   * replays the idempotent call and converges the durable record.
    */
   applyRegistration?(
     ctx: ExtensionContext,
