@@ -238,10 +238,8 @@ export class BlocklistService {
    * extensions and the author's other silo identities are never selected.
    */
   async disableAccount(extensionId: string, authorIdentity: string): Promise<DisableAccountResult> {
-    validateControlExtensionId(extensionId);
-    const key = validateEntryInput({ scope: `${extensionId}:*`, authorIdentity });
-    this.#validateScopeSupport(key.scope);
-    const { entry, created } = await this.#repo.addBlocklistEntryIfAbsent(key);
+    const key = controlEntryInput(extensionId, authorIdentity);
+    const { entry, created } = await this.#repo.addBlocklistEntry(key);
     const outcome = created ? 'newlyDisabled' : 'alreadyDisabled';
     this.#logger.info('account blocklist control applied', {
       extensionId,
@@ -250,13 +248,7 @@ export class BlocklistService {
       intent: 'disable',
       outcome,
       created,
-      entry: {
-        scope: formatChannelScope(entry.scope),
-        extensionId: entry.scope.extensionId,
-        channelKey: entry.scope.channelKey,
-        authorIdentity: entry.authorIdentity,
-        createdAt: entry.createdAt.toISOString(),
-      },
+      entry: blocklistEntryLogFields(entry),
     });
     return { outcome, entry };
   }
@@ -270,9 +262,7 @@ export class BlocklistService {
    * Other authors, other identities and other extensions are never selected.
    */
   async enableAccount(extensionId: string, authorIdentity: string): Promise<EnableAccountResult> {
-    validateControlExtensionId(extensionId);
-    const key = validateEntryInput({ scope: `${extensionId}:*`, authorIdentity });
-    this.#validateScopeSupport(key.scope);
+    const key = controlEntryInput(extensionId, authorIdentity);
     const removed = await this.#repo.removeAllBlocklistEntriesForExtensionAuthor(
       extensionId,
       key.authorIdentity,
@@ -284,21 +274,18 @@ export class BlocklistService {
       authorIdentity: key.authorIdentity,
       intent: 'enable',
       outcome,
-      removed: removed.map((entry) => ({
-        scope: formatChannelScope(entry.scope),
-        extensionId: entry.scope.extensionId,
-        channelKey: entry.scope.channelKey,
-        authorIdentity: entry.authorIdentity,
-        createdAt: entry.createdAt.toISOString(),
-      })),
+      removed: removed.map(blocklistEntryLogFields),
     });
     return { outcome, removed };
   }
 
   /**
    * Only an extension that declares extension-wide blocklist support accepts
-   * the reserved channel key `*` as management input. Other wildcard input is
-   * rejected through the ordinary validation error, before any read or write.
+   * the reserved channel key `*` as operator management input (add, remove,
+   * list). Account-control transitions do not consult this management opt-in;
+   * their callers validated the extension and author above. Other wildcard
+   * input is rejected through the ordinary validation error, before any read
+   * or write.
    */
   #validateScopeSupport(scope: ChannelScope): void {
     if (scope.channelKey !== '*') return;
@@ -325,6 +312,23 @@ function validateControlExtensionId(extensionId: string): void {
       'extensionId must be a non-empty extension id without whitespace or a colon',
     );
   }
+}
+
+/** Validate one account-control request and build its extension-wide key. */
+function controlEntryInput(extensionId: string, authorIdentity: string): BlocklistEntryKey {
+  validateControlExtensionId(extensionId);
+  return validateEntryInput({ scope: `${extensionId}:*`, authorIdentity });
+}
+
+/** The one entry projection used in account-control lifecycle logs. */
+function blocklistEntryLogFields(entry: AccountBlocklistEntryRecord) {
+  return {
+    scope: formatChannelScope(entry.scope),
+    extensionId: entry.scope.extensionId,
+    channelKey: entry.scope.channelKey,
+    authorIdentity: entry.authorIdentity,
+    createdAt: entry.createdAt.toISOString(),
+  };
 }
 
 function validateEntryInput(input: BlocklistEntryInput): BlocklistEntryKey {

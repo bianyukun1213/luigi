@@ -782,6 +782,86 @@ test('within one batch /webmention off before a comment refuses that comment, an
   assert.equal(sends[0]?.params.get('text'), REPLY_DISABLED);
 });
 
+test('within one batch a comment refused before /webmention on becomes admitted at its later edited update position', async (t) => {
+  const api = await startFakeTelegramBotApi(t);
+  const running = runningTelegramService(t, api);
+  const started = await running.start();
+  const account = await started.service.pipeline.connectAccount({
+    extensionId: 'telegram',
+    credential: TOKEN,
+  });
+  const a = CHANNEL_FIXTURES.a;
+  api.push({ channel_post: a.post });
+  await started.service.pipeline.recordPoll(account.id);
+  assert.equal((await apiAdd(started.base, SCOPE_A, BOB_IDENTITY)).status, 200);
+
+  const original = directComment(a, 831, BOB, 'Bob is refused at this earlier update');
+  api.push({ message: original });
+  api.push({ message: privateMessage(BOB, '/webmention on') });
+  api.push({
+    edited_message: { ...original, text: 'Bob edits the comment after enabling in the same batch' },
+  });
+  const requestsBefore = started.transport.requests.length;
+  const poll = await started.service.pipeline.recordPoll(account.id);
+  assert.equal(poll.fetched, 2, 'the comment is evaluated once at each of its update positions');
+  assert.equal(poll.created, 1, 'the later edit is admitted after /webmention on removed every row');
+  assert.equal(poll.suppressed, 1, 'only the occurrence before the command is refused');
+  assert.equal(started.transport.requests.length, requestsBefore + 1);
+  assert.equal(started.transport.requests.at(-1)?.target, OWN_A);
+  const interactions = (await started.service.repository.listInteractions(account.id)).filter(
+    (interaction) => interaction.kind !== 'own-post',
+  );
+  assert.deepEqual(
+    interactions.map((interaction) => interaction.body),
+    ['Bob edits the comment after enabling in the same batch'],
+  );
+  assert.deepEqual(await entryLabels(started.base), []);
+  const sends = sendMessageCalls(api);
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0]?.params.get('chat_id'), String(BOB.id));
+  assert.equal(sends[0]?.params.get('text'), REPLY_ENABLED);
+});
+
+test('within one batch a comment admitted before /webmention off keeps its existing interaction lifecycle when edited later in the batch', async (t) => {
+  const api = await startFakeTelegramBotApi(t);
+  const running = runningTelegramService(t, api);
+  const started = await running.start();
+  const account = await started.service.pipeline.connectAccount({
+    extensionId: 'telegram',
+    credential: TOKEN,
+  });
+  const a = CHANNEL_FIXTURES.a;
+  api.push({ channel_post: a.post });
+  await started.service.pipeline.recordPoll(account.id);
+
+  const original = directComment(a, 841, BOB, 'Bob is admitted at this earlier update');
+  api.push({ message: original });
+  api.push({ message: privateMessage(BOB, '/webmention off') });
+  api.push({
+    edited_message: { ...original, text: 'Bob edits the comment after turning Webmentions off' },
+  });
+  const poll = await started.service.pipeline.recordPoll(account.id);
+  assert.equal(poll.fetched, 2, 'the comment is evaluated once at each of its update positions');
+  assert.equal(poll.created, 1, 'the earlier observation is admitted under the old state');
+  assert.equal(poll.updated, 1, 'the later edit updates the existing interaction');
+  assert.equal(poll.suppressed, 0, 'the later edit is never retroactively refused by the command');
+  assert.equal(started.transport.requests.length, 1);
+  assert.equal(started.transport.requests[0]?.target, OWN_A);
+  const interactions = (await started.service.repository.listInteractions(account.id)).filter(
+    (interaction) => interaction.kind !== 'own-post',
+  );
+  assert.deepEqual(
+    interactions.map((interaction) => interaction.body),
+    ['Bob edits the comment after turning Webmentions off'],
+  );
+  assert.ok(await started.service.repository.findSourcePageByInteraction(interactions[0]!.id));
+  assert.deepEqual(await entryLabels(started.base), [`telegram:* ${BOB_IDENTITY}`]);
+  const sends = sendMessageCalls(api);
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0]?.params.get('chat_id'), String(BOB.id));
+  assert.equal(sends[0]?.params.get('text'), REPLY_DISABLED);
+});
+
 const CONFIRMATION_FAILURES = [
   { name: 'network failure', failure: { kind: 'network' } },
   {
@@ -982,12 +1062,12 @@ test('a blocklist transition write failure sends no confirmation, leaves the cur
   api.push({ channel_post: a.post });
   await started.service.pipeline.recordPoll(account.id);
 
-  const originalAdd = repository.addBlocklistEntryIfAbsent.bind(repository);
+  const originalAdd = repository.addBlocklistEntry.bind(repository);
   let failOnce = true;
   const patched = repository as unknown as {
-    addBlocklistEntryIfAbsent: typeof repository.addBlocklistEntryIfAbsent;
+    addBlocklistEntry: typeof repository.addBlocklistEntry;
   };
-  patched.addBlocklistEntryIfAbsent = async (key) => {
+  patched.addBlocklistEntry = async (key) => {
     if (failOnce) {
       failOnce = false;
       throw new Error('simulated blocklist write failure');
