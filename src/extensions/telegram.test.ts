@@ -20,6 +20,7 @@ import { SiloError, siloItemId } from '../extension/interface.ts';
 import type { ExtensionContext, SiloIdentity } from '../extension/interface.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { jpegBytes, pngBytes } from '../fixtures/avatar-images.ts';
+import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import { CollectingLogger, FakeClock, ScriptedTransport } from '../fixtures/test-doubles.ts';
 import {
   countingIds,
@@ -1538,11 +1539,11 @@ test('a mixed Telegram poll records and delivers direct comments by any author w
   assert.equal(botPage.opaqueId, 'opaque-2');
   const rendered = await pipeline.renderSourcePage(page.opaqueId);
   assert.equal(rendered?.statusCode, 200);
-  assert.match(rendered?.html ?? '', /u-in-reply-to/);
+  assert.ok(hasElementWithClass(rendered?.html ?? '', 'u-in-reply-to'));
   assert.ok((rendered?.html ?? '').includes(OWN_POST_URL));
   const renderedBot = await pipeline.renderSourcePage(botPage.opaqueId);
   assert.equal(renderedBot?.statusCode, 200);
-  assert.match(renderedBot?.html ?? '', /u-in-reply-to/);
+  assert.ok(hasElementWithClass(renderedBot?.html ?? '', 'u-in-reply-to'));
   assert.ok((renderedBot?.html ?? '').includes(OWN_POST_URL));
   assert.ok((renderedBot?.html ?? '').includes('A direct reply written by the bot itself.'));
 
@@ -1667,7 +1668,7 @@ test('Telegram admits direct bot-authored comments with text, caption or no cont
     );
     const rendered = await pipeline.renderSourcePage(page.opaqueId);
     assert.equal(rendered?.statusCode, 200);
-    assert.match(rendered?.html ?? '', /u-in-reply-to/);
+    assert.ok(hasElementWithClass(rendered?.html ?? '', 'u-in-reply-to'));
     assert.ok((rendered?.html ?? '').includes(interaction.body));
     if (interaction.siloItemId === 'comment:-1002222:508') {
       assert.ok(rendered?.html.includes('<div class="e-content"></div>'));
@@ -2920,12 +2921,12 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
     ),
     'a username-only author falls back to the handle as visible name',
   );
-  assert.equal(handleOnlyPage.rendered.html.includes('p-nickname'), false);
+  assert.equal(hasElementWithClass(handleOnlyPage.rendered.html, 'p-nickname'), false);
 
   const namelessPage = await page(nameless.id);
   assert.ok(namelessPage.rendered.html.includes('<span class="p-name">telegram:704</span>'));
   assert.ok(namelessPage.rendered.html.includes('<title>Interaction from telegram:704</title>'));
-  assert.equal(namelessPage.rendered.html.includes('p-nickname'), false);
+  assert.equal(hasElementWithClass(namelessPage.rendered.html, 'p-nickname'), false);
 
   const chatPageBefore = await page(senderChat.id);
   assert.ok(chatPageBefore.rendered.html.includes('Announcements'));
@@ -4171,7 +4172,7 @@ test('startService without avatarStorage makes no Telegram avatar requests and r
   assert.ok(rendered.html.includes('<a class="u-url p-name" href="https://t.me/bob">Bob</a>'));
   assert.ok(rendered.html.includes('<span class="p-nickname">@bob</span>'));
   assert.equal(rendered.html.includes('<img'), false);
-  assert.equal(rendered.html.includes('u-photo'), false);
+  assert.equal(hasElementWithClass(rendered.html, 'u-photo'), false);
   assert.equal(rendered.html.includes(TOKEN), false);
 });
 
@@ -4914,7 +4915,7 @@ test('polling a Telegram photo-only comment records an in-reply-to interaction w
   const html = (await pipeline.renderSourcePage(page.opaqueId))?.html ?? '';
   assert.ok(html.includes('<div class="e-content"></div>'));
   assert.ok(html.includes('This interaction names no page on your own sites.'));
-  assert.equal(html.includes('u-in-reply-to'), false);
+  assert.equal(hasElementWithClass(html, 'u-in-reply-to'), false);
   assert.equal(html.includes('contentless-photo-601'), false);
   assert.equal(JSON.stringify(interaction).includes('contentless-photo-601'), false);
   assert.deepEqual(
@@ -4983,9 +4984,9 @@ test('a captioned Telegram photo comment renders its caption as the source page 
   const html = rendered?.html ?? '';
   assert.ok(html.includes(`<div class="e-content">${caption}</div>`));
   assert.ok(html.includes(`<a class="u-in-reply-to" href="${OWN_POST_URL}">`));
-  assert.equal(html.includes('u-mention'), false);
+  assert.equal(hasElementWithClass(html, 'u-mention'), false);
   assert.equal(html.includes('<img'), false, 'the photo is not archived or rendered');
-  assert.equal(html.includes('u-photo'), false);
+  assert.equal(hasElementWithClass(html, 'u-photo'), false);
   const photoFileId = photo[0]!.file_id;
   assert.equal(interaction.body.includes(photoFileId), false);
   assert.equal(JSON.stringify(interaction).includes(photoFileId), false);

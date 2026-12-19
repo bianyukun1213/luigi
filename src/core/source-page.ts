@@ -4,6 +4,7 @@ import type { InteractionType } from './interaction-types.ts';
 import { MF2_MENTION_PROPERTY, MF2_PROPERTY } from './interaction-types.ts';
 import { escapeHtml } from './html.ts';
 import type { AuthorProfileText } from './author-profile.ts';
+import { SOURCE_PAGE_STYLE } from './source-page-style.ts';
 
 /**
  * The document served at a Webmention `source` URL.
@@ -51,16 +52,140 @@ export function renderSourcePage(view: SourcePageView): string {
     view.state === 'tombstone'
       ? `Interaction from ${visibleName} (deleted)`
       : `Interaction from ${visibleName}`;
+  const destination = resolveDestination(view);
 
-  return htmlDocument(title, view.sourceUrl, [
-    '<article class="h-entry">',
-    ...bodyLines(view),
+  return htmlDocument(title, destination, [
+    '<article class="h-entry card">',
+    ...bodyLines(view, destination),
     '</article>',
   ]);
 }
 
 function trimmed(value: string | undefined): string {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Where a rendered source page points. The canonical link, the entry-level
+ * visible `u-url`, and (when refreshing) the `meta refresh` destination all
+ * render from this one value, so those three addresses cannot disagree.
+ */
+interface SourcePageDestination {
+  /** The exact address emitted, already trimmed by the destination resolver. */
+  readonly url: string;
+  /** Whether the document immediately refreshes to `url`. */
+  readonly refresh: boolean;
+}
+
+function resolveDestination(view: SourcePageView): SourcePageDestination {
+  if (view.state === 'live') {
+    const siloPermalink = usableSiloPermalink(view);
+    if (siloPermalink !== undefined) return { url: siloPermalink, refresh: true };
+  }
+  return { url: view.sourceUrl, refresh: false };
+}
+
+/** A parsed destination that is an http(s) URL without user credentials. */
+function usableDestination(url: URL): boolean {
+  return (
+    (url.protocol === 'http:' || url.protocol === 'https:') &&
+    url.username === '' &&
+    url.password === ''
+  );
+}
+
+/**
+ * The stored address as a destination for a live page, or undefined when the
+ * page keeps its self-identifying fallback. This is a shape check on the saved
+ * value: no request is made, and the trimmed value is returned verbatim so its
+ * path, query, and fragment survive.
+ *
+ * Browsers resolve both the visible `href` and the `meta refresh` destination
+ * against the source URL, so the value must name the same address when parsed
+ * on its own and when resolved against the source page. Anything ambiguous is
+ * rejected. The resolved destination must also not route back to this source
+ * page through its public base-prefixed route or the internal `/i/` route,
+ * including percent-encoded spellings of the same opaque id.
+ */
+function usableSiloPermalink(view: SourcePageView): string | undefined {
+  if (view.state !== 'live') return undefined;
+  const stored = trimmed(view.siloUrl);
+  if (stored === '') return undefined;
+
+  let standalone: URL;
+  let browserResolved: URL;
+  try {
+    standalone = new URL(stored);
+    browserResolved = new URL(stored, view.sourceUrl);
+  } catch {
+    return undefined;
+  }
+  if (!usableDestination(standalone) || !usableDestination(browserResolved)) return undefined;
+  if (standalone.href !== browserResolved.href) return undefined;
+  if (routesToSourcePage(browserResolved, view.sourceUrl)) return undefined;
+  return stored;
+}
+
+/** The opaque id a listener configured with `basePath` serves for this pathname. */
+function routedOpaqueId(pathname: string, basePath: string): string | undefined {
+  const routed =
+    basePath !== '' && pathname.startsWith(`${basePath}/`)
+      ? pathname.slice(basePath.length)
+      : pathname;
+  const match = /^\/i\/([^/]+)$/.exec(routed);
+  if (match === null) return undefined;
+  return decodedOpaqueId(match[1] ?? '');
+}
+
+/** The page id a single source path segment names, matching the listener's decode. */
+function decodedOpaqueId(segment: string): string | undefined {
+  if (segment === '' || segment.includes('/')) return undefined;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+  if (decoded === '' || decoded.includes('/')) return undefined;
+  return decoded;
+}
+
+/**
+ * A normalized origin: scheme, lower-cased hostname without trailing dots, and
+ * the effective port (URL parsing already removes a scheme's default port).
+ */
+function normalizedOrigin(url: URL): string {
+  const hostname = url.hostname.toLowerCase().replace(/\.+$/, '');
+  return `${url.protocol}//${hostname}${url.port === '' ? '' : `:${url.port}`}`;
+}
+
+function sameOrigin(first: URL, second: URL): boolean {
+  return normalizedOrigin(first) === normalizedOrigin(second);
+}
+
+/**
+ * Whether a destination reaches this source page. The source URL carries both
+ * the configured base path (or none at root) and the page's opaque id, so a
+ * base-prefixed route, the internal `/i/` route, and encoded spellings of the
+ * same id all count as the page itself when the destination has the same
+ * normalized origin. Another port or scheme is a separate destination.
+ */
+function routesToSourcePage(destination: URL, sourceUrl: string): boolean {
+  let source: URL;
+  try {
+    source = new URL(sourceUrl);
+  } catch {
+    // Without a base there is no way to prove the destination is distinct.
+    return true;
+  }
+  const marker = source.pathname.lastIndexOf('/i/');
+  const opaqueId =
+    marker < 0 ? undefined : decodedOpaqueId(source.pathname.slice(marker + 3));
+  if (opaqueId === undefined) {
+    return sameOrigin(source, destination) && source.pathname === destination.pathname;
+  }
+  const destinationId = routedOpaqueId(destination.pathname, source.pathname.slice(0, marker));
+  return destinationId === opaqueId && sameOrigin(source, destination);
 }
 
 /**
@@ -111,30 +236,47 @@ function authorCardLine(view: SourcePageView): string {
   return `<p class="p-author h-card">${name}${nickname}</p>`;
 }
 
-function htmlDocument(title: string, sourceUrl: string, body: readonly string[]): string {
+function htmlDocument(
+  title: string,
+  destination: SourcePageDestination,
+  body: readonly string[],
+): string {
   return [
     '<!DOCTYPE html>',
     '<html lang="en">',
     '<head>',
     '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<title>${escapeHtml(title)}</title>`,
-    `<link rel="canonical" href="${escapeHtml(sourceUrl)}">`,
+    `<link rel="canonical" href="${escapeHtml(destination.url)}">`,
+    ...(destination.refresh
+      ? [`<meta http-equiv="refresh" content="0;url=${escapeHtml(destination.url)}">`]
+      : []),
     '<meta name="robots" content="noindex">',
+    `<style>\n${SOURCE_PAGE_STYLE}\n</style>`,
     '</head>',
     '<body>',
+    '<main class="page">',
     ...body,
+    '</main>',
     '</body>',
     '</html>',
     '',
   ].join('\n');
 }
 
-function bodyLines(view: SourcePageView): string[] {
+function bodyLines(view: SourcePageView, destination: SourcePageDestination): string[] {
   const lines: string[] = [
+    '<header class="entry-header">',
     `<time class="dt-published" datetime="${view.publishedAt.toISOString()}">${view.publishedAt.toISOString()}</time>`,
     authorCardLine(view),
-    `<a class="u-url" href="${escapeHtml(view.sourceUrl)}">${escapeHtml(hostOf(view.sourceUrl))}</a>`,
   ];
+  if (!destination.refresh) {
+    lines.push(
+      `<a class="u-url" href="${escapeHtml(destination.url)}">${escapeHtml(hostOf(destination.url))}</a>`,
+    );
+  }
+  lines.push('</header>');
 
   if (view.state === 'tombstone') {
     lines.push(
@@ -145,17 +287,17 @@ function bodyLines(view: SourcePageView): string[] {
 
   lines.push(`<div class="e-content">${escapeHtml(view.body)}</div>`);
 
-  if (view.siloUrl !== undefined) {
-    // A visible link back to where the interaction happened, deliberately
-    // without an mf2 property: this page is the copy, the silo URL is the
-    // original, and no microformats2 class says that without inverting it.
+  lines.push('<footer class="entry-footer">');
+  if (destination.refresh) {
+    // The native post on the silo is the entry's one visible u-url and the
+    // destination of the head's zero-delay refresh.
     lines.push(
-      `<p>Happened on <a href="${escapeHtml(view.siloUrl)}" rel="nofollow">` +
-        `${escapeHtml(hostOf(view.siloUrl))}</a>.</p>`,
+      `<p>Happened on <a class="u-url" href="${escapeHtml(destination.url)}" rel="nofollow">` +
+        `${escapeHtml(hostOf(destination.url))}</a>.</p>`,
     );
   }
-
   lines.push(...targetLines(view));
+  lines.push('</footer>');
   return lines;
 }
 
@@ -195,7 +337,9 @@ export function sourcePageEtag(html: string): string {
  * the interaction again.
  */
 export function renderUnavailableSourcePage(sourceUrl: string): string {
-  return htmlDocument('Source temporarily unavailable', sourceUrl, [
-    '<p>This interaction is temporarily unavailable on the application it came from. Try again later.</p>',
+  return htmlDocument('Source temporarily unavailable', { url: sourceUrl, refresh: false }, [
+    '<article class="card">',
+    '<p class="notice">This interaction is temporarily unavailable on the application it came from. Try again later.</p>',
+    '</article>',
   ]);
 }

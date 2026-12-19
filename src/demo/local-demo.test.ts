@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { CollectingLogger } from '../fixtures/test-doubles.ts';
+import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import { runLocalDemo } from './local-demo.ts';
 
 /** Ticket 13: the full journey against fake applications, with no real credentials. */
@@ -36,7 +37,7 @@ test('the local demo connects, polls, serves, delivers, and shows the result in 
   assert.match(stdout.join(''), /management link:/);
   assert.ok(result.sourcePageUrl.startsWith(`${result.serviceUrl}/i/`));
   assert.ok(result.sourcePageHtml.includes(result.targetUrl));
-  assert.ok(result.sourcePageHtml.includes('u-like-of'));
+  assert.ok(hasElementWithClass(result.sourcePageHtml, 'u-like-of'));
   assert.ok(result.adminLink.includes('token='));
   assert.ok(result.accountsPageHtml.includes(result.identity));
   assert.ok(result.interactionPageHtml.includes(result.targetUrl));

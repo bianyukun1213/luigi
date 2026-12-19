@@ -4,6 +4,17 @@ import assert from 'node:assert/strict';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { link, item, walkthrough } from '../fixtures/harness.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
+import { sourcePageEtag } from '../core/source-page.ts';
+import {
+  attributeOf,
+  canonicalOf,
+  elementsWithClass,
+  entryUrlAnchors,
+  hasElementWithClass,
+  refreshContentOf,
+  refreshDestinationOf,
+  textOf,
+} from '../fixtures/html-dom.ts';
 import { LuigiHttpServer } from './http-server.ts';
 
 /**
@@ -18,6 +29,8 @@ test('GET /i/<opaqueId> serves the microformats2 page without a token, and its U
         id: 'like-1',
         classified: 'like-of',
         links: [link('https://own.example/post/1')],
+        // A live page with no stored silo permalink keeps the self canonical.
+        siloUrl: '',
       }),
     ],
   });
@@ -39,12 +52,22 @@ test('GET /i/<opaqueId> serves the microformats2 page without a token, and its U
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
   const html = await response.text();
-  assert.match(html, /class="u-like-of"/);
-  assert.match(html, /href="https:\/\/own\.example\/post\/1"/);
-  assert.ok(
-    html.includes(`https://luigi.example/i/${page.opaqueId}`),
+  const sourceUrl = `https://luigi.example/i/${page.opaqueId}`;
+  assert.equal(response.headers.get('etag'), sourcePageEtag(html), 'the validator covers the styled bytes');
+  assert.deepEqual(
+    elementsWithClass(html, 'u-like-of').map((anchor) => attributeOf(anchor, 'href')),
+    ['https://own.example/post/1'],
+  );
+  assert.equal(
+    canonicalOf(html),
+    sourceUrl,
     'the canonical URL is built from publicUrl, not from the loopback listener',
   );
+  assert.equal(refreshContentOf(html), undefined, 'the fallback live page never refreshes');
+  assert.deepEqual(entryUrlAnchors(html), [
+    { href: sourceUrl, rel: undefined, text: 'luigi.example' },
+  ]);
+  assert.equal(html.includes('Happened on'), false);
 
   const head = await fetch(`http://127.0.0.1:${bound.port}/i/${page.opaqueId}`, {
     method: 'HEAD',
@@ -63,6 +86,8 @@ test('source pages are also served under a configured public base path, while in
         id: 'like-1',
         classified: 'like-of',
         links: [link('https://own.example/post/1')],
+        // A fallback live page names its own public, base-path-prefixed URL.
+        siloUrl: '',
       }),
     ],
   });
@@ -82,7 +107,7 @@ test('source pages are also served under a configured public base path, while in
   const prefixed = await fetch(`http://127.0.0.1:${bound.port}/luigi/i/${page.opaqueId}`);
   assert.equal(prefixed.status, 200);
   const html = await prefixed.text();
-  assert.ok(html.includes(`https://luigi.example/i/${page.opaqueId}`));
+  assert.equal(canonicalOf(html), `https://luigi.example/i/${page.opaqueId}`);
 
   const internal = await fetch(`http://127.0.0.1:${bound.port}/i/${page.opaqueId}`);
   assert.equal(internal.status, 200);
@@ -114,6 +139,20 @@ test('a tombstoned source page reports gone with 410', async (t) => {
   const response = await fetch(`http://127.0.0.1:${bound.port}/i/${page.opaqueId}`);
   assert.equal(response.status, 410);
   assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
+  const html = await response.text();
+  assert.equal(response.headers.get('etag'), sourcePageEtag(html));
+  assert.equal(refreshContentOf(html), undefined, 'a tombstone never refreshes');
+  assert.equal(canonicalOf(html), `https://luigi.example/i/${page.opaqueId}`);
+  assert.deepEqual(entryUrlAnchors(html), [
+    {
+      href: `https://luigi.example/i/${page.opaqueId}`,
+      rel: undefined,
+      text: 'luigi.example',
+    },
+  ]);
+  assert.equal(html.includes('Happened on'), false, 'a tombstone shows no silo link');
+  assert.equal(html.includes('https://fake.example/@bob/1'), false);
+  assert.equal(html.includes('https://own.example/post/1'), false);
 });
 
 test('a source page returns identical bytes at the same URL and never redirects for any request headers', async (t) => {
@@ -138,7 +177,18 @@ test('a source page returns identical bytes at the same URL and never redirects 
   const first = await fetch(url, { redirect: 'manual' });
   assert.equal(first.status, 200);
   assert.equal(first.headers.get('location'), null);
+  assert.match(first.headers.get('content-type') ?? '', /^text\/html/);
   const html = await first.text();
+  assert.equal(first.headers.get('etag'), sourcePageEtag(html));
+  assert.equal(canonicalOf(html), 'https://fake.example/@bob/1', 'the canonical link names the stored silo permalink');
+  assert.equal(
+    refreshDestinationOf(html),
+    'https://fake.example/@bob/1',
+    'browser navigation is the zero-delay HTML refresh',
+  );
+  assert.deepEqual(entryUrlAnchors(html), [
+    { href: 'https://fake.example/@bob/1', rel: 'nofollow', text: 'fake.example' },
+  ]);
 
   const second = await fetch(url, { redirect: 'manual' });
   assert.equal(second.status, 200);
@@ -168,6 +218,118 @@ test('a source page returns identical bytes at the same URL and never redirects 
   assert.equal(head.status, 200);
   assert.equal(head.headers.get('location'), null);
   assert.equal(await head.text(), '');
+});
+
+test('a live page with a usable stored silo permalink serves its refresh and final-byte validator across GET and HEAD', async (t) => {
+  const siloUrl = 'https://fake.example/@bob/1?x=1&y=2#frag';
+  const extension = fakeExtension({
+    items: [
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        body: 'stored body',
+        siloUrl,
+        links: [link('https://own.example/post/1')],
+      }),
+    ],
+    capabilities: {
+      canEnumerateReactions: true,
+      canBackfillHistory: true,
+      supportsSingleItemFetch: false,
+    },
+  });
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({ extension, transport });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const requestsBefore = transport.requests.length;
+  const targetsBefore = await w.repo.listTargets(page.id);
+  const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'like-1');
+  assert.ok(interaction !== undefined);
+  const sourceUrl = `https://luigi.example/i/${page.opaqueId}`;
+
+  const server = new LuigiHttpServer({ pipeline: w.pipeline, host: '127.0.0.1', port: 0 });
+  t.after(() => server.close());
+  const bound = await server.start();
+  const url = `http://127.0.0.1:${bound.port}/i/${page.opaqueId}`;
+
+  const response = await fetch(url, { redirect: 'manual' });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
+  assert.equal(response.headers.get('location'), null);
+  const html = await response.text();
+  const etag = response.headers.get('etag') ?? '';
+  assert.equal(etag, sourcePageEtag(html), 'the validator covers the exact served bytes');
+  assert.equal(canonicalOf(html), siloUrl);
+  assert.equal(refreshDestinationOf(html), siloUrl);
+  assert.deepEqual(entryUrlAnchors(html), [
+    { href: siloUrl, rel: 'nofollow', text: 'fake.example' },
+  ]);
+  assert.deepEqual(
+    elementsWithClass(html, 'u-like-of').map((anchor) => attributeOf(anchor, 'href')),
+    ['https://own.example/post/1'],
+    'the exact target link stays in the verification document',
+  );
+  assert.deepEqual(
+    elementsWithClass(html, 'e-content').map((element) => textOf(element)),
+    ['stored body'],
+  );
+  assert.ok(html.includes('<meta name="robots" content="noindex">'));
+  assert.equal(transport.requests.length, requestsBefore, 'rendering makes no delivery attempt');
+  assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
+
+  for (const accept of ['text/html', 'application/json', '*/*']) {
+    const variant = await fetch(url, { headers: { accept }, redirect: 'manual' });
+    assert.equal(variant.status, 200);
+    assert.equal(variant.headers.get('location'), null);
+    assert.equal(await variant.text(), html);
+  }
+
+  const head = await fetch(url, { method: 'HEAD', redirect: 'manual' });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('content-type'), response.headers.get('content-type'));
+  assert.equal(head.headers.get('location'), null);
+  assert.equal(head.headers.get('etag'), etag);
+  assert.equal(await head.text(), '');
+
+  const notModified = await fetch(url, { headers: { 'if-none-match': etag } });
+  assert.equal(notModified.status, 304);
+  assert.equal(await notModified.text(), '');
+
+  const movedSilo = 'https://fake.example/@bob/2?x=9#moved';
+  await w.repo.updateInteraction({ ...interaction, siloUrl: movedSilo });
+  const moved = await fetch(url, { headers: { 'if-none-match': etag }, redirect: 'manual' });
+  assert.equal(moved.status, 200, 'the old validator no longer matches the rendered page');
+  assert.equal(moved.headers.get('location'), null);
+  const movedHtml = await moved.text();
+  const movedEtag = moved.headers.get('etag') ?? '';
+  assert.equal(movedEtag, sourcePageEtag(movedHtml));
+  assert.notEqual(movedEtag, etag);
+  assert.equal(refreshDestinationOf(movedHtml), movedSilo);
+  assert.equal(canonicalOf(movedHtml), movedSilo);
+
+  const movedConditional = await fetch(url, { headers: { 'if-none-match': movedEtag } });
+  assert.equal(movedConditional.status, 304);
+  assert.equal(await movedConditional.text(), '');
+
+  await w.repo.updateInteraction({ ...interaction, siloUrl: 'javascript:alert(1)' });
+  const fallback = await fetch(url, { redirect: 'manual' });
+  assert.equal(fallback.status, 200);
+  assert.equal(fallback.headers.get('location'), null);
+  const fallbackHtml = await fallback.text();
+  const fallbackEtag = fallback.headers.get('etag') ?? '';
+  assert.equal(fallbackEtag, sourcePageEtag(fallbackHtml));
+  assert.notEqual(fallbackEtag, movedEtag);
+  assert.equal(refreshContentOf(fallbackHtml), undefined);
+  assert.equal(fallbackHtml.includes('javascript:'), false);
+  assert.equal(canonicalOf(fallbackHtml), sourceUrl);
+  assert.deepEqual(entryUrlAnchors(fallbackHtml), [
+    { href: sourceUrl, rel: undefined, text: 'luigi.example' },
+  ]);
+  assert.equal(fallbackHtml.includes('Happened on'), false);
+  assert.equal(transport.requests.length, requestsBefore);
+  assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
 });
 
 test('a conditional request with a matching validator returns 304, and an edit or deletion changes the validator', async (t) => {
@@ -286,6 +448,10 @@ test('a source page whose subject is temporarily unavailable returns an error, n
   const body = await response.text();
   assert.doesNotMatch(body, /deleted on the application/);
   assert.match(body, /temporarily unavailable/i);
+  assert.equal(refreshContentOf(body), undefined, 'availability errors never refresh');
+  assert.equal(hasElementWithClass(body, 'h-entry'), false);
+  assert.equal(hasElementWithClass(body, 'u-url'), false);
+  assert.equal(canonicalOf(body), `https://luigi.example/i/${page.opaqueId}`);
   assert.equal(transport.requests.length, requestsBefore, 'nothing was notified');
   assert.equal((await w.repo.getSourcePage(page.id))?.state, 'live');
   assert.deepEqual(await w.repo.listTargets(page.id), targetBefore);
@@ -294,4 +460,63 @@ test('a source page whose subject is temporarily unavailable returns an error, n
   const healed = await fetch(url);
   assert.equal(healed.status, 200);
   assert.equal(transport.requests.length, requestsBefore);
+});
+
+test('a live page, its tombstone, and a temporarily unavailable response keep their statuses and validators over their final bytes', async (t) => {
+  const original = item({
+    id: 'like-1',
+    classified: 'like-of',
+    body: 'stored body',
+    siloUrl: '',
+    links: [link('https://own.example/post/1')],
+  });
+  let unavailable = false;
+  const extension = fakeExtension({
+    items: [original],
+    availability: () =>
+      unavailable ? { kind: 'unavailable' } : { kind: 'ok', item: original },
+  });
+  const w = await walkthrough({ extension });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+
+  const server = new LuigiHttpServer({ pipeline: w.pipeline, host: '127.0.0.1', port: 0 });
+  t.after(() => server.close());
+  const bound = await server.start();
+  const url = `http://127.0.0.1:${bound.port}/i/${page.opaqueId}`;
+
+  const live = await fetch(url, { redirect: 'manual' });
+  assert.equal(live.status, 200);
+  assert.match(live.headers.get('content-type') ?? '', /^text\/html/);
+  assert.equal(live.headers.get('location'), null);
+  const liveHtml = await live.text();
+  const liveEtag = live.headers.get('etag') ?? '';
+  assert.ok(liveEtag.length > 0, 'the live page offers a validator');
+  assert.equal(live.headers.get('etag'), sourcePageEtag(liveHtml));
+
+  await w.repo.updateSourcePage({ ...page, state: 'tombstone' });
+  const tombstone = await fetch(url, { redirect: 'manual' });
+  assert.equal(tombstone.status, 410);
+  assert.equal(tombstone.headers.get('location'), null);
+  const tombstoneHtml = await tombstone.text();
+  const tombstoneEtag = tombstone.headers.get('etag') ?? '';
+  assert.equal(tombstoneEtag, sourcePageEtag(tombstoneHtml));
+  assert.notEqual(tombstoneEtag, liveEtag);
+  const tombstoneConditional = await fetch(url, {
+    headers: { 'if-none-match': tombstoneEtag },
+  });
+  assert.equal(tombstoneConditional.status, 304);
+  assert.equal(await tombstoneConditional.text(), '');
+
+  await w.repo.updateSourcePage({ ...page, state: 'live' });
+  unavailable = true;
+  const error = await fetch(url, { redirect: 'manual' });
+  assert.equal(error.status, 503);
+  assert.equal(error.headers.get('location'), null);
+  assert.match(error.headers.get('content-type') ?? '', /^text\/html/);
+  const errorHtml = await error.text();
+  assert.equal(hasElementWithClass(errorHtml, 'h-entry'), false);
+  assert.equal(refreshContentOf(errorHtml), undefined);
+  assert.equal((await w.repo.getSourcePage(page.id))?.state, 'live');
 });

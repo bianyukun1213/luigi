@@ -14,6 +14,7 @@ import type { AvatarUploader, AvatarUploadInput } from './avatar-storage.ts';
 import { jpegBytes } from '../fixtures/avatar-images.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
+import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import {
   countingIds,
   item,
@@ -296,7 +297,7 @@ test('a successful refresh updates the author and every live snapshot of that au
     assert.ok(rendered !== undefined);
     assert.ok(rendered.html.includes('Bobby'));
     assert.equal(rendered.html.includes('@bob@fake.example'), false, 'the old handle is gone');
-    assert.equal(rendered.html.includes('p-nickname'), false, 'the cleared handle renders no nickname');
+    assert.equal(hasElementWithClass(rendered.html, 'p-nickname'), false, 'the cleared handle renders no nickname');
     assert.notEqual(rendered.etag, before.get(id)?.etag, 'page bytes and ETag change');
     assert.notEqual(rendered.html, before.get(id)?.html);
   }

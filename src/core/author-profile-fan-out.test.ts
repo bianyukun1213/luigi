@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { siloItemId } from '../extension/interface.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
+import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import {
   countingIds,
   item,
@@ -551,7 +552,7 @@ test('absent or empty text fields clear on the author and every live snapshot an
       assert.ok(replyRender !== undefined && likeRender !== undefined, tag);
       for (const rendered of [replyRender, likeRender]) {
         assert.equal(rendered.html.includes('Bob B.'), false, tag);
-        assert.equal(rendered.html.includes('p-nickname'), false, `${tag}the handle becomes the visible name`);
+        assert.equal(hasElementWithClass(rendered.html, 'p-nickname'), false, `${tag}the handle becomes the visible name`);
         assert.ok(
           rendered.html.includes('<span class="p-name">@bobby@instance.example</span>'),
           `${tag}the handle is the fallback`,

@@ -8,6 +8,11 @@ import { CREDENTIAL_REENTRY_REASON } from './credential-cipher.ts';
 import { InvalidClassificationError } from './errors.ts';
 import { INTERACTION_TYPES } from './interaction-types.ts';
 import { BASE_URL, item, link, sourcePages, walkthrough } from '../fixtures/harness.ts';
+import {
+  elementsOfTag,
+  hasClass,
+  hasElementWithClass,
+} from '../fixtures/html-dom.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { stubFetch } from '../fixtures/test-doubles.ts';
@@ -84,7 +89,7 @@ test('each propagatable interaction is served at its own permanent source page',
     assert.ok(rendered !== undefined);
     assert.equal(rendered.sourceUrl, `${BASE_URL}/i/${page.opaqueId}`);
     assert.equal(rendered.state, 'live');
-    assert.ok(rendered.html.includes('h-entry'));
+    assert.ok(hasElementWithClass(rendered.html, 'h-entry'));
   }
 
   const ownPost = (await w.repo.listInteractions(w.account.id)).find(
@@ -120,6 +125,21 @@ test('each of the six interaction types renders as its matching property on the 
       parsed.items[0]?.properties[type],
       [`${OWN}/post/1`],
       `${type} renders as the ${type} property`,
+    );
+    assert.deepEqual(
+      parsed.items[0]?.properties.url,
+      ['https://fake.example/@bob/1'],
+      `${type} identifies the stored silo permalink`,
+    );
+    assert.ok(
+      rendered.html.includes(
+        '<meta http-equiv="refresh" content="0;url=https://fake.example/@bob/1">',
+      ),
+      `${type} refreshes to the stored silo permalink`,
+    );
+    assert.ok(
+      rendered.html.includes('<link rel="canonical" href="https://fake.example/@bob/1">'),
+      `${type} names the stored silo permalink as canonical`,
     );
   }
 });
@@ -594,8 +614,14 @@ test('empty profile values are stored as absent and fall back to the identity on
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(rendered !== undefined);
   assert.ok(rendered.html.includes('<span class="p-name">@bob@fake.example</span>'));
-  assert.equal(rendered.html.includes('p-nickname'), false);
-  assert.equal(rendered.html.includes('u-url p-name'), false);
+  assert.equal(hasElementWithClass(rendered.html, 'p-nickname'), false);
+  assert.equal(
+    elementsOfTag(rendered.html, 'a').some(
+      (anchor) => hasClass(anchor, 'u-url') && hasClass(anchor, 'p-name'),
+    ),
+    false,
+    'the author name is not a profile link',
+  );
   assert.equal(rendered.html.includes('href="https://fake.example/@bob"'), false);
 });
 
@@ -742,7 +768,7 @@ test('a later observation without profile fields clears the snapshot and falls b
   assert.ok(rendered !== undefined);
   assert.ok(rendered.html.includes('<span class="p-name">@bob@fake.example</span>'));
   assert.equal(rendered.html.includes('Bob'), false);
-  assert.equal(rendered.html.includes('p-nickname'), false);
+  assert.equal(hasElementWithClass(rendered.html, 'p-nickname'), false);
   assert.equal(first.updated, 0);
 });
 

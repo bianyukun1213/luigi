@@ -4,6 +4,11 @@ import assert from 'node:assert/strict';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { item, link, walkthrough, type Walkthrough } from '../fixtures/harness.ts';
 import {
+  canonicalOf,
+  entryUrlAnchors,
+  refreshDestinationOf,
+} from '../fixtures/html-dom.ts';
+import {
   ScriptedTransport,
   erroredOutcome,
   failedOutcome,
@@ -63,6 +68,69 @@ test('fetching a source page twice returns identical content at the identical UR
   assert.equal(second.html, first.html);
   assert.equal(second.state, 'live');
   assert.equal(second.etag, first.etag);
+});
+
+test('a live page follows the stored silo permalink on each render with no delivery or stored-data change', async () => {
+  const transport = new ScriptedTransport();
+  const extension = fakeExtension({
+    items: [
+      item({
+        id: 'reply-1',
+        classified: 'in-reply-to',
+        siloUrl: 'https://fake.example/@bob/original',
+        links: [link(`${OWN}/post/1`)],
+      }),
+    ],
+    capabilities: {
+      canEnumerateReactions: true,
+      canBackfillHistory: true,
+      supportsSingleItemFetch: false,
+    },
+  });
+  const w = await walkthrough({ extension, transport });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = firstPage(poll);
+  assert.equal(transport.requests.length, 1);
+
+  const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1');
+  assert.ok(interaction !== undefined);
+  const pageBefore = await w.repo.getSourcePage(page.id);
+  const targetsBefore = await w.repo.listTargets(page.id);
+  const interactionBefore = await w.repo.getInteraction(interaction.id);
+  assert.ok(interactionBefore !== undefined);
+
+  const first = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(first !== undefined);
+  assert.equal(first.sourceUrl, `${w.baseUrl}/i/${page.opaqueId}`, 'the source remains the luigi URL');
+  const originalSilo = 'https://fake.example/@bob/original';
+  assert.equal(canonicalOf(first.html), originalSilo);
+  assert.equal(refreshDestinationOf(first.html), originalSilo);
+  assert.deepEqual(entryUrlAnchors(first.html), [
+    { href: originalSilo, rel: 'nofollow', text: 'fake.example' },
+  ]);
+  assert.equal(transport.requests.length, 1, 'rendering queues no delivery');
+  assert.deepEqual(await w.repo.getSourcePage(page.id), pageBefore);
+  assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
+  assert.deepEqual(await w.repo.getInteraction(interaction.id), interactionBefore);
+
+  const moved = '  https://fake.example/@bob/moved?x=1&y=2#frag  ';
+  await w.repo.updateInteraction({ ...interactionBefore, siloUrl: moved });
+  const storedAfterUpdate = await w.repo.getInteraction(interaction.id);
+
+  const second = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(second !== undefined);
+  assert.notEqual(second.etag, first.etag, 'the rendered bytes and validator follow the stored value');
+  const movedSilo = moved.trim();
+  assert.equal(refreshDestinationOf(second.html), movedSilo);
+  assert.equal(canonicalOf(second.html), movedSilo);
+  assert.equal(transport.requests.length, 1, 'no redelivery was queued proactively');
+  assert.deepEqual(await w.repo.getSourcePage(page.id), pageBefore);
+  assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
+  assert.deepEqual(
+    await w.repo.getInteraction(interaction.id),
+    storedAfterUpdate,
+    'rendering leaves the stored silo value untouched',
+  );
 });
 
 test('editing the interaction to remove one of two links re-notifies both and stops rendering the removed one', async () => {

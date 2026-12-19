@@ -46,6 +46,8 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
           id: 'like-1',
           classified: 'like-of',
           links: [link('https://own.example/post/1')],
+          // A fallback live page names its own prefixed public URL.
+          siloUrl: '',
         }),
       ],
     }),
