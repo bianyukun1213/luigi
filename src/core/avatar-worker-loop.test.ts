@@ -34,6 +34,7 @@ const INTERVAL_MS = 30_000;
  */
 class ObservedRepository extends InMemoryRepository {
   passes = 0;
+  allQueries = 0;
   dueQueries = 0;
   inFlightPasses = 0;
   mostInFlightPasses = 0;
@@ -54,6 +55,11 @@ class ObservedRepository extends InMemoryRepository {
     } finally {
       this.inFlightPasses -= 1;
     }
+  }
+
+  override async listAllAvatarJobs(): Promise<AvatarJobRecord[]> {
+    this.allQueries += 1;
+    return await super.listAllAvatarJobs();
   }
 
   override async nextAvatarJobAt(): Promise<Date | undefined> {
@@ -256,6 +262,46 @@ test('wake() during a wait runs newly enqueued due work at once', async (t) => {
   assert.equal(await w.repo.getAvatarJob(w.authorId), undefined, 'the completed job was removed');
   assert.equal(w.waits.calls.length, 2, 'the loop waits again after that pass');
   assert.equal(w.waits.calls[1]?.at.toISOString(), '2026-01-01T00:00:30.000Z');
+
+  await worker.stop();
+});
+
+test('a forced wake and a forced runOnce process a future job at once, while an ordinary wake leaves it waiting', async (t) => {
+  const w = await world();
+  const future = new Date(w.clock.now().getTime() + 60_000);
+  await enqueueUpload(w, future);
+  const worker = workerFor(w);
+  t.after(() => worker.stop());
+
+  worker.start();
+  await settle();
+  assert.equal(w.repo.passes, 1);
+  assert.equal(w.repo.allQueries, 0, 'the startup pass listed due jobs only');
+  assert.equal(w.uploader.uploads.length, 0, 'the future job is not attempted by the startup pass');
+
+  worker.wake();
+  await settle();
+  assert.equal(w.repo.passes, 2);
+  assert.equal(w.repo.allQueries, 0);
+  assert.equal(w.uploader.uploads.length, 0, 'an ordinary wake leaves the future job alone');
+  assert.equal((await w.repo.getAvatarJob(w.authorId))?.nextAttemptAt.toISOString(), future.toISOString());
+
+  worker.wake({ force: true });
+  await settle();
+  assert.equal(w.repo.allQueries, 1, 'the forced wake listed every queued job');
+  assert.equal(w.uploader.uploads.length, 1, 'the future job was attempted without waiting');
+  assert.equal(await w.repo.getAvatarJob(w.authorId), undefined, 'the completed job was removed');
+
+  await enqueueUpload(w, new Date(w.clock.now().getTime() + 120_000));
+  const summary = await worker.runOnce({ force: true });
+  assert.equal(w.repo.allQueries, 2, 'a forced runOnce also lists every queued job');
+  assert.equal(summary.attempted, 1);
+  assert.equal(summary.succeeded, 1);
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.discarded, 0);
+  assert.equal(summary.skipped, 0);
+  assert.equal(w.uploader.uploads.length, 2);
+  assert.equal(await w.repo.getAvatarJob(w.authorId), undefined);
 
   await worker.stop();
 });

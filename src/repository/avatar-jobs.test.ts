@@ -324,6 +324,84 @@ test('both repositories list due jobs ascending by next attempt, creation time, 
   }
 });
 
+test('both repositories list every avatar job ignoring time in the same deterministic order', async (t) => {
+  for (const backend of backends(t)) {
+    assert.deepEqual(await backend.repo.listAllAvatarJobs(), [], `${backend.name}: no jobs yet`);
+    const authors: AuthorRecord[] = [];
+    for (const nativeId of ['a', 'b', 'c', 'd']) {
+      authors.push(await createAuthor(backend, `native-${nativeId}`));
+    }
+    const [a, b, c, d] = authors as [
+      AuthorRecord,
+      AuthorRecord,
+      AuthorRecord,
+      AuthorRecord,
+    ];
+    const start = backend.clock.now();
+    await backend.repo.replaceAvatarJob({
+      authorId: b.id,
+      mode: 'download',
+      descriptor: 'b',
+      snapshotVersion: 1,
+      nextAttemptAt: new Date(start.getTime() + 60_000),
+    });
+    backend.clock.advance(10);
+    await backend.repo.replaceAvatarJob({
+      authorId: c.id,
+      mode: 'download',
+      descriptor: 'c',
+      snapshotVersion: 1,
+      nextAttemptAt: new Date(start.getTime() + 5_000),
+    });
+    backend.clock.advance(10);
+    await backend.repo.replaceAvatarJob({
+      authorId: a.id,
+      mode: 'download',
+      descriptor: 'a',
+      snapshotVersion: 1,
+      nextAttemptAt: new Date(start.getTime() + 60_000),
+    });
+    await backend.repo.replaceAvatarJob({
+      authorId: d.id,
+      mode: 'download',
+      descriptor: 'd',
+      snapshotVersion: 1,
+      nextAttemptAt: new Date(start.getTime() + 5_000),
+    });
+
+    // Nothing is due at the start; every queued job is still listed regardless of time.
+    assert.deepEqual(
+      (await backend.repo.listDueAvatarJobs(start)).map((job) => job.descriptor),
+      [],
+      backend.name,
+    );
+    assert.deepEqual(
+      (await backend.repo.listDueAvatarJobs(new Date(start.getTime() + 5_000))).map(
+        (job) => job.descriptor,
+      ),
+      ['c', 'd'],
+      backend.name,
+    );
+    assert.deepEqual(
+      (await backend.repo.listAllAvatarJobs()).map((job) => job.descriptor),
+      ['c', 'd', 'b', 'a'],
+      `${backend.name}: ascending next attempt, then creation time`,
+    );
+    assert.deepEqual(
+      await backend.repo.listAllAvatarJobs(),
+      await backend.repo.listAllAvatarJobs(),
+      `${backend.name}: repeated reads return the same order`,
+    );
+    assert.deepEqual(
+      (await backend.repo.listAllAvatarJobs()).map((job) => job.descriptor),
+      (await backend.repo.listDueAvatarJobs(new Date(start.getTime() + 120_000))).map(
+        (job) => job.descriptor,
+      ),
+      `${backend.name}: once all are due the all-jobs query matches the due query`,
+    );
+  }
+});
+
 test('updateAvatarJob records attempts and updates updatedAt, and a gone id throws without resurrecting', async (t) => {
   for (const backend of backends(t)) {
     const author = await createAuthor(backend);
