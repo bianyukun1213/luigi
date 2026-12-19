@@ -236,7 +236,7 @@ test('every enabled task row has a Run now form posting to the task run path und
   }
 
   const disabled = row(html, 'avatars');
-  assert.equal(/<form\b|<button\b/i.test(disabled), false, 'a disabled task has no trigger control');
+  assert.equal(/<form\b|<button\b|<input\b/i.test(disabled), false, 'a disabled task has no trigger control');
   assert.equal(html.includes('token'), false, 'the forms carry no token');
 });
 
@@ -288,16 +288,37 @@ test('a task row gets the force checkbox when its own descriptor flag is on', ()
       task({ id: 'poll', label: 'Account poll', forceSupported: true }),
       task({ id: 'delivery', label: 'Webmention delivery', kind: 'fixed', forceSupported: true }),
       task({ id: 'discovery', label: 'Own-site discovery', kind: 'fixed', forceSupported: true }),
+      task({ id: 'avatars', label: 'Avatar jobs', forceSupported: true }),
     ],
     '/admin',
   );
-  for (const id of ['poll', 'delivery', 'discovery']) {
+  for (const id of ['poll', 'delivery', 'discovery', 'avatars']) {
     assert.match(
       cell(row(html, id), 'task-actions'),
       /<input\b[^>]*\btype="checkbox"[^>]*\bname="force"[^>]*>/,
       `${id} enables force through its descriptor flag`,
     );
+    assert.match(plain(cell(row(html, id), 'task-actions')), /Force full run/);
+    assert.equal(/\bchecked\b/.test(row(html, id)), false, `${id} force checkbox is unchecked by default`);
   }
+});
+
+test('a disabled avatars row has no force checkbox or trigger even when its descriptor flags force support', () => {
+  const html = renderTasksPage(
+    [
+      task({
+        id: 'avatars',
+        label: 'Avatar jobs',
+        enabled: false,
+        forceSupported: true,
+        disabledReason: 'Avatar storage is not configured, so avatar jobs are not enabled.',
+      }),
+    ],
+    '/admin',
+  );
+  const disabled = row(html, 'avatars');
+  assert.equal(/<form\b|<button\b|<input\b/i.test(disabled), false, 'a disabled row renders no trigger controls');
+  assert.equal(disabled.includes('Force full run'), false);
 });
 
 test('the Tasks page marks Tasks active, builds its link from the configured admin root, and escapes every shown value', () => {

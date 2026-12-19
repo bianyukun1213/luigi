@@ -479,7 +479,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
         id: 'avatars',
         label: 'Avatar jobs',
         enabled: true,
-        forceSupported: false,
+        forceSupported: true,
         kind: 'due-driven',
         intervalMs: avatarIdleMs,
         loop: worker,

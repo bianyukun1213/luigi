@@ -7,9 +7,13 @@ import { join } from 'node:path';
 
 import { parseConfiguration } from '../config/configuration.ts';
 import type { Configuration } from '../config/configuration.ts';
+import { isLoopbackAddress } from '../core/address-guard.ts';
+import { inspectAvatarImage } from '../core/avatar.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { pngBytes } from '../fixtures/avatar-images.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension } from '../fixtures/fake-extension.ts';
+import { startServer } from '../fixtures/local-server.ts';
 import { item, link, testCredentialCipher } from '../fixtures/harness.ts';
 import {
   CollectingLogger,
@@ -68,6 +72,7 @@ function configuration(
   directory: string,
   avatarStorage: boolean,
   publicUrl = 'https://public.example',
+  avatarEndpoint = 'http://127.0.0.1:1',
 ): Configuration {
   const config: Record<string, unknown> = {
     ownSites: ['own.example'],
@@ -78,7 +83,7 @@ function configuration(
   };
   if (avatarStorage) {
     config['avatarStorage'] = {
-      endpoint: 'http://127.0.0.1:1',
+      endpoint: avatarEndpoint,
       bucket: 'bucket-name',
       publicBaseUrl: 'https://cdn.example/avatars',
     };
@@ -97,6 +102,7 @@ interface StartOptions {
   readonly clock?: FakeClock;
   readonly waitUntil?: WaitUntil;
   readonly avatarStorage?: boolean;
+  readonly avatarEndpoint?: string;
   readonly fetch?: typeof globalThis.fetch;
   readonly extension?: FakeExtension;
   readonly idleSleepMs?: number;
@@ -137,6 +143,7 @@ async function start(options: StartOptions): Promise<ConfiguredService> {
       options.directory,
       options.avatarStorage === true,
       options.publicUrl,
+      options.avatarEndpoint,
     ),
     credentialCipher: testCredentialCipher(),
     registry,
@@ -145,6 +152,8 @@ async function start(options: StartOptions): Promise<ConfiguredService> {
     clock: options.clock ?? new FakeClock(START),
     logger: options.logger ?? new CollectingLogger(),
     waitUntil: options.waitUntil ?? dormantWait(),
+    isAddressAllowed: isLoopbackAddress,
+    lookup: async () => ['127.0.0.1'],
     ...(options.idleSleepMs === undefined ? {} : { idleSleepMs: options.idleSleepMs }),
     ...(options.deliveryIntervalMs === undefined
       ? {}
@@ -2392,6 +2401,201 @@ test('Run now on avatars wakes an ordinary pass: a future job is skipped and a d
   assert.equal(after.lastError, null);
   assert.equal(after.nextDueAt, null, 'the processed job is gone from persisted due times');
   assert.equal(await service.repository.getAvatarJob(author.id), undefined);
+});
+
+test('avatars force true processes a future job through the Tasks trigger with normal upload, version, summary, and failure-backoff bookkeeping', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const s3 = await startServer((request, response) => {
+    if (request.method === 'PUT') {
+      response.writeHead(200);
+      response.end();
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  t.after(() => s3.close());
+  const bytes = pngBytes(61);
+  const inspection = inspectAvatarImage(bytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  let avatarCalls = 0;
+  let failing = false;
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [item({ id: 'like-1', classified: 'like-of', nativeId: 'bob-native', author: 'fake:bob' })],
+    fetchAvatar: async () => {
+      avatarCalls += 1;
+      if (failing) throw new Error('the silo rejected the deferred avatar');
+      return { kind: 'bytes', bytes, mediaType: 'image/png' };
+    },
+  });
+  const service = await start({
+    directory,
+    clock,
+    waitUntil: waits.waitUntil,
+    extension,
+    avatarStorage: true,
+    avatarEndpoint: s3.origin,
+    logger,
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 5, 'all five loops to wait');
+  const base = baseOf(service);
+
+  const connected = await fetch(`${base}/admin/api/accounts`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
+  });
+  assert.equal(connected.status, 200);
+  await waitFor(async () => (await service.repository.listAuthors()).length === 1, 'the author to be recorded');
+  await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
+  const author = (await service.repository.listAuthors())[0];
+  assert.ok(author !== undefined);
+
+  const future = new Date(clock.now().getTime() + 60_000);
+  const job = await service.repository.replaceAvatarJob({
+    authorId: author.id,
+    mode: 'download',
+    descriptor: 'https://silo.example/avatars/forced',
+    snapshotVersion: author.avatarVersion,
+    nextAttemptAt: future,
+  });
+
+  const pageHtml = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
+  const actions = cell(taskRows(pageHtml).get('avatars') ?? '', 'task-actions');
+  assert.match(
+    actions,
+    /<form\b[^>]*action="\/admin\/tasks\/avatars\/run"[^>]*>[\s\S]*<input\b[^>]*type="checkbox"[^>]*name="force"[^>]*>[\s\S]*Force full run[\s\S]*<\/form>/,
+    'the enabled avatars row has a forced-run checkbox in its Run now form',
+  );
+  assert.equal(/\bchecked\b/.test(actions), false, 'the avatars force checkbox is unchecked by default');
+
+  // An ordinary trigger leaves the future job untouched.
+  clock.advance(1_000);
+  const ordinary = await runTask(base, 'avatars');
+  assert.equal(ordinary.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'avatars');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === clock.now().toISOString() &&
+      task.nextCheckAt !== null
+    );
+  }, 'the ordinary avatar pass to finish');
+  assert.equal(
+    (await taskOf(base, 'avatars')).lastSummary,
+    '0 attempted, 0 succeeded, 0 failed, 0 discarded, 0 skipped',
+  );
+  assert.equal(avatarCalls, 0, 'the ordinary pass did not attempt the future job');
+  const untouched = await service.repository.getAvatarJob(author.id);
+  assert.equal(untouched?.id, job.id);
+  assert.equal(untouched?.attempts, 0);
+  assert.equal(untouched?.nextAttemptAt.toISOString(), future.toISOString());
+  assert.equal((await taskOf(base, 'avatars')).nextDueAt, future.toISOString());
+
+  // A forced trigger downloads, validates, uploads to content-addressed storage and completes the version check.
+  clock.advance(1_000);
+  const forced = await runTaskWithBody(base, 'avatars', '{"force": true}');
+  const forcedText = await forced.text();
+  assert.equal(forced.status, 202, forcedText);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'avatars');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastSummary === '2 attempted, 1 succeeded, 0 failed, 0 discarded, 0 skipped' &&
+      avatarCalls === 1
+    );
+  }, 'the forced avatar pass to download, upload, and finish');
+  const afterForced = await taskOf(base, 'avatars');
+  assert.equal(afterForced.lastError, null);
+  assert.equal(afterForced.pendingForce, false);
+  assert.equal(afterForced.nextDueAt, null, 'the completed job leaves no persisted due time');
+  assert.equal(avatarCalls, 1, 'the future download was attempted immediately');
+  assert.equal(await service.repository.getAvatarJob(author.id), undefined, 'the completed job was removed');
+  const publicUrl = `https://cdn.example/avatars/avatars/${inspection.avatar.key}`;
+  const refreshed = await service.repository.getAuthor(author.id);
+  assert.equal(refreshed?.avatarUrl, publicUrl);
+  assert.equal(refreshed?.avatarVersion, author.avatarVersion, 'completion kept the checked snapshot version');
+  const puts = s3.requests.filter((request) => request.method === 'PUT');
+  assert.equal(puts.length, 1, 'one content-addressed upload was made');
+  assert.equal(
+    new URL(puts[0]!.path, 'http://fake.example').pathname,
+    `/avatars/${inspection.avatar.key}`,
+  );
+
+  // A forced failure still increments attempts and writes the normal backoff into the due time.
+  failing = true;
+  const retryAt = new Date(clock.now().getTime() + 90_000);
+  const retryJob = await service.repository.replaceAvatarJob({
+    authorId: author.id,
+    mode: 'download',
+    descriptor: 'https://silo.example/avatars/forced-fail',
+    snapshotVersion: author.avatarVersion,
+    nextAttemptAt: retryAt,
+  });
+  clock.advance(1_000);
+  const forcedFailure = await runTaskWithBody(base, 'avatars', '{"force": true}');
+  assert.equal(forcedFailure.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'avatars');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastSummary === '1 attempted, 0 succeeded, 1 failed, 0 discarded, 0 skipped' &&
+      avatarCalls === 2
+    );
+  }, 'the forced failing avatar pass to finish');
+  let failedJob = await service.repository.getAvatarJob(author.id);
+  assert.ok(failedJob !== undefined);
+  assert.equal(failedJob.id, retryJob.id);
+  assert.equal(failedJob.attempts, 1);
+  assert.equal(failedJob.nextAttemptAt.getTime(), clock.now().getTime() + 5_000);
+  assert.match(failedJob.lastError ?? '', /silo rejected the deferred avatar/);
+  assert.equal((await taskOf(base, 'avatars')).nextDueAt, failedJob.nextAttemptAt.toISOString());
+
+  // The ordinary trigger still respects the backoff; a forced trigger retries now and doubles it.
+  clock.advance(1_000);
+  assert.equal((await runTask(base, 'avatars')).status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'avatars');
+    return !task.running && !task.pendingWake && task.lastSummary === '0 attempted, 0 succeeded, 0 failed, 0 discarded, 0 skipped';
+  }, 'the ordinary pass to respect the forced failure backoff');
+  assert.equal(avatarCalls, 2, 'the ordinary pass did not retry inside the backoff');
+
+  clock.advance(1_000);
+  const forcedRetry = await runTaskWithBody(base, 'avatars', '{"force": true}');
+  assert.equal(forcedRetry.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'avatars');
+    return !task.running && !task.pendingWake && task.lastSummary === '1 attempted, 0 succeeded, 1 failed, 0 discarded, 0 skipped' && avatarCalls === 3;
+  }, 'the forced retry to run inside the backoff');
+  failedJob = await service.repository.getAvatarJob(author.id);
+  assert.equal(failedJob?.attempts, 2);
+  assert.equal(failedJob?.nextAttemptAt.getTime(), clock.now().getTime() + 10_000, 'the forced failure doubled the normal backoff');
+  assert.equal((await service.repository.getAuthor(author.id))?.avatarUrl, publicUrl, 'the failed retry kept the prior avatar');
+
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(
+    triggers.map((entry) => entry.data),
+    [
+      { taskId: 'avatars', force: false },
+      { taskId: 'avatars', force: true },
+      { taskId: 'avatars', force: true },
+      { taskId: 'avatars', force: false },
+      { taskId: 'avatars', force: true },
+    ],
+  );
 });
 
 test('POST /admin/api/tasks/:id/run validates the optional force field and refuses force for tasks without force support', async (t) => {
