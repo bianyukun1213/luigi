@@ -14,7 +14,12 @@ import { runCli } from '../cli.ts';
 import { parseConfiguration } from '../config/configuration.ts';
 import { AVATAR_MAX_BYTES, inspectAvatarImage } from '../core/avatar.ts';
 import type { AvatarUploader, AvatarUploadInput } from '../core/avatar-storage.ts';
-import { formatChannelScope, resolveChannelScope } from '../core/blocklist.ts';
+import {
+  BLOCKLIST_REFUSAL_REASON,
+  formatChannelScope,
+  resolveChannelScope,
+} from '../core/blocklist.ts';
+import { contentHash } from '../core/content-hash.ts';
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { RESPONSE_TRUNCATED_HEADER } from '../delivery/extension-fetch.ts';
@@ -56,7 +61,7 @@ import type { MastodonAccount, MastodonItem, MastodonStatus } from './mastodon.t
 
 const INSTANCE = 'https://instance.example';
 const ALICE: SiloIdentity = {
-  accountId: '@alice@instance.example',
+  accountId: 'mastodon:instance.example:1',
   displayName: 'Alice',
   profileUrl: 'https://instance.example/@alice',
 };
@@ -220,7 +225,7 @@ test('a direct comment quoting one of the user own articles remains an in-reply-
   assert.equal(extension.classify(quotedReply, ALICE), 'in-reply-to');
   const normalized = extension.normalize(quotedReply, ALICE);
   assert.ok(normalized.links.some((link) => link.url === 'https://own.example/articles/42'));
-  assert.equal(normalized.authorIdentity, '@bob@elsewhere.example');
+  assert.equal(normalized.authorIdentity, 'mastodon:instance.example:2');
 
   const standaloneQuote: MastodonItem = {
     kind: 'status',
@@ -238,7 +243,7 @@ test('a favourite is a like and a boost is a reshare, with the subject post link
   assert.equal(extension.classify(boost, ALICE), 'repost-of');
   for (const item of [favourite, boost]) {
     const normalized = extension.normalize(item, ALICE);
-    assert.equal(normalized.authorIdentity, '@bob@elsewhere.example');
+    assert.equal(normalized.authorIdentity, 'mastodon:instance.example:2');
     assert.ok(normalized.links.some((link) => link.url === 'https://own.example/posts/1'));
     assert.equal(normalized.isPublic, true);
   }
@@ -257,15 +262,88 @@ test('Mastodon normalized interactions omit the channel key, leaving scope to th
     assert.equal(normalized.channelKey, undefined);
     assert.equal(
       formatChannelScope(resolveChannelScope('mastodon', ALICE.accountId, normalized.channelKey)),
-      'mastodon:@alice@instance.example',
+      'mastodon:mastodon:instance.example:1',
     );
     // An extension alias is a distinct scope over the same account identity.
     assert.equal(
       formatChannelScope(
         resolveChannelScope('mastodon-work', ALICE.accountId, normalized.channelKey),
       ),
-      'mastodon-work:@alice@instance.example',
+      'mastodon-work:mastodon:instance.example:1',
     );
+  }
+});
+
+test('Mastodon derives reply, favourite and boost identity from the instance host and numeric account id, unchanged by a rename', () => {
+  const own = status();
+  const before: MastodonItem[] = [
+    { kind: 'status', status: reply(), subject: own },
+    { kind: 'favourite', status: own, actor: BOB_ACCOUNT },
+    { kind: 'reblog', status: own, actor: BOB_ACCOUNT },
+  ];
+  const renamedBob: MastodonAccount = {
+    ...BOB_ACCOUNT,
+    username: 'bob-renamed',
+    acct: 'bob-renamed@elsewhere.example',
+    display_name: 'Bob Renamed',
+    url: 'https://elsewhere.example/@bob-renamed',
+  };
+  const after: MastodonItem[] = [
+    { kind: 'status', status: reply({ account: renamedBob }), subject: own },
+    { kind: 'favourite', status: own, actor: renamedBob },
+    { kind: 'reblog', status: own, actor: renamedBob },
+  ];
+  const kinds = ['in-reply-to', 'like-of', 'repost-of'] as const;
+  for (const [index, item] of before.entries()) {
+    const normalized = extension.normalize(item, ALICE);
+    assert.equal(normalized.authorIdentity, 'mastodon:instance.example:2', kinds[index]);
+    assert.equal(normalized.authorNativeId, 'instance.example:2', kinds[index]);
+    const renamed = extension.normalize(after[index]!, ALICE);
+    assert.equal(renamed.authorIdentity, normalized.authorIdentity);
+    assert.equal(renamed.authorNativeId, normalized.authorNativeId);
+    assert.deepEqual(renamed.links, normalized.links, 'link attribution survives the rename');
+    assert.equal(renamed.authorProfile?.handle, '@bob-renamed@elsewhere.example');
+    assert.equal(
+      contentHash({
+        kind: kinds[index]!,
+        authorIdentity: renamed.authorIdentity,
+        body: renamed.body,
+        ...(renamed.siloUrl === undefined ? {} : { siloUrl: renamed.siloUrl }),
+        publishedAt: renamed.publishedAt,
+        links: renamed.links,
+      }),
+      contentHash({
+        kind: kinds[index]!,
+        authorIdentity: normalized.authorIdentity,
+        body: normalized.body,
+        ...(normalized.siloUrl === undefined ? {} : { siloUrl: normalized.siloUrl }),
+        publishedAt: normalized.publishedAt,
+        links: normalized.links,
+      }),
+      'a rename leaves the re-send hash unchanged',
+    );
+  }
+});
+
+test('Mastodon own-action recognition uses the stable identity when the connected account renames', () => {
+  const renamedAlice: MastodonAccount = {
+    ...ALICE_ACCOUNT,
+    username: 'alice-renamed',
+    acct: 'alice-renamed',
+    display_name: 'Alice Renamed',
+    url: 'https://instance.example/@alice-renamed',
+  };
+  const own = status({ account: renamedAlice });
+  assert.equal(extension.classify({ kind: 'status', status: own, subject: own }, ALICE), 'own-post');
+  const ownReply = reply({ id: '206', in_reply_to_id: '100', account: renamedAlice });
+  const item: MastodonItem = { kind: 'status', status: ownReply, subject: status() };
+  assert.equal(extension.classify(item, ALICE), 'in-reply-to');
+  assert.equal(extension.normalize(item, ALICE).authorIdentity, ALICE.accountId);
+  for (const reaction of [
+    { kind: 'favourite', status: status(), actor: renamedAlice },
+    { kind: 'reblog', status: status(), actor: renamedAlice },
+  ] satisfies MastodonItem[]) {
+    assert.equal(extension.normalize(reaction, ALICE).authorIdentity, ALICE.accountId);
   }
 });
 
@@ -588,7 +666,7 @@ function context(
 
 interface FakeMastodonState {
   readonly token: string;
-  readonly owner: MastodonAccount;
+  owner: MastodonAccount;
   ownStatuses: MastodonStatus[];
   contexts: Map<string, MastodonStatus[]>;
   favourites: Map<string, MastodonAccount[]>;
@@ -875,7 +953,7 @@ test('Mastodon exchanges the redirect code, derives the authenticated instance i
 
   const identity = await ext.deriveIdentity(context(), token);
   const host = new URL(fake.server.origin).host;
-  assert.equal(identity.accountId, `@alice@${host}`);
+  assert.equal(identity.accountId, `mastodon:${host}:1`);
   assert.equal(identity.displayName, 'Alice');
   assert.equal(identity.profileUrl, `${fake.server.origin}/@alice`);
   assert.equal(identity.avatarUrl, `${fake.server.origin}/avatars/alice.png`);
@@ -1075,6 +1153,7 @@ test('Mastodon fetchItem applies the direct-comment rule to direct comments and 
   const fake = await startFakeMastodon(t);
   const ext = localExtension(fake);
   const identity = await localIdentity(fake, ext);
+  const host = new URL(fake.server.origin).host;
   const direct = await ext.fetchItem(context(), identity, siloItemId('201'), fake.state.token);
   assert.equal(direct.kind, 'ok');
   if (direct.kind === 'ok') {
@@ -1125,7 +1204,7 @@ test('Mastodon fetchItem applies the direct-comment rule to direct comments and 
   const favourite = await ext.fetchItem(
     context(),
     identity,
-    siloItemId('favourite:100:@bob@elsewhere.example'),
+    siloItemId(`favourite:100:mastodon:${host}:2`),
     fake.state.token,
   );
   assert.equal(favourite.kind, 'ok');
@@ -1137,7 +1216,7 @@ test('Mastodon fetchItem applies the direct-comment rule to direct comments and 
     await ext.fetchItem(
       context(),
       identity,
-      siloItemId('favourite:100:@bob@elsewhere.example'),
+      siloItemId(`favourite:100:mastodon:${host}:2`),
       fake.state.token,
     ),
     { kind: 'deleted' },
@@ -1279,7 +1358,7 @@ test('Mastodon interactions reach the own site through the pipeline: a like, a b
     extensionId: 'mastodon',
     credential: fake.state.token,
   });
-  assert.match(account.identity.accountId, /^@alice@localhost:\d+$/);
+  assert.match(account.identity.accountId, /^mastodon:localhost:\d+:1$/);
   assert.equal(testCredentialCipher().decrypt(account.credential), fake.state.token);
 
   const first = await pipeline.recordPoll(account.id);
@@ -1438,6 +1517,280 @@ test('owner-authored actions and non-public interactions produce no record or We
       .sort(),
     ['202', '206'],
   );
+});
+
+test('after a Mastodon username change the same reply, favourite and boost keep identity, item ids, hashes and live pages without redelivery', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const host = new URL(fake.server.origin).host;
+  const bobIdentity = `mastodon:${host}:2`;
+  const itemIds = ['201', `favourite:100:${bobIdentity}`, `reblog:100:${bobIdentity}`];
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  assert.equal(account.identity.accountId, `mastodon:${host}:1`);
+
+  const initial = await pipeline.recordPoll(account.id);
+  assert.equal(initial.created, 3);
+  assert.equal(transport.requests.length, 3);
+  const before = (await repo.listInteractions(account.id)).filter(
+    (interaction) => interaction.kind !== 'own-post',
+  );
+  assert.deepEqual(before.map((interaction) => interaction.siloItemId).sort(), [...itemIds].sort());
+  const opaqueIds = new Map<string, string>();
+  for (const interaction of before) {
+    assert.equal(interaction.authorIdentity, bobIdentity);
+    const page = await repo.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    opaqueIds.set(interaction.id, page.opaqueId);
+    assert.deepEqual(
+      (await repo.listTargets(page.id)).map((target) => target.targetUrl),
+      ['https://own.example/posts/1'],
+    );
+  }
+
+  const renamedBob: MastodonAccount = {
+    ...BOB_ACCOUNT,
+    username: 'bob-renamed',
+    acct: 'bob-renamed@elsewhere.example',
+    display_name: 'Bob Renamed',
+    url: 'https://elsewhere.example/@bob-renamed',
+  };
+  const renameStatus = (value: MastodonStatus): MastodonStatus =>
+    value.account.id === BOB_ACCOUNT.id ? { ...value, account: renamedBob } : value;
+  for (const [id, value] of fake.state.catalog) {
+    fake.state.catalog.set(id, renameStatus(value));
+  }
+  fake.state.contexts.set(
+    '100',
+    (fake.state.contexts.get('100') ?? []).map(renameStatus),
+  );
+  fake.state.favourites.set(
+    '100',
+    (fake.state.favourites.get('100') ?? []).map((actor) =>
+      actor.id === BOB_ACCOUNT.id ? renamedBob : actor,
+    ),
+  );
+  fake.state.reblogs.set(
+    '100',
+    (fake.state.reblogs.get('100') ?? []).map((actor) =>
+      actor.id === BOB_ACCOUNT.id ? renamedBob : actor,
+    ),
+  );
+
+  // A source-page refetch finds the renamed reply, favourite and boost by
+  // their stable ids and identities, updates only presentation, and stages no
+  // Webmention redelivery.
+  const requestsBeforeRefetch = transport.requests.length;
+  for (const [interactionId, opaqueId] of opaqueIds) {
+    const rendered = await pipeline.renderSourcePage(opaqueId);
+    assert.ok(rendered !== undefined);
+    assert.equal(rendered.opaqueId, opaqueId);
+    assert.equal(rendered.state, 'live');
+    assert.equal(rendered.statusCode, 200);
+    assert.ok(rendered.html.includes('@bob-renamed@elsewhere.example'));
+    const stored = await repo.getInteraction(interactionId);
+    assert.ok(stored !== undefined);
+    const original = before.find((interaction) => interaction.id === interactionId);
+    assert.ok(original !== undefined);
+    assert.equal(stored.siloItemId, original.siloItemId);
+    assert.equal(stored.authorIdentity, bobIdentity);
+    assert.equal(stored.contentHash, original.contentHash);
+    assert.equal(stored.authorHandle, '@bob-renamed@elsewhere.example');
+    assert.equal(stored.authorDisplayName, 'Bob Renamed');
+    const page = await repo.findSourcePageByInteraction(interactionId);
+    assert.equal(page?.opaqueId, opaqueId);
+    assert.deepEqual(
+      (await repo.listTargets(page!.id)).map((target) => target.targetUrl),
+      ['https://own.example/posts/1'],
+    );
+  }
+  assert.equal(transport.requests.length, requestsBeforeRefetch, 'refetch stages no redelivery');
+
+  // A later poll re-reads the renamed reply and reaction lists. The same
+  // three interactions stay current, with no edit, duplicate or redelivery.
+  const own = fake.state.ownStatuses[0]!;
+  fake.state.ownStatuses = [
+    { ...own, replies_count: 3, favourites_count: 2, reblogs_count: 2 },
+  ];
+  const requestsBeforePoll = transport.requests.length;
+  const second = await pipeline.recordPoll(account.id);
+  assert.equal(second.created, 0);
+  assert.equal(second.updated, 0);
+  assert.equal(second.unchanged, 3);
+  assert.equal(second.sourcePagesMinted.length, 0);
+  assert.equal(second.suppressed, 0);
+  assert.equal(transport.requests.length, requestsBeforePoll, 'a rename stages no redelivery');
+
+  const after = (await repo.listInteractions(account.id)).filter(
+    (interaction) => interaction.kind !== 'own-post',
+  );
+  assert.equal(after.length, 3);
+  for (const original of before) {
+    const current = after.find((interaction) => interaction.id === original.id);
+    assert.ok(current !== undefined);
+    assert.equal(current.siloItemId, original.siloItemId);
+    assert.equal(current.authorIdentity, bobIdentity);
+    assert.equal(current.contentHash, original.contentHash);
+    assert.equal(
+      (await repo.findSourcePageByInteraction(current.id))?.opaqueId,
+      opaqueIds.get(original.id),
+    );
+  }
+});
+
+test('own Mastodon actions stay refused after the connected account renames', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const host = new URL(fake.server.origin).host;
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  assert.equal(account.identity.accountId, `mastodon:${host}:1`);
+
+  const renamedOwner: MastodonAccount = {
+    ...fake.state.owner,
+    username: 'alice-renamed',
+    acct: 'alice-renamed',
+    display_name: 'Alice Renamed',
+    url: `${fake.server.origin}/@alice-renamed`,
+  };
+  fake.state.owner = renamedOwner;
+  assert.equal((await localIdentity(fake, ext)).accountId, account.identity.accountId);
+  const own = fake.state.ownStatuses[0]!;
+  fake.state.ownStatuses = [
+    { ...own, account: renamedOwner, replies_count: 3, favourites_count: 2, reblogs_count: 2 },
+  ];
+  const selfReply = reply({
+    id: '204',
+    in_reply_to_id: '100',
+    account: renamedOwner,
+    content: '<p>My own renamed reply.</p>',
+  });
+  fake.state.catalog.set('204', selfReply);
+  fake.state.contexts.set('100', [...(fake.state.contexts.get('100') ?? []), selfReply]);
+  fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }, renamedOwner]);
+  fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, renamedOwner]);
+
+  const result = await pipeline.recordPoll(account.id);
+  assert.equal(result.ownPosts, 1, 'the renamed account own post stays an own post');
+  assert.equal(result.created, 3, 'the other author still propagates');
+  assert.equal(result.suppressed, 3, 'own reply, favourite and boost stay refused');
+  const interactions = (await repo.listInteractions(account.id)).filter(
+    (interaction) => interaction.kind !== 'own-post',
+  );
+  assert.equal(interactions.length, 3);
+  assert.equal(
+    interactions.some((interaction) => interaction.authorIdentity === account.identity.accountId),
+    false,
+  );
+  const examined = pipeline.examinedWithoutWebmention();
+  assert.equal(examined.length, 3);
+  for (const item of examined) {
+    assert.equal(item.reason, "the user's own action");
+  }
+});
+
+test('a Mastodon blocklist entry under the stable identity and account scope still blocks after a rename', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const host = new URL(fake.server.origin).host;
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  const scope = `mastodon:mastodon:${host}:1`;
+  assert.equal(`mastodon:${account.identity.accountId}`, scope);
+  const bobIdentity = `mastodon:${host}:2`;
+  await pipeline.blocklist.add({ scope, authorIdentity: bobIdentity });
+
+  const renamedBob: MastodonAccount = {
+    ...BOB_ACCOUNT,
+    username: 'bob-renamed',
+    acct: 'bob-renamed@elsewhere.example',
+    display_name: 'Bob Renamed',
+    url: 'https://elsewhere.example/@bob-renamed',
+  };
+  const renameStatus = (value: MastodonStatus): MastodonStatus =>
+    value.account.id === BOB_ACCOUNT.id ? { ...value, account: renamedBob } : value;
+  for (const [id, value] of fake.state.catalog) {
+    fake.state.catalog.set(id, renameStatus(value));
+  }
+  fake.state.contexts.set('100', (fake.state.contexts.get('100') ?? []).map(renameStatus));
+  fake.state.favourites.set('100', [renamedBob]);
+  fake.state.reblogs.set('100', [renamedBob]);
+  const own = fake.state.ownStatuses[0]!;
+  fake.state.ownStatuses = [
+    { ...own, replies_count: 3, favourites_count: 2, reblogs_count: 2 },
+  ];
+
+  const result = await pipeline.recordPoll(account.id);
+  assert.equal(result.created, 0);
+  assert.equal(result.suppressed, 3);
+  assert.equal(transport.requests.length, 0);
+  assert.equal(
+    (await repo.listInteractions(account.id)).filter(
+      (interaction) => interaction.kind !== 'own-post',
+    ).length,
+    0,
+  );
+  const examined = pipeline.examinedWithoutWebmention();
+  assert.equal(examined.length, 3);
+  for (const item of examined) {
+    assert.equal(item.reason, BLOCKLIST_REFUSAL_REASON);
+    assert.equal(item.authorIdentity, bobIdentity);
+    assert.equal(item.channelScope, scope);
+  }
 });
 
 test('a revoked Mastodon credential disables the account, a rate limit lengthens the interval, and a transient failure retries', async (t) => {
@@ -1599,7 +1952,7 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
   assert.match(await callback.text(), /Account connected/);
   assert.equal(await codePromise, 0, stderr);
   const host = new URL(fake.server.origin).host;
-  assert.match(stdout, new RegExp(`connected mastodon @alice@${host.replace('.', '\\.')}`));
+  assert.match(stdout, new RegExp(`connected mastodon mastodon:${host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:1`));
   assert.equal(fake.tokenRequests.length, 1);
   assert.equal(fake.tokenRequests[0]?.get('code'), 'one-time-code');
   assert.equal(fake.tokenRequests[0]?.get('redirect_uri'), parsed.searchParams.get('redirect_uri'));
@@ -1608,7 +1961,7 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
   const [account] = await service.repository.listSiloAccounts();
   assert.ok(account !== undefined);
   assert.equal(account.extensionId, 'mastodon');
-  assert.equal(account.identity.accountId, `@alice@${host}`);
+  assert.equal(account.identity.accountId, `mastodon:${host}:1`);
   assert.equal(testCredentialCipher().decrypt(account.credential), fake.state.token);
   const listedResponse = await fetch(
     `http://127.0.0.1:${service.address.port}/admin/api/accounts`,
@@ -1619,7 +1972,7 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
     accounts: { extensionId: string; identity: { accountId: string } }[];
   };
   assert.equal(listed.accounts[0]?.extensionId, 'mastodon');
-  assert.equal(listed.accounts[0]?.identity.accountId, `@alice@${host}`);
+  assert.equal(listed.accounts[0]?.identity.accountId, `mastodon:${host}:1`);
 
   for (let attempt = 0; attempt < 200; attempt += 1) {
     const stored = await service.repository.getSiloAccount(account.id);
@@ -1632,7 +1985,8 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
 test('Mastodon maps reply, favourite and boost accounts to display name, handle and profile URL', () => {
   const replyItem: MastodonItem = { kind: 'status', status: reply(), subject: status() };
   const replyNormalized = extension.normalize(replyItem, ALICE);
-  assert.equal(replyNormalized.authorIdentity, '@bob@elsewhere.example');
+  assert.equal(replyNormalized.authorIdentity, 'mastodon:instance.example:2');
+  assert.equal(replyNormalized.authorNativeId, 'instance.example:2');
   assert.deepEqual(replyNormalized.authorProfile, {
     displayName: 'Bob',
     handle: '@bob@elsewhere.example',
@@ -1756,7 +2110,7 @@ test('a Mastodon poll stores and escapes reply, favourite and boost text profile
   const boostRecord = interactions.find((record) => record.kind === 'repost-of');
   assert.ok(replyRecord !== undefined && likeRecord !== undefined && boostRecord !== undefined);
 
-  assert.equal(replyRecord.authorIdentity, '@bob@elsewhere.example');
+  assert.equal(replyRecord.authorIdentity, `mastodon:${host}:2`);
   assert.equal(replyRecord.authorDisplayName, htmlName, 'the silo HTML stays plain text');
   assert.equal(replyRecord.authorHandle, '@BoB@Elsewhere.Example');
   assert.equal(replyRecord.authorProfileUrl, 'https://elsewhere.example/@bob');
@@ -2258,7 +2612,7 @@ test('Mastodon fetchItem attaches the chosen avatar to a reply and to a reaction
   const favourite = await ext.fetchItem(
     ctx,
     identity,
-    siloItemId('favourite:100:@bob@elsewhere.example'),
+    siloItemId(`favourite:100:mastodon:${new URL(fake.server.origin).host}:2`),
     fake.state.token,
   );
   assert.equal(favourite.kind, 'ok');

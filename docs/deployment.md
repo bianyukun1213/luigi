@@ -268,7 +268,7 @@ extension supplies for its channel. Telegram derives the key from the subject
 channel post's channel chat id, so comments in a linked discussion group and
 nested replies share `telegram:channel:-1001111`. Mastodon has no channels and
 omits the key, so the core falls back to the silo account's stable identity:
-`mastodon:@alice@instance`, or `mastodon-work:@alice@instance` for an alias.
+`mastodon:mastodon:instance.example:123`, or `mastodon-work:mastodon:instance.example:123` for an alias.
 Only an omitted key falls back to the account identity; a supplied key must be
 a non-empty string, and a supplied blank key is rejected.
 Scopes are independent of the current bot connection; disconnecting,
