@@ -7,6 +7,10 @@ to the extension contract) and ADR-0019 (the avatar job belongs to an author,
 and the latest observed profile is shared while each interaction keeps the
 snapshot its source page renders).
 
+Amended by ADR-0023: the account blocklist is the sole author-level refusal;
+admitted own-authored interactions receive ordinary author records, refresh and
+avatar treatment, so author identity is not used for own-action detection.
+
 For the pre-release phase this decision targets fresh data. A database written
 before it is refused, and the operator deletes the data directory and connects
 silo accounts again. There is no legacy compatibility path.

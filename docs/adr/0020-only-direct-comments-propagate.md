@@ -8,6 +8,10 @@ for every reply found anywhere below an own post.
 Amended by ADR-0021: pre-release data is fresh, so historical nested-reply
 interactions from before this rule are not preserved.
 
+Amended by ADR-0023: direct-comment eligibility and own-post classification
+remain separate gates ahead of the account blocklist, which is now the sole
+author-level refusal.
+
 ## Context
 
 The Mastodon extension asks the instance for every descendant of an own post,

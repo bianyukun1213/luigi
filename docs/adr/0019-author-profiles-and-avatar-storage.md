@@ -10,6 +10,11 @@ Amended by ADR-0021: the latest profile belongs to an author record, avatar
 work is author-level, and pre-release data is fresh rather than migrated from
 per-interaction snapshots.
 
+Amended by ADR-0023: author identity is used for author records, blocklist
+matching, deduplication and other identity comparisons rather than own-action
+detection, and the connected author's avatar follows the ordinary resolution
+path.
+
 ## Context
 
 A source page used to show only the extension's internal author identity, so a

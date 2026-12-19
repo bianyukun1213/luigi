@@ -20,6 +20,8 @@ import {
   CollectingLogger,
   FakeClock,
   ScriptedTransport,
+  fields,
+  one,
 } from '../fixtures/test-doubles.ts';
 import { startService } from '../service/service.ts';
 import type { ConfiguredService } from '../service/service.ts';
@@ -256,7 +258,7 @@ test('the Blocklist tab lists stored entries in canonical order with creation ti
   }
 });
 
-test('an empty blocklist explains the default allow-all and the page states the exact prospective semantics', async (t) => {
+test('the Blocklist tab describes public allow-all and the connected account own identity as an ordinary entry in its empty and non-empty states', async (t) => {
   const started = await (await runningService(t)).start();
   const result = await page(started, '/admin/blocklist');
   assert.equal(result.status, 200);
@@ -264,12 +266,19 @@ test('an empty blocklist explains the default allow-all and the page states the 
   const { html } = result;
 
   assert.match(html, /empty by default/i, 'the default is named');
-  assert.match(html, /every non-private, non-own interaction is allowed/i);
+  assert.match(html, /every public interaction is allowed unless its author is listed/i);
   assert.match(html, /default allow-all/i);
+  assert.match(
+    html,
+    /The connected account(?:&#39;|')s own author identity is an ordinary entry: add it or remove it with the same forms/i,
+    'the page explains that the connected account own author identity uses the ordinary forms',
+  );
+  assert.equal(/non-own/i.test(html), false, 'the page no longer mentions a non-own exclusion');
+  assert.equal(/non-private/i.test(html), false, 'the page no longer states a non-private allow-all rule');
   assert.deepEqual(listRows(html), [], 'no entry rows are rendered');
   assert.match(
     html,
-    /<tr class="blocklist-empty"><td colspan="4">The blocklist is empty\. Every non-private, non-own interaction is allowed by default\.<\/td><\/tr>/,
+    /<tr class="blocklist-empty"><td colspan="4">The blocklist is empty\. Every public interaction is allowed by default\.<\/td><\/tr>/,
     'with no active filter the global empty state explains the default allow-all',
   );
   assert.equal(
@@ -284,6 +293,24 @@ test('an empty blocklist explains the default allow-all and the page states the 
   assert.ok(
     html.includes('href="/admin/interactions"'),
     'the prose links to the Interactions tab where refusals are explained',
+  );
+
+  await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
+  const filled = await page(started, '/admin/blocklist');
+  assert.equal(filled.status, 200);
+  assert.equal(listRows(filled.html).length, 1);
+  assert.match(filled.html, /every public interaction is allowed unless its author is listed/i);
+  assert.match(
+    filled.html,
+    /The connected account(?:&#39;|')s own author identity is an ordinary entry: add it or remove it with the same forms/i,
+    'a non-empty blocklist still explains that the connected account own identity uses the same forms',
+  );
+  assert.equal(/non-own/i.test(filled.html), false, 'the non-empty page no longer mentions a non-own exclusion');
+  assert.equal(/non-private/i.test(filled.html), false);
+  assert.equal(
+    filled.html.includes('class="blocklist-empty"'),
+    false,
+    'a non-empty blocklist omits the empty-state row',
   );
 });
 
@@ -380,7 +407,7 @@ test('scope filter links offer All and every stored scope, and ?scope= narrows t
   );
   assert.match(noneBar, /chat:channel:-9999999/);
   assert.equal(
-    none.html.includes('The blocklist is empty. Every non-private'),
+    none.html.includes('The blocklist is empty. Every public'),
     false,
     'a filtered-empty list never claims the whole blocklist is empty',
   );
@@ -696,6 +723,99 @@ test('an entry added through the browser form applies to the next pipeline obser
   assert.equal(allowed.suppressed, 0);
   assert.equal(allowed.created, 1);
   assert.equal(started.transport.requests.length, 1);
+});
+
+test('the existing add and remove forms block the connected account own author identity and later re-admit a new self-authored observation', async (t) => {
+  const started = await (await runningService(t)).start();
+  const account = await started.service.pipeline.connectAccount({
+    extensionId: 'fake',
+    credential: 'a-credential',
+  });
+  // fakeExtension derives this stable identity for the connected account.
+  const selfAuthor = '@alice@fake.example';
+  const scope = `fake:${selfAuthor}`;
+  const selfReply = (id: string) =>
+    item({
+      id,
+      classified: 'in-reply-to',
+      author: selfAuthor,
+      nativeId: 'alice-native',
+      body: 'My own public reply.',
+      links: [link('https://own.example/post/1')],
+    });
+
+  const added = await postForm(started, '/admin/blocklist', {
+    scope,
+    authorIdentity: selfAuthor,
+  });
+  assert.equal(added.status, 303);
+  assert.equal(added.location, '/admin/blocklist?notice=added');
+  const listed = await page(started, added.location ?? '/admin/blocklist');
+  assert.equal(listed.status, 200);
+  const rows = listRows(listed.html);
+  assert.deepEqual(
+    rows.map((row) => `${row.scope} ${row.authorIdentity}`),
+    [`${scope} ${selfAuthor}`],
+    'the connected account own author identity is listed like any other entry',
+  );
+  const row = rows[0];
+  assert.ok(row !== undefined);
+  assert.ok(row.html.includes(`<input type="hidden" name="scope" value="${scope}">`));
+  assert.ok(row.html.includes(`<input type="hidden" name="authorIdentity" value="${selfAuthor}">`));
+
+  // Add the entry before the first poll, then observe a new self-authored item.
+  started.extension.setItems([selfReply('self-reply-1')]);
+  const blocked = await started.service.pipeline.recordPoll(account.id);
+  assert.equal(blocked.created, 0);
+  assert.equal(blocked.suppressed, 1);
+  assert.deepEqual(blocked.sourcePagesMinted, [], 'no source page is minted for the blocked self-interaction');
+  assert.deepEqual(await started.service.repository.listInteractions(account.id), []);
+  assert.equal(started.transport.requests.length, 0, 'no Webmention is delivered');
+  const examined = started.service.pipeline.examinedWithoutWebmention();
+  assert.equal(examined.length, 1);
+  assert.equal(examined[0]?.siloItemId, 'self-reply-1');
+  assert.equal(examined[0]?.authorIdentity, selfAuthor);
+  assert.equal(examined[0]?.reason, 'author is blocklisted for this channel');
+  assert.equal(examined[0]?.channelScope, scope);
+  const refused = one(started.logger.entries, 'interaction produces no Webmention');
+  assert.equal(fields(refused)['siloItemId'], 'self-reply-1');
+  assert.equal(fields(refused)['authorIdentity'], selfAuthor);
+  assert.equal(fields(refused)['reason'], 'author is blocklisted for this channel');
+  assert.equal(fields(refused)['channelScope'], scope);
+  assert.equal(JSON.stringify(examined).includes('own action'), false);
+  assert.equal(JSON.stringify(started.logger.entries).includes('own action'), false);
+
+  // Submit the row's own Remove form values, as a browser would.
+  const removed = await postForm(started, '/admin/blocklist/remove', {
+    scope: row.scope,
+    authorIdentity: row.authorIdentity,
+  });
+  assert.equal(removed.status, 303);
+  assert.equal(removed.location, '/admin/blocklist?notice=removed');
+  assert.deepEqual(await started.service.pipeline.blocklist.list(), []);
+
+  started.extension.setItems([selfReply('self-reply-2')]);
+  const allowed = await started.service.pipeline.recordPoll(account.id);
+  assert.equal(allowed.created, 1);
+  assert.equal(allowed.suppressed, 0);
+  const minted = allowed.sourcePagesMinted[0];
+  assert.ok(minted !== undefined, 'the later new self-authored observation mints a source page');
+  assert.equal(started.transport.requests.length, 1);
+  const recorded = await started.service.repository.listInteractions(account.id);
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0]?.authorIdentity, selfAuthor);
+  assert.equal(recorded[0]?.kind, 'in-reply-to');
+  assert.equal(
+    started.service.pipeline.examinedWithoutWebmention().some((entry) => entry.siloItemId === 'self-reply-2'),
+    false,
+    'the admitted self-authored observation is not refused',
+  );
+
+  const sourcePage = await fetch(`${started.base}/i/${minted.opaqueId}`);
+  assert.equal(sourcePage.status, 200);
+  const sourceHtml = await sourcePage.text();
+  assert.match(sourceHtml, /My own public reply\./);
+  assert.match(sourceHtml, /in-reply-to/);
 });
 
 test('a row Remove form deletes exactly that entry and redirects 303 with a fixed removed notice', async (t) => {

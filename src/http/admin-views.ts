@@ -390,7 +390,7 @@ export function renderBlocklistPage(
   const rows =
     entries.length === 0
       ? filter === undefined
-        ? '<tr class="blocklist-empty"><td colspan="4">The blocklist is empty. Every non-private, non-own interaction is allowed by default.</td></tr>'
+        ? '<tr class="blocklist-empty"><td colspan="4">The blocklist is empty. Every public interaction is allowed by default.</td></tr>'
         : '<tr class="blocklist-filtered-empty"><td colspan="4">No blocklist entries match channel scope ' +
           `<code>${escapeHtml(filter)}</code>. Choose All to see every stored entry.</td></tr>`
       : entries.map((entry) => renderBlocklistRow(entry, adminRoot)).join('');
@@ -405,9 +405,11 @@ export function renderBlocklistPage(
     'Blocklist',
     '<h1>Account blocklist</h1>' +
       '<p class="intro">The account blocklist is empty by default, which gives the default ' +
-      'allow-all: every non-private, non-own interaction is allowed unless its author is listed ' +
+      'allow-all: every public interaction is allowed unless its author is listed ' +
       'for the interaction&#39;s channel scope. Matching is exact and case-sensitive against the ' +
-      'canonical author identity. Entries apply only to newly observed interactions; existing ' +
+      'canonical author identity. The connected account&#39;s own author identity is an ordinary ' +
+      'entry: add it or remove it with the same forms to suppress or admit your own new ' +
+      'interactions. Entries apply only to newly observed interactions; existing ' +
       'interactions, source pages, targets, and deliveries stay untouched. Blocked observations ' +
       'appear in the examined-without-a-Webmention window on the ' +
       `<a href="${escapeHtml(`${adminRoot}/interactions`)}">Interactions</a> tab.</p>` +

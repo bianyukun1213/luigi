@@ -441,7 +441,7 @@ export interface Repository {
   /** Every interaction that points at this author, in creation order. */
   listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]>;
   /**
-   * Whether this author has at least one live source page for a non-own
+   * Whether this author has at least one live source page for a recorded
    * interaction. Own posts and tombstoned source pages do not count.
    */
   authorHasLiveSourcePage(authorId: string): Promise<boolean>;

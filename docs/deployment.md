@@ -257,7 +257,7 @@ credential.
 ## Authors
 
 One durable author record is kept per `(extensionId, author native id)` when a
-non-own interaction is recorded with an extension-supplied native id. Every silo
+recorded interaction carries an extension-supplied native id. Every silo
 account of the extension shares the record, and the record remains after all of
 its source pages are tombstoned. It holds the latest display name, handle and
 profile URL (absent when the latest observation omitted them), the latest
@@ -408,10 +408,16 @@ unreachable service also exit `1` with the problem on stderr.
 ## Account blocklist
 
 Each **channel scope** can carry an account blocklist of exact canonical
-**author identity** values. The blocklist is empty by default: every non-private,
-non-own interaction is allowed. There are no JSON configuration keys for it.
-SQLite is the single source of truth, and the fresh schema includes the
-`account_blocklist` table.
+**author identity** values. The account blocklist is the only author-level
+admission rule: every public interaction is allowed unless its author is listed
+in the interaction's channel scope. Own posts remain subjects and never become
+source pages; non-public refusal and Telegram direct-comment eligibility (a
+verified immediate parent and non-empty text or caption) remain separate gates
+ahead of the blocklist. The blocklist is empty by default, and no entries are
+seeded on upgrade, so public interactions authored by the connected account
+propagate unless its author identity is listed. There are no JSON configuration
+keys for it. SQLite is the single source of truth, and the fresh schema
+includes the `account_blocklist` table.
 
 A scope is spelled `<extensionId>:<channelKey>`. The extension id is fixed and
 keeps configured aliases apart; the native channel key is the stable key the
@@ -426,17 +432,52 @@ Scopes are independent of the current bot connection; disconnecting,
 reconnecting or replacing the account preserves every entry.
 
 Entries match the extension's canonical author identity exactly and
-case-sensitively: for example `telegram:520334623` or `@bob@example.social`. A
-display name, username, differently-cased value or pattern never matches.
+case-sensitively: for example `telegram:520334623` or
+`mastodon:instance.example:123`. A display name, username, differently-cased
+value or pattern never matches.
 Management input trims the author identity; blank author identities, empty or
 whitespace channel keys and malformed scopes are rejected with `400` naming the
 problem.
+
+### Suppressing your own interactions
+
+The connected account's own **author identity** is an ordinary entry: add or
+remove it through the Blocklist tab, the admin API or the CLI like any other
+author. No entries are added automatically on upgrade. Own posts, visibility
+and Telegram direct-comment eligibility stay separate gates ahead of the
+blocklist.
+
+- **Mastodon.** The stable author identity is
+  `mastodon:<instance host>:<account.id>`, for example
+  `mastodon:instance.example:123`. An interaction without a native channel key
+  falls back to the account-scoped channel scope
+  `mastodon:mastodon:instance.example:123`. An aliased extension uses its own
+  extension id as the scope prefix, so `mastodon-work` has the scope
+  `mastodon-work:mastodon:instance.example:123` with the same author identity.
+  One entry covers the account's future public self-replies, self-favourites
+  and self-boosts in that scope. A top-level post by the same account remains
+  an `own-post` subject either way.
+- **Telegram.** The connected identity is the bot, whose author identity is
+  `telegram:<bot user id>`. Your personal account is a different author,
+  `telegram:<personal user id>`; blocking one never blocks the other. The scope
+  is per channel, `telegram:channel:<channelChatId>` (for example
+  `telegram:channel:-1001111`), so add an entry in each channel where you want
+  bot-authored or personal-authored comments suppressed. A bot comment in one
+  channel stays unaffected by an entry under another channel's scope.
+
+The blocklist is prospective. Add entries intended to suppress future
+self-interactions before the first poll under this policy: a later entry leaves
+already recorded interactions, source pages, targets and deliveries untouched.
+Interactions refused in the past are not backfilled, and Telegram updates
+already consumed are not replayed.
 
 ### Management API
 
 All routes sit under the configured admin root and use the existing
 `adminToken` header or cookie authentication; a missing or invalid token gets
-`401`. The admin web pages are unchanged and add no blocklist management UI.
+`401`. The Blocklist tab at `<admin root>/blocklist` lists, filters, adds and
+removes the same entries through server-rendered forms. The routes below serve
+JSON clients and the CLI.
 
 - `GET <admin root>/api/blocklist[?scope=<scope>]` lists stored entries in
   deterministic `(extensionId, channelKey, authorIdentity)` order, optionally
@@ -485,14 +526,15 @@ the problem, and stores nothing. The commands share the existing admin client
 behavior for `--config` / `-c`, `adminToken`, the subdirectory base path from
 `publicUrl`, and the service-not-running error, and they never open SQLite
 directly. Writes take effect for subsequent observations immediately, with no
-restart. A new
-interaction from a blocked author in that scope produces no interaction record,
-source page, target or Webmention: it is counted in the poll's `suppressed`
-total, appears in the process-local `Examined` window with the blocklist
-reason, and logs `interaction produces no Webmention` with `reason`,
-`channelScope` and `authorIdentity`. Non-public and own-action refusals keep
-their existing reasons, precedence and log/examined fields; only blocklist
-refusals carry `channelScope`.
+restart. A new interaction from a blocked author in that scope, including the
+connected account's own author identity, produces no interaction record, source
+page, target, author record, avatar job or Webmention: it is counted in the
+poll's `suppressed` total, appears in the process-local `Examined` window with
+the blocklist reason, and logs `interaction produces no Webmention` with
+`reason`, `channelScope` and `authorIdentity`. Non-public refusals keep their
+existing reason, precedence and log/examined fields and carry no
+`channelScope`; only blocklist refusals carry it. There is no separate
+own-action refusal reason.
 
 Blocking is prospective. Adding an entry does not delete or alter existing
 interactions, source pages, targets or delivery states and triggers no resend;
@@ -500,7 +542,11 @@ existing interactions keep updating, refetching, tombstoning and delivering
 normally. Removing an entry does not resurrect anything that was refused, but
 a later observation of the same item can be recorded (a Mastodon poll may see
 the same item again; Telegram's update stream is one-shot in the ordinary
-case). A write that actually inserts a row logs the structured lifecycle event
+case). No blocklist entries are seeded on upgrade, and earlier own-action
+refusals were never stored as interactions; there is no backfill or replay of
+those observations. Add entries for the connected identity before the first
+poll when you want your own future interactions suppressed. A write that
+actually inserts a row logs the structured lifecycle event
 `account blocklist entry added`, and a removal that actually deletes a row logs
 `account blocklist entry removed`, both with the channel scope and author
 identity, and neither ever logs the admin token. Repeating an add for an
@@ -707,10 +753,10 @@ The operational events are:
   the account, extension, and `siloItemId` for an item the extension says has
   nothing to propagate. `item is an own post and produces no Webmention` names an
   own post. `interaction produces no Webmention` names a refused item and its
-  `reason` (for example, non-public on the silo, the user's own action, or
+  `reason` (for example, `not public on the silo` or
   `author is blocklisted for this channel`), along with `kind`, `authorIdentity`,
   and silo URL. A blocklist refusal additionally carries `channelScope`; the
-  existing non-public and own-action refusals carry no `channelScope`.
+  non-public refusal carries no `channelScope`.
   `interaction produced no targets` records a
   propagatable interaction whose links and active mappings reach no configured
   own site, with `siloAccountId`, `extensionId`, `siloItemId`, `siloUrl`, and
