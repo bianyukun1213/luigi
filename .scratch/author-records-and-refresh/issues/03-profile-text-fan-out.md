@@ -4,10 +4,30 @@
 
 **Blocked by:** 02 — Author records, native ids and the authors list
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Observing one interaction by an author updates the latest profile and every live snapshot of that author without refetching the other interactions; other authors and tombstoned pages do not change.
-- [ ] Simultaneous observations for one author are serialized; an unchanged profile performs no write and no version advance.
-- [ ] Missing display name, handle or profile URL clears that field on snapshots and the rendered page uses display name → handle → author identity fallback.
-- [ ] The page's bytes and ETag change on a profile-only update, and no delivery target is staged or attempted for that change.
-- [ ] Poll and source-page refetch tests cover fan-out, absent fields, unchanged writes, tombstoned pages and no redelivery; existing rendering tests pass; typecheck and the full suite pass.
+- [x] Observing one interaction by an author updates the latest profile and every live snapshot of that author without refetching the other interactions; other authors and tombstoned pages do not change.
+- [x] Simultaneous observations for one author are serialized; an unchanged profile performs no write and no version advance.
+- [x] Missing display name, handle or profile URL clears that field on snapshots and the rendered page uses display name → handle → author identity fallback.
+- [x] The page's bytes and ETag change on a profile-only update, and no delivery target is staged or attempted for that change.
+- [x] Poll and source-page refetch tests cover fan-out, absent fields, unchanged writes, tombstoned pages and no redelivery; existing rendering tests pass; typecheck and the full suite pass.
+
+## Comments
+
+Implemented on ticket commit `05bd7cfc8aac34f32cf263a3e74564fd43ebf444` and merged
+into `feat/author-records-and-refresh` in merge commit
+`881d3cad752ea3e9cd3f357d2be7a95a3873ac09` (no conflicts).
+
+Added the shared serialized `Repository.applyAuthorProfile` write path used by
+both poll recording and source-page refetch (and later author refresh). It updates
+the author's latest display name, handle and profile URL and fans changed fields
+out to every live interaction snapshot, clears absent/empty text fields, writes
+nothing for an unchanged profile, leaves tombstones and other authors untouched
+and updates page bytes/ETag without staging any Webmention redelivery. Rendering
+still reads only the interaction snapshot; interactions without an author keep
+their per-interaction behaviour.
+
+Verification after ticket merge: `npm run typecheck` passed; `npm test` passed
+649/649 tests.
+
+Final verification on the merged integration branch after review fixes: `npm run typecheck` passed; `npm test` passed 707/707 tests with 0 failures, 0 cancelled, 0 skipped, 0 todo.
