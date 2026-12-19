@@ -174,6 +174,64 @@ export interface NewSyndicationMapping {
   readonly discovered?: boolean;
 }
 
+/**
+ * The identity under which one channel's blocklist entries are stored: the
+ * extension id plus the extension's stable native channel key. The extension
+ * id keeps aliases distinct, and the native key may itself contain colons.
+ */
+export interface ChannelScope {
+  readonly extensionId: string;
+  readonly channelKey: string;
+}
+
+/** One canonical author identity denied in one channel scope: a blocklist row's key. */
+export interface BlocklistEntryKey {
+  readonly scope: ChannelScope;
+  readonly authorIdentity: string;
+}
+
+/**
+ * One stored account blocklist entry. It is independent of any silo account,
+ * so it survives disconnecting or replacing the bot connection. The canonical
+ * `<extensionId>:<channelKey>` spelling is a management-edge rendering of
+ * `scope`, never stored alongside it.
+ */
+export interface AccountBlocklistEntryRecord extends BlocklistEntryKey {
+  readonly createdAt: Date;
+}
+
+/** The result of an idempotent add: the stored row and whether this call wrote it. */
+export interface AddBlocklistEntryResult {
+  readonly entry: AccountBlocklistEntryRecord;
+  readonly created: boolean;
+}
+
+export interface ListAccountBlocklistOptions {
+  /** Return only entries for this extension id. */
+  readonly extensionId?: string;
+  /** Return only entries for this native channel key. */
+  readonly channelKey?: string;
+}
+
+/**
+ * The one listing order both repositories share: extension id, then native
+ * channel key, then author identity, all ascending by code unit.
+ */
+export function compareAccountBlocklistEntries(
+  left: Pick<AccountBlocklistEntryRecord, 'scope' | 'authorIdentity'>,
+  right: Pick<AccountBlocklistEntryRecord, 'scope' | 'authorIdentity'>,
+): number {
+  return (
+    compareText(left.scope.extensionId, right.scope.extensionId) ||
+    compareText(left.scope.channelKey, right.scope.channelKey) ||
+    compareText(left.authorIdentity, right.authorIdentity)
+  );
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 export interface ListSyndicationMappingsOptions {
   /** Return only mappings with a live claim (`manual` or `discovered`). */
   readonly activeOnly?: boolean;
@@ -350,4 +408,22 @@ export interface Repository {
   getDiscoveryState(): Promise<DiscoveryStateRecord>;
   /** Remember when a discovery run completed. */
   recordDiscoveryRun(ranAt: Date): Promise<void>;
+
+  // Account blocklist.
+  /**
+   * Entries in `(extensionId, channelKey, authorIdentity)` ascending order,
+   * optionally filtered by extension id and/or native channel key.
+   */
+  listBlocklistEntries(options?: ListAccountBlocklistOptions): Promise<AccountBlocklistEntryRecord[]>;
+  /**
+   * Insert the entry, or return the existing row (with its original
+   * createdAt) when the `(extensionId, channelKey, authorIdentity)` tuple is
+   * already present. Adding is idempotent; `created` reports whether this
+   * call inserted a new row.
+   */
+  addBlocklistEntry(key: BlocklistEntryKey): Promise<AddBlocklistEntryResult>;
+  /** Remove the entry; the result is whether a row existed. */
+  removeBlocklistEntry(key: BlocklistEntryKey): Promise<boolean>;
+  /** Whether the exact `(extensionId, channelKey, authorIdentity)` tuple is present. */
+  isBlocklisted(key: BlocklistEntryKey): Promise<boolean>;
 }

@@ -2,6 +2,8 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { errorMessage } from '../core/errors.ts';
+import type { BlocklistEntry } from '../core/blocklist.ts';
+import { BlocklistValidationError, formatChannelScope } from '../core/blocklist.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import { adminRootPath } from '../core/opaque-id.ts';
@@ -208,6 +210,7 @@ export class AdminSurface {
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<void> {
+    const url = requestUrl(request.url);
     if (pathname === '/admin') {
       if (method !== 'GET' && method !== 'HEAD') {
         methodNotAllowed(response, method, 'GET, HEAD');
@@ -352,6 +355,52 @@ export class AdminSurface {
       }
       const imported = await this.#pipeline.importSyndicationMappings(mappings);
       sendJson(response, method, 200, { imported: imported.length, mappings: imported });
+      return;
+    }
+
+    if (pathname === '/admin/api/blocklist') {
+      if (method === 'GET' || method === 'HEAD') {
+        const scope = url.searchParams.has('scope')
+          ? (url.searchParams.get('scope') ?? '')
+          : undefined;
+        const entries = await mapBlocklistValidation(() => this.#pipeline.blocklist.list(scope));
+        sendJson(response, method, 200, {
+          count: entries.length,
+          entries: entries.map(blocklistEntryJson),
+        });
+        return;
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(request);
+        const scope = requireString(body, 'scope');
+        const authorIdentity = requireString(body, 'authorIdentity');
+        const entry = await mapBlocklistValidation(() =>
+          this.#pipeline.blocklist.add(
+            { scope, authorIdentity },
+            {
+              validateScope: (parsed) => {
+                if (this.#registry.get(parsed.extensionId) === undefined) {
+                  throw new BlocklistValidationError(
+                    `no extension registered: ${parsed.extensionId}`,
+                  );
+                }
+              },
+            },
+          ),
+        );
+        sendJson(response, method, 200, { entry: blocklistEntryJson(entry) });
+        return;
+      }
+      if (method === 'DELETE') {
+        const scope = requireQueryString(url, 'scope');
+        const authorIdentity = requireQueryString(url, 'authorIdentity');
+        const removed = await mapBlocklistValidation(() =>
+          this.#pipeline.blocklist.remove({ scope, authorIdentity }),
+        );
+        sendJson(response, method, 200, { removed });
+        return;
+      }
+      methodNotAllowed(response, method, 'GET, HEAD, POST, DELETE');
       return;
     }
 
@@ -813,6 +862,42 @@ function requireString(body: Record<string, unknown>, name: string): string {
     throw new HttpRequestError(400, `${name} is required and must be a non-empty string`);
   }
   return value;
+}
+
+function requireQueryString(url: URL, name: string): string {
+  const value = url.searchParams.get(name);
+  if (value === null || value.trim() === '') {
+    throw new HttpRequestError(400, `${name} is required and must be a non-empty string`);
+  }
+  return value;
+}
+
+/** Map the core blocklist's invalid-input error to the admin API's 400 response. */
+async function mapBlocklistValidation<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof BlocklistValidationError) {
+      throw new HttpRequestError(400, error.message);
+    }
+    throw error;
+  }
+}
+
+function blocklistEntryJson(entry: BlocklistEntry): {
+  scope: string;
+  extensionId: string;
+  channelKey: string;
+  authorIdentity: string;
+  createdAt: string;
+} {
+  return {
+    scope: formatChannelScope(entry.scope),
+    extensionId: entry.scope.extensionId,
+    channelKey: entry.scope.channelKey,
+    authorIdentity: entry.authorIdentity,
+    createdAt: entry.createdAt.toISOString(),
+  };
 }
 
 function decodePathPart(part: string | undefined): string {

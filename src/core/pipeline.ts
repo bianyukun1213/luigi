@@ -32,6 +32,13 @@ import {
 } from './author-profile.ts';
 import type { AvatarJobRunSummary } from './avatar-worker.ts';
 import { runAvatarJobs } from './avatar-worker.ts';
+import {
+  BLOCKLIST_REFUSAL_REASON,
+  BlocklistService,
+  formatChannelScope,
+  resolveChannelScope,
+} from './blocklist.ts';
+import type { ChannelScope } from './blocklist.ts';
 import { contentHash } from './content-hash.ts';
 import type { CredentialCipher } from './credential-cipher.ts';
 import { CredentialDecryptionError } from './credential-cipher.ts';
@@ -100,6 +107,8 @@ export interface ExaminedItem {
   readonly siloItemId: string;
   readonly kind: InteractionType;
   readonly authorIdentity?: string;
+  /** The channel scope the refusal applied to, in canonical `<extensionId>:<channelKey>` form. */
+  readonly channelScope?: string;
   readonly body?: string;
   readonly reason: string;
   readonly examinedAt: Date;
@@ -170,6 +179,8 @@ interface TargetContext {
  */
 export class Pipeline {
   readonly #repo: Repository;
+  /** The blocklist every policy evaluation consults, shared with management. */
+  readonly blocklist: BlocklistService;
   readonly #registry: ExtensionRegistry;
   readonly #delivery: DeliveryService;
   readonly #clock: Clock;
@@ -204,6 +215,7 @@ export class Pipeline {
     this.#ownDomains = ownDomainsFrom(options.ownSites);
     this.#avatarStorage = options.avatarStorage;
     this.#onAvatarWork = options.onAvatarWork;
+    this.blocklist = new BlocklistService({ repo: options.repo, logger: this.#logger });
     this.#delivery = new DeliveryService({
       repo: options.repo,
       transport: options.transport,
@@ -467,14 +479,44 @@ export class Pipeline {
         continue;
       }
 
-      const refusal = propagationRefusal(normalized, account.identity.accountId);
+      let refusal = propagationRefusal(normalized, account.identity.accountId);
+      let blocklistScope: ChannelScope | undefined;
+      if (refusal === null) {
+        // Already-recorded interactions keep updating, refetching and delivering
+        // normally; the blocklist only gates a new observation that would create
+        // a record. Non-public and own-action refusals keep their previous
+        // reasons and payloads, with no channel scope.
+        const existing = await this.#repo.findInteractionBySiloItem(
+          account.id,
+          fetchedItem.itemId,
+        );
+        if (existing === undefined) {
+          const channelScope = resolveChannelScope(
+            account.extensionId,
+            account.identity.accountId,
+            normalized.channelKey,
+          );
+          if (
+            await this.blocklist.isBlocked({
+              scope: channelScope,
+              authorIdentity: normalized.authorIdentity,
+            })
+          ) {
+            refusal = BLOCKLIST_REFUSAL_REASON;
+            blocklistScope = channelScope;
+          }
+        }
+      }
       if (refusal !== null) {
         suppressed += 1;
+        const scopeField =
+          blocklistScope === undefined ? {} : { channelScope: formatChannelScope(blocklistScope) };
         this.#noteExamined({
           siloAccountId: account.id,
           siloItemId: fetchedItem.itemId,
           kind: classification,
           authorIdentity: normalized.authorIdentity,
+          ...scopeField,
           body: normalized.body,
           reason: refusal,
           examinedAt: now,
@@ -485,6 +527,7 @@ export class Pipeline {
           siloItemId: fetchedItem.itemId,
           kind: classification,
           authorIdentity: normalized.authorIdentity,
+          ...scopeField,
           siloUrl: normalized.siloUrl,
           reason: refusal,
           examinedAt: now.toISOString(),

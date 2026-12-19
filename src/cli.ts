@@ -84,6 +84,14 @@ const HELP = [
   '  import-mappings <file> [--config <path>]',
   '                                      import a local JSON batch of',
   '                                      {siloUrl, ownSiteUrl} syndication mappings',
+  '  blocklist add <scope> <authorIdentity> [--config <path>]',
+  '                                      block one author in one channel scope;',
+  '                                      scopes are <extensionId>:<channelKey>',
+  '  blocklist remove <scope> <authorIdentity> [--config <path>]',
+  '                                      unblock one author in one channel scope',
+  '  blocklist list [<scope>] [--config <path>]',
+  '                                      list blocklisted authors, optionally for',
+  '                                      one channel scope',
   '',
   `  --config, -c defaults to ./${DEFAULT_CONFIG_PATH}`,
   `The single required environment variable for serve is ${ENCRYPTION_KEY_ENV}.`,
@@ -231,6 +239,9 @@ export async function runCli(
         dependencies,
       );
     }
+    if (command === 'blocklist') {
+      return await runBlocklist(positionals, configPath, stdout, dependencies);
+    }
 
     throw new CliUsageError(`unknown command: ${command}\n\n${HELP}`);
   } catch (error) {
@@ -302,6 +313,12 @@ interface AdminAccount {
   readonly credentialError?: string;
   readonly createdAt: string;
   readonly connected: boolean;
+}
+
+/** The subset of an admin API blocklist entry the CLI prints. */
+interface AdminBlocklistEntry {
+  readonly scope: string;
+  readonly authorIdentity: string;
 }
 
 interface AdminClientContext {
@@ -449,6 +466,83 @@ async function runImportMappings(
   const count = typeof imported.imported === 'number' ? imported.imported : mappings.length;
   stdout(`imported ${count} syndication mapping${count === 1 ? '' : 's'}\n`);
   return 0;
+}
+
+async function runBlocklist(
+  positionals: readonly string[],
+  configPath: string,
+  stdout: (text: string) => void,
+  dependencies: CliDependencies,
+): Promise<number> {
+  const subcommand = positionals[0];
+  const args = positionals.slice(1);
+
+  if (subcommand === 'add' || subcommand === 'remove') {
+    const scope = args[0];
+    const authorIdentity = args[1];
+    if (scope === undefined || authorIdentity === undefined) {
+      throw new CliUsageError(
+        `blocklist ${subcommand} requires a scope and an author identity: ` +
+          `luigi blocklist ${subcommand} <scope> <authorIdentity>`,
+      );
+    }
+    if (args.length > 2) {
+      throw new CliUsageError(`unexpected argument for blocklist ${subcommand}: ${args[2]}`);
+    }
+    const context = adminContext(configPath, stdout, dependencies);
+    await requireService(context);
+    if (subcommand === 'add') {
+      const added = (await context.client.request('POST', '/api/blocklist', {
+        scope,
+        authorIdentity,
+      })) as { entry?: AdminBlocklistEntry };
+      // The service trims the author identity and derives the canonical scope;
+      // confirm with what was actually stored.
+      const storedScope = added.entry?.scope ?? scope;
+      const storedIdentity = added.entry?.authorIdentity ?? authorIdentity;
+      stdout(`added blocklist entry ${storedScope} ${storedIdentity}\n`);
+      return 0;
+    }
+    const query = new URLSearchParams({ scope, authorIdentity }).toString();
+    const removed = (await context.client.request('DELETE', `/api/blocklist?${query}`)) as {
+      removed?: unknown;
+    };
+    const shownIdentity = authorIdentity.trim();
+    if (removed.removed === true) {
+      stdout(`removed blocklist entry ${scope} ${shownIdentity}\n`);
+    } else {
+      stdout(`no blocklist entry for ${scope} ${shownIdentity}\n`);
+    }
+    return 0;
+  }
+
+  if (subcommand === 'list') {
+    const scope = args[0];
+    if (args.length > 1) {
+      throw new CliUsageError(`unexpected argument for blocklist list: ${args[1]}`);
+    }
+    const context = adminContext(configPath, stdout, dependencies);
+    await requireService(context);
+    const query = scope === undefined ? '' : `?${new URLSearchParams({ scope }).toString()}`;
+    const listed = (await context.client.request('GET', `/api/blocklist${query}`)) as {
+      entries?: AdminBlocklistEntry[];
+    };
+    const entries = Array.isArray(listed.entries) ? listed.entries : [];
+    if (entries.length === 0) {
+      stdout(
+        scope === undefined
+          ? 'no blocklist entries\n'
+          : `no blocklist entries for ${scope}\n`,
+      );
+      return 0;
+    }
+    for (const entry of entries) {
+      stdout(`${entry.scope} ${entry.authorIdentity}\n`);
+    }
+    return 0;
+  }
+
+  throw new CliUsageError('blocklist requires a subcommand: add, remove or list');
 }
 
 async function runConnect(

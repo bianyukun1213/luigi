@@ -13,6 +13,7 @@ import { isLoopbackAddress } from '../core/address-guard.ts';
 import { AVATAR_MAX_BYTES, inspectAvatarImage } from '../core/avatar.ts';
 import type { AvatarUploader, AvatarUploadInput } from '../core/avatar-storage.ts';
 import { IMMUTABLE_AVATAR_CACHE_CONTROL } from '../core/avatar-storage.ts';
+import { formatChannelScope, resolveChannelScope } from '../core/blocklist.ts';
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { SiloError, siloItemId } from '../extension/interface.ts';
@@ -656,6 +657,84 @@ test('a direct reply, a nested reply, and a thread-only reply all normalize as r
   assert.equal(updateCalls.length, callsBeforeSecond + 1);
   assert.equal(updateCalls.at(-1)?.params.get('offset'), '107');
   assert.equal(updateCalls.at(-1)?.params.get('timeout'), '0');
+});
+
+test('Telegram comments and channel posts carry the subject channel chat id as the native channel key', async (t) => {
+  const CHANNEL_TWO: TelegramChat = {
+    id: -1003333,
+    type: 'channel',
+    title: 'Second Channel',
+    username: 'second_channel',
+  };
+  const secondPost = channelPostMessage(20, {
+    chat: CHANNEL_TWO,
+    sender_chat: CHANNEL_TWO,
+    text: `Another article: ${OWN_POST_URL}`,
+    entities: entityFor(`Another article: ${OWN_POST_URL}`, OWN_POST_URL),
+  });
+  const secondForward = {
+    ...autoForwardCopy(600, 20),
+    sender_chat: CHANNEL_TWO,
+    forward_origin: {
+      type: 'channel' as const,
+      date: secondPost.date,
+      chat: CHANNEL_TWO,
+      message_id: 20,
+    },
+  };
+  const secondChannelComment: TelegramMessage = {
+    message_id: 601,
+    date: 1_007,
+    chat: GROUP,
+    from: CAROL,
+    text: 'A comment under the second channel post.',
+    reply_to_message: secondForward,
+    message_thread_id: 600,
+  };
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      ...standardUpdates(),
+      { update_id: 107, channel_post: secondPost },
+      { update_id: 108, message: secondChannelComment },
+    ],
+  });
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  const normalizedFor = (itemId: string): ReturnType<typeof extension.normalize> => {
+    const entry = fetched.items.find((candidate) => String(candidate.itemId) === itemId);
+    assert.ok(entry !== undefined, `the poll produced ${itemId}`);
+    return extension.normalize(entry.item, identity);
+  };
+
+  // The comments live in the linked discussion group, but their channel scope
+  // comes from the subject channel post: its channel chat id, not the group's.
+  assert.equal(normalizedFor('comment:-1002222:501').channelKey, 'channel:-1001111');
+  assert.equal(normalizedFor('comment:-1002222:502').channelKey, 'channel:-1001111');
+  assert.equal(normalizedFor('comment:-1002222:504').channelKey, 'channel:-1001111');
+  assert.equal(normalizedFor('channel-post:-1001111:10').channelKey, 'channel:-1001111');
+
+  // Two channels served by the same bot get independent native keys.
+  assert.equal(normalizedFor('channel-post:-1003333:20').channelKey, 'channel:-1003333');
+  assert.equal(normalizedFor('comment:-1002222:601').channelKey, 'channel:-1003333');
+  assert.notEqual(
+    normalizedFor('comment:-1002222:501').channelKey,
+    normalizedFor('comment:-1002222:601').channelKey,
+  );
+  // The core resolves the canonical management scope from the extension id and
+  // the normalized key, independent of the bot account.
+  assert.equal(
+    formatChannelScope(
+      resolveChannelScope('telegram', identity.accountId, normalizedFor('comment:-1002222:501').channelKey),
+    ),
+    'telegram:channel:-1001111',
+  );
+  assert.equal(
+    formatChannelScope(
+      resolveChannelScope('telegram', identity.accountId, normalizedFor('comment:-1002222:502').channelKey),
+    ),
+    'telegram:channel:-1001111',
+  );
 });
 
 test('Telegram URLs canonicalize only t.me post links, in public and private spellings', () => {

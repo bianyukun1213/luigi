@@ -206,6 +206,23 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX avatar_jobs_due ON avatar_jobs (next_attempt_at)`,
     ],
   },
+  {
+    version: 9,
+    name: 'account blocklist',
+    statements: [
+      // One row per (extension, native channel key, canonical author identity).
+      // No foreign key to silo_accounts: an entry is operator policy about a
+      // channel scope, so reconnecting or replacing the bot connection must not
+      // erase it. The absent rows are the default allow-all policy.
+      `CREATE TABLE account_blocklist (
+         extension_id    TEXT NOT NULL,
+         channel_key     TEXT NOT NULL,
+         author_identity TEXT NOT NULL,
+         created_at      INTEGER NOT NULL,
+         PRIMARY KEY (extension_id, channel_key, author_identity)
+       ) STRICT`,
+    ],
+  },
 ];
 
 /** The newest schema version this build knows how to produce. */

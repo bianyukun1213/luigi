@@ -302,6 +302,18 @@ export interface NormalizedInteraction {
    * non-public interactions produce no Webmention.
    */
   readonly isPublic: boolean;
+  /**
+   * Optional stable native key of the channel this interaction belongs to.
+   *
+   * It is extension-owned and opaque to the core: non-empty when present, the
+   * same for every observation of the same channel across polls and restarts.
+   * Absence is valid and means the interaction is account-scoped; the core then
+   * uses the authenticated silo account's stable `identity.accountId` as the
+   * native key. Only absence triggers that fallback; a supplied blank key is
+   * rejected. Extensions never inspect blocklists or filter their own items;
+   * the core owns the policy decision.
+   */
+  readonly channelKey?: string;
 }
 
 /**

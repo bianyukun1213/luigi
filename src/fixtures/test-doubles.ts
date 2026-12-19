@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+
 import type { Clock } from '../core/clock.ts';
 import type { Logger } from '../core/logger.ts';
 import type {
@@ -85,6 +87,22 @@ export interface LogEntry {
   readonly level: 'debug' | 'info' | 'warn' | 'error';
   readonly message: string;
   readonly data: unknown;
+}
+
+/** The single log entry with `message`, failing when there are zero or several. */
+export function one(entries: readonly LogEntry[], message: string): LogEntry {
+  const found = entries.filter((entry) => entry.message === message);
+  assert.equal(found.length, 1, `expected one "${message}" log, got ${found.length}`);
+  return found[0] as LogEntry;
+}
+
+/** The structured fields of a log entry, failing when it carries none. */
+export function fields(entry: LogEntry): Record<string, unknown> {
+  assert.ok(
+    typeof entry.data === 'object' && entry.data !== null && !Array.isArray(entry.data),
+    `log "${entry.message}" carries structured fields`,
+  );
+  return entry.data as Record<string, unknown>;
 }
 
 export class CollectingLogger implements Logger {

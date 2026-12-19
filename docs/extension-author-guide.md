@@ -6,7 +6,7 @@ The worked example is [`reference-extension.ts`](../src/fixtures/reference-exten
 
 ## 1. Model raw items and write pure rules
 
-Choose an `Item` type that holds only data an API response already contains. `classify(item, identity)` returns one of the six interaction types, `own-post`, or `null`. `normalize(item, identity)` returns the author identity, body, publication time, silo URL, links, and public flag. Both functions are synchronous and network-free; put thread expansion, quoted-post resolution, and reaction enumeration in `fetchItems`.
+Choose an `Item` type that holds only data an API response already contains. `classify(item, identity)` returns one of the six interaction types, `own-post`, or `null`. `normalize(item, identity)` returns the author identity, body, publication time, silo URL, links, the public flag, and optionally a stable native channel key. Both functions are synchronous and network-free; put thread expansion, quoted-post resolution, and reaction enumeration in `fetchItems`.
 
 In the reference fixture, the application's relation words map into the core table in `referenceClassify`, and `referenceNormalize` turns one recorded response into a `NormalizedInteraction`:
 
@@ -89,6 +89,14 @@ export type DeferredAvatarResult =
 The core calls it with the stored descriptor and the account's current decrypted credential, so a reconnected account uses its fresh credential. Use only the injected `ctx` client. Return candidate bytes, or `{ kind: 'unavailable' }` for a permanently missing or invalid image so the job is discarded. Throw for transient transport, rate-limit or server failures so the core retries with exponential backoff and no attempt cap. Validate or reject a malformed descriptor as `unavailable` without making a request.
 
 The core, not the extension, owns the final rules: it accepts only JPEG, PNG, WebP or GIF verified from the image bytes of at most 1 MiB, computes the SHA-256, uploads to the operator-configured S3-compatible storage, constructs the public avatar URL and stores snapshots. Pure avatar contract helpers (`AVATAR_MAX_BYTES`, `inspectAvatarImage`, `RESPONSE_TRUNCATED_HEADER`, and the avatar types) are re-exported from `src/extension/interface.ts`, so import them from there with the rest of the seam. Extensions never see storage settings and never construct a `luigi` URL. An extension with no `authorProfile`, no avatar or no `fetchAvatar` remains valid; its interactions render the existing identity fallback.
+
+### Channel keys and blocklist policy
+
+A normalized interaction may carry an optional `channelKey`: the extension's stable, opaque, non-empty native key for the channel the interaction belongs to. Supply it when the silo has a channel structure; omit it when the silo has none, and the core falls back to the authenticated silo account's stable `identity.accountId` as the native key. Only omission triggers that fallback: a supplied key is used verbatim, and a supplied blank key is rejected. The same channel must yield the same key across polls, restarts, and edits; a mutable display name, username, or URL is never a substitute.
+
+Telegram supplies `channel:<channelChatId>` from the subject channel post's channel chat id. Every comment in that channel's linked discussion group, including nested replies, carries the same key as the channel post, so all of them share the scope `telegram:channel:-1001111`. A bot serving several channels gives each channel its own key. Mastodon omits the key, so its scope is the account identity such as `mastodon:@alice@instance`; an aliased extension such as `mastodon-work` gives the distinct scope `mastodon-work:@alice@instance`.
+
+The core owns blocklist policy. Extensions do not read or write blocklists, do not filter their own items, and receive no blocklist capability in this change. Keep reporting `isPublic` as the silo sees it: the core refuses a blocked author's newly observed interaction after the existing non-public and own-action checks and before creating any record, source page, or target. Existing recorded interactions stay untouched by a later block.
 
 ## 4. Register it
 

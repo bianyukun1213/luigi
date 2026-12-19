@@ -252,6 +252,109 @@ transient photo lookup or download failures leave the comment recorded and
 delivered, with a durable retry job that later uses the account's current
 credential.
 
+## Account blocklist
+
+Each **channel scope** can carry an account blocklist of exact canonical
+**author identity** values. The blocklist is empty by default: every non-private,
+non-own interaction is allowed, and an upgraded database starts with no entries.
+There are no JSON configuration keys for it. SQLite is the single source of
+truth, and the migration that adds the `account_blocklist` table runs
+automatically at startup with no backfill.
+
+A scope is spelled `<extensionId>:<channelKey>`. The extension id is fixed and
+keeps configured aliases apart; the native channel key is the stable key the
+extension supplies for its channel. Telegram derives the key from the subject
+channel post's channel chat id, so comments in a linked discussion group and
+nested replies share `telegram:channel:-1001111`. Mastodon has no channels and
+omits the key, so the core falls back to the silo account's stable identity:
+`mastodon:@alice@instance`, or `mastodon-work:@alice@instance` for an alias.
+Only an omitted key falls back to the account identity; a supplied key must be
+a non-empty string, and a supplied blank key is rejected.
+Scopes are independent of the current bot connection; disconnecting,
+reconnecting or replacing the account preserves every entry.
+
+Entries match the extension's canonical author identity exactly and
+case-sensitively: for example `telegram:520334623` or `@bob@example.social`. A
+display name, username, differently-cased value or pattern never matches.
+Management input trims the author identity; blank author identities, empty or
+whitespace channel keys and malformed scopes are rejected with `400` naming the
+problem.
+
+### Management API
+
+All routes sit under the configured admin root and use the existing
+`adminToken` header or cookie authentication; a missing or invalid token gets
+`401`. The admin web pages are unchanged and add no blocklist management UI.
+
+- `GET <admin root>/api/blocklist[?scope=<scope>]` lists stored entries in
+  deterministic `(extensionId, channelKey, authorIdentity)` order, optionally
+  filtered to one channel scope:
+  `{"count":1,"entries":[{"scope":"telegram:channel:-1001111","extensionId":"telegram","channelKey":"channel:-1001111","authorIdentity":"telegram:520334623","createdAt":"2026-01-01T00:00:00.000Z"}]}`.
+- `POST <admin root>/api/blocklist` with JSON `{"scope":"...","authorIdentity":"..."}`
+  stores the entry idempotently and returns `{"entry":{...}}` in the same entry
+  shape. The scope's extension id must be registered in the running service's
+  configured registry. Adding an existing tuple returns the existing entry
+  with its original creation time.
+- `DELETE <admin root>/api/blocklist?scope=...&authorIdentity=...` removes the
+  entry and answers `{"removed":true}`, or `{"removed":false}` when no such row
+  existed. Repeating an add or remove is harmless.
+
+Malformed JSON, missing or blank fields, malformed scopes and unknown extension
+ids answer `400` with an error message and perform no write. Unsupported
+methods keep the existing `405` JSON response.
+
+### CLI
+
+The CLI sends the same requests to the running service, so the single service
+process owns every write:
+
+```sh
+node src/cli.ts blocklist add 'telegram:channel:-1001111' 'telegram:520334623' --config ./luigi.config.json
+node src/cli.ts blocklist list 'telegram:channel:-1001111' --config ./luigi.config.json
+node src/cli.ts blocklist list --config ./luigi.config.json
+node src/cli.ts blocklist remove 'telegram:channel:-1001111' 'telegram:520334623' --config ./luigi.config.json
+```
+
+`blocklist list [<scope>]` prints one line per entry as
+`<scope> <authorIdentity>`, in deterministic
+`(extensionId, channelKey, authorIdentity)` order; without a scope it prints
+every entry, and with a scope it prints only that scope's entries. An empty
+list prints `no blocklist entries`, or `no blocklist entries for <scope>` when
+filtered. `blocklist add <scope> <authorIdentity>` confirms with
+`added blocklist entry <scope> <authorIdentity>` using the stored, trimmed
+identity; adding an existing entry prints the same confirmation. `blocklist
+remove <scope> <authorIdentity>` prints `removed blocklist entry <scope>
+<authorIdentity>`, or `no blocklist entry for <scope> <authorIdentity>` when
+nothing existed, and exits `0` either way because removal is idempotent.
+
+An invalid scope spelling, blank author identity, unknown extension id or
+other API error makes the CLI exit non-zero with the service's message naming
+the problem, and stores nothing. The commands share the existing admin client
+behavior for `--config` / `-c`, `adminToken`, the subdirectory base path from
+`publicUrl`, and the service-not-running error, and they never open SQLite
+directly. Writes take effect for subsequent observations immediately, with no
+restart. A new
+interaction from a blocked author in that scope produces no interaction record,
+source page, target or Webmention: it is counted in the poll's `suppressed`
+total, appears in the process-local `Examined` window with the blocklist
+reason, and logs `interaction produces no Webmention` with `reason`,
+`channelScope` and `authorIdentity`. Non-public and own-action refusals keep
+their existing reasons, precedence and log/examined fields; only blocklist
+refusals carry `channelScope`.
+
+Blocking is prospective. Adding an entry does not delete or alter existing
+interactions, source pages, targets or delivery states and triggers no resend;
+existing interactions keep updating, refetching, tombstoning and delivering
+normally. Removing an entry does not resurrect anything that was refused, but
+a later observation of the same item can be recorded (a Mastodon poll may see
+the same item again; Telegram's update stream is one-shot in the ordinary
+case). A write that actually inserts a row logs the structured lifecycle event
+`account blocklist entry added`, and a removal that actually deletes a row logs
+`account blocklist entry removed`, both with the channel scope and author
+identity, and neither ever logs the admin token. Repeating an add for an
+existing entry or a remove for a missing entry changes nothing and emits no
+lifecycle event.
+
 ## Bind, proxy, and admin boundary
 
 The service binds the configured listener. `listen` accepts any host name or IP
@@ -378,8 +481,11 @@ The operational events are:
   the account, extension, and `siloItemId` for an item the extension says has
   nothing to propagate. `item is an own post and produces no Webmention` names an
   own post. `interaction produces no Webmention` names a refused item and its
-  `reason` (for example, non-public on the silo or the user's own action), along
-  with `kind`, author, and silo URL. `interaction produced no targets` records a
+  `reason` (for example, non-public on the silo, the user's own action, or
+  `author is blocklisted for this channel`), along with `kind`, `authorIdentity`,
+  and silo URL. A blocklist refusal additionally carries `channelScope`; the
+  existing non-public and own-action refusals carry no `channelScope`.
+  `interaction produced no targets` records a
   propagatable interaction whose links and active mappings reach no configured
   own site, with `siloAccountId`, `extensionId`, `siloItemId`, `siloUrl`, and
   counts of remaining and previously notified targets. The admin UI's
@@ -394,6 +500,11 @@ The operational events are:
   target logs `target created`; a target made due again logs `target queued for
   redelivery` with `previousState`, `state: "unsent"`, target id, source page,
   and `cause` (`interaction edited`, `subject deleted`, or `manual resend`).
+  Blocklist management logs `account blocklist entry added` only when a row is
+  inserted, and `account blocklist entry removed` only when a row is deleted,
+  with the canonical `channelScope`, `extensionId`, `channelKey`, and
+  `authorIdentity`; a removal carries `removed: true`. Duplicate adds and
+  missing removals are no-ops that emit no lifecycle event.
 - **Delivery attempts.** Every attempt ends with an `info` event named
   `delivery attempt`. It carries `targetId`, source-page id/opaque id/source
   URL, `targetUrl`, `previousState`, `state`, `attempts`, `endpoint`,
@@ -461,7 +572,8 @@ node --test src/demo/local-demo.test.ts src/service/deployment.test.ts src/servi
 
 This is pre-release software. The initial schema is a fresh single-user schema
 with the tables `silo_accounts`, `interactions`, `source_pages`, `targets`,
-`syndication_mappings`, `crawled_pages`, and `discovery_state`. There is no
+`syndication_mappings`, `crawled_pages`, `discovery_state`, and
+`account_blocklist`. There is no
 upgrade path from the earlier multi-user database shape (`users`, `own_sites`,
 or `user_id` columns). Delete that old pre-release data directory and let the
 service create a fresh database on the next start; its accounts must then be
