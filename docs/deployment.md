@@ -470,10 +470,11 @@ The timestamp is generated once per event in UTC ISO form. The existing
 object is present only when the event carries data. No ANSI colors, transport
 prefixes or winston metadata are added. Structured data is serialized safely:
 a value JSON cannot represent falls back to `String()`, and a logging call
-never throws into the service. Both destinations receive the same line at the
-configured level. Secret sanitization happens before the record reaches the
-logger, so credentials and the management token stay out of both stderr and the
-files.
+never throws into the service. The shared formatter runs once per event and
+both destinations emit that same formatted line at the configured level, so
+stderr and the file always agree. Secret sanitization happens before the record
+reaches the logger, so credentials and the management token stay out of both
+stderr and the files.
 
 With no `logging` block, files live under the data directory at
 `<dataDir>/logs/luigi-%DATE%.log`; `%DATE%` expands to the local calendar date
@@ -484,9 +485,17 @@ default per-file ceiling is 20 MiB (`maxSize: "20m"`), retention is 14 days
 (`zippedArchive: true`). `winston-daily-rotate-file` rotates on a calendar date
 change and when the active file exceeds the size ceiling; size rotation adds a
 numeric suffix before an optional `.gz` extension, for example
-`luigi-2026-01-31.log.1.gz`. Rotated files older than the retention rule are
-removed, including matching rotated files left by an earlier run whose age,
-measured by modification time, is beyond a day-based retention.
+`luigi-2026-01-31.log.1.gz`. Rotation and live retention belong to the
+transport and its audit: expired files are removed according to `maxFiles`.
+When `zippedArchive` is true, every rotated archive is compressed to a complete
+`.gz` file and its plain rotated original is removed, including for a burst of
+log writes; expired `.gz` archives are removed with their retained identity.
+At startup only, older matching rotated files that the transport did not audit
+(for example files left by an earlier run) are reconciled once with the same
+policy: day-based retention compares modification time with the cutoff, and
+count-based retention reserves one slot for the active file and keeps the
+newest remaining archive identities. A plain rotated file and its `.gz` sibling
+count as one identity. This startup pass never removes today's active file.
 
 `logging` is an optional top-level object whose fields are all optional:
 
@@ -500,9 +509,10 @@ measured by modification time, is beyond a day-based retention.
 | `zippedArchive` | `true` | Boolean. `true` gzips rotated archives; `false` keeps plain rotated files. |
 
 Invalid `logging` values fail startup naming the offending setting path (for
-example `logging.maxSize`), before any log directory or file is created. The
-configuration is read once at startup; edit the file and restart `serve` to
-change logging settings.
+example `logging.maxSize`), before any log directory or file is created. Unknown
+keys inside `logging` (for example `logging.maxfile`) are also rejected naming
+the unknown path rather than being silently ignored. The configuration is read
+once at startup; edit the file and restart `serve` to change logging settings.
 
 Startup resolves and creates the log directory and opens the active log file
 for append before the service binds its listener, and before it takes the
@@ -514,8 +524,8 @@ rotation errors are reported on stderr directly, without recursively feeding
 the failure back through the file logger. On graceful shutdown (`SIGINT`,
 `SIGTERM`, or the CLI's injected abort signal) the service stops its loops,
 listener, repository, and lock, then waits for pending log writes and closes
-the transports so the final lifecycle records reach disk; closing is
-idempotent.
+the transports, including any pending archive compression, so the final
+lifecycle records reach disk; closing is idempotent.
 
 Only `serve` creates service log files. Other CLI commands keep their existing
 stdout/stderr behavior and create no log files. Programmatic

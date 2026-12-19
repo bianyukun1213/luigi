@@ -343,6 +343,18 @@ test('each invalid logging field names its setting path', () => {
   }
 });
 
+test('unknown logging keys are rejected instead of silently using a default', () => {
+  for (const key of ['maxfile', 'levle', 'directoryy', 'zipped']) {
+    const error = parseError(valid({ logging: { [key]: 'typo', level: 'info' } }));
+    assert.equal(error.setting, `logging.${key}`);
+    assert.ok(
+      error.message.includes(`logging.${key}`),
+      `message names the unknown setting path: ${error.message}`,
+    );
+    assert.match(error.message, /unknown|recognized|unsupported/i);
+  }
+});
+
 test('the file is read once, and a missing file is a startup error', () => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-config-'));
   try {

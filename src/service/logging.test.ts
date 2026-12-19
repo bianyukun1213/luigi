@@ -14,9 +14,10 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
 import { runCli } from '../cli.ts';
+import { parseConfiguration } from '../config/configuration.ts';
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { NoopTransport } from '../delivery/noop-transport.ts';
@@ -32,6 +33,7 @@ import {
 import { ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
 import { DataDirectoryLock } from './data-directory-lock.ts';
+import { createServeLogger } from './serve-logger.ts';
 
 /**
  * The serving command's rotating-file logging, exercised through the approved
@@ -40,6 +42,8 @@ import { DataDirectoryLock } from './data-directory-lock.ts';
  */
 
 const KEY_ENV = { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY };
+const TIMESTAMPED_LINE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[(debug|info|warn|error)\] /;
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), 'luigi-logging-'));
@@ -241,10 +245,7 @@ test('serve writes timestamped structured lines to the default data-directory lo
     const lines = content.split('\n').filter((line) => line !== '');
     assert.ok(lines.length > 0);
     for (const line of lines) {
-      assert.match(
-        line,
-        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[(debug|info|warn|error)\] /,
-      );
+      assert.match(line, TIMESTAMPED_LINE);
       assert.doesNotMatch(line, /\u001b\[/);
     }
     const migration = lines.find((line) => line.includes(' applied schema migration '));
@@ -262,10 +263,7 @@ test('serve writes timestamped structured lines to the default data-directory lo
       'the exact timestamped migration line was delivered to the injected stderr sink',
     );
     for (const line of stderrLines) {
-      assert.match(
-        line,
-        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[(debug|info|warn|error)\] /,
-      );
+      assert.match(line, TIMESTAMPED_LINE);
       assert.doesNotMatch(line, /\u001b\[/);
     }
     assert.equal(capturedStderr.includes('winston'), false);
@@ -326,10 +324,7 @@ test('logging overrides choose the directory, file name, and debug level for bot
       assert.ok(stderrLines.includes(line), 'the exact debug line reached stderr too');
     }
     for (const line of stderrLines) {
-      assert.match(
-        line,
-        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[(debug|info|warn|error)\] /,
-      );
+      assert.match(line, TIMESTAMPED_LINE);
     }
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
@@ -476,6 +471,7 @@ test('malformed logging fails serve naming the setting before any filesystem wor
       [{ level: 'verbose' }, 'logging.level'],
       ['debug', 'logging'],
       [{ fileName: 'no-date.log' }, 'logging.fileName'],
+      [{ maxfile: '3d', directory: 'would-create' }, 'logging.maxfile'],
     ] as const) {
       const configPath = writeConfig(directory, { logging });
       let out = '';
@@ -606,7 +602,7 @@ test('graceful stop flushes every pending record to the file and closes serve cl
     const fileLines = content.split('\n').filter((line) => line !== '');
     const stderrLogLines = capturedStderr
       .split('\n')
-      .filter((line) => /^\d{4}-\d{2}-\d{2}T/.test(line));
+      .filter((line) => TIMESTAMPED_LINE.test(line));
     assert.ok(fileLines.length >= stderrLogLines.length);
     for (const line of stderrLogLines) {
       assert.ok(fileLines.includes(line), `record reached disk after stop: ${line}`);
@@ -664,7 +660,7 @@ test('a startup failure after the log file opened still closes logging and leave
     const content = readFileSync(activeFile, 'utf8');
     assert.ok(content.includes('[info] applied schema migration'));
     for (const line of content.split('\n').filter((entry) => entry !== '')) {
-      assert.match(line, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[(debug|info|warn|error)\] /);
+      assert.match(line, TIMESTAMPED_LINE);
     }
   } finally {
     lock?.release();
@@ -672,8 +668,6 @@ test('a startup failure after the log file opened still closes logging and leave
     rmSync(directory, { recursive: true, force: true });
   }
 });
-
-const TIMESTAMPED_LINE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[(debug|info|warn|error)\] /;
 
 test('size rotation writes timestamped numbered gzip archives while the active file stays ordinary text', async () => {
   const directory = tempDir();
@@ -796,7 +790,7 @@ test('zippedArchive false keeps rotated files as plain timestamped logs', async 
   }
 });
 
-test('a retention count bounds the log files and removes older pre-existing logs', async () => {
+test('startup count reconciliation keeps count-1 pre-existing logs beside the active file', async () => {
   const directory = tempDir();
   let serving: Serving | undefined;
   try {
@@ -816,35 +810,28 @@ test('a retention count bounds the log files and removes older pre-existing logs
     writeFileSync(unrelated, 'operator notes\n', 'utf8');
     serving = startServing(
       directory,
-      { logging: { maxSize: '1k', maxFiles: '3', zippedArchive: false } },
+      { logging: { maxFiles: '3', zippedArchive: false } },
       adminServiceOptions(),
     );
     await waitForListening(serving);
-    for (let index = 0; index < 24; index += 1) {
-      await addBlocklistEntry(serving, index);
-    }
-    await waitFor(() => {
-      const files = logFilesIn(logDir);
-      return (
-        files.length <= 3 &&
-        files.some(
-          (name) =>
-            !oldNames.includes(name) &&
-            readFileSync(join(logDir, name), 'utf8').includes(
-              '[info] account blocklist entry added',
-            ),
-        )
-      );
-    }, 'retention to bound the log files', 15_000);
+    const activeFile = join(logDir, `luigi-${localDate()}.log`);
+    await waitFor(() => existsSync(activeFile), 'today\'s active log');
+    const during = logFilesIn(logDir);
+    assert.ok(
+      during.length <= 3,
+      `startup reconciliation reserves one slot for the active log: ${during.join(', ')}`,
+    );
     const code = await serving.stop();
     serving = undefined;
     assert.equal(code, 0);
     const files = logFilesIn(logDir);
     assert.ok(files.length <= 3, `retention keeps at most three logs: ${files.join(', ')}`);
-    for (const name of oldNames.slice(0, 2)) {
+    for (const name of oldNames.slice(0, 3)) {
       assert.equal(files.includes(name), false, `older log ${name} was removed`);
     }
-    assert.ok(files.some((name) => name.startsWith('luigi-') && name.endsWith('.log') || /\.log\.\d+$/.test(name)));
+    assert.equal(files.includes(oldNames[3]!), true, 'the newest retained pre-existing log stays');
+    assert.equal(files.includes(oldNames[4]!), true, 'the newest retained pre-existing log stays');
+    assert.equal(files.includes(`luigi-${localDate()}.log`), true);
     assert.equal(existsSync(unrelated), true);
     assert.equal(readFileSync(unrelated, 'utf8'), 'operator notes\n');
   } finally {
@@ -870,15 +857,19 @@ test('day-based retention removes pre-aged matching logs while keeping recent an
     const unrelated = join(logDir, 'notes.txt');
     writeFileSync(unrelated, 'operator notes\n', 'utf8');
     utimesSync(unrelated, aged, aged);
+    const activeFile = join(logDir, `luigi-${localDate()}.log`);
+    writeFileSync(activeFile, 'today active old mtime\n', 'utf8');
+    utimesSync(activeFile, aged, aged);
     serving = startServing(
       directory,
       { logging: { maxFiles: '2d', zippedArchive: false } },
       adminServiceOptions(),
     );
     await waitForListening(serving);
-    const activeFile = join(logDir, `luigi-${localDate()}.log`);
     await waitFor(
-      () => existsSync(activeFile) && readFileSync(activeFile, 'utf8').includes('[info] '),
+      () =>
+        existsSync(activeFile) &&
+        readFileSync(activeFile, 'utf8').includes('[info] applied schema migration'),
       'today\'s active log',
     );
     assert.equal(existsSync(oldFile), false, 'the pre-aged expired log was removed');
@@ -889,6 +880,316 @@ test('day-based retention removes pre-aged matching logs while keeping recent an
     assert.equal(existsSync(recentFile), true, 'a recent rotated log is retained');
     assert.equal(existsSync(unrelated), true, 'unrelated files are never touched');
     assert.equal(existsSync(activeFile), true);
+    assert.ok(
+      readFileSync(activeFile, 'utf8').startsWith('today active old mtime\n'),
+      'today\'s active unsuffixed file is kept and appended even with an old mtime',
+    );
+  } finally {
+    if (serving !== undefined) await serving.stop().catch(() => {});
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function directConfig(directory: string, logging: Record<string, unknown>) {
+  return parseConfiguration(
+    JSON.stringify({
+      ownSites: ['own.example'],
+      publicUrl: 'https://public.example',
+      dataDir: 'data',
+      listen: '127.0.0.1:0',
+      adminToken: 'management-secret',
+      logging,
+    }),
+    { baseDir: directory },
+  );
+}
+
+test('a synchronous burst compresses every rotated archive before close resolves', async () => {
+  const directory = tempDir();
+  const logDir = join(directory, 'logs');
+  let handle: ReturnType<typeof createServeLogger> | undefined;
+  try {
+    let capturedStderr = '';
+    handle = createServeLogger(
+      directConfig(directory, {
+        directory: 'logs',
+        maxSize: '1k',
+        maxFiles: '100',
+        zippedArchive: true,
+      }),
+      (text) => {
+        capturedStderr += text;
+      },
+    );
+    await handle.ready();
+    for (let index = 0; index < 12; index += 1) {
+      handle.logger.info(`burst event ${index} ${'x'.repeat(300)}`, { index });
+    }
+    await handle.close();
+    handle = undefined;
+
+    const files = logFilesIn(logDir);
+    const gzipNames = files.filter((name) => name.endsWith('.gz'));
+    const plainNames = files.filter((name) => !name.endsWith('.gz'));
+    assert.ok(
+      gzipNames.length >= 3,
+      `the burst produced gzip archives: ${files.join(', ')}`,
+    );
+    assert.equal(
+      plainNames.length,
+      1,
+      `only the active plain file remains: ${files.join(', ')}`,
+    );
+    assert.match(plainNames[0]!, /\.log(?:\.\d+)?$/);
+
+    let combined = readFileSync(join(logDir, plainNames[0]!), 'utf8');
+    for (const line of combined.split('\n').filter((entry) => entry !== '')) {
+      assert.match(line, TIMESTAMPED_LINE);
+    }
+    for (const name of gzipNames) {
+      assert.match(name, /\.log(?:\.\d+)?\.gz$/);
+      const text = gunzipSync(readFileSync(join(logDir, name))).toString('utf8');
+      assert.ok(text.length > 0, `${name} holds rotated log text`);
+      assert.match(text, TIMESTAMPED_LINE);
+      combined += text;
+      for (const line of text.split('\n').filter((entry) => entry !== '')) {
+        assert.match(line, TIMESTAMPED_LINE);
+      }
+    }
+    const combinedLines = combined.split('\n').filter((entry) => entry !== '');
+    for (let index = 0; index < 12; index += 1) {
+      const matches = combinedLines.filter((line) =>
+        line.includes(`[info] burst event ${index} `),
+      );
+      assert.equal(
+        matches.length,
+        1,
+        `burst event ${index} appears exactly once across archives and the active file`,
+      );
+    }
+    assert.equal(capturedStderr.trim().split('\n').length, 12);
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 30));
+    assert.deepEqual(
+      logFilesIn(logDir).filter((name) => !name.endsWith('.gz')),
+      plainNames,
+      'no late plain rotated archive appeared after close',
+    );
+  } finally {
+    if (handle !== undefined) await handle.close().catch(() => {});
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('the shared formatter runs once per event so stderr and the file receive identical text', async () => {
+  const directory = tempDir();
+  const logDir = join(directory, 'logs');
+  let handle: ReturnType<typeof createServeLogger> | undefined;
+  try {
+    let capturedStderr = '';
+    handle = createServeLogger(
+      directConfig(directory, { directory: 'logs', zippedArchive: false }),
+      (text) => {
+        capturedStderr += text;
+      },
+    );
+    await handle.ready();
+    let serializeCalls = 0;
+    const data = {
+      toJSON() {
+        serializeCalls += 1;
+        return { nth: serializeCalls };
+      },
+    };
+    handle.logger.info('serialization probe', data);
+    await handle.close();
+    handle = undefined;
+    assert.equal(serializeCalls, 1, 'the formatter serialized the record once');
+    const content = readFileSync(join(logDir, `luigi-${localDate()}.log`), 'utf8');
+    const lines = content.split('\n').filter((line) => line !== '');
+    const probe = lines.find((line) => line.includes('[info] serialization probe'));
+    assert.ok(probe !== undefined);
+    assert.match(probe, /\{"nth":1\}$/);
+    const stderrLines = capturedStderr.split('\n').filter((line) => line !== '');
+    assert.equal(stderrLines.length, 1);
+    assert.equal(stderrLines[0], probe, 'both destinations received the same line');
+    assert.match(stderrLines[0]!, TIMESTAMPED_LINE);
+  } finally {
+    if (handle !== undefined) await handle.close().catch(() => {});
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('startup reconciliation never deletes a pre-existing active suffix file', async () => {
+  const directory = tempDir();
+  let serving: Serving | undefined;
+  try {
+    const logDir = join(directory, 'data', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const todayBase = `luigi-${localDate()}.log`;
+    const basePath = join(logDir, todayBase);
+    const activeSuffix = join(logDir, `${todayBase}.1`);
+    const now = Date.now();
+    const aged = new Date(now - 40 * 24 * 60 * 60 * 1000);
+    writeFileSync(basePath, `${'b'.repeat(2_000)}\n`, 'utf8');
+    utimesSync(basePath, aged, aged);
+    writeFileSync(activeSuffix, 'existing active suffix\n', 'utf8');
+    utimesSync(activeSuffix, aged, aged);
+    for (const name of ['luigi-2000-01-03.log', 'luigi-2000-01-04.log']) {
+      const file = join(logDir, name);
+      writeFileSync(file, `old ${name}\n`, 'utf8');
+      utimesSync(file, aged, aged);
+    }
+    serving = startServing(
+      directory,
+      { logging: { maxSize: '1k', maxFiles: '1', zippedArchive: false } },
+      adminServiceOptions(),
+    );
+    await waitForListening(serving);
+    assert.equal(existsSync(activeSuffix), true, 'the reused active .log.1 file survives startup');
+    assert.ok(
+      readFileSync(activeSuffix, 'utf8').startsWith('existing active suffix\n'),
+      'the reused active suffix file kept its earlier content',
+    );
+    assert.equal(existsSync(join(logDir, 'luigi-2000-01-03.log')), false);
+    assert.equal(existsSync(join(logDir, 'luigi-2000-01-04.log')), false);
+    const code = await serving.stop();
+    serving = undefined;
+    assert.equal(code, 0);
+    assert.equal(existsSync(activeSuffix), true);
+    const content = readFileSync(activeSuffix, 'utf8');
+    assert.ok(content.startsWith('existing active suffix\n'));
+    assert.ok(content.includes('[info] applied schema migration'));
+  } finally {
+    if (serving !== undefined) await serving.stop().catch(() => {});
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('live count retention stays bounded through the transport for a fresh directory', async () => {
+  const directory = tempDir();
+  let serving: Serving | undefined;
+  try {
+    serving = startServing(
+      directory,
+      { logging: { maxSize: '1k', maxFiles: '2', zippedArchive: false } },
+      adminServiceOptions(),
+    );
+    await waitForListening(serving);
+    const logDir = join(directory, 'data', 'logs');
+    for (let index = 0; index < 24; index += 1) {
+      await addBlocklistEntry(serving, index);
+    }
+    await waitFor(() => {
+      const files = logFilesIn(logDir);
+      return (
+        files.length <= 2 &&
+        files.some((name) => /\.log\.\d+$/.test(name)) &&
+        files.some((name) =>
+          readFileSync(join(logDir, name), 'utf8').includes(
+            '[info] account blocklist entry added',
+          ),
+        )
+      );
+    }, 'the transport audit retention to bound live rotated files', 15_000);
+    const code = await serving.stop();
+    serving = undefined;
+    assert.equal(code, 0);
+    const files = logFilesIn(logDir);
+    assert.ok(files.length <= 2, `retention keeps at most two live logs: ${files.join(', ')}`);
+    assert.ok(files.some((name) => /\.log\.\d+$/.test(name)));
+  } finally {
+    if (serving !== undefined) await serving.stop().catch(() => {});
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('live retention with gzip deletes expired gz archives and leaves only gz rotated files', async () => {
+  const directory = tempDir();
+  let serving: Serving | undefined;
+  try {
+    serving = startServing(
+      directory,
+      { logging: { maxSize: '1k', maxFiles: '3', zippedArchive: true } },
+      adminServiceOptions(),
+    );
+    await waitForListening(serving);
+    const logDir = join(directory, 'data', 'logs');
+    for (let index = 0; index < 24; index += 1) {
+      await addBlocklistEntry(serving, index);
+    }
+    await waitFor(() => {
+      const files = logFilesIn(logDir);
+      const gzip = files.filter((name) => name.endsWith('.gz'));
+      const plain = files.filter((name) => !name.endsWith('.gz'));
+      return gzip.length >= 1 && plain.length === 1 && files.length <= 3;
+    }, 'the live gzip archives to settle under retention', 15_000);
+    const code = await serving.stop();
+    serving = undefined;
+    assert.equal(code, 0);
+    const files = logFilesIn(logDir);
+    const gzip = files.filter((name) => name.endsWith('.gz'));
+    const plain = files.filter((name) => !name.endsWith('.gz'));
+    assert.ok(files.length <= 3, `retention bounds the live logs: ${files.join(', ')}`);
+    assert.ok(gzip.length >= 1, 'rotated archives are gzip compressed');
+    assert.equal(plain.length, 1, 'only the active plain file remains');
+    let combined = readFileSync(join(logDir, plain[0]!), 'utf8');
+    for (const name of gzip) {
+      const text = gunzipSync(readFileSync(join(logDir, name))).toString('utf8');
+      assert.ok(text.length > 0);
+      combined += text;
+    }
+    assert.ok(combined.includes('[info] account blocklist entry added'));
+    for (const line of combined.split('\n').filter((line) => line !== '')) {
+      assert.match(line, TIMESTAMPED_LINE);
+    }
+  } finally {
+    if (serving !== undefined) await serving.stop().catch(() => {});
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('startup count reconciliation groups a plain file and its gz sibling as one archive identity', async () => {
+  const directory = tempDir();
+  let serving: Serving | undefined;
+  try {
+    const logDir = join(directory, 'data', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const now = Date.now();
+    const duplicatePlain = join(logDir, 'luigi-2000-01-05.log.1');
+    const duplicateGzip = join(logDir, 'luigi-2000-01-05.log.1.gz');
+    const newer = join(logDir, 'luigi-2000-01-04.log');
+    const older = join(logDir, 'luigi-2000-01-03.log');
+    writeFileSync(duplicatePlain, 'duplicate plain archive\n', 'utf8');
+    writeFileSync(duplicateGzip, gzipSync('duplicate gz archive\n'));
+    writeFileSync(newer, 'newer retained archive\n', 'utf8');
+    writeFileSync(older, 'older archive\n', 'utf8');
+    const times = [20, 20, 21, 22];
+    for (const [file, days] of [
+      [duplicatePlain, times[0]!],
+      [duplicateGzip, times[1]!],
+      [newer, times[2]!],
+      [older, times[3]!],
+    ] as const) {
+      const aged = new Date(now - days * 24 * 60 * 60 * 1000);
+      utimesSync(file, aged, aged);
+    }
+    serving = startServing(
+      directory,
+      { logging: { maxFiles: '3', zippedArchive: true } },
+      adminServiceOptions(),
+    );
+    await waitForListening(serving);
+    const activeFile = join(logDir, `luigi-${localDate()}.log`);
+    await waitFor(() => existsSync(activeFile), 'today\'s active log');
+    assert.equal(existsSync(duplicateGzip), true, 'the gz representative is kept');
+    assert.equal(existsSync(duplicatePlain), false, 'the duplicate plain sibling was removed');
+    assert.equal(existsSync(newer), true, 'the second retained identity is kept');
+    assert.equal(existsSync(older), false, 'the identity beyond the budget was removed');
+    const files = logFilesIn(logDir);
+    assert.ok(files.length <= 3, `one archive identity counts once: ${files.join(', ')}`);
+    const code = await serving.stop();
+    serving = undefined;
+    assert.equal(code, 0);
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
     rmSync(directory, { recursive: true, force: true });

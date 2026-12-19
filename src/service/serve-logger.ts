@@ -2,19 +2,23 @@ import {
   closeSync,
   mkdirSync,
   openSync,
-  readdirSync,
   statSync,
-  unlinkSync,
 } from 'node:fs';
-import { join } from 'node:path';
 
 import winston from 'winston';
 import DailyRotateFile from 'winston-daily-rotate-file';
 
-import type { Configuration, LoggingSettings } from '../config/configuration.ts';
+import type { Configuration } from '../config/configuration.ts';
 import { errorMessage } from '../core/errors.ts';
 import { LOG_DATA, LOG_TIMESTAMP, formatLogLine } from '../core/log-line.ts';
 import type { Logger } from '../core/logger.ts';
+import { RotatedLogArchiver } from './log-archive.ts';
+import {
+  reconcilePreExistingLogs,
+  resolveActiveLogFile,
+} from './log-retention.ts';
+
+export { expandLogFileName, resolveActiveLogFile } from './log-retention.ts';
 
 /**
  * The serving command's production logger: one shared timestamped line is sent
@@ -38,9 +42,11 @@ export function createServeLogger(
   stderr: (text: string) => void,
 ): ServeLogger {
   const settings = config.logging;
+  // Startup-only reconciliation for older rotated files the transport did not
+  // audit. Live rotation and retention remain the transport's own job.
+  reconcilePreExistingLogs(settings);
   const activePath = resolveActiveLogFile(settings);
-  prepareLogTarget(settings.directory, activePath);
-  pruneLogFiles(settings);
+  prepareLogDestination(settings.directory, activePath);
 
   const sharedFormat = winston.format.printf((info) => {
     const record = info as unknown as Record<PropertyKey, unknown>;
@@ -77,7 +83,6 @@ export function createServeLogger(
 
   const consoleTransport = new winston.transports.Console({
     level: settings.level,
-    format: sharedFormat,
     log: (info: Record<PropertyKey, unknown>, callback?: () => void): void => {
       try {
         const line = typeof info[MESSAGE] === 'string' ? info[MESSAGE] : '';
@@ -93,13 +98,17 @@ export function createServeLogger(
   try {
     fileTransport = new DailyRotateFile({
       level: settings.level,
-      format: sharedFormat,
       dirname: settings.directory,
       filename: settings.fileName,
       datePattern: 'YYYY-MM-DD',
       maxSize: settings.maxSize,
       maxFiles: settings.maxFiles,
-      zippedArchive: settings.zippedArchive,
+      // The plugin's synchronous rotate-time gzip misses files that a burst's
+      // just-ended stream has not created yet. Compression is owned by
+      // RotatedLogArchiver below; disabling it here also avoids double gzip.
+      // The transport's audit retention still emits logRemoved for each plain
+      // identity, which the archiver maps to its `.gz` sibling.
+      zippedArchive: false,
       eol: '\n',
       options: { flags: 'a' },
     });
@@ -185,29 +194,21 @@ export function createServeLogger(
     reportRuntimeError(error);
   });
 
-  // The transport's own retention is driven by the audit entries it created.
-  // Reconcile files that predate this process (including files rotated by an
-  // earlier run whose audit state was lost) with the same configured policy so
-  // pre-aged files are expired and a retention count bounds the directory.
-  let pruneTimer: ReturnType<typeof setTimeout> | undefined;
-  const prune = (): void => {
-    try {
-      pruneLogFiles(settings);
-    } catch {
-      // Retention reconciliation is best-effort; logging keeps working.
-    }
-  };
-  const schedulePrune = (): void => {
-    if (closed || pruneTimer !== undefined) return;
-    pruneTimer = setTimeout(() => {
-      pruneTimer = undefined;
-      prune();
-    }, 50);
-    pruneTimer.unref?.();
-  };
-  fileTransport.on('new', schedulePrune);
-  fileTransport.on('rotate', schedulePrune);
-  fileTransport.on('archive', schedulePrune);
+  const archiver = settings.zippedArchive
+    ? new RotatedLogArchiver(reportRuntimeError)
+    : undefined;
+  if (archiver !== undefined) {
+    fileTransport.on('new', (file: unknown) => {
+      if (typeof file === 'string') archiver.setActive(file);
+    });
+    fileTransport.on('rotate', (oldFile: unknown, newFile: unknown) => {
+      if (typeof newFile === 'string') archiver.setActive(newFile);
+      if (typeof oldFile === 'string') archiver.rotated(oldFile);
+    });
+    fileTransport.on('logRemoved', (name: unknown) => {
+      if (typeof name === 'string') archiver.removed(name);
+    });
+  }
 
   const logger: Logger = {
     debug: (message, data) => write('debug', message, data),
@@ -253,11 +254,7 @@ export function createServeLogger(
     }
     await finishLogger(winstonLogger);
     await closeFileTransport();
-    if (pruneTimer !== undefined) {
-      clearTimeout(pruneTimer);
-      pruneTimer = undefined;
-    }
-    prune();
+    await archiver?.close();
   }
 
   async function closeFileTransport(): Promise<void> {
@@ -285,23 +282,7 @@ export function createServeLogger(
   return { logger, ready: () => ready, close };
 }
 
-/** The active file path for today's local date, matching the transport's %DATE%. */
-export function resolveActiveLogFile(
-  settings: Pick<LoggingSettings, 'directory' | 'fileName'>,
-  at: Date = new Date(),
-): string {
-  const expanded = expandLogFileName(settings.fileName, at);
-  return join(settings.directory, expanded);
-}
-
-/** Expand the daily-rotate placeholder with the local calendar date (YYYY-MM-DD). */
-export function expandLogFileName(pattern: string, at: Date = new Date()): string {
-  const pad = (value: number): string => String(value).padStart(2, '0');
-  const date = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
-  return pattern.replaceAll('%DATE%', date);
-}
-
-function prepareLogTarget(directory: string, activePath: string): void {
+function prepareLogDestination(directory: string, activePath: string): void {
   let exists = false;
   try {
     const stats = statSync(directory);
@@ -340,66 +321,6 @@ function prepareLogTarget(directory: string, activePath: string): void {
       { cause: error },
     );
   }
-}
-
-/**
- * Apply the configured retention to files matching the configured log pattern.
- * The transport removes what its audit knows about; this adds the phase for
- * pre-existing rotated files (whose mtime represents their age) and keeps a
- * count-bounded directory when earlier runs left untracked files. The active
- * date file is never removed here.
- */
-function pruneLogFiles(settings: LoggingSettings, now: Date = new Date()): void {
-  let names: string[];
-  try {
-    names = readdirSync(settings.directory);
-  } catch {
-    return;
-  }
-  const activeName = expandLogFileName(settings.fileName, now);
-  const matcher = logFileMatcher(settings.fileName);
-  const candidates: { name: string; path: string; mtimeMs: number }[] = [];
-  for (const name of names) {
-    if (name === activeName || !matcher.test(name)) continue;
-    const path = join(settings.directory, name);
-    try {
-      const stats = statSync(path);
-      if (!stats.isFile()) continue;
-      candidates.push({ name, path, mtimeMs: stats.mtimeMs });
-    } catch {
-      // A file that vanished between readdir and stat is already gone.
-    }
-  }
-  const remove = (path: string): void => {
-    try {
-      unlinkSync(path);
-    } catch {
-      // Another sweeper or the transport may have removed it already.
-    }
-  };
-  if (/^\d+[dD]$/.test(settings.maxFiles)) {
-    const days = Number(settings.maxFiles.slice(0, -1));
-    const cutoff = now.getTime() - days * 24 * 60 * 60 * 1000;
-    for (const candidate of candidates) {
-      if (candidate.mtimeMs <= cutoff) remove(candidate.path);
-    }
-    return;
-  }
-  const keep = /^\d+$/.test(settings.maxFiles) ? Number(settings.maxFiles) : 0;
-  if (keep <= 0) return;
-  const activeExists = names.some((name) => name === activeName);
-  const budget = Math.max(0, keep - (activeExists ? 1 : 0));
-  candidates.sort((left, right) => right.mtimeMs - left.mtimeMs || right.name.localeCompare(left.name));
-  for (const candidate of candidates.slice(budget)) remove(candidate.path);
-}
-
-function logFileMatcher(fileName: string): RegExp {
-  const datePlaceholder = '\u0000DATE\u0000';
-  const escaped = fileName
-    .replaceAll('%DATE%', datePlaceholder)
-    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    .replaceAll(datePlaceholder, '\\d{4}-\\d{2}-\\d{2}');
-  return new RegExp(`^${escaped}(?:\\.\\d+)?(?:\\.gz)?$`);
 }
 
 async function finishLogger(logger: winston.Logger): Promise<void> {
