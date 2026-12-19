@@ -9,7 +9,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { mf2 } from 'microformats-parser';
 
 import { SiloError, siloItemId } from '../extension/interface.ts';
-import { hasElementWithClass } from '../fixtures/html-dom.ts';
+import {
+  elementsOfTag,
+  hasClass,
+  hasElementWithClass,
+} from '../fixtures/html-dom.ts';
 import type { ExtensionContext, SiloIdentity } from '../extension/interface.ts';
 import { runCli } from '../cli.ts';
 import { parseConfiguration } from '../config/configuration.ts';
@@ -1475,9 +1479,9 @@ test('Mastodon interactions reach the own site through the pipeline: a like, a b
       return pipeline.renderSourcePage(page?.opaqueId ?? '');
     }),
   );
-  assert.ok(kinds.some((page) => page?.html.includes('u-like-of')));
-  assert.ok(kinds.some((page) => page?.html.includes('u-repost-of')));
-  assert.ok(kinds.some((page) => page?.html.includes('u-in-reply-to')));
+  assert.ok(kinds.some((page) => hasElementWithClass(page?.html ?? '', 'u-like-of')));
+  assert.ok(kinds.some((page) => hasElementWithClass(page?.html ?? '', 'u-repost-of')));
+  assert.ok(kinds.some((page) => hasElementWithClass(page?.html ?? '', 'u-in-reply-to')));
 
   const requestsBeforeQuiet = fake.server.requests.length;
   const transportBeforeQuiet = transport.requests.length;
@@ -2515,7 +2519,13 @@ test('a Mastodon poll stores and escapes reply, favourite and boost text profile
   assert.ok(renderedLike !== undefined);
   assert.ok(renderedLike.html.includes(`<span class="p-name">@fan@${host}</span>`));
   assert.equal(hasElementWithClass(renderedLike.html, 'p-nickname'), false);
-  assert.equal(renderedLike.html.includes('u-url p-name'), false);
+  assert.equal(
+    elementsOfTag(renderedLike.html, 'a').some(
+      (anchor) => hasClass(anchor, 'u-url') && hasClass(anchor, 'p-name'),
+    ),
+    false,
+    'the author name is not a profile link',
+  );
   assert.equal(renderedLike.html.includes('javascript:'), false);
   assert.ok(renderedLike.html.includes(`<title>Interaction from @fan@${host}</title>`));
 

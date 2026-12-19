@@ -4,6 +4,11 @@ import assert from 'node:assert/strict';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { item, link, walkthrough, type Walkthrough } from '../fixtures/harness.ts';
 import {
+  canonicalOf,
+  entryUrlAnchors,
+  refreshDestinationOf,
+} from '../fixtures/html-dom.ts';
+import {
   ScriptedTransport,
   erroredOutcome,
   failedOutcome,
@@ -97,18 +102,12 @@ test('a live page follows the stored silo permalink on each render with no deliv
   const first = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(first !== undefined);
   assert.equal(first.sourceUrl, `${w.baseUrl}/i/${page.opaqueId}`, 'the source remains the luigi URL');
-  assert.ok(first.html.includes('<link rel="canonical" href="https://fake.example/@bob/original">'));
-  assert.ok(
-    first.html.includes(
-      '<meta http-equiv="refresh" content="0;url=https://fake.example/@bob/original">',
-    ),
-  );
-  assert.ok(
-    first.html.includes(
-      '<p>Happened on <a class="u-url" href="https://fake.example/@bob/original" rel="nofollow">fake.example</a>.</p>',
-    ),
-  );
-  assert.equal(first.html.includes(`<a class="u-url" href="${first.sourceUrl}"`), false);
+  const originalSilo = 'https://fake.example/@bob/original';
+  assert.equal(canonicalOf(first.html), originalSilo);
+  assert.equal(refreshDestinationOf(first.html), originalSilo);
+  assert.deepEqual(entryUrlAnchors(first.html), [
+    { href: originalSilo, rel: 'nofollow', text: 'fake.example' },
+  ]);
   assert.equal(transport.requests.length, 1, 'rendering queues no delivery');
   assert.deepEqual(await w.repo.getSourcePage(page.id), pageBefore);
   assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
@@ -121,16 +120,9 @@ test('a live page follows the stored silo permalink on each render with no deliv
   const second = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(second !== undefined);
   assert.notEqual(second.etag, first.etag, 'the rendered bytes and validator follow the stored value');
-  assert.ok(
-    second.html.includes(
-      '<meta http-equiv="refresh" content="0;url=https://fake.example/@bob/moved?x=1&amp;y=2#frag">',
-    ),
-  );
-  assert.ok(
-    second.html.includes(
-      '<link rel="canonical" href="https://fake.example/@bob/moved?x=1&amp;y=2#frag">',
-    ),
-  );
+  const movedSilo = moved.trim();
+  assert.equal(refreshDestinationOf(second.html), movedSilo);
+  assert.equal(canonicalOf(second.html), movedSilo);
   assert.equal(transport.requests.length, 1, 'no redelivery was queued proactively');
   assert.deepEqual(await w.repo.getSourcePage(page.id), pageBefore);
   assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);

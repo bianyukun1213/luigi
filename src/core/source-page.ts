@@ -4,6 +4,7 @@ import type { InteractionType } from './interaction-types.ts';
 import { MF2_MENTION_PROPERTY, MF2_PROPERTY } from './interaction-types.ts';
 import { escapeHtml } from './html.ts';
 import type { AuthorProfileText } from './author-profile.ts';
+import { SOURCE_PAGE_STYLE } from './source-page-style.ts';
 
 /**
  * The document served at a Webmention `source` URL.
@@ -37,113 +38,6 @@ export interface SourcePageView extends AuthorProfileText {
   readonly state: 'live' | 'tombstone';
 }
 
-/** The one self-contained stylesheet shared by every public source page state. */
-const SOURCE_PAGE_STYLE = [
-  ':root {',
-  '  --page: #f4efe4;',
-  '  --paper: #fffdf8;',
-  '  --ink: #28241f;',
-  '  --muted: #6b6257;',
-  '  --link: #1e5fb0;',
-  '  --link-hover: #123f7a;',
-  '  --border: #e3d9c8;',
-  '  --shadow: 0 1px 2px rgba(60, 45, 25, 0.05), 0 12px 32px rgba(60, 45, 25, 0.07);',
-  '  --focus: #1e5fb0;',
-  '  color-scheme: light dark;',
-  '}',
-  '@media (prefers-color-scheme: dark) {',
-  '  :root {',
-  '    --page: #14130f;',
-  '    --paper: #211f1a;',
-  '    --ink: #f1ece1;',
-  '    --muted: #b6aa98;',
-  '    --link: #9cc2ff;',
-  '    --link-hover: #c7deff;',
-  '    --border: #3b352b;',
-  '    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 16px 40px rgba(0, 0, 0, 0.28);',
-  '    --focus: #9cc2ff;',
-  '  }',
-  '}',
-  '* { box-sizing: border-box; }',
-  'body {',
-  '  margin: 0;',
-  '  min-height: 100vh;',
-  '  display: flex;',
-  '  align-items: center;',
-  '  justify-content: center;',
-  '  padding: clamp(0.875rem, 4vw, 3rem) clamp(0.75rem, 4vw, 2rem);',
-  '  background: var(--page);',
-  '  color: var(--ink);',
-  '  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;',
-  '  font-size: 1rem;',
-  '  line-height: 1.5;',
-  '}',
-  'main { width: 100%; max-width: 40rem; margin: 0 auto; }',
-  '.card {',
-  '  margin: 0;',
-  '  padding: clamp(1.25rem, 4.5vw, 2.75rem);',
-  '  background: var(--paper);',
-  '  border: 1px solid var(--border);',
-  '  border-radius: 10px;',
-  '  box-shadow: var(--shadow);',
-  '  overflow-wrap: anywhere;',
-  '}',
-  '.entry-header {',
-  '  display: flex;',
-  '  flex-wrap: wrap;',
-  '  align-items: center;',
-  '  gap: 0.35rem 0.9rem;',
-  '  margin-bottom: 1.5rem;',
-  '  font-size: 0.875rem;',
-  '  line-height: 1.45;',
-  '  color: var(--muted);',
-  '}',
-  '.dt-published { font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }',
-  '.p-author { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.1rem 0.4rem; margin: 0; }',
-  '.p-author a { font-weight: 600; }',
-  '.p-nickname { color: var(--muted); }',
-  '.u-photo {',
-  '  width: 1.75rem;',
-  '  height: 1.75rem;',
-  '  border-radius: 50%;',
-  '  object-fit: cover;',
-  '  vertical-align: middle;',
-  '  box-shadow: 0 0 0 1px var(--border);',
-  '}',
-  '.e-content {',
-  '  margin: 0;',
-  '  font-size: clamp(1.125rem, 1.02rem + 0.35vw, 1.3rem);',
-  '  line-height: 1.68;',
-  '  letter-spacing: 0.002em;',
-  '  white-space: pre-wrap;',
-  '  overflow-wrap: anywhere;',
-  '}',
-  '.notice {',
-  '  margin: 0;',
-  '  font-size: clamp(1.125rem, 1.05rem + 0.3vw, 1.25rem);',
-  '  line-height: 1.65;',
-  '}',
-  '.entry-footer {',
-  '  margin-top: 2rem;',
-  '  padding-top: 1.125rem;',
-  '  border-top: 1px solid var(--border);',
-  '  font-size: 0.95rem;',
-  '  line-height: 1.6;',
-  '  color: var(--muted);',
-  '}',
-  '.entry-footer p { margin: 0.4rem 0; }',
-  '.entry-footer p:first-child { margin-top: 0; }',
-  '.entry-footer p:last-child { margin-bottom: 0; }',
-  'a {',
-  '  color: var(--link);',
-  '  text-decoration: underline;',
-  '  text-decoration-thickness: 0.06em;',
-  '  text-underline-offset: 0.16em;',
-  '}',
-  'a:hover { color: var(--link-hover); text-decoration-thickness: 0.12em; }',
-  'a:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: 3px; }',
-].join('\n');
-
 function hostOf(url: string): string {
   try {
     return new URL(url).host;
@@ -158,14 +52,13 @@ export function renderSourcePage(view: SourcePageView): string {
     view.state === 'tombstone'
       ? `Interaction from ${visibleName} (deleted)`
       : `Interaction from ${visibleName}`;
-  const siloPermalink = usableSiloPermalink(view);
-  const effectiveUrl = siloPermalink ?? view.sourceUrl;
+  const destination = resolveDestination(view);
 
-  return htmlDocument(title, effectiveUrl, [
+  return htmlDocument(title, destination, [
     '<article class="h-entry card">',
-    ...bodyLines(view, siloPermalink),
+    ...bodyLines(view, destination),
     '</article>',
-  ], siloPermalink);
+  ]);
 }
 
 function trimmed(value: string | undefined): string {
@@ -173,32 +66,117 @@ function trimmed(value: string | undefined): string {
 }
 
 /**
+ * Where a rendered source page points. The canonical link, the entry-level
+ * visible `u-url`, and (when refreshing) the `meta refresh` destination all
+ * render from this one value, so those three addresses cannot disagree.
+ */
+interface SourcePageDestination {
+  /** The exact address emitted, already trimmed by the destination resolver. */
+  readonly url: string;
+  /** Whether the document immediately refreshes to `url`. */
+  readonly refresh: boolean;
+}
+
+function resolveDestination(view: SourcePageView): SourcePageDestination {
+  if (view.state === 'live') {
+    const siloPermalink = usableSiloPermalink(view);
+    if (siloPermalink !== undefined) return { url: siloPermalink, refresh: true };
+  }
+  return { url: view.sourceUrl, refresh: false };
+}
+
+/** A parsed destination that is an http(s) URL without user credentials. */
+function usableDestination(url: URL): boolean {
+  return (
+    (url.protocol === 'http:' || url.protocol === 'https:') &&
+    url.username === '' &&
+    url.password === ''
+  );
+}
+
+/**
  * The stored address as a destination for a live page, or undefined when the
  * page keeps its self-identifying fallback. This is a shape check on the saved
  * value: no request is made, and the trimmed value is returned verbatim so its
  * path, query, and fragment survive.
+ *
+ * Browsers resolve both the visible `href` and the `meta refresh` destination
+ * against the source URL, so the value must name the same address when parsed
+ * on its own and when resolved against the source page. Anything ambiguous is
+ * rejected. The resolved destination must also not route back to this source
+ * page through its public base-prefixed route or the internal `/i/` route,
+ * including percent-encoded spellings of the same opaque id.
  */
 function usableSiloPermalink(view: SourcePageView): string | undefined {
   if (view.state !== 'live') return undefined;
   const stored = trimmed(view.siloUrl);
   if (stored === '') return undefined;
-  let destination: URL;
+
+  let standalone: URL;
+  let browserResolved: URL;
   try {
-    destination = new URL(stored);
+    standalone = new URL(stored);
+    browserResolved = new URL(stored, view.sourceUrl);
   } catch {
     return undefined;
   }
-  if (destination.protocol !== 'http:' && destination.protocol !== 'https:') return undefined;
-  if (destination.username !== '' || destination.password !== '') return undefined;
-  try {
-    const source = new URL(view.sourceUrl);
-    if (destination.origin === source.origin && destination.pathname === source.pathname) {
-      return undefined;
-    }
-  } catch {
-    // An unparseable source URL cannot equal a parsed destination.
-  }
+  if (!usableDestination(standalone) || !usableDestination(browserResolved)) return undefined;
+  if (standalone.href !== browserResolved.href) return undefined;
+  if (routesToSourcePage(browserResolved, view.sourceUrl)) return undefined;
   return stored;
+}
+
+/** The opaque id a listener configured with `basePath` serves for this pathname. */
+function routedOpaqueId(pathname: string, basePath: string): string | undefined {
+  const routed =
+    basePath !== '' && pathname.startsWith(`${basePath}/`)
+      ? pathname.slice(basePath.length)
+      : pathname;
+  const match = /^\/i\/([^/]+)$/.exec(routed);
+  if (match === null) return undefined;
+  return decodedOpaqueId(match[1] ?? '');
+}
+
+/** The page id a single source path segment names, matching the listener's decode. */
+function decodedOpaqueId(segment: string): string | undefined {
+  if (segment === '' || segment.includes('/')) return undefined;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+  if (decoded === '' || decoded.includes('/')) return undefined;
+  return decoded;
+}
+
+function sameHostname(first: URL, second: URL): boolean {
+  const normalize = (hostname: string): string => hostname.toLowerCase().replace(/\.+$/, '');
+  return normalize(first.hostname) === normalize(second.hostname);
+}
+
+/**
+ * Whether a destination reaches this source page. The source URL carries both
+ * the configured base path (or none at root) and the page's opaque id, so a
+ * base-prefixed route, the internal `/i/` route, and encoded spellings of the
+ * same id all count as the page itself.
+ */
+function routesToSourcePage(destination: URL, sourceUrl: string): boolean {
+  let source: URL;
+  try {
+    source = new URL(sourceUrl);
+  } catch {
+    // Without a base there is no way to prove the destination is distinct.
+    return true;
+  }
+  const marker = source.pathname.lastIndexOf('/i/');
+  const opaqueId =
+    marker < 0 ? undefined : decodedOpaqueId(source.pathname.slice(marker + 3));
+  if (opaqueId === undefined) {
+    return sameHostname(source, destination) && source.pathname === destination.pathname;
+  }
+  const destinationId = routedOpaqueId(destination.pathname, source.pathname.slice(0, marker));
+  return destinationId === opaqueId && sameHostname(source, destination);
 }
 
 /**
@@ -251,9 +229,8 @@ function authorCardLine(view: SourcePageView): string {
 
 function htmlDocument(
   title: string,
-  canonicalUrl: string,
+  destination: SourcePageDestination,
   body: readonly string[],
-  refreshUrl?: string,
 ): string {
   return [
     '<!DOCTYPE html>',
@@ -262,10 +239,10 @@ function htmlDocument(
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<title>${escapeHtml(title)}</title>`,
-    `<link rel="canonical" href="${escapeHtml(canonicalUrl)}">`,
-    ...(refreshUrl === undefined
-      ? []
-      : [`<meta http-equiv="refresh" content="0;url=${escapeHtml(refreshUrl)}">`]),
+    `<link rel="canonical" href="${escapeHtml(destination.url)}">`,
+    ...(destination.refresh
+      ? [`<meta http-equiv="refresh" content="0;url=${escapeHtml(destination.url)}">`]
+      : []),
     '<meta name="robots" content="noindex">',
     `<style>\n${SOURCE_PAGE_STYLE}\n</style>`,
     '</head>',
@@ -279,15 +256,15 @@ function htmlDocument(
   ].join('\n');
 }
 
-function bodyLines(view: SourcePageView, siloPermalink: string | undefined): string[] {
+function bodyLines(view: SourcePageView, destination: SourcePageDestination): string[] {
   const lines: string[] = [
     '<header class="entry-header">',
     `<time class="dt-published" datetime="${view.publishedAt.toISOString()}">${view.publishedAt.toISOString()}</time>`,
     authorCardLine(view),
   ];
-  if (siloPermalink === undefined) {
+  if (!destination.refresh) {
     lines.push(
-      `<a class="u-url" href="${escapeHtml(view.sourceUrl)}">${escapeHtml(hostOf(view.sourceUrl))}</a>`,
+      `<a class="u-url" href="${escapeHtml(destination.url)}">${escapeHtml(hostOf(destination.url))}</a>`,
     );
   }
   lines.push('</header>');
@@ -302,12 +279,12 @@ function bodyLines(view: SourcePageView, siloPermalink: string | undefined): str
   lines.push(`<div class="e-content">${escapeHtml(view.body)}</div>`);
 
   lines.push('<footer class="entry-footer">');
-  if (siloPermalink !== undefined) {
+  if (destination.refresh) {
     // The native post on the silo is the entry's one visible u-url and the
     // destination of the head's zero-delay refresh.
     lines.push(
-      `<p>Happened on <a class="u-url" href="${escapeHtml(siloPermalink)}" rel="nofollow">` +
-        `${escapeHtml(hostOf(siloPermalink))}</a>.</p>`,
+      `<p>Happened on <a class="u-url" href="${escapeHtml(destination.url)}" rel="nofollow">` +
+        `${escapeHtml(hostOf(destination.url))}</a>.</p>`,
     );
   }
   lines.push(...targetLines(view));
@@ -351,7 +328,7 @@ export function sourcePageEtag(html: string): string {
  * the interaction again.
  */
 export function renderUnavailableSourcePage(sourceUrl: string): string {
-  return htmlDocument('Source temporarily unavailable', sourceUrl, [
+  return htmlDocument('Source temporarily unavailable', { url: sourceUrl, refresh: false }, [
     '<article class="card">',
     '<p class="notice">This interaction is temporarily unavailable on the application it came from. Try again later.</p>',
     '</article>',

@@ -8,7 +8,11 @@ import { CREDENTIAL_REENTRY_REASON } from './credential-cipher.ts';
 import { InvalidClassificationError } from './errors.ts';
 import { INTERACTION_TYPES } from './interaction-types.ts';
 import { BASE_URL, item, link, sourcePages, walkthrough } from '../fixtures/harness.ts';
-import { hasElementWithClass } from '../fixtures/html-dom.ts';
+import {
+  elementsOfTag,
+  hasClass,
+  hasElementWithClass,
+} from '../fixtures/html-dom.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { stubFetch } from '../fixtures/test-doubles.ts';
@@ -85,7 +89,7 @@ test('each propagatable interaction is served at its own permanent source page',
     assert.ok(rendered !== undefined);
     assert.equal(rendered.sourceUrl, `${BASE_URL}/i/${page.opaqueId}`);
     assert.equal(rendered.state, 'live');
-    assert.ok(rendered.html.includes('h-entry'));
+    assert.ok(hasElementWithClass(rendered.html, 'h-entry'));
   }
 
   const ownPost = (await w.repo.listInteractions(w.account.id)).find(
@@ -611,7 +615,13 @@ test('empty profile values are stored as absent and fall back to the identity on
   assert.ok(rendered !== undefined);
   assert.ok(rendered.html.includes('<span class="p-name">@bob@fake.example</span>'));
   assert.equal(hasElementWithClass(rendered.html, 'p-nickname'), false);
-  assert.equal(rendered.html.includes('u-url p-name'), false);
+  assert.equal(
+    elementsOfTag(rendered.html, 'a').some(
+      (anchor) => hasClass(anchor, 'u-url') && hasClass(anchor, 'p-name'),
+    ),
+    false,
+    'the author name is not a profile link',
+  );
   assert.equal(rendered.html.includes('href="https://fake.example/@bob"'), false);
 });
 

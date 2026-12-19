@@ -17,6 +17,7 @@ import { startServer } from './local-server.ts';
 import type { LocalServer } from './local-server.ts';
 import { BASE_URL, countingIds, testCredentialCipher, walkthrough } from './harness.ts';
 import { CollectingLogger, FakeClock, ScriptedTransport } from './test-doubles.ts';
+import { hasElementWithClass } from './html-dom.ts';
 import {
   REFERENCE_CAPABILITIES,
   REFERENCE_POLL_BOUNDS,
@@ -475,7 +476,7 @@ test('the reference fixture poll runs through the shared pipeline with the decry
   assert.ok(page !== undefined);
   const rendered = await world.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(rendered !== undefined);
-  assert.match(rendered.html, /u-in-reply-to/);
+  assert.ok(hasElementWithClass(rendered.html, 'u-in-reply-to'));
   assert.ok(rendered.html.includes(recordedItem().body));
   assert.equal(
     lastAuthorization(world.server, '/api/items/reply-1'),
@@ -658,7 +659,7 @@ test('the hostile fixture cannot skip shared post-processing; its interaction is
   assert.ok(page !== undefined);
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(rendered !== undefined);
-  assert.match(rendered.html, /u-in-reply-to/);
+  assert.ok(hasElementWithClass(rendered.html, 'u-in-reply-to'));
   assert.ok(rendered.html.includes(bypass.normalized.body));
   const targets = await w.repo.listTargets(page.id);
   assert.equal(targets.length, 1);
