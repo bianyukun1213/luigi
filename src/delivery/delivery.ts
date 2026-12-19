@@ -40,6 +40,12 @@ export interface DeliveryRunSummary {
   readonly errored: number;
 }
 
+/** Options for one delivery pass. A bare run is ordinary and respects `nextAttemptAt`. */
+export interface DeliveryRunOptions {
+  /** Attempt every `unsent` or `error` target regardless of its next attempt time. */
+  readonly force?: boolean;
+}
+
 export interface DeliveryServiceOptions extends CoreServices {
   readonly transport: DeliveryTransport;
   /** The origin `luigi` is served from, e.g. `https://luigi.example`. */
@@ -77,9 +83,17 @@ export class DeliveryService {
     this.#rediscovering.add(targetId);
   }
 
-  /** Attempt every target that is due, in the order the repository returns them. */
-  async run(): Promise<DeliveryRunSummary> {
-    const targets = await this.#repo.listTargetsAwaitingDelivery(this.#clock.now());
+  /**
+   * Attempt every selected target in the order the repository returns them. An
+   * ordinary run selects only targets awaiting delivery now; a forced run
+   * selects every `unsent` and `error` target regardless of `nextAttemptAt`.
+   * Terminal `sent`, `skipped` and `failed` targets are never selected.
+   */
+  async run(options: DeliveryRunOptions = {}): Promise<DeliveryRunSummary> {
+    const targets =
+      options.force === true
+        ? await this.#repo.listPendingDeliveryTargets()
+        : await this.#repo.listTargetsAwaitingDelivery(this.#clock.now());
 
     const summary = { attempted: 0, sent: 0, skipped: 0, failed: 0, errored: 0 };
     for (const target of targets) {
