@@ -354,7 +354,7 @@ export function mastodonExtension(
           // Only items that can still propagate receive optional avatar work.
           // A nested reply classifies as nothing and must cost no lookup or
           // download.
-          if (mastodonClassify(item, identity) === null) continue;
+          if (!mastodonCanPropagate(item, identity)) continue;
           const account = item.kind === 'status' ? item.status.account : item.actor;
           if (isOwnAccount(account, accountHost, identity)) continue;
           const avatar = await avatars.resolve(account);
@@ -447,7 +447,7 @@ export function mastodonExtension(
       const avatar =
         avatars === undefined ||
         isOwnAccount(status.account, accountHost, identity) ||
-        mastodonClassify(item, identity) === null
+        !mastodonCanPropagate(item, identity)
           ? undefined
           : await avatars.resolve(status.account);
       return {
@@ -551,6 +551,14 @@ export function mastodonClassify(
     return 'own-post';
   }
   return null;
+}
+
+/**
+ * Whether an item can still propagate under the direct-comment rule. Only
+ * these items are eligible for optional avatar resolution.
+ */
+function mastodonCanPropagate(item: MastodonItem, identity: SiloIdentity): boolean {
+  return mastodonClassify(item, identity) !== null;
 }
 
 /**

@@ -621,7 +621,7 @@ test('the bot token derives the bot identity, is used only through the injected 
   );
 });
 
-test('a direct reply normalizes as a reply to the channel post links while nested and thread-only comments classify as nothing', async (t) => {
+test('a direct comment normalizes as a reply to the channel post links while nested and thread-only comments classify as nothing', async (t) => {
   const fake = await startFakeTelegram(t, { updates: standardUpdates() });
   const extension = localExtension(fake);
   const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
@@ -1031,7 +1031,7 @@ test('Telegram classifies nested replies at every depth, thread-only comments, a
   );
 });
 
-test('a direct Telegram reply that links to the own site delivers that target while a nested reply with the same link is dropped', async (t) => {
+test('a direct Telegram comment that links to the own site delivers that target while a nested reply with the same link is dropped', async (t) => {
   const directLink = 'https://own.example/posts/direct-link';
   const plainPost = channelPostMessage(10, {
     text: 'A channel post with no link in it.',

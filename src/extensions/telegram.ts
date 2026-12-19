@@ -671,12 +671,19 @@ function recordMessage(
     registerAutomaticForward(state, message);
     return;
   }
-  const subject = resolveCommentSubject(state, message);
+  const nativeParentKeys = parseNativeParentKeys(state, message);
+  const subject = resolveCommentSubject(state, message, nativeParentKeys);
   if (subject === undefined) return;
   const key = keyOf(message.chat.id, message.message_id);
   state.links[key] = subject.key;
   registerThread(state, message, subject.key);
-  const direct = isDirectCommentReply(state, message, subject.key);
+  const reply = message.reply_to_message;
+  if (reply?.is_automatic_forward === true) {
+    // Preserve the existing bookkeeping order: the automatic-forward target's
+    // link and thread are recorded again after this comment's own.
+    registerAutomaticForward(state, reply);
+  }
+  const direct = isDirectCommentReply(nativeParentKeys, subject.key);
   items.set(`comment:${key}`, {
     itemId: siloItemId(`comment:${key}`),
     item: { kind: 'comment', message, subject: subject.snapshot, direct },
@@ -686,6 +693,105 @@ function recordMessage(
 interface ResolvedSubject {
   readonly key: string;
   readonly snapshot: TelegramPostSnapshot;
+}
+
+/**
+ * The native parent evidence a message supplies, parsed once for both routing
+ * and directness. `routingKeys` are keys to try when locating the subject,
+ * including a non-channel external origin that routing still accepts.
+ * `channelPostKeys` holds only the channel-post keys named by native fields;
+ * directness compares those against the resolved subject. A reply target
+ * that is not channel-shaped may use `replyLinkLookupKey` for routing's
+ * stored-link fallback, which is never directness evidence.
+ */
+interface NativeParentKeys {
+  readonly supplied: number;
+  readonly routingKeys: readonly string[];
+  readonly channelPostKeys: readonly string[];
+  readonly replyLinkLookupKey?: string;
+}
+
+/**
+ * Parse the message's immediate native parent fields. Automatic-forward reply
+ * targets register their canonical channel-post key, link and thread here
+ * through the existing registration path.
+ */
+function parseNativeParentKeys(
+  state: TelegramCursorState,
+  message: TelegramMessage,
+): NativeParentKeys {
+  const routingKeys: string[] = [];
+  const channelPostKeys: string[] = [];
+  let supplied = 0;
+  let replyLinkLookupKey: string | undefined;
+
+  const external = message.external_reply;
+  if (external !== undefined) {
+    supplied += 1;
+    const parsed = parseExternalReplyKey(external);
+    if (parsed !== undefined) {
+      routingKeys.push(parsed.key);
+      if (parsed.isChannelPost) channelPostKeys.push(parsed.key);
+    }
+  }
+
+  const reply = message.reply_to_message;
+  if (reply !== undefined) {
+    supplied += 1;
+    if (reply.is_automatic_forward === true) {
+      const key = registerAutomaticForward(state, reply);
+      if (key !== undefined) {
+        routingKeys.push(key);
+        channelPostKeys.push(key);
+      }
+    } else {
+      const replySnapshot = snapshotFromChannelMessage(reply);
+      if (replySnapshot !== undefined) {
+        const key = keyOf(replySnapshot.channelChatId, replySnapshot.channelMessageId);
+        if (state.posts[key] === undefined) state.posts[key] = replySnapshot;
+        routingKeys.push(key);
+        channelPostKeys.push(key);
+      } else {
+        replyLinkLookupKey = keyOf(reply.chat.id, reply.message_id);
+      }
+    }
+  }
+
+  return {
+    supplied,
+    routingKeys,
+    channelPostKeys,
+    ...(replyLinkLookupKey === undefined ? {} : { replyLinkLookupKey }),
+  };
+}
+
+interface ParsedExternalReplyKey {
+  readonly key: string;
+  readonly isChannelPost: boolean;
+}
+
+/**
+ * The post key an external reply's origin names. Routing accepts a key from a
+ * chat of any type; only a channel-shaped chat is channel-post evidence for
+ * directness. The fallback to the external reply's own chat and message id
+ * covers the Bot API shape that omits `origin`.
+ */
+function parseExternalReplyKey(
+  external: TelegramExternalReplyInfo,
+): ParsedExternalReplyKey | undefined {
+  const origin = external.origin;
+  if (origin?.type === 'channel' && isRecord(origin.chat) && isSafeInteger(origin.message_id)) {
+    return { key: keyOf(origin.chat.id, origin.message_id), isChannelPost: true };
+  }
+  const originChat = origin?.chat ?? external.chat;
+  const originMessageId = origin?.message_id ?? external.message_id;
+  if (isRecord(originChat) && isSafeInteger(originChat.id) && isSafeInteger(originMessageId)) {
+    return {
+      key: keyOf(originChat.id, originMessageId),
+      isChannelPost: originChat.type === 'channel',
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -700,47 +806,17 @@ interface ResolvedSubject {
  * Both routes yield this same single message identifier, so a comment reachable
  * both ways is still one item. A live-channel check must record the observed
  * value at this use site. This resolves the discussion subject for every
- * comment; it never establishes that the comment is a direct reply.
+ * comment; it never establishes that the comment is a direct comment.
  */
 function resolveCommentSubject(
   state: TelegramCursorState,
   message: TelegramMessage,
+  nativeParentKeys: NativeParentKeys,
 ): ResolvedSubject | undefined {
-  const keys: string[] = [];
-  const external = message.external_reply;
-  if (external !== undefined) {
-    const origin = external.origin;
-    if (origin?.type === 'channel' && isRecord(origin.chat) && isSafeInteger(origin.message_id)) {
-      keys.push(keyOf(origin.chat.id, origin.message_id));
-    } else {
-      const originChat = origin?.chat ?? external.chat;
-      const originMessageId = origin?.message_id ?? external.message_id;
-      if (isRecord(originChat) && isSafeInteger(originChat.id) && isSafeInteger(originMessageId)) {
-        const originKey =
-          originChat.type === 'channel'
-            ? keyOf(originChat.id, originMessageId)
-            : keyOf(originChat.id, originMessageId);
-        keys.push(originKey);
-      }
-    }
-  }
-
-  const reply = message.reply_to_message;
-  if (reply !== undefined) {
-    if (reply.is_automatic_forward === true) {
-      const key = registerAutomaticForward(state, reply);
-      if (key !== undefined) keys.push(key);
-    } else {
-      const replySnapshot = snapshotFromChannelMessage(reply);
-      if (replySnapshot !== undefined) {
-        const key = keyOf(replySnapshot.channelChatId, replySnapshot.channelMessageId);
-        if (state.posts[key] === undefined) state.posts[key] = replySnapshot;
-        keys.push(key);
-      } else {
-        const linked = state.links[keyOf(reply.chat.id, reply.message_id)];
-        if (linked !== undefined) keys.push(linked);
-      }
-    }
+  const keys = [...nativeParentKeys.routingKeys];
+  if (nativeParentKeys.replyLinkLookupKey !== undefined) {
+    const linked = state.links[nativeParentKeys.replyLinkLookupKey];
+    if (linked !== undefined) keys.push(linked);
   }
 
   for (const key of keys) {
@@ -783,65 +859,14 @@ function resolveCommentSubject(
  * stored links are deliberately not consulted here.
  */
 function isDirectCommentReply(
-  state: TelegramCursorState,
-  message: TelegramMessage,
+  nativeParentKeys: NativeParentKeys,
   subjectKey: string,
 ): boolean {
-  let supplied = false;
-  let allIdentifySubject = true;
-  const reply = message.reply_to_message;
-  if (reply !== undefined) {
-    supplied = true;
-    if (replyTargetPostKey(state, reply) !== subjectKey) allIdentifySubject = false;
-  }
-  const external = message.external_reply;
-  if (external !== undefined) {
-    supplied = true;
-    if (externalReplyPostKey(external) !== subjectKey) allIdentifySubject = false;
-  }
-  return supplied && allIdentifySubject;
-}
-
-/**
- * The channel-post key a native reply target identifies, or undefined when it
- * is not a channel post. Automatic-forward copies identify the tracked post
- * they were forwarded from; a channel-shaped reply target is the post itself.
- */
-function replyTargetPostKey(
-  state: TelegramCursorState,
-  reply: TelegramMessage,
-): string | undefined {
-  if (reply.is_automatic_forward === true) {
-    return registerAutomaticForward(state, reply);
-  }
-  const replySnapshot = snapshotFromChannelMessage(reply);
-  if (replySnapshot === undefined) return undefined;
-  const key = keyOf(replySnapshot.channelChatId, replySnapshot.channelMessageId);
-  if (state.posts[key] === undefined) state.posts[key] = replySnapshot;
-  return key;
-}
-
-/**
- * The channel-post key a native external reply identifies, or undefined when
- * its origin is not a channel. The caller compares it with the resolved
- * subject, so an untracked channel post never makes a comment direct.
- */
-function externalReplyPostKey(external: TelegramExternalReplyInfo): string | undefined {
-  const origin = external.origin;
-  if (origin?.type === 'channel' && isRecord(origin.chat) && isSafeInteger(origin.message_id)) {
-    return keyOf(origin.chat.id, origin.message_id);
-  }
-  const originChat = origin?.chat ?? external.chat;
-  const originMessageId = origin?.message_id ?? external.message_id;
-  if (
-    isRecord(originChat) &&
-    originChat.type === 'channel' &&
-    isSafeInteger(originChat.id) &&
-    isSafeInteger(originMessageId)
-  ) {
-    return keyOf(originChat.id, originMessageId);
-  }
-  return undefined;
+  return (
+    nativeParentKeys.supplied > 0 &&
+    nativeParentKeys.channelPostKeys.length === nativeParentKeys.supplied &&
+    nativeParentKeys.channelPostKeys.every((key) => key === subjectKey)
+  );
 }
 
 function registerAutomaticForward(
