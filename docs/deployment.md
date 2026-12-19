@@ -238,9 +238,7 @@ through an EdgeOne cache in front of the bucket:
   Missing values fail startup naming the setting or environment variable;
   error messages never echo a credential value. The config file is gitignored
   in this repository and may hold storage secrets on a private deployment:
-  restrict it to the service user and never commit it. Only the three listed
-  fields are accepted inside `credentials`; an unknown key fails startup naming
-  it, and a blank `sessionToken` counts as absent. A malformed
+  restrict it to the service user and never commit it. A malformed
   `avatarStorage` setting fails startup naming that setting.
 - No connectivity probe runs at startup. A storage outage does not stop the
   service from serving existing pages or polling; avatar work is retried by the

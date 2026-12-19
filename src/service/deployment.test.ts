@@ -148,12 +148,6 @@ test('the sample, default config path, and fresh-directory procedure start the r
     ]) {
       assert.ok(setting in sample, `the complete sample names ${setting}`);
     }
-    const sampleStorage = sample['avatarStorage'] as Record<string, unknown>;
-    assert.equal(
-      'credentials' in sampleStorage,
-      false,
-      'the starter sample takes storage credentials from the environment',
-    );
     const port = await freeLoopbackPort();
     const configPath = join(directory, 'luigi.config.json');
     writeFileSync(

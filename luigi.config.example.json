@@ -12,7 +12,11 @@
     "publicBaseUrl": "https://avatars.example.com",
     "region": "auto",
     "keyPrefix": "avatars/",
-    "forcePathStyle": false
+    "forcePathStyle": false,
+    "credentials": {
+      "accessKeyId": "replace-with-your-access-key-id",
+      "secretAccessKey": "replace-with-your-secret-access-key"
+    }
   },
   "logging": {
     "directory": "./data/logs",
