@@ -780,6 +780,74 @@ test('startConfiguredService passes environment credentials to avatarStorage and
   removeOnExit(t, directory);
 });
 
+test('startConfiguredService uses credentials from avatarStorage.credentials without AWS environment variables', async (t) => {
+  const directory = tempDir(t);
+  const dataDirectory = join(directory, 'data');
+  await seedAccount(dataDirectory);
+  const s3 = await startFakeS3((_request, response) => {
+    response.writeHead(200);
+    response.end();
+  });
+  t.after(() => s3.close());
+  const fileCredentials = {
+    accessKeyId: 'AKIAFILECREDENTIAL',
+    secretAccessKey: 'SECRETFILECREDENTIAL',
+    sessionToken: 'SESSIONFILECREDENTIAL',
+  };
+  const configPath = join(directory, 'luigi.config.json');
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      ownSites: ['own.example'],
+      publicUrl: 'https://public.example',
+      dataDir: dataDirectory,
+      listen: '127.0.0.1:0',
+      adminToken: 'management-secret',
+      avatarStorage: {
+        endpoint: s3.origin,
+        bucket: 'bucket-name',
+        publicBaseUrl: PANEL,
+        forcePathStyle: true,
+        credentials: fileCredentials,
+      },
+    }),
+    'utf8',
+  );
+
+  const bytes = jpegBytes(72);
+  const inspection = inspectAvatarImage(bytes);
+  assert.equal(inspection.ok, true);
+  if (!inspection.ok) return;
+  const logger = new CollectingLogger();
+  const service = await startConfiguredService({
+    configPath,
+    env: KEY_ENV,
+    registry: fakeRegistry(fakeExtension({ id: 'fake', items: [avatarItem({ id: 'file-credential-avatar', bytes })] })),
+    transport: new ScriptedTransport(),
+    logger,
+    isAddressAllowed: isLoopbackAddress,
+    lookup: async () => ['127.0.0.1'],
+    requestTimeoutMs: 2_000,
+    deliveryIntervalMs: 20,
+    avatarIdleSleepMs: 20,
+  });
+  t.after(() => service.stop());
+
+  const storedUrl = await waitForStoredAvatar(service, 'file-credential-avatar');
+  assert.equal(storedUrl, `${PANEL}/avatars/${inspection.avatar.contentHash}.jpg`);
+  const put = s3.seen('PUT')[0];
+  assert.ok(put !== undefined);
+  assert.ok(
+    (put.headers['authorization'] ?? '').includes(`Credential=${fileCredentials.accessKeyId}/`),
+  );
+  assert.equal(put.headers['x-amz-security-token'], fileCredentials.sessionToken);
+  for (const secret of [fileCredentials.accessKeyId, fileCredentials.secretAccessKey, fileCredentials.sessionToken]) {
+    assert.equal(JSON.stringify(logger.entries).includes(secret), false);
+  }
+  await service.stop();
+  removeOnExit(t, directory);
+});
+
 test('a service with avatarStorage accepts an unreachable endpoint at startup and serves without probing storage', async (t) => {
   const directory = tempDir(t);
   const dataDirectory = join(directory, 'data');

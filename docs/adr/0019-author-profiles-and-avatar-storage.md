@@ -77,11 +77,16 @@ path rendered in source pages. The motivating deployment uploads directly to
 Cloudflare R2's S3 endpoint and publishes through an EdgeOne cache in front of
 the bucket. Content-addressed immutable URLs mean a changed image gets a new URL
 and no cache purge is ever needed; the old URL keeps serving the old bytes.
-Credentials come only from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and an
-optional `AWS_SESSION_TOKEN`, never from the JSON configuration file. Startup
-validates the settings and never probes storage connectivity. Omitting
-`avatarStorage` disables avatars, including every avatar download or photo
-lookup in an extension, while profile text still renders.
+Credentials come from `avatarStorage.credentials` (`accessKeyId`,
+`secretAccessKey` and optional `sessionToken`) when that object is present, or
+from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and an optional
+`AWS_SESSION_TOKEN` when it is absent or `null`. The config-file object takes
+precedence and is never mixed with environment values. This lets a private
+upload bucket run without extra environment setup; the operator must protect
+the configuration file as a secret. Startup validates the settings, never
+echoes credential values in errors, and never probes storage connectivity.
+Omitting `avatarStorage` disables avatars, including every avatar download or
+photo lookup in an extension, while profile text still renders.
 
 ### Avatar work is a durable asynchronous job
 
@@ -117,9 +122,10 @@ job pending for later; it cannot block polling or delivery. Operators must
 provide public-read access for the bucket or its cache origin, since `luigi`
 only issues single-object PUTs and never bucket or lifecycle APIs.
 
-The cost is an extra schema version for profile fields and avatar jobs, a
-second credential source in the environment, and two URLs to configure. These
-are bounded, optional, and testable without naming a vendor in the core.
+The cost is an extra schema version for profile fields and avatar jobs, an
+operator-managed credential source that may live in the configuration file or
+the environment, and two URLs to configure. These are bounded, optional, and
+testable without naming a vendor in the core.
 
 ## Alternatives considered
 
