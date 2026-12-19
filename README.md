@@ -179,10 +179,22 @@ photo), and `getFile`, then downloads the returned file path from the configured
 Bot API base; without avatar storage it makes only the `getMe` and `getUpdates`
 calls and performs no photo lookup or download. The Bot API has no history or back-fill call
 for a bot and no channel-post reaction list, so the extension declares both
-capabilities unsupported. Direct replies to a channel post and replies anywhere
-in its discussion thread become `in-reply-to` Webmentions. A comment authored
-by the bot itself is refused by the core own-action policy and produces no
-stored interaction. Channel post URLs are recognized in both
+capabilities unsupported. Only comments whose immediate native reply target is
+the channel post itself, its automatic-forward copy in the linked discussion
+group, or an external reply whose channel origin is that post become
+`in-reply-to` Webmentions. Replies to other discussion-group messages at any
+depth are nested replies and become nothing; a supplied immediate parent that
+is unknown, non-channel, or another comment never qualifies. A message carrying
+only `message_thread_id` membership is also classified as nothing, even when
+that thread resolves to the channel post: thread membership locates the
+discussion for routing, and cannot establish directness. Excluded comments
+count in the poll's `dropped` total and are recorded by the existing
+`item classified as nothing` log entry; they create no interaction, source
+page, target, avatar job, or delivery. A direct comment authored by the bot
+itself is refused by the core own-action policy and produces no stored
+interaction; a nested reply authored by the bot is classified as nothing by
+the extension. Existing nested-reply interactions and source pages stay in
+place without migration. Channel post URLs are recognized in both
 `t.me/<channel>/<id>` and private `t.me/c/<channel>/<id>` form, so a
 syndication mapping can point either at the post's own-site link or at the
 channel post itself.

@@ -157,9 +157,10 @@ export interface TelegramUpdate {
 }
 
 /**
- * The part of a channel post needed later to normalize a comment. Storing it
- * in the cursor is what lets a nested reply reach the own-site link in the post
- * without fetching history.
+ * The part of a channel post needed later to normalize a direct comment and to
+ * resolve any discussion comment to its channel post for routing and dropped
+ * accounting. Storing it in the cursor is what lets a reply resolve without
+ * fetching history.
  */
 export interface TelegramPostSnapshot {
   readonly channelChatId: number;
@@ -178,6 +179,14 @@ export type TelegramItem =
       readonly kind: 'comment';
       readonly message: TelegramMessage;
       readonly subject: TelegramPostSnapshot;
+      /**
+       * Whether the message's immediate native reply target identifies the
+       * subject channel post: the post itself, its automatic-forward copy, or
+       * an external reply whose channel origin is that post. Derived during
+       * update routing from the native parent fields; stored links and thread
+       * membership never set it.
+       */
+      readonly direct: boolean;
       /**
        * The author's avatar candidate, fetched during `fetchItems` through the
        * injected Bot API client. Absent when there is no usable photo.
@@ -360,7 +369,7 @@ export function telegramExtension(
       if (ctx.avatarsEnabled === true) {
         const avatars = createTelegramAvatarResolver(ctx, apiBase, credential, identity);
         for (const [key, entry] of [...items.entries()]) {
-          if (entry.item.kind !== 'comment') continue;
+          if (entry.item.kind !== 'comment' || !entry.item.direct) continue;
           const avatar = await avatars.resolve(entry.item.message);
           if (avatar !== undefined) {
             items.set(key, {
@@ -495,14 +504,19 @@ export function telegramExtension(
   };
 }
 
-/** Pure classification: channel posts are the account's own posts, comments are replies. */
+/**
+ * Pure classification: channel posts are the account's own posts and only
+ * comments whose immediate parent is the tracked channel post are replies.
+ * Everything else — nested replies and comments without reliable immediate
+ * parent evidence — classifies as nothing.
+ */
 export function telegramClassify(
   item: TelegramItem,
   identity: SiloIdentity,
 ): Classification {
   void identity;
   if (item.kind === 'channel-post') return 'own-post';
-  if (item.kind === 'comment') return 'in-reply-to';
+  if (item.kind === 'comment' && item.direct) return 'in-reply-to';
   return null;
 }
 
@@ -546,9 +560,9 @@ export function telegramNormalize(
     avatar !== undefined;
   return {
     authorIdentity: telegramAuthorIdentity(message),
-    // Every comment in a channel's linked discussion group, and every nested
-    // reply under it, shares the subject channel post's channel chat id. The
-    // discussion group's own chat id is not the channel scope.
+    // Every comment resolved against this subject shares the subject channel
+    // post's channel chat id for channel-scoped bookkeeping. The discussion
+    // group's own chat id is not the channel scope.
     channelKey: `channel:${item.subject.channelChatId}`,
     ...(hasProfile
       ? {
@@ -662,9 +676,10 @@ function recordMessage(
   const key = keyOf(message.chat.id, message.message_id);
   state.links[key] = subject.key;
   registerThread(state, message, subject.key);
+  const direct = isDirectCommentReply(state, message, subject.key);
   items.set(`comment:${key}`, {
     itemId: siloItemId(`comment:${key}`),
-    item: { kind: 'comment', message, subject: subject.snapshot },
+    item: { kind: 'comment', message, subject: subject.snapshot, direct },
   });
 }
 
@@ -684,7 +699,8 @@ interface ResolvedSubject {
  * `message_thread_id` only as an additional lookup when Telegram supplied it.
  * Both routes yield this same single message identifier, so a comment reachable
  * both ways is still one item. A live-channel check must record the observed
- * value at this use site.
+ * value at this use site. This resolves the discussion subject for every
+ * comment; it never establishes that the comment is a direct reply.
  */
 function resolveCommentSubject(
   state: TelegramCursorState,
@@ -755,6 +771,75 @@ function resolveCommentSubject(
   if (known !== undefined) {
     const snapshot = state.posts[known];
     if (snapshot !== undefined) return { key: known, snapshot };
+  }
+  return undefined;
+}
+
+/**
+ * Whether every immediate native parent field the message supplies identifies
+ * the resolved channel post, with at least one such field present. A supplied
+ * parent that points at another discussion message, an unknown message, or a
+ * different channel post makes the comment nested. Thread membership and
+ * stored links are deliberately not consulted here.
+ */
+function isDirectCommentReply(
+  state: TelegramCursorState,
+  message: TelegramMessage,
+  subjectKey: string,
+): boolean {
+  let supplied = false;
+  let allIdentifySubject = true;
+  const reply = message.reply_to_message;
+  if (reply !== undefined) {
+    supplied = true;
+    if (replyTargetPostKey(state, reply) !== subjectKey) allIdentifySubject = false;
+  }
+  const external = message.external_reply;
+  if (external !== undefined) {
+    supplied = true;
+    if (externalReplyPostKey(external) !== subjectKey) allIdentifySubject = false;
+  }
+  return supplied && allIdentifySubject;
+}
+
+/**
+ * The channel-post key a native reply target identifies, or undefined when it
+ * is not a channel post. Automatic-forward copies identify the tracked post
+ * they were forwarded from; a channel-shaped reply target is the post itself.
+ */
+function replyTargetPostKey(
+  state: TelegramCursorState,
+  reply: TelegramMessage,
+): string | undefined {
+  if (reply.is_automatic_forward === true) {
+    return registerAutomaticForward(state, reply);
+  }
+  const replySnapshot = snapshotFromChannelMessage(reply);
+  if (replySnapshot === undefined) return undefined;
+  const key = keyOf(replySnapshot.channelChatId, replySnapshot.channelMessageId);
+  if (state.posts[key] === undefined) state.posts[key] = replySnapshot;
+  return key;
+}
+
+/**
+ * The channel-post key a native external reply identifies, or undefined when
+ * its origin is not a channel. The caller compares it with the resolved
+ * subject, so an untracked channel post never makes a comment direct.
+ */
+function externalReplyPostKey(external: TelegramExternalReplyInfo): string | undefined {
+  const origin = external.origin;
+  if (origin?.type === 'channel' && isRecord(origin.chat) && isSafeInteger(origin.message_id)) {
+    return keyOf(origin.chat.id, origin.message_id);
+  }
+  const originChat = origin?.chat ?? external.chat;
+  const originMessageId = origin?.message_id ?? external.message_id;
+  if (
+    isRecord(originChat) &&
+    originChat.type === 'channel' &&
+    isSafeInteger(originChat.id) &&
+    isSafeInteger(originMessageId)
+  ) {
+    return keyOf(originChat.id, originMessageId);
   }
   return undefined;
 }
