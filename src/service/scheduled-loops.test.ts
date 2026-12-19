@@ -11,6 +11,7 @@ import { testCredentialCipher } from '../fixtures/harness.ts';
 import {
   FakeClock,
   ScriptedTransport,
+  recordingWait,
   stubFetch,
 } from '../fixtures/test-doubles.ts';
 import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
@@ -18,26 +19,12 @@ import { startService } from './service.ts';
 import type { ConfiguredService } from './service.ts';
 
 /**
- * Ticket 01: the service's delivery and discovery loops are ScheduledLoops, and
- * `ServiceOptions.waitUntil` reaches both of them.
+ * The service's four ScheduledLoops: delivery, discovery, poll and avatar.
+ * `ServiceOptions.waitUntil` reaches each of them, and service shutdown cancels
+ * every pending wait.
  */
 
 const START = '2030-01-01T00:00:00.000Z';
-
-interface WaitCall {
-  readonly at: Date;
-  readonly signal: AbortSignal;
-}
-
-function recordingWait(): { calls: WaitCall[]; waitUntil: WaitUntil } {
-  const calls: WaitCall[] = [];
-  const waitUntil: WaitUntil = (at, signal) =>
-    new Promise<void>((resolve) => {
-      calls.push({ at, signal });
-      signal.addEventListener('abort', () => resolve(), { once: true });
-    });
-  return { calls, waitUntil };
-}
 
 async function waitFor(predicate: () => boolean, what: string, timeoutMs = 8_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;

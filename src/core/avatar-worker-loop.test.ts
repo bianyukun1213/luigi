@@ -6,64 +6,27 @@ import type { AvatarUploader, AvatarUploadInput, AvatarUploadResult } from './av
 import { AvatarWorker } from './avatar-worker.ts';
 import type { AvatarWorkerOptions } from './avatar-worker.ts';
 import { pngBytes } from '../fixtures/avatar-images.ts';
-import { CollectingLogger, FakeClock, one } from '../fixtures/test-doubles.ts';
+import {
+  CollectingLogger,
+  ControllableWait,
+  FakeClock,
+  deferred,
+  one,
+  settle,
+} from '../fixtures/test-doubles.ts';
 import type { AvatarJobRecord } from '../repository/interface.ts';
 import { InMemoryRepository } from '../repository/memory.ts';
-import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
 
 /**
- * AvatarWorker's public scheduling contract: which pass runs, when the next
- * wait targets, what a failure logs, and when stop resolves. Time is a fake
- * clock and a controllable wait; nothing here depends on a real timer.
+ * AvatarWorker's scheduling contract at its own seam: a started worker resumes
+ * persisted due work, the next wait comes from the avatar job store capped by
+ * the idle ceiling, `wake()` reaches the loop, failures log with the avatar
+ * message, and stop resolves. The generic ScheduledLoop lifecycle lives in
+ * scheduled-loop.test.ts; time here is a fake clock and a controllable wait.
  */
 
 const START = '2026-01-01T00:00:00.000Z';
 const INTERVAL_MS = 30_000;
-
-interface Deferred<T> {
-  readonly promise: Promise<T>;
-  readonly resolve: (value: T | PromiseLike<T>) => void;
-}
-
-function deferred<T = void>(): Deferred<T> {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  const promise = new Promise<T>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve };
-}
-
-interface WaitCall {
-  readonly at: Date;
-  readonly signal: AbortSignal;
-  readonly resolve: () => void;
-}
-
-/** A wait the test drives by hand, resolving early on abort like the real contract. */
-class ControllableWait {
-  readonly calls: WaitCall[] = [];
-  readonly waitUntil: WaitUntil = (at, signal) =>
-    new Promise<void>((resolve) => {
-      this.calls.push({ at, signal, resolve });
-      signal.addEventListener('abort', () => resolve(), { once: true });
-    });
-
-  /** Let the date of the latest wait arrive. */
-  async fire(clock: FakeClock, index = this.calls.length - 1): Promise<void> {
-    const call = this.calls[index];
-    assert.ok(call !== undefined, `there is a wait at index ${index}`);
-    clock.set(call.at);
-    call.resolve();
-    await settle();
-  }
-}
-
-/** Let the loop's promise chain reach its next suspension point. */
-async function settle(): Promise<void> {
-  for (let turn = 0; turn < 8; turn += 1) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-}
 
 /**
  * The real in-memory repository, observed at its public methods: a pass starts
@@ -176,7 +139,7 @@ function workerFor(w: World, overrides: Partial<AvatarWorkerOptions> = {}): Avat
   });
 }
 
-test('a started AvatarWorker runs due jobs immediately and waits at the next job time or its idle ceiling', async (t) => {
+test('a started AvatarWorker resumes persisted due jobs immediately and waits at the next job time or its idle ceiling', async (t) => {
   const w = await world();
   await enqueueUpload(w, w.clock.now());
   const worker = workerFor(w);
@@ -230,8 +193,9 @@ test('a started AvatarWorker runs due jobs immediately and waits at the next job
   assert.equal(w.waits.calls[3]?.signal.aborted, true, 'stop cancels the pending wait');
 });
 
-test('wake interrupts the current wait and runs an immediate pass without advancing the clock', async (t) => {
+test('a past next job time waits the full idle interval instead of spinning', async (t) => {
   const w = await world();
+  w.repo.nextDueOverride = () => new Date(w.clock.now().getTime() - 5_000);
   const worker = workerFor(w);
   t.after(() => worker.stop());
 
@@ -239,19 +203,37 @@ test('wake interrupts the current wait and runs an immediate pass without advanc
   await settle();
   assert.equal(w.repo.passes, 1);
   assert.equal(w.waits.calls.length, 1);
+  assert.equal(
+    w.waits.calls[0]?.at.toISOString(),
+    '2026-01-01T00:00:30.000Z',
+    'a due time already in the past waits the full idle ceiling measured from now',
+  );
+
+  await worker.stop();
+});
+
+test('wake() during a wait runs newly enqueued due work at once', async (t) => {
+  const w = await world();
+  const worker = workerFor(w);
+  t.after(() => worker.stop());
+
+  worker.start();
+  await settle();
+  assert.equal(w.repo.passes, 1);
+  assert.equal(w.uploader.uploads.length, 0);
+  assert.equal(w.waits.calls.length, 1);
   const firstSignal = w.waits.calls[0]?.signal;
   assert.ok(firstSignal !== undefined);
   assert.equal(firstSignal.aborted, false);
 
+  await enqueueUpload(w, w.clock.now());
   worker.wake();
   assert.equal(firstSignal.aborted, true, 'the pending wait is cancelled');
   await settle();
   assert.equal(w.repo.passes, 2, 'the wake ran a pass without the clock reaching the target');
+  assert.equal(w.uploader.uploads.length, 1, 'the due work enqueued during the wait ran immediately');
+  assert.equal(await w.repo.getAvatarJob(w.interactionId), undefined, 'the completed job was removed');
   assert.equal(w.waits.calls.length, 2, 'the loop waits again after that pass');
-  const secondSignal = w.waits.calls[1]?.signal;
-  assert.ok(secondSignal !== undefined);
-  assert.notEqual(secondSignal, firstSignal, 'each wait has its own signal');
-  assert.equal(secondSignal.aborted, false, 'the earlier wake cannot abort the later wait');
   assert.equal(w.waits.calls[1]?.at.toISOString(), '2026-01-01T00:00:30.000Z');
 
   await worker.stop();
@@ -377,7 +359,7 @@ test('a failed avatar due query logs an avatar pass failed and falls back to the
   await worker.stop();
 });
 
-test('stop cancels the current wait, is idempotent, and starts no further pass', async (t) => {
+test('stop cancels the pending wait and starts no further pass', async (t) => {
   const w = await world();
   const worker = workerFor(w);
   t.after(() => worker.stop());
@@ -391,12 +373,7 @@ test('stop cancels the current wait, is idempotent, and starts no further pass',
   await worker.stop();
   assert.equal(pending.signal.aborted, true, 'the pending wait was cancelled');
   assert.equal(w.repo.passes, 1, 'stop starts no further pass');
-  await worker.stop();
-  assert.equal(w.waits.calls.length, 1, 'stopping twice creates no new wait');
-
-  pending.resolve();
-  await settle();
-  assert.equal(w.repo.passes, 1, 'resolving an old wait after stop runs nothing');
+  assert.equal(w.waits.calls.length, 1, 'stop creates no new wait');
 });
 
 test('stop during an avatar pass waits for it to settle and starts nothing more', async (t) => {
