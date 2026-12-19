@@ -30,7 +30,9 @@ import type {
   SiloAccountRecord,
 } from '../repository/interface.ts';
 import { isActiveSyndicationMapping } from '../repository/interface.ts';
-import { TaskRegistry, taskJson, taskViews } from '../scheduling/task-registry.ts';
+import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
+import type { TaskDescriptor } from '../scheduling/task-registry.ts';
+import { TaskRegistry, taskJson, taskView, taskViews } from '../scheduling/task-registry.ts';
 import {
   interactionPath,
   renderAccountsPage,
@@ -341,6 +343,20 @@ export class AdminSurface {
       return;
     }
 
+    const taskRunFormRoute = /^\/admin\/tasks\/([^/]+)\/run$/.exec(pathname);
+    if (taskRunFormRoute !== null) {
+      if (method !== 'POST') {
+        methodNotAllowed(response, method, 'POST');
+        return;
+      }
+      // The plain form carries no fields yet; consume its URL-encoded body.
+      await readFormBody(request);
+      const id = decodePathPart(taskRunFormRoute[1]);
+      this.#triggerTask(id);
+      sendRedirect303(response, `${this.#adminRoot}/tasks`);
+      return;
+    }
+
     if (pathname === '/admin/blocklist') {
       if (method === 'GET' || method === 'HEAD') {
         const rawScope = url.searchParams.has('scope')
@@ -535,6 +551,18 @@ export class AdminSurface {
       return;
     }
 
+    const taskRunApiRoute = /^\/admin\/api\/tasks\/([^/]+)\/run$/.exec(pathname);
+    if (taskRunApiRoute !== null) {
+      if (method !== 'POST') {
+        methodNotAllowed(response, method, 'POST');
+        return;
+      }
+      const id = decodePathPart(taskRunApiRoute[1]);
+      const descriptor = this.#triggerTask(id);
+      sendJson(response, method, 202, { task: taskJson(await taskView(descriptor)) });
+      return;
+    }
+
     if (pathname === '/admin/api/authors') {
       if (method !== 'GET' && method !== 'HEAD') {
         methodNotAllowed(response, method, 'GET, HEAD');
@@ -708,6 +736,33 @@ export class AdminSurface {
       return;
     }
     sendText(response, method, 404, 'not found');
+  }
+
+  // -- scheduled task triggers -------------------------------------------------
+
+  /**
+   * Wake one scheduled task's loop for an immediate pass and return its
+   * descriptor without waiting for the pass. An unknown id is a 404 and a
+   * disabled task (no loop) is a 409. Every accepted trigger is logged with
+   * the task id and whether the pass was forced; no request data is carried.
+   */
+  #triggerTask(
+    id: string,
+    options: ScheduledLoopWakeOptions = {},
+  ): TaskDescriptor {
+    const descriptor = this.#tasks.get(id);
+    if (descriptor === undefined) {
+      throw new HttpRequestError(404, `no such scheduled task: ${id}`);
+    }
+    if (!descriptor.enabled || descriptor.loop === undefined) {
+      throw new HttpRequestError(409, `scheduled task is disabled: ${id}`);
+    }
+    this.#logger.info('task run requested', {
+      taskId: descriptor.id,
+      force: options.force === true,
+    });
+    descriptor.loop.wake(options);
+    return descriptor;
   }
 
   // -- blocklist tab -------------------------------------------------------------
