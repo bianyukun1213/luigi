@@ -7,9 +7,13 @@ import { join } from 'node:path';
 
 import { parseConfiguration } from '../config/configuration.ts';
 import type { Configuration } from '../config/configuration.ts';
+import { isLoopbackAddress } from '../core/address-guard.ts';
+import { inspectAvatarImage } from '../core/avatar.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { pngBytes } from '../fixtures/avatar-images.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension } from '../fixtures/fake-extension.ts';
+import { startServer } from '../fixtures/local-server.ts';
 import { item, link, testCredentialCipher } from '../fixtures/harness.ts';
 import {
   CollectingLogger,
@@ -36,6 +40,7 @@ import type { TargetRecord } from '../repository/interface.ts';
 
 const ADMIN_TOKEN = 'management-secret';
 const START = '2030-01-01T00:00:00.000Z';
+const COPY_1 = 'https://silo.example/copy/1';
 
 const TASK_IDS = ['poll', 'delivery', 'discovery', 'author-refresh', 'avatars'] as const;
 const TASK_KEYS = [
@@ -67,6 +72,7 @@ function configuration(
   directory: string,
   avatarStorage: boolean,
   publicUrl = 'https://public.example',
+  avatarEndpoint = 'http://127.0.0.1:1',
 ): Configuration {
   const config: Record<string, unknown> = {
     ownSites: ['own.example'],
@@ -77,7 +83,7 @@ function configuration(
   };
   if (avatarStorage) {
     config['avatarStorage'] = {
-      endpoint: 'http://127.0.0.1:1',
+      endpoint: avatarEndpoint,
       bucket: 'bucket-name',
       publicBaseUrl: 'https://cdn.example/avatars',
     };
@@ -96,6 +102,7 @@ interface StartOptions {
   readonly clock?: FakeClock;
   readonly waitUntil?: WaitUntil;
   readonly avatarStorage?: boolean;
+  readonly avatarEndpoint?: string;
   readonly fetch?: typeof globalThis.fetch;
   readonly extension?: FakeExtension;
   readonly idleSleepMs?: number;
@@ -136,6 +143,7 @@ async function start(options: StartOptions): Promise<ConfiguredService> {
       options.directory,
       options.avatarStorage === true,
       options.publicUrl,
+      options.avatarEndpoint,
     ),
     credentialCipher: testCredentialCipher(),
     registry,
@@ -144,6 +152,8 @@ async function start(options: StartOptions): Promise<ConfiguredService> {
     clock: options.clock ?? new FakeClock(START),
     logger: options.logger ?? new CollectingLogger(),
     waitUntil: options.waitUntil ?? dormantWait(),
+    isAddressAllowed: isLoopbackAddress,
+    lookup: async () => ['127.0.0.1'],
     ...(options.idleSleepMs === undefined ? {} : { idleSleepMs: options.idleSleepMs }),
     ...(options.deliveryIntervalMs === undefined
       ? {}
@@ -1221,29 +1231,28 @@ test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks
   assert.equal(pageResponse.status, 200);
   const html = await pageResponse.text();
   assert.equal(html.includes(ADMIN_TOKEN), false);
-  for (const id of ['discovery']) {
-    const rowHtml = taskRows(html).get(id) ?? '';
-    assert.match(
-      cell(rowHtml, 'task-actions'),
-      new RegExp(`<form class="task-run" method="post" action="/admin/tasks/${id}/run"><button type="submit">Run now</button></form>`),
-      `${id} row renders the plain Run now form with no force control`,
-    );
-    assert.equal((taskRows(html).get(id) ?? '').includes('Force full run'), false);
-  }
-  for (const id of ['poll', 'delivery', 'author-refresh']) {
+  for (const id of ['poll', 'delivery', 'discovery', 'author-refresh']) {
     const actions = cell(taskRows(html).get(id) ?? '', 'task-actions');
     assert.match(
       actions,
       new RegExp(`^<form class="task-run" method="post" action="/admin/tasks/${id}/run"><button type="submit">Run now</button><label class="task-force"><input type="checkbox" name="force" value="on"> Force full run</label></form>$`),
       `${id} row renders Run now plus an unchecked Force full run checkbox inside the form`,
     );
-    assert.equal(/\bchecked\b/.test(actions), false, `${id}: the force checkbox is unchecked by default`);
+    assert.equal(/\bchecked\b/.test(actions), false, 'the force checkbox is unchecked by default');
   }
-  assert.equal((html.match(/name="force"/g) ?? []).length, 3, 'the poll, delivery and author-refresh rows have force checkboxes');
+  assert.equal(
+    (html.match(/name="force"/g) ?? []).length,
+    4,
+    'the poll, delivery, discovery and author-refresh rows have force checkboxes',
+  );
   const avatarsRow = taskRows(html).get('avatars') ?? '';
   assert.equal(/<form\b|<button\b|<input\b/i.test(avatarsRow), false, 'disabled avatars has no trigger control');
   assert.equal(/<script\b/i.test(html), false);
-  assert.equal((html.match(/<input\b/g) ?? []).length, 3, 'the three force checkboxes are the only inputs on the page');
+  assert.equal(
+    (html.match(/<input\b/g) ?? []).length,
+    4,
+    'the four force checkboxes are the only inputs on the page',
+  );
 
   // A trigger while the discovery fetch is blocked redirects before the pass finishes.
   holdDiscovery = true;
@@ -1913,6 +1922,291 @@ test('Run now on discovery wakes an ordinary crawl that keeps the persisted nega
   assert.equal((await service.repository.listSyndicationMappings()).length, 0);
 });
 
+/** An own site with one feed entry whose fallback permalink starts with no syndication link. */
+function discoveryForceFixture(): {
+  readonly permalink: string;
+  readonly requests: readonly string[];
+  readonly fetch: typeof globalThis.fetch;
+  setPage(html: string): void;
+} {
+  const permalink = 'https://own.example/posts/negative';
+  const requests: string[] = [];
+  let permalinkBody = '<!doctype html><html><body>nothing yet</body></html>';
+  const feed =
+    '<!doctype html><html><body><div class="h-feed">' +
+    `<article class="h-entry"><a class="u-url" href="${permalink}">post</a></article>` +
+    '</div></body></html>';
+  const fetchImpl: typeof globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const parsed = new URL(url);
+    requests.push(`${parsed.origin}${parsed.pathname}`);
+    if (parsed.hostname === 'own.example') {
+      if (parsed.pathname === '/feed') {
+        return new Response(feed, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (parsed.pathname === '/posts/negative') {
+        return new Response(permalinkBody, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response(
+        '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+      );
+    }
+    return new Response('', { status: 200 });
+  };
+  return {
+    permalink,
+    requests,
+    fetch: fetchImpl,
+    setPage(html: string) {
+      permalinkBody = html;
+    },
+  };
+}
+
+function permalinkWithCopy(copy: string): string {
+  return (
+    '<!doctype html><html><body><article class="h-entry">' +
+    `<a class="u-syndication" href="${copy}">copy</a>` +
+    '</article></body></html>'
+  );
+}
+
+test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-cached permalink and records the run time', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const site = discoveryForceFixture();
+  const service = await start({
+    directory,
+    clock,
+    waitUntil: waits.waitUntil,
+    fetch: site.fetch,
+    logger,
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+  const permalinkRequests = (): number =>
+    site.requests.filter((url) => url === site.permalink).length;
+
+  assert.equal(permalinkRequests(), 1, 'the startup crawl fetched the permalink once');
+  assert.equal((await service.repository.getCrawledPage(site.permalink))?.hasSyndication, false);
+  assert.equal(
+    (await taskOf(base, 'discovery')).lastSummary,
+    '2 documents fetched, 1 entries examined, 0 mappings seen',
+  );
+
+  // The permalink now carries a syndication link; the feed entry and its
+  // version are unchanged. An ordinary Run now keeps the cached negative
+  // result, while a forced one re-fetches the page.
+  clock.advance(1_000);
+  const ordinaryBefore = clock.now();
+  site.setPage(permalinkWithCopy(COPY_1));
+  const ordinary = await runTask(base, 'discovery');
+  assert.equal(ordinary.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'discovery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastStartedAt === ordinaryBefore.toISOString()
+    );
+  }, 'the ordinary discovery pass to finish');
+  assert.equal(permalinkRequests(), 1, 'the ordinary Run now skipped the negative-cached permalink');
+  assert.equal((await service.repository.listSyndicationMappings({ activeOnly: true })).length, 0);
+
+  clock.advance(1_000);
+  const forcedAt = clock.now();
+  const response = await runTaskWithBody(base, 'discovery', '{"force":true}');
+  const text = await response.text();
+  assert.equal(response.status, 202, text);
+  const body = JSON.parse(text) as { task: TaskJson };
+  assert.equal(body.task.id, 'discovery');
+  await waitFor(async () => {
+    const task = await taskOf(base, 'discovery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastStartedAt === forcedAt.toISOString()
+    );
+  }, 'the forced discovery pass to finish');
+  const after = await taskOf(base, 'discovery');
+  assert.equal(after.lastError, null);
+  assert.equal(after.lastSummary, '2 documents fetched, 1 entries examined, 1 mappings seen');
+  assert.equal(permalinkRequests(), 2, 'the forced pass re-fetched the negative-cached permalink');
+  assert.deepEqual(
+    (await service.repository.listSyndicationMappings({ activeOnly: true })).map((mapping) => [
+      mapping.ownSiteUrl,
+      mapping.siloUrl,
+    ]),
+    [[site.permalink, COPY_1]],
+  );
+  assert.equal((await service.repository.getCrawledPage(site.permalink))?.hasSyndication, true);
+  assert.deepEqual((await service.repository.getDiscoveryState()).lastRunAt, forcedAt);
+  assert.equal(after.nextCheckAt, new Date(forcedAt.getTime() + 15 * 60_000).toISOString());
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(
+    triggers.map((entry) => entry.data),
+    [
+      { taskId: 'discovery', force: false },
+      { taskId: 'discovery', force: true },
+    ],
+  );
+
+  // A forced pass whose re-examination finds no link records the new negative
+  // reading; the next ordinary Run now skips the unchanged permalink again.
+  clock.advance(1_000);
+  const secondForcedAt = clock.now();
+  site.setPage('<!doctype html><html><body>nothing yet</body></html>');
+  const negative = await runTaskWithBody(base, 'discovery', '{"force":true}');
+  assert.equal(negative.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'discovery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastStartedAt === secondForcedAt.toISOString()
+    );
+  }, 'the second forced discovery pass to finish');
+  assert.equal(permalinkRequests(), 3);
+  assert.equal((await service.repository.listSyndicationMappings({ activeOnly: true })).length, 0);
+  const negativeReading = await service.repository.getCrawledPage(site.permalink);
+  assert.equal(negativeReading?.hasSyndication, false);
+  assert.equal(negativeReading?.lastExaminedAt.getTime(), secondForcedAt.getTime());
+  assert.deepEqual((await service.repository.getDiscoveryState()).lastRunAt, secondForcedAt);
+
+  clock.advance(1_000);
+  const ordinaryAt = clock.now();
+  const ordinaryAfter = await runTask(base, 'discovery');
+  assert.equal(ordinaryAfter.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'discovery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastStartedAt === ordinaryAt.toISOString()
+    );
+  }, 'the following ordinary discovery pass to finish');
+  assert.equal(permalinkRequests(), 3, 'the ordinary pass kept the new negative reading');
+  assert.deepEqual((await service.repository.getDiscoveryState()).lastRunAt, ordinaryAt);
+  const serialized = JSON.stringify(triggers.map((entry) => entry.data));
+  assert.equal(serialized.includes(ADMIN_TOKEN), false);
+});
+
+test('the discovery row force checkbox posts a forced pass through the HTML form and is unchecked again on every render', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const site = discoveryForceFixture();
+  const service = await start({
+    directory,
+    clock,
+    waitUntil: waits.waitUntil,
+    fetch: site.fetch,
+    logger,
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+  const permalinkRequests = (): number =>
+    site.requests.filter((url) => url === site.permalink).length;
+  const pageHtml = async (): Promise<string> =>
+    (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
+
+  const initial = await pageHtml();
+  const initialDiscovery = cell(taskRows(initial).get('discovery') ?? '', 'task-actions');
+  assert.match(
+    initialDiscovery,
+    /^<form class="task-run" method="post" action="\/admin\/tasks\/discovery\/run"><button type="submit">Run now<\/button><label class="task-force"><input type="checkbox" name="force" value="on"> Force full run<\/label><\/form>$/,
+    'the discovery row renders Run now plus an unchecked Force full run checkbox inside the form',
+  );
+  assert.equal(/\bchecked\b/.test(initialDiscovery), false, 'the discovery checkbox starts unchecked');
+
+  const postForm = async (body: string): Promise<Response> =>
+    fetch(`${base}/admin/tasks/discovery/run`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(3_000),
+    });
+  const settled = async (startedAt: string): Promise<void> => {
+    await waitFor(async () => {
+      const task = await taskOf(base, 'discovery');
+      return (
+        !task.running &&
+        !task.pendingWake &&
+        task.nextCheckAt !== null &&
+        task.lastStartedAt === startedAt
+      );
+    }, 'the triggered discovery pass to finish');
+  };
+
+  // An unchecked form (an empty body) stays ordinary and keeps the negative-result cache.
+  clock.advance(1_000);
+  const ordinary = await postForm('');
+  assert.equal(ordinary.status, 303);
+  assert.equal(ordinary.headers.get('location'), '/admin/tasks');
+  assert.equal(await ordinary.text(), '');
+  await settled(clock.now().toISOString());
+  assert.equal(permalinkRequests(), 1, 'the ordinary form post kept the negative-result cache');
+  assert.equal(
+    (await taskOf(base, 'discovery')).lastSummary,
+    '2 documents fetched, 1 entries examined, 0 mappings seen',
+  );
+
+  // A checked force checkbox posts a forced pass that re-fetches the negative-cached permalink.
+  clock.advance(1_000);
+  site.setPage(permalinkWithCopy(COPY_1));
+  const forcedAt = clock.now();
+  const forced = await postForm('force=on');
+  assert.equal(forced.status, 303);
+  assert.equal(forced.headers.get('location'), '/admin/tasks');
+  assert.equal(await forced.text(), '');
+  await settled(forcedAt.toISOString());
+  const after = await taskOf(base, 'discovery');
+  assert.equal(after.lastError, null);
+  assert.equal(after.lastSummary, '2 documents fetched, 1 entries examined, 1 mappings seen');
+  assert.equal(permalinkRequests(), 2);
+  assert.equal((await service.repository.listSyndicationMappings({ activeOnly: true })).length, 1);
+  const rendered = await pageHtml();
+  const discoveryActions = cell(taskRows(rendered).get('discovery') ?? '', 'task-actions');
+  assert.match(discoveryActions, /name="force"/, 'the checkbox is rendered again after the redirect');
+  assert.equal(
+    /\bchecked\b/.test(discoveryActions),
+    false,
+    'every render resets the discovery checkbox to unchecked',
+  );
+
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(
+    triggers.map((entry) => entry.data),
+    [
+      { taskId: 'discovery', force: false },
+      { taskId: 'discovery', force: true },
+    ],
+  );
+});
+
 test('Run now on author-refresh wakes an ordinary pass: a due eligible author is refreshed and a not-due author is skipped', async (t) => {
   const directory = newDirectory();
   const clock = new FakeClock(START);
@@ -2134,7 +2428,202 @@ test('Run now on avatars wakes an ordinary pass: a future job is skipped and a d
   assert.equal(await service.repository.getAvatarJob(author.id), undefined);
 });
 
-test('POST /admin/api/tasks/:id/run validates the optional force field and refuses force for tasks without force support', async (t) => {
+test('avatars force true processes a future job through the Tasks trigger with normal upload, version, summary, and failure-backoff bookkeeping', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const s3 = await startServer((request, response) => {
+    if (request.method === 'PUT') {
+      response.writeHead(200);
+      response.end();
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  t.after(() => s3.close());
+  const bytes = pngBytes(61);
+  const inspection = inspectAvatarImage(bytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  let avatarCalls = 0;
+  let failing = false;
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [item({ id: 'like-1', classified: 'like-of', nativeId: 'bob-native', author: 'fake:bob' })],
+    fetchAvatar: async () => {
+      avatarCalls += 1;
+      if (failing) throw new Error('the silo rejected the deferred avatar');
+      return { kind: 'bytes', bytes, mediaType: 'image/png' };
+    },
+  });
+  const service = await start({
+    directory,
+    clock,
+    waitUntil: waits.waitUntil,
+    extension,
+    avatarStorage: true,
+    avatarEndpoint: s3.origin,
+    logger,
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 5, 'all five loops to wait');
+  const base = baseOf(service);
+
+  const connected = await fetch(`${base}/admin/api/accounts`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': 'application/json' },
+    body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
+  });
+  assert.equal(connected.status, 200);
+  await waitFor(async () => (await service.repository.listAuthors()).length === 1, 'the author to be recorded');
+  await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
+  const author = (await service.repository.listAuthors())[0];
+  assert.ok(author !== undefined);
+
+  const future = new Date(clock.now().getTime() + 60_000);
+  const job = await service.repository.replaceAvatarJob({
+    authorId: author.id,
+    mode: 'download',
+    descriptor: 'https://silo.example/avatars/forced',
+    snapshotVersion: author.avatarVersion,
+    nextAttemptAt: future,
+  });
+
+  const pageHtml = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
+  const actions = cell(taskRows(pageHtml).get('avatars') ?? '', 'task-actions');
+  assert.match(
+    actions,
+    /<form\b[^>]*action="\/admin\/tasks\/avatars\/run"[^>]*>[\s\S]*<input\b[^>]*type="checkbox"[^>]*name="force"[^>]*>[\s\S]*Force full run[\s\S]*<\/form>/,
+    'the enabled avatars row has a forced-run checkbox in its Run now form',
+  );
+  assert.equal(/\bchecked\b/.test(actions), false, 'the avatars force checkbox is unchecked by default');
+
+  // An ordinary trigger leaves the future job untouched.
+  clock.advance(1_000);
+  const ordinary = await runTask(base, 'avatars');
+  assert.equal(ordinary.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'avatars');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === clock.now().toISOString() &&
+      task.nextCheckAt !== null
+    );
+  }, 'the ordinary avatar pass to finish');
+  assert.equal(
+    (await taskOf(base, 'avatars')).lastSummary,
+    '0 attempted, 0 succeeded, 0 failed, 0 discarded, 0 skipped',
+  );
+  assert.equal(avatarCalls, 0, 'the ordinary pass did not attempt the future job');
+  const untouched = await service.repository.getAvatarJob(author.id);
+  assert.equal(untouched?.id, job.id);
+  assert.equal(untouched?.attempts, 0);
+  assert.equal(untouched?.nextAttemptAt.toISOString(), future.toISOString());
+  assert.equal((await taskOf(base, 'avatars')).nextDueAt, future.toISOString());
+
+  // A forced trigger downloads, validates, uploads to content-addressed storage and completes the version check.
+  clock.advance(1_000);
+  const forced = await runTaskWithBody(base, 'avatars', '{"force": true}');
+  const forcedText = await forced.text();
+  assert.equal(forced.status, 202, forcedText);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'avatars');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastSummary === '2 attempted, 1 succeeded, 0 failed, 0 discarded, 0 skipped' &&
+      avatarCalls === 1
+    );
+  }, 'the forced avatar pass to download, upload, and finish');
+  const afterForced = await taskOf(base, 'avatars');
+  assert.equal(afterForced.lastError, null);
+  assert.equal(afterForced.pendingForce, false);
+  assert.equal(afterForced.nextDueAt, null, 'the completed job leaves no persisted due time');
+  assert.equal(avatarCalls, 1, 'the future download was attempted immediately');
+  assert.equal(await service.repository.getAvatarJob(author.id), undefined, 'the completed job was removed');
+  const publicUrl = `https://cdn.example/avatars/avatars/${inspection.avatar.key}`;
+  const refreshed = await service.repository.getAuthor(author.id);
+  assert.equal(refreshed?.avatarUrl, publicUrl);
+  assert.equal(refreshed?.avatarVersion, author.avatarVersion, 'completion kept the checked snapshot version');
+  const puts = s3.requests.filter((request) => request.method === 'PUT');
+  assert.equal(puts.length, 1, 'one content-addressed upload was made');
+  assert.equal(
+    new URL(puts[0]!.path, 'http://fake.example').pathname,
+    `/avatars/${inspection.avatar.key}`,
+  );
+
+  // A forced failure still increments attempts and writes the normal backoff into the due time.
+  failing = true;
+  const retryAt = new Date(clock.now().getTime() + 90_000);
+  const retryJob = await service.repository.replaceAvatarJob({
+    authorId: author.id,
+    mode: 'download',
+    descriptor: 'https://silo.example/avatars/forced-fail',
+    snapshotVersion: author.avatarVersion,
+    nextAttemptAt: retryAt,
+  });
+  clock.advance(1_000);
+  const forcedFailure = await runTaskWithBody(base, 'avatars', '{"force": true}');
+  assert.equal(forcedFailure.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'avatars');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastSummary === '1 attempted, 0 succeeded, 1 failed, 0 discarded, 0 skipped' &&
+      avatarCalls === 2
+    );
+  }, 'the forced failing avatar pass to finish');
+  let failedJob = await service.repository.getAvatarJob(author.id);
+  assert.ok(failedJob !== undefined);
+  assert.equal(failedJob.id, retryJob.id);
+  assert.equal(failedJob.attempts, 1);
+  assert.equal(failedJob.nextAttemptAt.getTime(), clock.now().getTime() + 5_000);
+  assert.match(failedJob.lastError ?? '', /silo rejected the deferred avatar/);
+  assert.equal((await taskOf(base, 'avatars')).nextDueAt, failedJob.nextAttemptAt.toISOString());
+
+  // The ordinary trigger still respects the backoff; a forced trigger retries now and doubles it.
+  clock.advance(1_000);
+  assert.equal((await runTask(base, 'avatars')).status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'avatars');
+    return !task.running && !task.pendingWake && task.lastSummary === '0 attempted, 0 succeeded, 0 failed, 0 discarded, 0 skipped';
+  }, 'the ordinary pass to respect the forced failure backoff');
+  assert.equal(avatarCalls, 2, 'the ordinary pass did not retry inside the backoff');
+
+  clock.advance(1_000);
+  const forcedRetry = await runTaskWithBody(base, 'avatars', '{"force": true}');
+  assert.equal(forcedRetry.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'avatars');
+    return !task.running && !task.pendingWake && task.lastSummary === '1 attempted, 0 succeeded, 1 failed, 0 discarded, 0 skipped' && avatarCalls === 3;
+  }, 'the forced retry to run inside the backoff');
+  failedJob = await service.repository.getAvatarJob(author.id);
+  assert.equal(failedJob?.attempts, 2);
+  assert.equal(failedJob?.nextAttemptAt.getTime(), clock.now().getTime() + 10_000, 'the forced failure doubled the normal backoff');
+  assert.equal((await service.repository.getAuthor(author.id))?.avatarUrl, publicUrl, 'the failed retry kept the prior avatar');
+
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(
+    triggers.map((entry) => entry.data),
+    [
+      { taskId: 'avatars', force: false },
+      { taskId: 'avatars', force: true },
+      { taskId: 'avatars', force: true },
+      { taskId: 'avatars', force: false },
+      { taskId: 'avatars', force: true },
+    ],
+  );
+});
+
+test('POST /admin/api/tasks/:id/run validates the optional force field and its task, method and auth rules', async (t) => {
   const directory = newDirectory();
   const waits = recordingWait();
   const logger = new CollectingLogger();
@@ -2191,16 +2680,6 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and refus
   }
   await expectNoTrigger('non-boolean force');
 
-  // This enabled task has no force semantics yet: a forced request is refused, never treated as ordinary.
-  for (const id of ['discovery']) {
-    const response = await runTaskWithBody(base, id, '{"force":true}');
-    assert.equal(response.status, 400, `${id} refuses force`);
-    assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
-    const parsed = (await response.json()) as { error: string };
-    assert.match(parsed.error, /force/i);
-  }
-  await expectNoTrigger('force on a task without force support');
-
   // A disabled task answers 409 before force support is considered.
   const disabled = await runTaskWithBody(base, 'avatars', '{"force":true}');
   assert.equal(disabled.status, 409, 'disabled avatars answers 409 even with force true');
@@ -2212,6 +2691,14 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and refus
     (entry) => entry.level === 'info' && entry.message === 'task run requested',
   );
   assert.deepEqual(rejected, [], 'a rejected request never logs an accepted trigger');
+
+  // Discovery understands force: a forced request is accepted and wakes its loop.
+  const forcedDiscovery = await runTaskWithBody(base, 'discovery', '{"force":true}');
+  assert.equal(forcedDiscovery.status, 202, 'discovery accepts force true');
+  await waitFor(async () => {
+    const task = await taskOf(base, 'discovery');
+    return !task.running && !task.pendingWake && task.nextCheckAt !== null;
+  }, 'the forced discovery pass to finish');
 
   // Every accepted body shape answers 202 with the current task state, and
   // omitted, empty, {} and false all remain ordinary while true is forced.
@@ -2254,6 +2741,7 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and refus
   assert.deepEqual(
     triggers.map((entry) => entry.data),
     [
+      { taskId: 'discovery', force: true },
       ...accepted.map((variant) => ({ taskId: 'poll', force: variant.force })),
       { taskId: 'author-refresh', force: true },
     ],
@@ -2413,12 +2901,7 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
   const pageHtml = async (): Promise<string> =>
     (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
   const initial = await pageHtml();
-  for (const id of ['discovery']) {
-    const rowHtml = taskRows(initial).get(id) ?? '';
-    assert.equal(rowHtml.includes('name="force"'), false, `${id} has no force checkbox`);
-    assert.equal(rowHtml.includes('Force full run'), false, `${id} has no force label`);
-  }
-  for (const id of ['poll', 'delivery', 'author-refresh']) {
+  for (const id of ['poll', 'delivery', 'discovery', 'author-refresh']) {
     const initialRow = cell(taskRows(initial).get(id) ?? '', 'task-actions');
     assert.match(
       initialRow,
@@ -2493,11 +2976,7 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
     return !task.running && !task.pendingWake;
   }, 'the forced author-refresh form pass to finish');
 
-  // The same unsupported-force error statuses apply to the form route.
-  const unsupported = await postForm('discovery', 'force=on');
-  assert.equal(unsupported.status, 400);
-  assert.match(((await unsupported.json()) as { error: string }).error, /force/i);
-  assert.equal((await taskOf(base, 'discovery')).pendingWake, false, 'the refused form post did not wake discovery');
+  // Disabled and unknown ids answer the same error statuses on the form route.
   const disabled = await postForm('avatars', 'force=on');
   assert.equal(disabled.status, 409);
   const unknown = await postForm('no-such-task', 'force=on');

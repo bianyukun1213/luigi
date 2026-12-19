@@ -348,6 +348,72 @@ test('a page once found to have no syndication link is not fetched again, and a 
   assert.deepEqual(permalinkGets(siteFixture.server), ['/posts/negative']);
 });
 
+test('a forced run re-fetches a negative-cached permalink with an unchanged feed version and records its new reading', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  const postPath = '/posts/forced';
+  const post = `${siteFixture.origin}${postPath}`;
+  const feed = feedPage([
+    hEntry(siteFixture.origin, postPath, {
+      published: '2026-01-01T00:00:00Z',
+      updated: '2026-01-02T00:00:00Z',
+    }),
+  ]);
+  siteFixture.page('/feed', feed);
+  const postPage = (copy?: string): string =>
+    '<!doctype html><html><body><article class="h-entry">' +
+    `<a class="u-url" href="${post}">post</a>` +
+    (copy === undefined ? '' : `<a class="u-syndication" href="${copy}">copy</a>`) +
+    '</article></body></html>';
+  siteFixture.page(postPath, postPage());
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  const crawler = await crawlerFor(siteFixture, w);
+  await crawler.run();
+  assert.deepEqual(permalinkGets(siteFixture.server), [postPath]);
+  const negative = await w.repo.getCrawledPage(post);
+  assert.equal(negative?.hasSyndication, false);
+  assert.ok(negative?.feedVersion !== undefined, 'the negative reading remembers the feed version');
+
+  await crawler.run();
+  assert.deepEqual(
+    permalinkGets(siteFixture.server),
+    [postPath],
+    'an ordinary run with the same feed version still skips the negative page',
+  );
+
+  // The permalink now carries a syndication link while the feed copy, and its
+  // version, stay unchanged. Only a forced run sets the negative reading aside.
+  siteFixture.page(postPath, postPage(COPY_1));
+  w.clock.advance(60_000);
+  const forcedAt = w.clock.now();
+  const forced = await crawler.run({ force: true });
+
+  assert.equal(forced.permalinksFetched, 1, 'the forced pass fetched the permalink again');
+  assert.deepEqual(
+    permalinkGets(siteFixture.server),
+    [postPath, postPath],
+    'the forced run fetched and parsed the negative-cached permalink again',
+  );
+  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
+  assert.equal(mappings.length, 1);
+  assert.equal(mappings[0]?.ownSiteUrl, post);
+  assert.equal(mappings[0]?.siloUrl, COPY_1);
+  const reading = await w.repo.getCrawledPage(post);
+  assert.equal(reading?.hasSyndication, true, 'the forced pass recorded its new positive reading');
+  assert.equal(reading?.lastExaminedAt.getTime(), forcedAt.getTime());
+  assert.equal(reading?.feedVersion, negative?.feedVersion, 'the unchanged feed version was carried forward');
+  assert.deepEqual(
+    (await w.repo.getDiscoveryState()).lastRunAt,
+    forcedAt,
+    'the forced pass records the discovery run time',
+  );
+  assert.equal(forced.ranAt.getTime(), forcedAt.getTime());
+});
+
 test('a newly published post that is syndicated for the following run is picked up', async (t) => {
   const siteFixture = await site(t);
   siteFixture.page(
@@ -547,6 +613,237 @@ test('a post that disappears from the feed is re-checked and its mapping stops b
   assert.equal(mappings.length, 1, 'the retracted mapping record is kept');
   assert.equal(mappings[0]?.discovered, false);
   assert.deepEqual(permalinkGets(siteFixture.server), ['/posts/gone']);
+});
+
+test('a forced run re-examines a previously negative page during removed-mapping reconciliation and applies its new reading', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  const postPath = '/posts/reconciled';
+  const post = `${siteFixture.origin}${postPath}`;
+  siteFixture.page(
+    '/feed',
+    feedPage([
+      hEntry(siteFixture.origin, postPath, {
+        published: '2026-01-01T00:00:00Z',
+        updated: '2026-01-02T00:00:00Z',
+      }),
+    ]),
+  );
+  const postPage = (copy?: string): string =>
+    '<!doctype html><html><body><article class="h-entry">' +
+    (copy === undefined ? '' : `<a class="u-syndication" href="${copy}">copy</a>`) +
+    '</article></body></html>';
+  siteFixture.page(postPath, postPage());
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  const crawler = await crawlerFor(siteFixture, w);
+  await crawler.run();
+  const negative = await w.repo.getCrawledPage(post);
+  assert.equal(negative?.hasSyndication, false, 'the first run persisted a negative reading');
+
+  // A discovered claim exists for the post while its last examined reading is
+  // negative. The post then disappears from the feed, so only the
+  // removed-mapping reconciliation path can reach it again.
+  await w.pipeline.syncDiscoveredSyndicationMappings(post, [COPY_1]);
+  siteFixture.page('/feed', feedPage([]));
+  siteFixture.page(postPath, postPage(COPY_2));
+
+  w.clock.advance(60_000);
+  const forcedAt = w.clock.now();
+  const forced = await crawler.run({ force: true });
+  assert.equal(forced.permalinksFetched, 1, 'the forced reconciliation fetched the negative page again');
+  assert.deepEqual(permalinkGets(siteFixture.server), [postPath, postPath]);
+  assert.equal(siteFixture.server.seen('GET', '/').length, 2, 'the identity page was read normally');
+  assert.equal(siteFixture.server.seen('GET', '/feed').length, 2, 'the feed was read normally');
+
+  const mappings = await w.repo.listSyndicationMappings();
+  assert.equal(mappings.find((mapping) => mapping.siloUrl === COPY_1)?.discovered, false);
+  assert.equal(mappings.find((mapping) => mapping.siloUrl === COPY_2)?.discovered, true);
+  assert.deepEqual(
+    (await w.repo.listSyndicationMappings({ activeOnly: true })).map((mapping) => [
+      mapping.ownSiteUrl,
+      mapping.siloUrl,
+    ]),
+    [[post, COPY_2]],
+    'the forced reconciliation updated the discovered mapping',
+  );
+  const reading = await w.repo.getCrawledPage(post);
+  assert.equal(reading?.hasSyndication, true, 'the forced reconciliation recorded its new reading');
+  assert.equal(reading?.lastExaminedAt.getTime(), forcedAt.getTime());
+  assert.deepEqual((await w.repo.getDiscoveryState()).lastRunAt, forcedAt);
+});
+
+test('an ordinary run still skips a previously negative page during removed-mapping reconciliation', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  const postPath = '/posts/reconciled';
+  const post = `${siteFixture.origin}${postPath}`;
+  siteFixture.page(
+    '/feed',
+    feedPage([
+      hEntry(siteFixture.origin, postPath, {
+        published: '2026-01-01T00:00:00Z',
+        updated: '2026-01-02T00:00:00Z',
+      }),
+    ]),
+  );
+  const postPage = (copy?: string): string =>
+    '<!doctype html><html><body><article class="h-entry">' +
+    (copy === undefined ? '' : `<a class="u-syndication" href="${copy}">copy</a>`) +
+    '</article></body></html>';
+  siteFixture.page(postPath, postPage());
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  const crawler = await crawlerFor(siteFixture, w);
+  await crawler.run();
+  await w.pipeline.syncDiscoveredSyndicationMappings(post, [COPY_1]);
+  siteFixture.page('/feed', feedPage([]));
+  siteFixture.page(postPath, postPage(COPY_2));
+
+  w.clock.advance(60_000);
+  const ranAt = w.clock.now();
+  const ordinary = await crawler.run();
+  assert.equal(ordinary.permalinksFetched, 0, 'the ordinary reconciliation kept the negative-result skip');
+  assert.deepEqual(
+    permalinkGets(siteFixture.server),
+    [postPath],
+    'only the earlier run fetched the permalink',
+  );
+  assert.equal((await w.repo.listSyndicationMappings({ activeOnly: true })).length, 0);
+  const mappings = await w.repo.listSyndicationMappings();
+  assert.equal(mappings.length, 1, 'the reconciled claim was retracted without a fetch');
+  assert.equal(mappings[0]?.siloUrl, COPY_1);
+  assert.equal(mappings[0]?.discovered, false);
+  assert.equal((await w.repo.getCrawledPage(post))?.hasSyndication, false);
+  assert.deepEqual((await w.repo.getDiscoveryState()).lastRunAt, ranAt);
+});
+
+test('a forced run still updates and retracts discovered mappings, and its negative reading governs later ordinary runs', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+  );
+  const postPath = '/posts/forced-mapping';
+  const post = `${siteFixture.origin}${postPath}`;
+  siteFixture.page('/feed', feedPage([hEntry(siteFixture.origin, postPath)]));
+  const postPage = (copy?: string): string =>
+    '<!doctype html><html><body><article class="h-entry">' +
+    `<a class="u-url" href="${post}">post</a>` +
+    (copy === undefined ? '' : `<a class="u-syndication" href="${copy}">copy</a>`) +
+    '</article></body></html>';
+  siteFixture.page(postPath, postPage(COPY_1));
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  const crawler = await crawlerFor(siteFixture, w);
+  await crawler.run();
+  assert.deepEqual(
+    (await w.repo.listSyndicationMappings({ activeOnly: true })).map((mapping) => mapping.siloUrl),
+    [COPY_1],
+  );
+
+  // The fallback permalink now names a different copy; the forced pass re-reads
+  // it and moves the discovered claim.
+  siteFixture.page(postPath, postPage(COPY_2));
+  await crawler.run({ force: true });
+  let mappings = await w.repo.listSyndicationMappings();
+  assert.equal(mappings.find((mapping) => mapping.siloUrl === COPY_1)?.discovered, false);
+  assert.equal(mappings.find((mapping) => mapping.siloUrl === COPY_2)?.discovered, true);
+  assert.deepEqual(
+    (await w.repo.listSyndicationMappings({ activeOnly: true })).map((mapping) => mapping.siloUrl),
+    [COPY_2],
+  );
+  assert.deepEqual(permalinkGets(siteFixture.server), [postPath, postPath]);
+
+  // Removing the link retracts the discovered claim under force and records a
+  // new negative reading.
+  w.clock.advance(60_000);
+  const negativeAt = w.clock.now();
+  siteFixture.page(postPath, postPage());
+  const forcedNegative = await crawler.run({ force: true });
+  assert.equal(forcedNegative.permalinksFetched, 1);
+  mappings = await w.repo.listSyndicationMappings();
+  assert.equal(mappings.length, 2, 'the retracted mapping records are kept');
+  assert.equal(mappings.every((mapping) => !mapping.discovered), true);
+  assert.equal((await w.repo.listSyndicationMappings({ activeOnly: true })).length, 0);
+  const reading = await w.repo.getCrawledPage(post);
+  assert.equal(reading?.hasSyndication, false);
+  assert.equal(reading?.lastExaminedAt.getTime(), negativeAt.getTime());
+  assert.deepEqual(permalinkGets(siteFixture.server), [postPath, postPath, postPath]);
+
+  // The forced pass's negative reading is what a later ordinary run consults,
+  // so the unchanged page is skipped while the feed is still read as usual.
+  w.clock.advance(60_000);
+  const ordinaryAt = w.clock.now();
+  const ordinary = await crawler.run();
+  assert.equal(ordinary.permalinksFetched, 0, 'the ordinary run kept the new negative reading');
+  assert.deepEqual(permalinkGets(siteFixture.server), [postPath, postPath, postPath]);
+  assert.equal(siteFixture.server.seen('GET', '/feed').length, 4, 'every pass still read the feed');
+  assert.deepEqual((await w.repo.getDiscoveryState()).lastRunAt, ordinaryAt);
+  assert.equal((await w.repo.getCrawledPage(post))?.lastExaminedAt.getTime(), negativeAt.getTime());
+});
+
+test('a forced run still follows paginated feeds and re-checks each page fallback permalink', async (t) => {
+  const siteFixture = await site(t);
+  siteFixture.page(
+    '/',
+    '<!doctype html><html><head><link rel="feed" href="/feed?page=1"></head><body></body></html>',
+  );
+  const firstPath = '/posts/page-one';
+  const secondPath = '/posts/page-two';
+  siteFixture.page(
+    '/feed?page=1',
+    feedPage([hEntry(siteFixture.origin, firstPath)], '/feed?page=2'),
+  );
+  siteFixture.page(
+    '/feed?page=2',
+    feedPage([hEntry(siteFixture.origin, secondPath, { syndication: [COPY_2] })]),
+  );
+  siteFixture.page(firstPath, '<!doctype html><html><body>no links yet</body></html>');
+
+  const w = await walkthrough({ ownSites: ['localhost'] });
+  const crawler = await crawlerFor(siteFixture, w);
+  await crawler.run();
+  assert.deepEqual(permalinkGets(siteFixture.server), [firstPath]);
+  assert.equal(siteFixture.server.seen('GET', '/feed?page=1').length, 1);
+  assert.equal(siteFixture.server.seen('GET', '/feed?page=2').length, 1);
+  assert.deepEqual(
+    (await w.repo.listSyndicationMappings({ activeOnly: true })).map((mapping) => [
+      mapping.ownSiteUrl,
+      mapping.siloUrl,
+    ]),
+    [[`${siteFixture.origin}${secondPath}`, COPY_2]],
+  );
+
+  siteFixture.page(
+    firstPath,
+    '<!doctype html><html><body><article class="h-entry">' +
+      `<a class="u-syndication" href="${COPY_1}">copy</a>` +
+      '</article></body></html>',
+  );
+  await crawler.run({ force: true });
+  assert.deepEqual(
+    permalinkGets(siteFixture.server),
+    [firstPath, firstPath],
+    'the forced pass re-fetched the paged feed page fallback permalink',
+  );
+  assert.equal(siteFixture.server.seen('GET', '/feed?page=1').length, 2);
+  assert.equal(siteFixture.server.seen('GET', '/feed?page=2').length, 2);
+  assert.deepEqual(
+    (await w.repo.listSyndicationMappings({ activeOnly: true }))
+      .map((mapping) => [mapping.ownSiteUrl, mapping.siloUrl])
+      .sort(),
+    [
+      [`${siteFixture.origin}${firstPath}`, COPY_1],
+      [`${siteFixture.origin}${secondPath}`, COPY_2],
+    ].sort(),
+  );
 });
 
 test('an alternate RSS feed is parsed and a Link header rel=next pages it', async (t) => {
