@@ -48,3 +48,9 @@ the visible entry-level `u-url` now render from one resolved-destination
 value. Regression tests cover base-path aliases, encoded route identities,
 bare slash and scheme-ambiguous forms, and valid third-party or other-page
 destinations. `npm run typecheck` and `npm test` pass (837 tests).
+
+Follow-up review fix: self detection compares the normalized origin (scheme,
+hostname with case and trailing dots normalized, and the effective port) as
+well as the routed opaque id. A same-hostname destination on another port or
+scheme remains usable when its path matches the source route, with positive
+tests for both. `npm run typecheck` and `npm test` pass (838 tests).

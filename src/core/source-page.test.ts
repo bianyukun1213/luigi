@@ -223,6 +223,23 @@ test('third-party and other-page destinations that happen to resemble the source
   }
 });
 
+test('a same-host destination on another port or scheme is usable when its path matches the source route', () => {
+  const sourceUrl = 'https://luigi.example/i/abc';
+
+  for (const siloUrl of [
+    'http://luigi.example/i/abc',
+    'https://luigi.example:8443/i/abc',
+    'http://luigi.example:8443/i/abc',
+  ]) {
+    const html = renderSourcePage(view({ sourceUrl, siloUrl }));
+    assert.equal(canonicalOf(html), siloUrl, siloUrl);
+    assert.equal(refreshDestinationOf(html), siloUrl, siloUrl);
+    assert.deepEqual(entryUrlAnchors(html), [
+      { href: siloUrl, rel: 'nofollow', text: new URL(siloUrl).host },
+    ], siloUrl);
+  }
+});
+
 test('a silo permalink is escaped in link, canonical, and refresh contexts without changing the value a parser reads back', () => {
   const siloUrl = 'https://fake.example/@bob/1?q="><script>alert(1)</script>&x=1';
   const escaped = siloUrl

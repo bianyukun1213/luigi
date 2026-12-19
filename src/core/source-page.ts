@@ -150,16 +150,25 @@ function decodedOpaqueId(segment: string): string | undefined {
   return decoded;
 }
 
-function sameHostname(first: URL, second: URL): boolean {
-  const normalize = (hostname: string): string => hostname.toLowerCase().replace(/\.+$/, '');
-  return normalize(first.hostname) === normalize(second.hostname);
+/**
+ * A normalized origin: scheme, lower-cased hostname without trailing dots, and
+ * the effective port (URL parsing already removes a scheme's default port).
+ */
+function normalizedOrigin(url: URL): string {
+  const hostname = url.hostname.toLowerCase().replace(/\.+$/, '');
+  return `${url.protocol}//${hostname}${url.port === '' ? '' : `:${url.port}`}`;
+}
+
+function sameOrigin(first: URL, second: URL): boolean {
+  return normalizedOrigin(first) === normalizedOrigin(second);
 }
 
 /**
  * Whether a destination reaches this source page. The source URL carries both
  * the configured base path (or none at root) and the page's opaque id, so a
  * base-prefixed route, the internal `/i/` route, and encoded spellings of the
- * same id all count as the page itself.
+ * same id all count as the page itself when the destination has the same
+ * normalized origin. Another port or scheme is a separate destination.
  */
 function routesToSourcePage(destination: URL, sourceUrl: string): boolean {
   let source: URL;
@@ -173,10 +182,10 @@ function routesToSourcePage(destination: URL, sourceUrl: string): boolean {
   const opaqueId =
     marker < 0 ? undefined : decodedOpaqueId(source.pathname.slice(marker + 3));
   if (opaqueId === undefined) {
-    return sameHostname(source, destination) && source.pathname === destination.pathname;
+    return sameOrigin(source, destination) && source.pathname === destination.pathname;
   }
   const destinationId = routedOpaqueId(destination.pathname, source.pathname.slice(0, marker));
-  return destinationId === opaqueId && sameHostname(source, destination);
+  return destinationId === opaqueId && sameOrigin(source, destination);
 }
 
 /**
