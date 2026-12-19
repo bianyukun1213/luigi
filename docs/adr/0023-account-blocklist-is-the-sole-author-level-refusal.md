@@ -12,6 +12,11 @@ rather than author admission. This ADR also records the avatar-parity decision
 that removes the connected-identity avatar shortcuts described by ADR-0019 and
 ADR-0021.
 
+Amended by ADR-0024: Telegram direct comments need only the verified
+immediate-parent directness of ADR-0020. The non-empty text or caption condition
+and the classification of contentless media comments as nothing are removed,
+and comment bodies use the extension's single content rule.
+
 ## Context
 
 The core refused a public interaction whose author identity equalled the

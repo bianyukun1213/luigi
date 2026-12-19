@@ -602,9 +602,9 @@ export function telegramExtension(
 /**
  * Pure classification: channel posts are the account's own posts, regardless
  * of their content. Only direct comments — comments whose immediate parent is
- * the tracked channel post — that carry non-whitespace text or caption are
- * replies. Everything else — comments with no usable text, nested replies and
- * comments without reliable immediate parent evidence — classifies as nothing.
+ * the tracked channel post — are replies; text and caption content play no
+ * part. Everything else — nested replies and comments without reliable
+ * immediate parent evidence — classifies as nothing.
  */
 export function telegramClassify(
   item: TelegramItem,
@@ -612,9 +612,7 @@ export function telegramClassify(
 ): Classification {
   void identity;
   if (item.kind === 'channel-post') return 'own-post';
-  if (item.kind === 'comment' && item.direct && commentText(item.message).trim() !== '') {
-    return 'in-reply-to';
-  }
+  if (item.kind === 'comment' && item.direct) return 'in-reply-to';
   return null;
 }
 
@@ -672,7 +670,7 @@ export function telegramNormalize(
           },
         }
       : {}),
-    body: commentText(message),
+    body: contentText(message),
     siloUrl: messageUrl(message),
     publishedAt: new Date(message.date * 1_000),
     links,
@@ -1115,19 +1113,9 @@ function keyOf(chatId: number, id: number): string {
 
 // -- pure normalization helpers ----------------------------------------------
 
-/** The previous channel-post and automatic-forward content rule. */
+/** The single content rule for channel posts, automatic forwards and comments. */
 function contentText(content: { readonly text?: string; readonly caption?: string }): string {
   return content.text ?? content.caption ?? '';
-}
-
-/**
- * Comment-only body selection: the first of `text` and `caption` that contains
- * a non-whitespace character. The selected string is preserved as authored.
- */
-function commentText(content: { readonly text?: string; readonly caption?: string }): string {
-  if (content.text !== undefined && content.text.trim() !== '') return content.text;
-  if (content.caption !== undefined && content.caption.trim() !== '') return content.caption;
-  return '';
 }
 
 function messageLinks(message: TelegramMessage): LinkRef[] {

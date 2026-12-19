@@ -412,8 +412,8 @@ Each **channel scope** can carry an account blocklist of exact canonical
 admission rule: every public interaction is allowed unless its author is listed
 in the interaction's channel scope. Own posts remain subjects and never become
 source pages; non-public refusal and Telegram direct-comment eligibility (a
-verified immediate parent and non-empty text or caption) remain separate gates
-ahead of the blocklist. The blocklist is empty by default, and no entries are
+verified immediate parent) remain separate gates ahead of the blocklist. The
+blocklist is empty by default, and no entries are
 seeded on upgrade, so public interactions authored by the connected account
 propagate unless its author identity is listed. There are no JSON configuration
 keys for it. SQLite is the single source of truth, and the fresh schema

@@ -196,16 +196,17 @@ depth are nested replies and become nothing; a supplied immediate parent that
 is unknown, non-channel, or another comment never qualifies. A message carrying
 only `message_thread_id` membership is also classified as nothing, even when
 that thread resolves to the channel post: thread membership locates the
-discussion for routing, and cannot establish directness. A comment is also
-classified as nothing when both its `text` and `caption` are missing or contain
-only whitespace, so image-only, sticker-only, document-only, video-only, and
-other contentless media comments are ignored. A captioned media comment stays a
-normal `in-reply-to` interaction whose body is the caption; the image or other
-attachment is not archived or displayed. Body selection uses the first
-non-blank of `text` and `caption`, preserving the selected field's content.
-An ignored comment still registers in the extension's routing state, so nested
-and thread-only replies under it continue to resolve to the channel's own
-post. Excluded comments count in the poll's `dropped` total and are recorded
+discussion for routing, and cannot establish directness. Content plays no part
+in classification: a direct comment carrying only an image, sticker, document
+or video and no text or caption is still an `in-reply-to` interaction, with an
+empty body, matching Mastodon's treatment of media-only direct replies. A
+captioned media comment keeps the caption as its body; the image or other
+attachment is not archived or displayed. Body selection uses `text` when the
+field is present, otherwise `caption`, otherwise an empty string, preserving
+the selected field's content. Every comment still registers in the extension's
+routing state, so nested and thread-only replies under a contentless direct
+comment continue to resolve to the channel's own post. Comments classified as
+nothing count in the poll's `dropped` total and are recorded
 by the existing `item classified as nothing` log entry; they create no
 interaction, source page, target, avatar job, or delivery. A direct comment
 authored by the bot itself is an ordinary `in-reply-to` candidate and
