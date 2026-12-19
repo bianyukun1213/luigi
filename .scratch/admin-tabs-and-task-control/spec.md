@@ -12,11 +12,11 @@ At the same time, the service's five recurring background passes have no admin p
 
 The per-channel **account blocklist** is the same kind of gap. It can be managed through the CLI and the authenticated JSON admin API only. A site owner using the browser has to leave it to list, add, or remove an exact canonical **author identity** in a **channel scope**.
 
-The admin UI is deliberately minimal: server-rendered HTML and CSS, English copy, no frontend framework, no build step, and no JavaScript dependency. The operator wants each function in its own tab, with Tasks and Blocklist available as first-class tabs inside that same surface.
+The admin UI is deliberately minimal: server-rendered HTML and CSS, English copy, no frontend framework, no build step, and no JavaScript dependency for its core function. One small inline script formats `<time datetime>` elements in the browser's locale and local time zone, with the server-rendered ISO-8601 text as the fallback. The operator wants each function in its own tab, with Tasks and Blocklist available as first-class tabs inside that same surface.
 
 ## Solution
 
-Refactor the admin surface into tabbed, server-rendered views. `/admin` becomes the Accounts tab and shows only the silo accounts table. Interactions, Blocklist, Mappings, Tasks, and Own sites each own a tab and their own content. A shared header renders the tabs in a fixed order and marks the active one. Existing URLs keep working; the two new tabs live at `<admin root>/tasks` and `<admin root>/blocklist`. The whole page set stays English, server-rendered, JavaScript-free, under the configured admin root and its existing token/cookie authentication.
+Refactor the admin surface into tabbed, server-rendered views. `/admin` becomes the Accounts tab and shows only the silo accounts table. Interactions, Blocklist, Mappings, Tasks, and Own sites each own a tab and their own content. A shared header renders the tabs in a fixed order and marks the active one. Existing URLs keep working; the two new tabs live at `<admin root>/tasks` and `<admin root>/blocklist`. The whole page set stays English and server-rendered, with one shared inline time-formatting script as its only browser JavaScript, under the configured admin root and its existing token/cookie authentication.
 
 The Tasks tab lists the five scheduled tasks with their current state, next check time, next due time, last pass times, and last result or error. Each enabled task has a `Run now` form and a `Force full run` checkbox that is unchecked by default. `Run now` wakes the task's existing single-flight loop for one ordinary pass. `Force full run` makes that pass bypass the task's time, backoff, cache, or unavailable gates while keeping its eligibility rules, terminal states, silo cooldowns, concurrency bounds, and single-flight guarantees. A trigger returns immediately; the page shows running or queued and refreshes while work is in flight.
 
@@ -35,7 +35,7 @@ No database schema changes, no new runtime dependencies, and no frontend framewo
 5. As a site owner, I want the current tab marked both visually and with `aria-current="page"`, so that I know where I am.
 6. As a site owner, I want an interaction detail page to keep the Interactions tab marked, so that its parent tab stays obvious.
 7. As a site owner, I want interactions and the examined-without-a-Webmention explanations to live in the Interactions tab, the mapping count and last discovery run to live in the Mappings tab, and the loss windows and credential state to stay in the Accounts tab, so that every existing piece of information remains reachable from its own tab.
-8. As a site owner, I want every admin page rendered as plain server HTML that works without JavaScript, so that I can use it from a browser with scripting disabled and the surface stays simple.
+8. As a site owner, I want every admin page rendered as plain server HTML that works without JavaScript, with ISO times upgraded to browser-locale formatting when scripting is on, so that I can use it from a browser with scripting disabled and the surface stays simple.
 9. As a site owner, I want all tab links, form actions, and redirects to respect the configured admin root, including a subdirectory deployment, so that the admin works behind a `publicUrl` path prefix.
 10. As a site owner, I want every admin route, including the new Tasks and Blocklist routes, guarded by the existing admin token/cookie authentication, and I want rendered links and form actions to carry no token, so that access stays closed by default and the token does not spread through markup.
 11. As a site owner, I want the whole admin UI copy in English, consistent with the existing pages, so that the surface reads as one product.
@@ -52,7 +52,7 @@ No database schema changes, no new runtime dependencies, and no frontend framewo
 19. As a site owner, I want the fixed-interval delivery and discovery tasks to show no invented business due time alongside their next check time, so that the display does not claim a persisted due time that does not exist.
 20. As a site owner, I want each task to show when its last pass started and finished, so that I can tell whether the loop is keeping up.
 21. As a site owner, I want each task to show a short summary of its last successful pass and the last error when a pass failed, so that I can diagnose a stuck or failing task without reading logs.
-22. As a site owner, I want timestamps rendered as ISO-8601 text inside `<time datetime="…">` elements and absent values shown with a clear placeholder, so that times are consistent with the rest of the admin and machine-readable.
+22. As a site owner, I want timestamps rendered as ISO-8601 text inside `<time datetime="…">` elements and absent values shown with a clear placeholder, and I want a shared browser script to display those times in my browser's locale and local time zone while the ISO text stays the fallback, so that times are consistent with the rest of the admin and machine-readable.
 23. As a site owner, I want the process-local runtime state (running/queued flags, last pass times, last result/error, next check time) to be cleared on restart while the next due times remain accurate from persisted state, so that the page never shows stale runtime claims.
 24. As a site owner, I want the Tasks tab to keep only the current state and the last pass information, so that the feature stays a control surface without adding a run-history store or schema.
 25. As a site owner, I want an authenticated JSON endpoint that returns the same task list with stable task ids and the same fields, so that the page and future clients share one source of truth.
@@ -127,7 +127,7 @@ No database schema changes, no new runtime dependencies, and no frontend framewo
 - One shared server-rendered page shell renders the admin tab header for all admin views: Accounts, Interactions, Blocklist, Mappings, Tasks, Own sites, in that order. The active tab is marked with a visual state and `aria-current="page"`.
 - Tab URLs relative to the configured admin root are: Accounts = the admin root itself; Interactions = `interactions`; interaction detail stays under `interactions/:id` and marks Interactions active; Blocklist = `blocklist`; Mappings = `mappings`; Tasks = `tasks`; Own sites = `own-sites`. All existing URLs remain live.
 - The landing views stop rendering cross-tab content. Accounts renders only the silo accounts table and its existing per-account state (extension, identity, last successful poll, last delivery, interval, disabled reason, credential re-entry reason, loss windows). Interactions keeps the interaction list and the examined-without-a-Webmention window. Mappings keeps the mapping list, count summary, and last discovery time. Own sites is unchanged.
-- The shell keeps the existing minimal inline CSS, English copy, `lang="en"`, viewport meta, and no scripts. No frontend framework, client-side router, build step, or new runtime dependency is introduced.
+- The shell keeps the existing minimal inline CSS, English copy, `lang="en"`, and viewport meta, and adds one static inline script that formats `<time datetime>` display in the browser's locale and local time zone. Every page remains fully usable without that script, with the ISO-8601 text visible. No frontend framework, client-side router, build step, or new runtime dependency is introduced.
 - Every link and form action is built from the configured admin root, which already carries the public subdirectory prefix. The existing admin pathname normalization, token-query login, cookie, and authorization guard remain in force ahead of routing. New routes inherit them.
 - Form posts are ordinary HTML form submissions. Success responses use `303 See Other` redirects back to the relevant tab. Browser forms never include the admin token. Authentication uses the existing `HttpOnly`, `SameSite=Strict` cookie path.
 
@@ -212,7 +212,7 @@ Prior art: existing admin view and delivery view tests that start the real servi
 - Connecting, disconnecting, or re-entering credentials for silo accounts from the browser.
 - Importing syndication mappings or any other Mappings tab mutation.
 - Documentation updates: README, deployment guide, GLOSSARY.md, ADRs, and this repository's older specs remain owned by the operator's separate documentation pass.
-- Any frontend JavaScript framework, client-side rendering, SPA routing, build step, or new runtime dependency. The Tasks auto-refresh uses plain HTML meta refresh.
+- Any frontend JavaScript framework, client-side rendering, SPA routing, build step, or new runtime dependency. The Tasks auto-refresh uses plain HTML meta refresh, and the single inline time-formatting script is the only browser JavaScript.
 - Persisting task run history or metrics, configuring task intervals from config or the page, enabling/disabling tasks, cron expressions, or adding new task types. The log archiver is not a task in this surface.
 - Blocklist bulk clear, undo, confirmation dialogs, free-text search, export/import, pattern/wildcard/domain/display-name matching, a channel-scope enumeration service, an extension/channel picker, or an author picker.
 - Changes to account blocklist storage schema, matching policy, JSON API, CLI, or authentication model.
@@ -225,7 +225,7 @@ Prior art: existing admin view and delivery view tests that start the real servi
 - Author refresh force still respects an extension account's silo-imposed cooldown/`retryAfter`, and delivery force still leaves `failed` and `skipped` targets to the existing manual actions. Those boundaries keep silo rate limits and delivery terminal states meaningful.
 - Tasks are the admin name for the five existing loops. No new scheduler is introduced; triggers ride the reusable loop's wake path so the single-writer process, single-flight rules, and overlap-free execution remain authoritative.
 - The older single-user and account-blocklist specs currently say the web UI offers only resend or no blocklist UI; the separate documentation pass should amend those statements. The implementation must not rely on the outdated wording.
-- The UI stays English and server-rendered. Existing URLs and authentication (token query login, HttpOnly/SameSite=Strict cookie, `Authorization` header for CLI) are unchanged; all new paths sit under the configured admin root.
+- The UI stays English and server-rendered, with time display following the browser's locale and local time zone. Existing URLs and authentication (token query login, HttpOnly/SameSite=Strict cookie, `Authorization` header for CLI) are unchanged; all new paths sit under the configured admin root.
 
 ## Comments
 

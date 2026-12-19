@@ -424,7 +424,7 @@ test('the Tasks tab lists all five tasks, marks itself active between Mappings a
   const html = await response.text();
 
   assert.match(html, /^<!doctype html><html lang="en">/);
-  assert.equal(/<script\b/i.test(html), false, 'the Tasks page stays script-free');
+  assert.equal((html.match(/<script\b/gi) ?? []).length, 1, 'the Tasks page carries only the shared time-formatting script');
   assert.equal(html.includes(ADMIN_TOKEN), false, 'the token never appears in the markup');
 
   const links = taskLinks(html);
@@ -1258,7 +1258,7 @@ test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks
   );
   const avatarsRow = taskRows(html).get('avatars') ?? '';
   assert.equal(/<form\b|<button\b|<input\b/i.test(avatarsRow), false, 'disabled avatars has no trigger control');
-  assert.equal(/<script\b/i.test(html), false);
+  assert.equal((html.match(/<script\b/gi) ?? []).length, 1, 'only the shared time-formatting script is present');
   assert.equal(
     (html.match(/<input\b/g) ?? []).length,
     4,

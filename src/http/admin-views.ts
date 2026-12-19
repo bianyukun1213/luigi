@@ -96,6 +96,27 @@ export const ADMIN_TABS: readonly AdminTab[] = [
 /** How often the Tasks page refreshes itself, in seconds, while work is in flight. */
 export const TASKS_REFRESH_SECONDS = 2;
 
+/**
+ * Progressive enhancement for the admin: show every `<time datetime>` in the
+ * browser's locale and local time zone. The server-rendered ISO-8601 text
+ * stays in place as the no-script fallback, and the exact instant stays
+ * available in `datetime` and, on hover, in `title`. The script is static, so
+ * no page value can reach it.
+ */
+const LOCAL_TIME_SCRIPT = [
+  '(() => {',
+  "  const format = new Intl.DateTimeFormat(navigator.language, { dateStyle: 'medium', timeStyle: 'medium' });",
+  "  for (const element of document.querySelectorAll('time[datetime]')) {",
+  "    const iso = element.getAttribute('datetime');",
+  '    if (iso === null) continue;',
+  '    const instant = new Date(iso);',
+  '    if (Number.isNaN(instant.getTime())) continue;',
+  '    element.title = iso;',
+  '    element.textContent = format.format(instant);',
+  '  }',
+  '})();',
+].join('\n');
+
 /** The phrase shown for a propagatable interaction whose links matched no own site. */
 export const NO_TARGETS_EXPLANATION =
   'This interaction was examined, but it produced no Webmention: no target matched the configured own sites.';
@@ -900,6 +921,7 @@ function page(
     '</style></head><body>' +
     tabHeader(adminRoot, activeTab) +
     `<main>${content}</main>` +
+    `<script>${LOCAL_TIME_SCRIPT}</script>` +
     '</body></html>'
   );
 }

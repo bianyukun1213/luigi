@@ -334,7 +334,7 @@ test('the management link sets an HttpOnly SameSite=Strict cookie, redirects tok
   assert.equal(source.headers.get('set-cookie'), null);
 });
 
-test('rendered admin pages after the first visit contain the token in no link and no form action and stay script-free', async (t) => {
+test('rendered admin pages contain the token in no link, form action, or script and carry only the shared time-formatting script', async (t) => {
   const { base, w } = await adminFixture(t);
   const cookie = await enterAdmin(base);
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
@@ -347,11 +347,18 @@ test('rendered admin pages after the first visit contain the token in no link an
     '/admin/tasks',
   ];
   const pages = [...readOnlyPages, `/admin/interactions/${encodeURIComponent(interaction.id)}`];
+  const sharedScripts = new Set<string>();
 
   for (const path of pages) {
     const html = await viewHtml(base, path, cookie);
     assert.match(html, /^<!doctype html><html lang="en">/i, `${path} is English HTML`);
-    assert.equal(/<script\b/i.test(html), false, `${path} carries no script`);
+    const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.equal(scripts.length, 1, `${path} carries only the shared inline script`);
+    assert.equal(/<script\b[^>]*\bsrc=/i.test(html), false, `${path} loads no external script`);
+    const script = scripts[0]?.[1] ?? '';
+    assert.match(script, /Intl\.DateTimeFormat/, `${path} formats times in the browser`);
+    assert.equal(script.includes(ADMIN_TOKEN), false, `${path} keeps the token out of the script`);
+    sharedScripts.add(script);
     assert.equal(html.includes(ADMIN_TOKEN), false, `${path} does not embed the token`);
     if (readOnlyPages.includes(path)) {
       assert.equal(
@@ -372,6 +379,7 @@ test('rendered admin pages after the first visit contain the token in no link an
       assert.equal(decoded.includes(ADMIN_TOKEN), false, `${path}: ${value}`);
     }
   }
+  assert.equal(sharedScripts.size, 1, 'every admin page serves the same shared script');
 });
 
 test('the account list shows each account with extension, identity, last successful poll, last delivery, and current interval', async (t) => {

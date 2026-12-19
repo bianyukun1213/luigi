@@ -90,7 +90,8 @@ test('the renderer shows every task field, ISO time elements, clear placeholders
   );
 
   assert.match(html, /^<!doctype html><html lang="en">/);
-  assert.equal(/<script\b/i.test(html), false);
+  assert.equal((html.match(/<script\b/gi) ?? []).length, 1, 'the page carries only the shared time-formatting script');
+  assert.match(html, /Intl\.DateTimeFormat/, 'the shared script formats times in the browser');
   assert.equal(html.includes('http-equiv="refresh"'), false, 'idle tasks never refresh the page');
 
   const poll = row(html, 'poll');
@@ -367,7 +368,7 @@ test('the Tasks page marks Tasks active, builds its link from the configured adm
     assert.ok((link[1] ?? '').startsWith('/sub/admin'), `${link[1]} stays under the configured admin root`);
   }
 
-  assert.equal(/<script\b/i.test(html), false, 'a label can never inject a script');
+  assert.equal((html.match(/<script\b/gi) ?? []).length, 1, 'a label cannot inject another script');
   assert.equal(html.includes('<img src=x'), false, 'a summary is escaped');
   assert.equal(html.includes('<b>boom'), false, 'an error is escaped');
   assert.ok(html.includes('&lt;script&gt;alert(&quot;label&quot;)&lt;/script&gt;'));

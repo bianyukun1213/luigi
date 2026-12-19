@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes earlier feature-spec statements that manual resend is the only write the browser UI offers and that the account blocklist adds no admin web UI. ADR-0012's token-guarded local administration and single-writer service process continue to apply.
+Accepted. Supersedes earlier feature-spec statements that manual resend is the only write the browser UI offers and that the account blocklist adds no admin web UI. ADR-0012's token-guarded local administration and single-writer service process continue to apply. Amended: the shared admin shell carries one static inline script that formats `<time datetime>` display in the browser's locale and local time zone; every page remains fully usable without JavaScript, where the server-rendered ISO-8601 text stays visible.
 
 ## Context
 
@@ -18,7 +18,7 @@ The account blocklist already has a core service, an authenticated local admin A
 
 The admin web UI is a server-rendered tabbed surface. `/admin` is the Accounts tab and shows only silo accounts. Interactions (including the examined-without-a-Webmention window and interaction detail), Blocklist, Mappings, Tasks, and Own sites each have their own tab. The shared header renders them in that order and marks the active tab. Existing URLs stay live, and every new route sits under the configured admin root with the existing token/cookie authentication.
 
-The surface stays English, server-rendered, and free of JavaScript and frontend frameworks. The Tasks tab refreshes itself with plain HTML while work is in flight. The landing page no longer aggregates content from other tabs.
+The surface stays English, server-rendered, and free of frontend frameworks. The Tasks tab refreshes itself with plain HTML while work is in flight. The landing page no longer aggregates content from other tabs. One static inline progressive-enhancement script formats `<time datetime>` values in the browser's locale and local time zone; server output keeps the ISO-8601 text inside `<time>` as the no-script fallback and the exact instant remains in `datetime` and `title`.
 
 ### Tasks are visible and triggerable through the scheduled loop
 

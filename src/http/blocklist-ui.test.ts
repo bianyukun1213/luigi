@@ -530,9 +530,13 @@ test('invalid add input answers 400, re-renders the Blocklist page with the reas
     authorIdentity: '<script>alert(1)</script>',
   });
   assert.equal(hostile.status, 400);
-  assert.equal(/<script\b/i.test(hostile.body), false, 'the retained value is escaped');
+  assert.equal(scriptTagCount(hostile.body), 1, 'the retained value injects no script');
   assert.ok(hostile.body.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
 });
+
+function scriptTagCount(html: string): number {
+  return (html.match(/<script\b/gi) ?? []).length;
+}
 
 function escapeAttribute(value: string): string {
   return value
@@ -771,13 +775,14 @@ test('an invalid Remove form post re-renders the Blocklist page with an HTML 400
   assert.equal((await started.service.repository.listBlocklistEntries()).length, 1);
 });
 
-test('the Blocklist page offers no bulk clear, no confirmation step, and no script', async (t) => {
+test('the Blocklist page offers no bulk clear or confirmation step and carries only the shared time-formatting script', async (t) => {
   const started = await (await runningService(t)).start();
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
   await addEntry(started, 'social:@alice@instance', '@bob@example.social');
   const { html } = await page(started, '/admin/blocklist');
 
-  assert.equal(/<script\b/i.test(html), false, 'no script is introduced');
+  assert.equal(scriptTagCount(html), 1, 'only the shared time-formatting script is present');
+  assert.match(html, /Intl\.DateTimeFormat/, 'the shared script formats times in the browser');
   assert.equal(/<dialog\b|\bconfirm\s*\(|window\./i.test(html), false, 'no confirmation dialog');
   const forms = [...html.matchAll(/<form\b([^>]*)>/g)].map((match) => match[1] ?? '');
   assert.equal(forms.length, 3, 'one add form and one remove form per row');
@@ -955,7 +960,7 @@ test('HTML add and remove emit the existing structured lifecycle logs and no-op 
 
 function assertTokenFree(html: string, context: string): void {
   assert.match(html, /^<!doctype html><html lang="en">/i, `${context} is English HTML`);
-  assert.equal(/<script\b/i.test(html), false, `${context} carries no script`);
+  assert.equal(scriptTagCount(html), 1, `${context} carries only the shared inline script`);
   assert.equal(html.includes(ADMIN_TOKEN), false, `${context} does not embed the token`);
   for (const attribute of html.matchAll(/\b(?:href|action)\s*=\s*"([^"]*)"/gi)) {
     const value = attribute[1] ?? '';
@@ -970,7 +975,7 @@ function assertTokenFree(html: string, context: string): void {
   }
 }
 
-test('rendered Blocklist pages in every state carry no token in text, links, or form actions and stay script-free', async (t) => {
+test('rendered Blocklist pages in every state carry no token in text, links, form actions, or script and only the shared time-formatting script', async (t) => {
   const started = await (await runningService(t)).start();
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
   const pages: { context: string; html: string }[] = [];
