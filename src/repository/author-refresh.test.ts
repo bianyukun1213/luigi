@@ -252,3 +252,63 @@ test('refresh bookkeeping survives closing and reopening a real SQLite database'
   assert.deepEqual((await third.getAuthor(author.id))?.refresh, { consecutiveFailures: 0 });
   await third.close();
 });
+
+test('the account refresh retry-after cooldown round-trips in both repositories and survives a SQLite reopen', async (t) => {
+  for (const backend of backends(t)) {
+    const { repo } = backend;
+    const account = await repo.createSiloAccount({
+      extensionId: 'social',
+      identity: { accountId: 'social:alice', displayName: 'Alice' },
+      credential: 'encrypted-credential',
+    });
+    assert.equal(account.refreshRetryAfterAt, undefined, backend.name);
+    const until = new Date('2026-01-02T00:05:00.000Z');
+    await repo.updateSiloAccount({ ...account, refreshRetryAfterAt: until });
+    assert.equal(
+      (await repo.getSiloAccount(account.id))?.refreshRetryAfterAt?.getTime(),
+      until.getTime(),
+      `${backend.name}: the cooldown timestamp round-trips`,
+    );
+    await repo.updateSiloAccount({ ...account, refreshRetryAfterAt: undefined });
+    assert.equal(
+      (await repo.getSiloAccount(account.id))?.refreshRetryAfterAt,
+      undefined,
+      `${backend.name}: clearing the cooldown round-trips`,
+    );
+  }
+
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-account-cooldown-'));
+  const opened: SqliteRepository[] = [];
+  t.after(async () => {
+    for (const repo of opened) await repo.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const clock = new FakeClock('2026-01-01T00:00:00.000Z');
+  const first = new SqliteRepository({
+    dataDirectory: join(directory, 'data'),
+    clock,
+    newId: countingIds('cooldown'),
+  });
+  opened.push(first);
+  const account = await first.createSiloAccount({
+    extensionId: 'social',
+    identity: { accountId: 'social:alice', displayName: 'Alice' },
+    credential: 'encrypted-credential',
+  });
+  const until = new Date('2026-01-01T02:00:00.000Z');
+  await first.updateSiloAccount({ ...account, refreshRetryAfterAt: until });
+  await first.close();
+
+  const second = new SqliteRepository({
+    dataDirectory: join(directory, 'data'),
+    clock,
+    newId: countingIds('cooldown2'),
+  });
+  opened.push(second);
+  assert.equal(
+    (await second.getSiloAccount(account.id))?.refreshRetryAfterAt?.getTime(),
+    until.getTime(),
+    'the provider cooldown survives a restart',
+  );
+  await second.close();
+});

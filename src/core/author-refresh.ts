@@ -1,3 +1,4 @@
+import { SiloError } from '../extension/interface.ts';
 import type {
   AuthorAvatar,
   AuthorProfile,
@@ -7,6 +8,7 @@ import type {
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type { AuthorRecord, Repository, SiloAccountRecord } from '../repository/interface.ts';
 import type { AvatarJobMode } from '../repository/interface.ts';
+import { compareAuthors } from '../repository/interface.ts';
 import { scrubCredentialText } from './avatar-redaction.ts';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
@@ -21,7 +23,7 @@ import { authorProfileFromSnapshot, normalizedAuthorProfile } from './author-pro
  * Author refresh: ask an extension for an author's current profile by stable
  * native id, write the text through the repository's serialized fan-out, hand
  * the avatar candidate to the author-level avatar lifecycle, and keep the
- * persisted refresh bookkeeping that the automatic scheduler (ticket 07) reads.
+ * persisted refresh bookkeeping that automatic refresh reads.
  *
  * One refresh per author is in flight at a time. Concurrent callers — manual
  * or scheduled — share that one promise and its summary; a call made after it
@@ -29,19 +31,24 @@ import { authorProfileFromSnapshot, normalizedAuthorProfile } from './author-pro
  * unavailable mark; it still requires a live source page and a usable silo
  * account of the author's extension.
  *
- * Seams for the automatic scheduler (ticket 07): it reads each author's
- * persisted `refresh` state (`nextDueAt`, `unavailableAt`, `consecutiveFailures`)
- * from the repository for due and eligibility filtering, then calls
- * `refreshAuthor(authorId, 'scheduled')`; both manual and scheduled callers go
- * through the same per-author single-flight map, and `isRefreshing` /
- * `inFlight` expose that map for joining. Account concurrency and any
- * `retryAfterMs` hint handling stay in the scheduler layer.
+ * Automatic refresh reads each author's persisted `refresh` state (`nextDueAt`,
+ * `unavailableAt`, `consecutiveFailures`) from the repository for due and
+ * eligibility filtering, then calls `refreshAuthor(authorId, 'scheduled')`;
+ * both manual and scheduled callers go through the same per-author
+ * single-flight map, and `isRefreshing` / `inFlight` expose that map for
+ * joining. `AuthorRefreshScheduler` supplies only the ScheduledLoop wake
+ * timing; due state, eligibility, account choice, per-account concurrency,
+ * retry-after hints, backoff and writes stay in this service.
  */
 
 export const AUTHOR_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 export const AUTHOR_REFRESH_JITTER_FRACTION = 0.1;
 export const AUTHOR_REFRESH_RETRY_BASE_MS = 60_000;
 export const AUTHOR_REFRESH_RETRY_MAX_MS = 24 * 60 * 60 * 1_000;
+/** The most due authors one automatic pass starts. */
+export const DEFAULT_AUTHOR_REFRESH_BATCH_SIZE = 10;
+/** The most automatic refresh requests one pass keeps in flight together. */
+export const DEFAULT_AUTHOR_REFRESH_CONCURRENCY = 4;
 
 /**
  * The refresh bookkeeping one author record persists. The scheduler of ticket
@@ -126,7 +133,39 @@ export interface AuthorRefreshServiceOptions {
   readonly signal?: AbortSignal;
   /** Jitter source for the next due time. Defaults to Math.random. */
   readonly random?: () => number;
+  /** The most due authors one automatic pass starts. Defaults to 10. */
+  readonly batchSize?: number;
+  /** The most automatic refreshes one pass keeps in flight together. Defaults to 4. */
+  readonly concurrency?: number;
 }
+
+/** What one automatic pass over the due authors did. */
+export interface AuthorRefreshTickReport {
+  /** Summaries of the refreshes started or joined by this pass. */
+  readonly attempted: readonly AuthorRefreshSummary[];
+  /** Eligible due authors left for a later pass by the batch, busy accounts or a cooldown. */
+  readonly deferred: number;
+}
+
+interface UsableAuthorRefreshAccount {
+  readonly account: SiloAccountRecord;
+  readonly credential: string;
+}
+
+interface AccountReservation {
+  readonly promise: Promise<void>;
+  readonly release: () => void;
+}
+
+type AccountAcquisition =
+  | {
+      readonly kind: 'ok';
+      readonly account: SiloAccountRecord;
+      readonly credential: string;
+      readonly release: () => void;
+    }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'cooling' };
 
 /** The outcome of handing one observation's avatar candidate to the avatar lifecycle. */
 export interface AuthorAvatarObservation {
@@ -259,7 +298,11 @@ export class AuthorRefreshService {
   readonly #logger: Logger;
   readonly #signal: AbortSignal;
   readonly #random: () => number;
+  readonly #batchSize: number;
+  readonly #concurrency: number;
   readonly #inFlight = new Map<string, Promise<AuthorRefreshSummary>>();
+  /** Extension accounts with a refresh lookup (or its bookkeeping) in flight. */
+  readonly #accountInFlight = new Map<string, AccountReservation>();
 
   constructor(options: AuthorRefreshServiceOptions) {
     this.#repo = options.repo;
@@ -271,6 +314,142 @@ export class AuthorRefreshService {
     this.#logger = options.logger ?? silentLogger;
     this.#signal = options.signal ?? new AbortController().signal;
     this.#random = options.random ?? Math.random;
+    this.#batchSize = positiveLimit(
+      options.batchSize,
+      DEFAULT_AUTHOR_REFRESH_BATCH_SIZE,
+    );
+    this.#concurrency = positiveLimit(
+      options.concurrency,
+      DEFAULT_AUTHOR_REFRESH_CONCURRENCY,
+    );
+  }
+
+  /**
+   * One automatic pass: refresh the earliest due, eligible authors in bounded
+   * work. Only authors with a live source page, a usable account of their
+   * extension and a lookup-capable extension are eligible; unavailable authors
+   * and authors before their persisted due time are skipped. Account choice and
+   * per-account and per-author single-flight are the same ones manual refresh
+   * uses.
+   */
+  async tick(now: Date = this.#clock.now()): Promise<AuthorRefreshTickReport> {
+    const authors = (await this.#repo.listAuthors())
+      .filter((author) => author.refresh.unavailableAt === undefined)
+      .filter(
+        (author) =>
+          author.refresh.nextDueAt !== undefined &&
+          author.refresh.nextDueAt.getTime() <= now.getTime(),
+      )
+      .sort((left, right) => {
+        const byDue =
+          (left.refresh.nextDueAt?.getTime() ?? 0) - (right.refresh.nextDueAt?.getTime() ?? 0);
+        return byDue !== 0 ? byDue : compareAuthors(left, right);
+      });
+    if (authors.length === 0) return { attempted: [], deferred: 0 };
+
+    const accounts = await this.#repo.listSiloAccounts();
+    const usableByExtension = new Map<string, UsableAuthorRefreshAccount[]>();
+    const ready: AuthorRecord[] = [];
+    let eligible = 0;
+    for (const author of authors) {
+      const extension = this.#registry.get(author.extensionId);
+      if (extension?.fetchAuthorProfile === undefined) continue;
+      let usable = usableByExtension.get(author.extensionId);
+      if (usable === undefined) {
+        usable = await this.#usableAccounts(author.extensionId, accounts);
+        usableByExtension.set(author.extensionId, usable);
+      }
+      // No enabled, decryptable account of the extension pauses the author
+      // without writing its schedule or making a request.
+      if (usable.length === 0) continue;
+      if (!(await this.#authorHasLivePage(author.id))) continue;
+      eligible += 1;
+      // A usable account that is cooling after a retry-after hint, or that is
+      // already refreshing another author, defers this author to a later pass.
+      if (
+        !usable.some(({ account }) => !accountCooling(account, now))
+      ) {
+        continue;
+      }
+      ready.push(author);
+    }
+
+    const batch = ready.slice(0, this.#batchSize);
+    const attempted: AuthorRefreshSummary[] = [];
+    let next = 0;
+    const workers = Array.from(
+      { length: Math.min(this.#concurrency, batch.length) },
+      async () => {
+        for (;;) {
+          const index = next;
+          next += 1;
+          const author = batch[index];
+          if (author === undefined) return;
+          try {
+            attempted.push(await this.refreshAuthor(author.id, 'scheduled'));
+          } catch (error) {
+            // One author's unexpected failure never prevents the rest of the
+            // batch from being processed.
+            this.#logger.error('scheduled author refresh threw', {
+              authorId: author.id,
+              error: String(error),
+            });
+          }
+        }
+      },
+    );
+    await Promise.all(workers);
+    return { attempted, deferred: eligible - batch.length };
+  }
+
+  /**
+   * The earliest persisted due time among eligible authors, for the due-driven
+   * wake timing. Ineligible authors (no live page, no usable account, no
+   * lookup capability, or unavailable) never wake the loop.
+   */
+  async nextDueAt(): Promise<Date | undefined> {
+    const candidates = (await this.#repo.listAuthors())
+      .filter(
+        (author) =>
+          author.refresh.unavailableAt === undefined && author.refresh.nextDueAt !== undefined,
+      )
+      .sort((left, right) => {
+        const byDue =
+          (left.refresh.nextDueAt?.getTime() ?? 0) - (right.refresh.nextDueAt?.getTime() ?? 0);
+        return byDue !== 0 ? byDue : compareAuthors(left, right);
+      });
+    if (candidates.length === 0) return undefined;
+    const accounts = await this.#repo.listSiloAccounts();
+    const usableByExtension = new Map<string, UsableAuthorRefreshAccount[]>();
+    let earliest: Date | undefined;
+    for (const author of candidates) {
+      const due = author.refresh.nextDueAt;
+      if (due === undefined) continue;
+      if (earliest !== undefined && due.getTime() >= earliest.getTime()) break;
+      const extension = this.#registry.get(author.extensionId);
+      if (extension?.fetchAuthorProfile === undefined) continue;
+      let usable = usableByExtension.get(author.extensionId);
+      if (usable === undefined) {
+        usable = await this.#usableAccounts(author.extensionId, accounts);
+        usableByExtension.set(author.extensionId, usable);
+      }
+      if (usable.length === 0) continue;
+      if (!(await this.#authorHasLivePage(author.id))) continue;
+      // A retry-after hint delays every author on the account: the effective
+      // time is the due time or, while every usable account is cooling, the
+      // earliest cooldown end.
+      const earliestReady = Math.min(
+        ...usable.map(
+          ({ account }) =>
+            account.refreshRetryAfterAt?.getTime() ?? Number.NEGATIVE_INFINITY,
+        ),
+      );
+      const effective = Math.max(due.getTime(), earliestReady);
+      if (earliest === undefined || effective < earliest.getTime()) {
+        earliest = new Date(effective);
+      }
+    }
+    return earliest;
   }
 
   /** Resolve one operator reference against the extension's current authors. */
@@ -319,7 +498,7 @@ export class AuthorRefreshService {
     return this.#inFlight.has(authorId);
   }
 
-  /** The in-flight summary promise for this author, if any (ticket 07 joins this). */
+  /** The in-flight summary promise for this author, if any. */
   inFlight(authorId: string): Promise<AuthorRefreshSummary> | undefined {
     return this.#inFlight.get(authorId);
   }
@@ -356,92 +535,106 @@ export class AuthorRefreshService {
         `extension ${author.extensionId} does not implement author profile lookup (fetchAuthorProfile)`,
       );
     }
-    const chosen = await this.#chooseUsableAccount(author.extensionId);
-    if (chosen === undefined) {
-      return rejected(
-        `no usable silo account for extension ${author.extensionId}: every account is disabled or its credential cannot be decrypted`,
-      );
+    const acquired = await this.#acquireAccount(author.extensionId);
+    if (acquired.kind !== 'ok') {
+      const reason =
+        acquired.kind === 'none'
+          ? `no usable silo account for extension ${author.extensionId}: every account is disabled or its credential cannot be decrypted`
+          : `every usable silo account for extension ${author.extensionId} is waiting for the silo's retry-after hint`;
+      return rejected(reason);
     }
-    const { account, credential } = chosen;
-    const attemptedAt = this.#clock.now();
-    const extensionContext: ExtensionContext = {
-      fetch: this.#fetch,
-      signal: this.#signal,
-      logger: this.#logger,
-      avatarsEnabled: this.#avatarObserver.avatarsEnabled,
-    };
-
-    let result: AuthorProfileResult;
+    const { account, credential } = acquired;
     try {
-      result = await extension.fetchAuthorProfile(
-        extensionContext,
-        account.identity,
-        author.authorNativeId,
-        credential,
-      );
-    } catch (error) {
-      return this.#recordFailure(author, attemptedAt, trigger, error, credential);
-    }
+      const attemptedAt = this.#clock.now();
+      const extensionContext: ExtensionContext = {
+        fetch: this.#fetch,
+        signal: this.#signal,
+        logger: this.#logger,
+        avatarsEnabled: this.#avatarObserver.avatarsEnabled,
+      };
 
-    if (isUnavailable(result)) {
-      return this.#recordUnavailable(author, attemptedAt, trigger);
-    }
-    if (!isOkProfileResult(result)) {
-      return this.#recordFailure(
-        author,
-        attemptedAt,
+      let result: AuthorProfileResult;
+      try {
+        result = await extension.fetchAuthorProfile(
+          extensionContext,
+          account.identity,
+          author.authorNativeId,
+          credential,
+        );
+      } catch (error) {
+        return await this.#recordFailure(
+          author,
+          attemptedAt,
+          trigger,
+          error,
+          credential,
+          account,
+        );
+      }
+
+      if (isUnavailable(result)) {
+        return await this.#recordUnavailable(author, attemptedAt, trigger);
+      }
+      if (!isOkProfileResult(result)) {
+        return await this.#recordFailure(
+          author,
+          attemptedAt,
+          trigger,
+          new Error('the extension returned an unexpected author profile result'),
+          credential,
+          account,
+        );
+      }
+
+      const profile: AuthorProfile = result.profile;
+      const values = authorProfileFromSnapshot(normalizedAuthorProfile(profile));
+      // The one repository write path for profile text: latest values on the
+      // author and changed fields copied into every live snapshot of that author,
+      // with absent text clearing the field. A no-op for an unchanged profile.
+      const applied = await this.#repo.applyAuthorProfile(authorId, values);
+      // Avatar work is enqueued or replaced (or stale pending work cancelled)
+      // before this call returns; downloading and uploading stay background work.
+      const avatar = await this.#avatarObserver.observeAuthorAvatar(
+        authorId,
+        profile.avatar,
+        account.id,
+      );
+      const now = this.#clock.now();
+      const latest = (await this.#repo.getAuthor(authorId)) ?? applied.author;
+      const updated = await this.#repo.setAuthorRefreshState(authorId, {
+        ...latest.refresh,
+        lastAttemptAt: attemptedAt,
+        lastSuccessAt: now,
+        nextDueAt: nextAuthorRefreshAt(now, this.#random),
+        consecutiveFailures: 0,
+        lastError: undefined,
+        unavailableAt: undefined,
+      });
+      const avatarChanged = avatar.outcome === 'enqueued' || avatar.outcome === 'cancelled';
+      const changed = applied.changed || avatarChanged;
+      this.#logger.info('author refresh succeeded', {
+        authorId: updated.id,
+        extensionId: updated.extensionId,
+        authorNativeId: updated.authorNativeId,
+        authorIdentity: updated.authorIdentity,
         trigger,
-        new Error('the extension returned an unexpected author profile result'),
-        credential,
-      );
+        outcome: changed ? 'updated' : 'unchanged',
+        updatedPages: applied.interactionsUpdated,
+        avatarOutcome: avatar.outcome,
+        nextDueAt: updated.refresh.nextDueAt?.toISOString() ?? null,
+      });
+      return this.#summary({
+        ok: true,
+        outcome: changed ? 'updated' : 'unchanged',
+        trigger,
+        author: updated,
+        updatedPages: applied.interactionsUpdated,
+        profileChanged: applied.changed,
+        avatar,
+      });
+    } finally {
+      acquired.release();
     }
-
-    const profile: AuthorProfile = result.profile;
-    const values = authorProfileFromSnapshot(normalizedAuthorProfile(profile));
-    // The one repository write path for profile text: latest values on the
-    // author and changed fields copied into every live snapshot of that author,
-    // with absent text clearing the field. A no-op for an unchanged profile.
-    const applied = await this.#repo.applyAuthorProfile(authorId, values);
-    // Avatar work is enqueued or replaced (or stale pending work cancelled)
-    // before this call returns; downloading and uploading stay background work.
-    const avatar = await this.#avatarObserver.observeAuthorAvatar(
-      authorId,
-      profile.avatar,
-      account.id,
-    );
-    const now = this.#clock.now();
-    const latest = (await this.#repo.getAuthor(authorId)) ?? applied.author;
-    const updated = await this.#repo.setAuthorRefreshState(authorId, {
-      ...latest.refresh,
-      lastAttemptAt: attemptedAt,
-      lastSuccessAt: now,
-      nextDueAt: nextAuthorRefreshAt(now, this.#random),
-      consecutiveFailures: 0,
-      lastError: undefined,
-      unavailableAt: undefined,
-    });
-    const avatarChanged = avatar.outcome === 'enqueued' || avatar.outcome === 'cancelled';
-    const changed = applied.changed || avatarChanged;
-    this.#logger.info('author refresh succeeded', {
-      authorId: updated.id,
-      extensionId: updated.extensionId,
-      authorNativeId: updated.authorNativeId,
-      authorIdentity: updated.authorIdentity,
-      trigger,
-      outcome: changed ? 'updated' : 'unchanged',
-      updatedPages: applied.interactionsUpdated,
-      avatarOutcome: avatar.outcome,
-      nextDueAt: updated.refresh.nextDueAt?.toISOString() ?? null,
-    });
-    return this.#summary({
-      ok: true,
-      outcome: changed ? 'updated' : 'unchanged',
-      trigger,
-      author: updated,
-      updatedPages: applied.interactionsUpdated,
-      profileChanged: applied.changed,
-      avatar,
-    });
   }
 
   async #recordUnavailable(
@@ -489,12 +682,34 @@ export class AuthorRefreshService {
     trigger: AuthorRefreshTrigger,
     error: unknown,
     credential: string,
+    account: SiloAccountRecord,
   ): Promise<AuthorRefreshSummary> {
     const now = this.#clock.now();
+    const retryHint = retryAfterHintMs(error);
+    if (retryHint !== undefined) {
+      // A silo's retry-after hint is account-wide: every author refreshed
+      // through this account waits, and the cooldown is persisted so a restart
+      // keeps honouring the provider's limit.
+      const current = (await this.#repo.getSiloAccount(account.id)) ?? account;
+      const until = new Date(now.getTime() + retryHint);
+      if (
+        current.refreshRetryAfterAt === undefined ||
+        current.refreshRetryAfterAt.getTime() < until.getTime()
+      ) {
+        await this.#repo.updateSiloAccount({ ...current, refreshRetryAfterAt: until });
+        this.#logger.warn('silo account author refresh retry-after honoured', {
+          siloAccountId: current.id,
+          extensionId: current.extensionId,
+          retryAfterMs: retryHint,
+          refreshRetryAfterAt: until.toISOString(),
+        });
+      }
+    }
     const latest = (await this.#repo.getAuthor(author.id)) ?? author;
     const failures = latest.refresh.consecutiveFailures + 1;
     const reason = scrubCredentialText(errorMessage(error), [credential]);
-    const nextDueAt = new Date(now.getTime() + authorRefreshRetryDelayMs(failures));
+    const delay = Math.max(authorRefreshRetryDelayMs(failures), retryHint ?? 0);
+    const nextDueAt = new Date(now.getTime() + delay);
     // A thrown error is a temporary failure: one minute, doubling, capped at
     // 24 hours, no attempt cap. An unavailable mark, once set, stays until a
     // success clears it; a transient failure does not revoke it.
@@ -538,21 +753,22 @@ export class AuthorRefreshService {
   }
 
   /**
-   * All silo accounts of the extension are candidates: prefer the earliest
-   * usable one (enabled, a stored credential, and that credential decrypts),
-   * skip the rest. A credential that cannot be decrypted is an account fault,
-   * recorded on that account so the admin view can ask for it again.
+   * Every enabled account of the extension whose stored credential decrypts, in
+   * connection order. Skipped accounts stay skipped: an undecryptable credential
+   * is an account fault recorded on that account for the admin view.
    */
-  async #chooseUsableAccount(
+  async #usableAccounts(
     extensionId: string,
-  ): Promise<{ readonly account: SiloAccountRecord; readonly credential: string } | undefined> {
-    for (const account of await this.#repo.listSiloAccounts()) {
+    accounts: readonly SiloAccountRecord[],
+  ): Promise<UsableAuthorRefreshAccount[]> {
+    const usable: UsableAuthorRefreshAccount[] = [];
+    for (const account of accounts) {
       if (account.extensionId !== extensionId) continue;
       if (account.disabledAt !== undefined) continue;
       if (account.credentialError !== undefined) continue;
       if (account.credential === '') continue;
       try {
-        return { account, credential: this.#cipher.decrypt(account.credential) };
+        usable.push({ account, credential: this.#cipher.decrypt(account.credential) });
       } catch (error) {
         if (!(error instanceof CredentialDecryptionError)) throw error;
         const latest = (await this.#repo.getSiloAccount(account.id)) ?? account;
@@ -569,7 +785,55 @@ export class AuthorRefreshService {
         }
       }
     }
-    return undefined;
+    return usable;
+  }
+
+  /**
+   * Reserve the earliest usable account that is neither cooling after a
+   * retry-after hint nor already refreshing. All usable accounts of the
+   * extension are candidates; a caller meeting every usable account busy waits
+   * for one to finish before its own request is sent.
+   */
+  async #acquireAccount(
+    extensionId: string,
+  ): Promise<AccountAcquisition> {
+    for (;;) {
+      const usable = await this.#usableAccounts(
+        extensionId,
+        await this.#repo.listSiloAccounts(),
+      );
+      if (usable.length === 0) return { kind: 'none' };
+      const now = this.#clock.now();
+      const notCooling = usable.filter(({ account }) => !accountCooling(account, now));
+      if (notCooling.length === 0) return { kind: 'cooling' };
+      const free = notCooling.find(({ account }) => !this.#accountInFlight.has(account.id));
+      if (free !== undefined) {
+        let release!: () => void;
+        const promise = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const reservation: AccountReservation = { promise, release };
+        this.#accountInFlight.set(free.account.id, reservation);
+        let released = false;
+        return {
+          kind: 'ok',
+          account: free.account,
+          credential: free.credential,
+          release: () => {
+            if (released) return;
+            released = true;
+            if (this.#accountInFlight.get(free.account.id) === reservation) {
+              this.#accountInFlight.delete(free.account.id);
+              reservation.release();
+            }
+          },
+        };
+      }
+      const waits = notCooling
+        .map(({ account }) => this.#accountInFlight.get(account.id)?.promise)
+        .filter((wait): wait is Promise<void> => wait !== undefined);
+      await Promise.race(waits);
+    }
   }
 
   #summary(input: {
@@ -599,6 +863,27 @@ export class AuthorRefreshService {
   }
 }
 
+/** The positive, finite retry-after hint of a silo error, when it carries one. */
+function retryAfterHintMs(error: unknown): number | undefined {
+  if (!(error instanceof SiloError)) return undefined;
+  const hint = error.retryAfterMs;
+  if (typeof hint !== 'number' || !Number.isFinite(hint) || hint <= 0) return undefined;
+  return hint;
+}
+
+/** Whether an account is still inside a provider-requested refresh cooldown. */
+function accountCooling(account: SiloAccountRecord, now: Date): boolean {
+  return (
+    account.refreshRetryAfterAt !== undefined &&
+    account.refreshRetryAfterAt.getTime() > now.getTime()
+  );
+}
+
+function positiveLimit(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.max(1, Math.floor(value));
+}
+
 function isUnavailable(result: unknown): boolean {
   return (
     typeof result === 'object' &&
@@ -613,3 +898,6 @@ function isOkProfileResult(result: unknown): result is Extract<AuthorProfileResu
   if (candidate.kind !== 'ok') return false;
   return typeof candidate.profile === 'object' && candidate.profile !== null;
 }
+
+export { AuthorRefreshScheduler, DEFAULT_AUTHOR_REFRESH_IDLE_MS } from './author-refresh-scheduler.ts';
+export type { AuthorRefreshSchedulerOptions } from './author-refresh-scheduler.ts';

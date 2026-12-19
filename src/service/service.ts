@@ -3,6 +3,7 @@ import { formatClientListenAddress, loadServiceSettings } from '../config/config
 import { S3AvatarStorage } from '../core/avatar-storage.ts';
 import { AvatarWorker } from '../core/avatar-worker.ts';
 import type { AuthorRefreshService } from '../core/author-refresh.ts';
+import { AuthorRefreshScheduler } from '../core/author-refresh-scheduler.ts';
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import type { CredentialCipher } from '../core/credential-cipher.ts';
@@ -68,6 +69,12 @@ export interface ServiceOptions {
   readonly discoveryIntervalMs?: number;
   /** Upper bound on the avatar loop's wait between checks. Defaults to 30 seconds. */
   readonly avatarIdleSleepMs?: number;
+  /** Upper bound on the author refresh loop's wait between due checks. Defaults to 60 seconds. */
+  readonly authorRefreshIdleSleepMs?: number;
+  /** The most due authors one automatic author refresh pass starts. Defaults to 10. */
+  readonly authorRefreshBatchSize?: number;
+  /** The most automatic author refreshes one pass keeps in flight together. Defaults to 4. */
+  readonly authorRefreshConcurrency?: number;
 }
 
 export interface ConfiguredServiceOptions
@@ -82,6 +89,8 @@ export class ConfiguredService {
   readonly pipeline: Pipeline;
   /** The shared author refresh service; the admin API and any scheduler use this instance. */
   readonly authorRefresh: AuthorRefreshService;
+  /** The automatic author refresh loop: wake timing only; policy lives on authorRefresh. */
+  readonly authorRefreshScheduler: AuthorRefreshScheduler;
   readonly scheduler: PollScheduler;
   readonly server: LuigiHttpServer;
   readonly lock: DataDirectoryLock;
@@ -100,6 +109,7 @@ export class ConfiguredService {
     repository: SqliteRepository;
     pipeline: Pipeline;
     scheduler: PollScheduler;
+    authorRefreshScheduler: AuthorRefreshScheduler;
     server: LuigiHttpServer;
     lock: DataDirectoryLock;
     address: BoundAddress;
@@ -114,6 +124,7 @@ export class ConfiguredService {
     this.pipeline = fields.pipeline;
     this.authorRefresh = fields.pipeline.authorRefresh;
     this.scheduler = fields.scheduler;
+    this.authorRefreshScheduler = fields.authorRefreshScheduler;
     this.server = fields.server;
     this.lock = fields.lock;
     this.address = fields.address;
@@ -142,6 +153,7 @@ export class ConfiguredService {
     await releaseOwned(
       {
         scheduler: this.scheduler,
+        authorRefreshScheduler: this.authorRefreshScheduler,
         deliveryLoop: this.#deliveryLoop,
         discoveryLoop: this.#discoveryLoop,
         ...(this.avatarWorker === undefined ? {} : { avatarWorker: this.avatarWorker }),
@@ -158,6 +170,7 @@ export class ConfiguredService {
 
 interface OwnedResources {
   readonly scheduler?: PollScheduler;
+  readonly authorRefreshScheduler?: AuthorRefreshScheduler;
   readonly deliveryLoop?: ScheduledLoop;
   readonly discoveryLoop?: ScheduledLoop;
   readonly avatarWorker?: AvatarWorker;
@@ -181,6 +194,7 @@ async function releaseOwned(
   controller.abort();
   const results = await Promise.allSettled([
     resources.scheduler?.stop(),
+    resources.authorRefreshScheduler?.stop(),
     resources.deliveryLoop?.stop(),
     resources.discoveryLoop?.stop(),
     resources.avatarWorker?.stop(),
@@ -221,6 +235,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
   let repository: SqliteRepository | undefined;
   let server: LuigiHttpServer | undefined;
   let scheduler: PollScheduler | undefined;
+  let authorRefreshScheduler: AuthorRefreshScheduler | undefined;
   let deliveryLoop: ScheduledLoop | undefined;
   let discoveryLoop: ScheduledLoop | undefined;
   let avatarWorker: AvatarWorker | undefined;
@@ -284,6 +299,12 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       ...(avatarStorage === undefined ? {} : { avatarStorage }),
       onAvatarWork: () => avatarWorker?.wake(),
       random: options.random,
+      ...(options.authorRefreshBatchSize === undefined
+        ? {}
+        : { authorRefreshBatchSize: options.authorRefreshBatchSize }),
+      ...(options.authorRefreshConcurrency === undefined
+        ? {}
+        : { authorRefreshConcurrency: options.authorRefreshConcurrency }),
     });
 
     if (avatarStorage !== undefined) {
@@ -312,7 +333,10 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       localBaseUrl: () => localUrl,
       basePath,
       logger,
-      onAccountsChanged: () => scheduler?.wake(),
+      onAccountsChanged: () => {
+        scheduler?.wake();
+        authorRefreshScheduler?.wake();
+      },
     });
     server = new LuigiHttpServer({
       pipeline,
@@ -373,10 +397,21 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       signal: controller.signal,
       waitUntil: options.waitUntil,
     });
+    authorRefreshScheduler = new AuthorRefreshScheduler({
+      authorRefresh: pipeline.authorRefresh,
+      clock,
+      logger,
+      signal: controller.signal,
+      waitUntil: options.waitUntil,
+      ...(options.authorRefreshIdleSleepMs === undefined
+        ? {}
+        : { idleSleepMs: options.authorRefreshIdleSleepMs }),
+    });
 
     scheduler.start();
     deliveryLoop.start();
     discoveryLoop.start();
+    authorRefreshScheduler.start();
     avatarWorker?.start();
 
     return new ConfiguredService({
@@ -384,6 +419,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       repository,
       pipeline,
       scheduler,
+      authorRefreshScheduler,
       server,
       lock,
       address,
@@ -395,7 +431,16 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
     });
   } catch (error) {
     await releaseOwned(
-      { scheduler, deliveryLoop, discoveryLoop, avatarWorker, server, repository, lock },
+      {
+        scheduler,
+        authorRefreshScheduler,
+        deliveryLoop,
+        discoveryLoop,
+        avatarWorker,
+        server,
+        repository,
+        lock,
+      },
       controller,
       logger,
       false,

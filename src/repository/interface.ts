@@ -59,6 +59,13 @@ export interface SiloAccountRecord {
    */
   readonly credentialError?: string;
   /**
+   * Earliest time this account may make another author refresh request, from a
+   * `SiloError.retryAfterMs` hint the silo sent for this account. Absent or in
+   * the past means no active provider-requested cooldown. Persisted so a restart
+   * keeps honouring the provider's limit.
+   */
+  readonly refreshRetryAfterAt?: Date;
+  /**
    * Periods of unrecoverable interaction loss reported by the extension and
    * merged by the poll pipeline. Kept on the account so the admin view can show
    * the gap after a restart as well as during the run that discovered it.

@@ -59,6 +59,10 @@ export interface WalkthroughOptions {
   readonly onAvatarWork?: () => void;
   /** Jitter source for author refresh due times. Defaults to Math.random. */
   readonly random?: () => number;
+  /** The most due authors one automatic author refresh pass starts. */
+  readonly authorRefreshBatchSize?: number;
+  /** The most automatic author refreshes one pass keeps in flight together. */
+  readonly authorRefreshConcurrency?: number;
   /** Supply the storage (for example SQLite) instead of the default in-memory repository. */
   readonly repo?: Repository;
   /** Supply the clock the supplied repository also uses. */
@@ -185,6 +189,12 @@ export async function walkthrough(options: WalkthroughOptions = {}): Promise<Wal
     ...(options.avatarStorage === undefined ? {} : { avatarStorage: options.avatarStorage }),
     ...(options.onAvatarWork === undefined ? {} : { onAvatarWork: options.onAvatarWork }),
     ...(options.random === undefined ? {} : { random: options.random }),
+    ...(options.authorRefreshBatchSize === undefined
+      ? {}
+      : { authorRefreshBatchSize: options.authorRefreshBatchSize }),
+    ...(options.authorRefreshConcurrency === undefined
+      ? {}
+      : { authorRefreshConcurrency: options.authorRefreshConcurrency }),
   });
 
   const account = await pipeline.connectAccount({

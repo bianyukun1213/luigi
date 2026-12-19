@@ -11,7 +11,7 @@ import { inTransaction } from './sqlite-transaction.ts';
  * versions so a database from any earlier build is refused without inspecting
  * its tables.
  */
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 /**
  * The fresh single-user schema.
@@ -36,7 +36,8 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      created_at         INTEGER NOT NULL,
      credential_error   TEXT,
      disabled_reason    TEXT,
-     loss_windows_json  TEXT
+     loss_windows_json  TEXT,
+     refresh_retry_after_at INTEGER
    ) STRICT`,
   `CREATE UNIQUE INDEX silo_accounts_identity
      ON silo_accounts (extension_id, identity_account)`,
