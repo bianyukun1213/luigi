@@ -9,6 +9,7 @@ import type {
   TargetRecord,
 } from '../repository/interface.ts';
 import { isActiveSyndicationMapping } from '../repository/interface.ts';
+import type { TaskView } from '../scheduling/task-registry.ts';
 
 /**
  * The server-rendered read-only views under the configured admin root (ticket 05).
@@ -56,9 +57,12 @@ export interface AdminExaminedView {
   readonly accountIdentity?: SiloIdentity;
 }
 
+/** One scheduled task as the Tasks tab shows it. */
+export type AdminTaskView = TaskView;
+
 /**
- * The admin tabs the shell can mark as current. Later tickets add `blocklist`
- * and `tasks` to {@link ADMIN_TABS} at their agreed positions.
+ * The admin tabs the shell can mark as current. The blocklist ticket adds
+ * `blocklist` to {@link ADMIN_TABS} at its agreed position.
  */
 export type AdminTabKey =
   | 'accounts'
@@ -81,8 +85,12 @@ export const ADMIN_TABS: readonly AdminTab[] = [
   { key: 'accounts', label: 'Accounts', path: '' },
   { key: 'interactions', label: 'Interactions', path: 'interactions' },
   { key: 'mappings', label: 'Mappings', path: 'mappings' },
+  { key: 'tasks', label: 'Tasks', path: 'tasks' },
   { key: 'own-sites', label: 'Own sites', path: 'own-sites' },
 ];
+
+/** How often the Tasks page refreshes itself, in seconds, while work is in flight. */
+export const TASKS_REFRESH_SECONDS = 2;
 
 /** The phrase shown for a propagatable interaction whose links matched no own site. */
 export const NO_TARGETS_EXPLANATION =
@@ -187,6 +195,75 @@ export function renderOwnSitesPage(ownSites: readonly string[], adminRoot = '/ad
       `<ul class="own-sites">${entries}</ul>`,
     adminRoot,
     'own-sites',
+  );
+}
+
+/**
+ * The five scheduled tasks with their enabled state, runtime state, next check
+ * and persisted due time, last pass facts, summary and error. The page carries
+ * a meta refresh only while some task is running or has a pending wake.
+ */
+export function renderTasksPage(
+  tasks: readonly AdminTaskView[],
+  adminRoot = '/admin',
+): string {
+  const rows =
+    tasks.length === 0
+      ? '<tr><td colspan="9">No scheduled tasks are registered.</td></tr>'
+      : tasks.map(renderTaskRow).join('');
+  const refreshing = tasks.some((task) => task.running || task.pendingWake);
+  return page(
+    'Scheduled tasks',
+    '<h1>Scheduled tasks</h1>' +
+      '<p class="intro">The background passes <code>luigi</code> runs in this process. ' +
+      'Runtime state — whether a pass is running or queued, when it last started and finished, ' +
+      'its last result and error, and the next check — is kept in memory and clears when the ' +
+      'service restarts. A next due time comes from persisted work.</p>' +
+      '<table class="tasks">' +
+      '<thead><tr>' +
+      '<th>Task</th><th>Enabled</th><th>State</th><th>Next check</th><th>Next due</th>' +
+      '<th>Last started</th><th>Last finished</th><th>Last result</th><th>Last error</th>' +
+      '</tr></thead>' +
+      `<tbody>${rows}</tbody>` +
+      '</table>',
+    adminRoot,
+    'tasks',
+    refreshing ? TASKS_REFRESH_SECONDS : undefined,
+  );
+}
+
+function renderTaskRow(task: AdminTaskView): string {
+  const state = task.running ? 'running' : task.pendingWake ? 'queued' : 'idle';
+  const enabled = task.enabled
+    ? '<span class="task-enabled enabled">enabled</span>'
+    : '<span class="task-enabled disabled">disabled</span>' +
+      (task.disabledReason === undefined
+        ? ''
+        : `<p class="disabled-reason">${escapeHtml(task.disabledReason)}</p>`);
+  const summary =
+    task.lastSummary === undefined
+      ? '<span class="never">no successful pass yet</span>'
+      : `<span class="task-summary">${escapeHtml(task.lastSummary)}</span>`;
+  const error =
+    task.lastError === undefined
+      ? '<span class="never">none</span>'
+      : `<span class="task-error">${escapeHtml(task.lastError)}</span>`;
+  const cadence =
+    task.kind === 'due-driven' ? 'due-driven, idle ceiling' : 'fixed interval';
+  return (
+    `<tr class="task" data-task-id="${escapeHtml(task.id)}">` +
+    `<td class="task-name"><span class="task-label">${escapeHtml(task.label)}</span> ` +
+    `<code class="task-id">${escapeHtml(task.id)}</code>` +
+    `<div class="task-meta">${cadence} ${escapeHtml(formatInterval(task.intervalMs))}</div></td>` +
+    `<td class="task-enabled">${enabled}</td>` +
+    `<td class="task-state"><span class="state ${state}">${state}</span></td>` +
+    `<td class="next-check">${timestamp(task.nextCheckAt, 'not scheduled')}</td>` +
+    `<td class="next-due">${timestamp(task.nextDueAt, 'no persisted due time')}</td>` +
+    `<td class="last-started">${timestamp(task.lastStartedAt, 'never')}</td>` +
+    `<td class="last-finished">${timestamp(task.lastFinishedAt, 'never')}</td>` +
+    `<td class="last-summary">${summary}</td>` +
+    `<td class="last-error">${error}</td>` +
+    '</tr>'
   );
 }
 
@@ -622,10 +699,14 @@ function page(
   content: string,
   adminRoot: string,
   activeTab: AdminTabKey,
+  refreshSeconds?: number,
 ): string {
   return (
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+    (refreshSeconds === undefined
+      ? ''
+      : `<meta http-equiv="refresh" content="${refreshSeconds}">`) +
     `<title>luigi admin — ${escapeHtml(title)}</title>` +
     '<style>' +
     'body{font-family:system-ui,sans-serif;margin:2rem;line-height:1.5}' +

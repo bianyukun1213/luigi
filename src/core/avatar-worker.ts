@@ -19,7 +19,11 @@ import type {
   SiloAccountRecord,
 } from '../repository/interface.ts';
 import { NoSuchRecordError } from '../repository/errors.ts';
-import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
+import type {
+  ScheduledLoopStatus,
+  ScheduledLoopWakeOptions,
+  WaitUntil,
+} from '../scheduling/scheduled-loop.ts';
 import { ScheduledLoop } from '../scheduling/scheduled-loop.ts';
 
 /**
@@ -860,8 +864,13 @@ export class AvatarWorker {
     this.#loop.start();
   }
 
-  wake(): void {
-    this.#loop.wake();
+  wake(options?: ScheduledLoopWakeOptions): void {
+    this.#loop.wake(options);
+  }
+
+  /** The loop's observable runtime state. */
+  status(): ScheduledLoopStatus {
+    return this.#loop.status();
   }
 
   async stop(): Promise<void> {

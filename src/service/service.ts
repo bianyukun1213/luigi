@@ -2,8 +2,10 @@ import type { Configuration } from '../config/configuration.ts';
 import { formatClientListenAddress, loadServiceSettings } from '../config/configuration.ts';
 import { S3AvatarStorage } from '../core/avatar-storage.ts';
 import { AvatarWorker } from '../core/avatar-worker.ts';
+import { DEFAULT_AVATAR_IDLE_SLEEP_MS } from '../core/avatar-worker.ts';
 import type { AuthorRefreshService } from '../core/author-refresh.ts';
 import { AuthorRefreshScheduler } from '../core/author-refresh-scheduler.ts';
+import { DEFAULT_AUTHOR_REFRESH_IDLE_MS } from '../core/author-refresh-scheduler.ts';
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import type { CredentialCipher } from '../core/credential-cipher.ts';
@@ -24,9 +26,17 @@ import type { BoundAddress } from '../http/http-server.ts';
 import { LuigiHttpServer } from '../http/http-server.ts';
 import { AdminSurface } from '../http/admin.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
-import { PollScheduler } from '../scheduling/poll-scheduler.ts';
+import { DEFAULT_POLL_IDLE_SLEEP_MS, PollScheduler } from '../scheduling/poll-scheduler.ts';
 import { ScheduledLoop } from '../scheduling/scheduled-loop.ts';
 import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
+import {
+  TaskRegistry,
+  summarizeAuthorRefresh,
+  summarizeAvatars,
+  summarizeDelivery,
+  summarizeDiscovery,
+  summarizePoll,
+} from '../scheduling/task-registry.ts';
 import { DataDirectoryLock } from './data-directory-lock.ts';
 
 /** How often the h-feed crawler refreshes the syndication mapping store. */
@@ -242,7 +252,8 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
   const controller = new AbortController();
 
   try {
-    repository = new SqliteRepository({ dataDirectory: config.dataDir, clock, logger });
+    const store = new SqliteRepository({ dataDirectory: config.dataDir, clock, logger });
+    repository = store;
 
     const guardedOptions = {
       isAddressAllowed: options.isAddressAllowed,
@@ -307,21 +318,9 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
         : { authorRefreshConcurrency: options.authorRefreshConcurrency }),
     });
 
-    if (avatarStorage !== undefined) {
-      avatarWorker = new AvatarWorker({
-        repo: repository,
-        uploader: avatarStorage,
-        registry,
-        credentialCipher: options.credentialCipher,
-        fetch: extensionFetch,
-        clock,
-        logger,
-        signal: controller.signal,
-        idleSleepMs: options.avatarIdleSleepMs,
-        waitUntil: options.waitUntil,
-      });
-    }
-
+    // Built before the admin surface so the Tasks tab reads one registry the
+    // service fills as it creates each loop below.
+    const tasks = new TaskRegistry();
     let localUrl = `http://${formatClientListenAddress(config.listen)}`;
     const basePath = publicBasePath(config.publicUrl);
     const admin = new AdminSurface({
@@ -337,6 +336,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
         scheduler?.wake();
         authorRefreshScheduler?.wake();
       },
+      tasks,
     });
     server = new LuigiHttpServer({
       pipeline,
@@ -355,7 +355,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       port: address.port,
     })}`;
 
-    scheduler = new PollScheduler({
+    const pollScheduler = new PollScheduler({
       repo: repository,
       registry,
       clock,
@@ -366,15 +366,37 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       waitUntil: options.waitUntil,
       idleSleepMs: options.idleSleepMs,
     });
+    scheduler = pollScheduler;
+    tasks.register({
+      id: 'poll',
+      label: 'Account poll',
+      enabled: true,
+      kind: 'due-driven',
+      intervalMs: options.idleSleepMs ?? DEFAULT_POLL_IDLE_SLEEP_MS,
+      loop: pollScheduler,
+      nextDueAt: () => pollScheduler.nextDueAt(),
+      summarize: summarizePoll,
+    });
 
-    deliveryLoop = new ScheduledLoop({
+    const deliveryIntervalMs = Math.max(1, options.deliveryIntervalMs ?? 30_000);
+    const delivery = new ScheduledLoop({
       run: () => pipeline.deliverPending(),
-      intervalMs: Math.max(1, options.deliveryIntervalMs ?? 30_000),
+      intervalMs: deliveryIntervalMs,
       failureMessage: 'a delivery pass failed',
       clock,
       logger,
       signal: controller.signal,
       waitUntil: options.waitUntil,
+    });
+    deliveryLoop = delivery;
+    tasks.register({
+      id: 'delivery',
+      label: 'Webmention delivery',
+      enabled: true,
+      kind: 'fixed',
+      intervalMs: deliveryIntervalMs,
+      loop: delivery,
+      summarize: summarizeDelivery,
     });
     const crawler = new DiscoveryCrawler({
       pipeline,
@@ -385,28 +407,90 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       logger,
       signal: controller.signal,
     });
-    discoveryLoop = new ScheduledLoop({
+    const discoveryIntervalMs = Math.max(
+      1,
+      options.discoveryIntervalMs ?? DEFAULT_DISCOVERY_INTERVAL_MS,
+    );
+    const discovery = new ScheduledLoop({
       run: async () => {
         const result = await crawler.run();
         logger.info('discovery run complete', { ...result });
+        return result;
       },
-      intervalMs: Math.max(1, options.discoveryIntervalMs ?? DEFAULT_DISCOVERY_INTERVAL_MS),
+      intervalMs: discoveryIntervalMs,
       failureMessage: 'a discovery run failed',
       clock,
       logger,
       signal: controller.signal,
       waitUntil: options.waitUntil,
     });
-    authorRefreshScheduler = new AuthorRefreshScheduler({
+    discoveryLoop = discovery;
+    tasks.register({
+      id: 'discovery',
+      label: 'Own-site discovery',
+      enabled: true,
+      kind: 'fixed',
+      intervalMs: discoveryIntervalMs,
+      loop: discovery,
+      summarize: summarizeDiscovery,
+    });
+    const authorRefreshIdleMs =
+      options.authorRefreshIdleSleepMs ?? DEFAULT_AUTHOR_REFRESH_IDLE_MS;
+    const authorScheduler = new AuthorRefreshScheduler({
       authorRefresh: pipeline.authorRefresh,
       clock,
       logger,
       signal: controller.signal,
       waitUntil: options.waitUntil,
-      ...(options.authorRefreshIdleSleepMs === undefined
-        ? {}
-        : { idleSleepMs: options.authorRefreshIdleSleepMs }),
+      idleSleepMs: authorRefreshIdleMs,
     });
+    authorRefreshScheduler = authorScheduler;
+    tasks.register({
+      id: 'author-refresh',
+      label: 'Author refresh',
+      enabled: true,
+      kind: 'due-driven',
+      intervalMs: authorRefreshIdleMs,
+      loop: authorScheduler,
+      nextDueAt: () => authorScheduler.nextDueAt(),
+      summarize: summarizeAuthorRefresh,
+    });
+
+    const avatarIdleMs = options.avatarIdleSleepMs ?? DEFAULT_AVATAR_IDLE_SLEEP_MS;
+    if (avatarStorage !== undefined) {
+      const worker = new AvatarWorker({
+        repo: repository,
+        uploader: avatarStorage,
+        registry,
+        credentialCipher: options.credentialCipher,
+        fetch: extensionFetch,
+        clock,
+        logger,
+        signal: controller.signal,
+        idleSleepMs: avatarIdleMs,
+        waitUntil: options.waitUntil,
+      });
+      avatarWorker = worker;
+      tasks.register({
+        id: 'avatars',
+        label: 'Avatar jobs',
+        enabled: true,
+        kind: 'due-driven',
+        intervalMs: avatarIdleMs,
+        loop: worker,
+        nextDueAt: () => store.nextAvatarJobAt(),
+        summarize: summarizeAvatars,
+      });
+    } else {
+      tasks.register({
+        id: 'avatars',
+        label: 'Avatar jobs',
+        enabled: false,
+        kind: 'due-driven',
+        intervalMs: avatarIdleMs,
+        disabledReason: 'Avatar storage is not configured, so avatar jobs are not enabled.',
+      });
+    }
 
     scheduler.start();
     deliveryLoop.start();
