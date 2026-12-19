@@ -593,6 +593,7 @@ export function telegramNormalize(
   ]);
   const profile = telegramAuthorProfile(message);
   const avatar = item.avatar;
+  const authorNativeId = telegramAuthorNativeId(message);
   const hasProfile =
     profile.displayName !== undefined ||
     profile.handle !== undefined ||
@@ -600,6 +601,7 @@ export function telegramNormalize(
     avatar !== undefined;
   return {
     authorIdentity: telegramAuthorIdentity(message),
+    ...(authorNativeId === undefined ? {} : { authorNativeId }),
     // Every comment resolved against this subject shares the subject channel
     // post's channel chat id for channel-scoped bookkeeping. The discussion
     // group's own chat id is not the channel scope.
@@ -1149,6 +1151,18 @@ function telegramAuthorIdentity(message: TelegramMessage): string {
       : `telegram:chat:${message.sender_chat.id}`;
   }
   return 'telegram:unknown';
+}
+
+/**
+ * The stable native id of a Telegram user author: the numeric user id as a
+ * string. Channel and group `sender_chat` identities are excluded from author
+ * records in this version, so they supply none.
+ */
+function telegramAuthorNativeId(message: TelegramMessage): string | undefined {
+  if (isRecord(message.from) && isSafeInteger(message.from.id)) {
+    return String(message.from.id);
+  }
+  return undefined;
 }
 
 // -- author profiles and avatars ----------------------------------------------

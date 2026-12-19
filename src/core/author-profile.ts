@@ -13,6 +13,16 @@ export interface AuthorProfileText {
   readonly authorProfileUrl?: string;
 }
 
+/**
+ * The same three current profile values as stored on an author record, where
+ * the field names carry no `author` prefix.
+ */
+export interface AuthorProfileValues {
+  readonly displayName?: string;
+  readonly handle?: string;
+  readonly profileUrl?: string;
+}
+
 function trimmedOrAbsent(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
@@ -56,5 +66,37 @@ export function withoutAuthorProfile<T extends AuthorProfileText>(
   void authorDisplayName;
   void authorHandle;
   void authorProfileUrl;
+  return rest;
+}
+
+/** Map one observation's trimmed snapshot text onto the author record's field names. */
+export function authorProfileFromSnapshot(snapshot: AuthorProfileText): AuthorProfileValues {
+  return {
+    ...(snapshot.authorDisplayName === undefined ? {} : { displayName: snapshot.authorDisplayName }),
+    ...(snapshot.authorHandle === undefined ? {} : { handle: snapshot.authorHandle }),
+    ...(snapshot.authorProfileUrl === undefined ? {} : { profileUrl: snapshot.authorProfileUrl }),
+  };
+}
+
+/** Whether an author record already carries exactly these latest profile values. */
+export function sameAuthorProfileValues(
+  left: AuthorProfileValues,
+  right: AuthorProfileValues,
+): boolean {
+  return (
+    left.displayName === right.displayName &&
+    left.handle === right.handle &&
+    left.profileUrl === right.profileUrl
+  );
+}
+
+/** Drop the previous latest profile values so an absent new value clears them. */
+export function withoutAuthorProfileValues<T extends AuthorProfileValues>(
+  record: T,
+): Omit<T, keyof AuthorProfileValues> {
+  const { displayName, handle, profileUrl, ...rest } = record;
+  void displayName;
+  void handle;
+  void profileUrl;
   return rest;
 }

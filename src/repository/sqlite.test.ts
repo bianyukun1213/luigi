@@ -93,6 +93,7 @@ test('a fresh database holds only the single-user tables, with no user or owner 
   const tables = schemaObjectNames(repo.databaseFile, 'table');
   assert.deepEqual(tables, [
     'account_blocklist',
+    'authors',
     'avatar_jobs',
     'crawled_pages',
     'discovery_state',
@@ -120,8 +121,10 @@ test('a fresh database holds only the single-user tables, with no user or owner 
 
   const indexes = schemaObjectNames(repo.databaseFile, 'index');
   assert.deepEqual(indexes, [
+    'authors_extension_native_id',
     'avatar_jobs_due',
     'interactions_account',
+    'interactions_author',
     'interactions_silo_item',
     'silo_accounts_identity',
     'syndication_mappings_own_site',
@@ -135,7 +138,14 @@ test('a database from an earlier schema is refused until its operator deletes it
   const { dataDirectory, open } = storage(t);
   writeUnrecognisedDatabase(dataDirectory);
 
-  assert.throws(() => open(), /Delete the data directory/);
+  assert.throws(
+    () => open(),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message.includes(dataDirectory) &&
+      error.message.includes('Delete the data directory'),
+    'the refusal names the data directory to delete',
+  );
 
   const tables = schemaObjectNames(join(dataDirectory, DEFAULT_DATABASE_FILE), 'table');
   assert.deepEqual(tables, ['old_data'], 'the refused schema is untouched');
@@ -143,6 +153,8 @@ test('a database from an earlier schema is refused until its operator deletes it
   rmSync(dataDirectory, { recursive: true, force: true });
   const recreated = open();
   assert.equal(recreated.schemaVersion, SCHEMA_VERSION);
+  assert.deepEqual(await recreated.listSiloAccounts(), [], 'the fresh database holds no old rows');
+  assert.deepEqual(await recreated.listAuthors(), [], 'the fresh database holds no old authors');
 });
 
 /** The tables or indexes a database file holds, without the SQLite internals. */
@@ -167,7 +179,7 @@ function writeUnrecognisedDatabase(dataDirectory: string): void {
       CREATE TABLE old_data (
         id TEXT PRIMARY KEY
       ) STRICT;
-      PRAGMA user_version = 9;
+      PRAGMA user_version = ${SCHEMA_VERSION - 1};
     `);
   });
 }

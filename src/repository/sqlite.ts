@@ -16,6 +16,7 @@ import { DELIVERY_STATES, SOURCE_PAGE_STATES } from './interface.ts';
 import type {
   AccountBlocklistEntryRecord,
   AddBlocklistEntryResult,
+  AuthorRecord,
   AvatarJobRecord,
   BlocklistEntryKey,
   CrawledPageRecord,
@@ -23,7 +24,9 @@ import type {
   DiscoveryStateRecord,
   InteractionRecord,
   ListAccountBlocklistOptions,
+  ListAuthorsOptions,
   ListSyndicationMappingsOptions,
+  NewAuthor,
   NewAvatarJob,
   NewInteraction,
   NewSiloAccount,
@@ -36,7 +39,7 @@ import type {
   SyndicationMappingRecord,
   TargetRecord,
 } from './interface.ts';
-import { AVATAR_JOB_MODES, compareAccountBlocklistEntries } from './interface.ts';
+import { AVATAR_JOB_MODES, compareAccountBlocklistEntries, compareAuthors } from './interface.ts';
 import { SCHEMA_VERSION, initializeSchema } from './schema.ts';
 import type { Row } from './sqlite-values.ts';
 import {
@@ -232,21 +235,109 @@ export class SqliteRepository implements Repository {
     });
   }
 
-  // -- interactions ----------------------------------------------------------
+  // -- authors ---------------------------------------------------------------
 
-  async createInteraction(interaction: NewInteraction): Promise<InteractionRecord> {
+  async createAuthor(author: NewAuthor): Promise<AuthorRecord> {
     return this.#write(() => {
       const id = this.#newId();
       const now = toEpoch(this.#clock.now());
       try {
         this.#db
           .prepare(
+            `INSERT INTO authors
+               (id, extension_id, author_native_id, author_identity,
+                display_name, handle, profile_url, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            id,
+            author.extensionId,
+            author.authorNativeId,
+            author.authorIdentity,
+            bindText(author.displayName),
+            bindText(author.handle),
+            bindText(author.profileUrl),
+            now,
+            now,
+          );
+      } catch (error) {
+        if (!isUniqueViolationOn(error, 'authors.extension_id, authors.author_native_id')) {
+          throw error;
+        }
+        throw new UniqueViolationError(
+          'author',
+          `${author.extensionId} ${author.authorNativeId}`,
+        );
+      }
+      return this.#must(this.#readAuthor(id), 'author', id);
+    });
+  }
+
+  async getAuthor(id: string): Promise<AuthorRecord | undefined> {
+    return this.#readAuthor(id);
+  }
+
+  async findAuthorByNativeId(
+    extensionId: string,
+    authorNativeId: string,
+  ): Promise<AuthorRecord | undefined> {
+    const row = this.#one(
+      'SELECT * FROM authors WHERE extension_id = ? AND author_native_id = ?',
+      extensionId,
+      authorNativeId,
+    );
+    return row === undefined ? undefined : toAuthor(row);
+  }
+
+  async listAuthors(options: ListAuthorsOptions = {}): Promise<AuthorRecord[]> {
+    const rows =
+      options.extensionId === undefined
+        ? this.#all('SELECT * FROM authors')
+        : this.#all('SELECT * FROM authors WHERE extension_id = ?', options.extensionId);
+    return rows.map(toAuthor).sort(compareAuthors);
+  }
+
+  async updateAuthor(author: AuthorRecord): Promise<void> {
+    await this.#write(() => {
+      const result = this.#db
+        .prepare(
+          `UPDATE authors SET
+             extension_id = ?, author_native_id = ?, author_identity = ?,
+             display_name = ?, handle = ?, profile_url = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          author.extensionId,
+          author.authorNativeId,
+          author.authorIdentity,
+          bindText(author.displayName),
+          bindText(author.handle),
+          bindText(author.profileUrl),
+          toEpoch(this.#clock.now()),
+          author.id,
+        );
+      requireChanged(result, 'author', author.id);
+    });
+  }
+
+  // -- interactions ----------------------------------------------------------
+
+  async createInteraction(interaction: NewInteraction): Promise<InteractionRecord> {
+    return this.#write(() => {
+      const id = this.#newId();
+      const now = toEpoch(this.#clock.now());
+      if (interaction.authorId !== undefined && this.#readAuthor(interaction.authorId) === undefined) {
+        throw new NoSuchRecordError('author', interaction.authorId);
+      }
+      try {
+        this.#db
+          .prepare(
             `INSERT INTO interactions
-               (id, silo_account_id, silo_item_id, kind, author_identity,
+               (id, silo_account_id, silo_item_id, kind, author_identity, author_id,
                 author_display_name, author_handle, author_profile_url,
                 author_avatar_url, avatar_version, body,
                 silo_url, published_at, links_json, content_hash, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -254,6 +345,7 @@ export class SqliteRepository implements Repository {
             interaction.siloItemId,
             interaction.kind,
             interaction.authorIdentity,
+            bindText(interaction.authorId),
             bindText(interaction.authorDisplayName),
             bindText(interaction.authorHandle),
             bindText(interaction.authorProfileUrl),
@@ -305,10 +397,13 @@ export class SqliteRepository implements Repository {
 
   async updateInteraction(interaction: InteractionRecord): Promise<void> {
     await this.#write(() => {
+      if (interaction.authorId !== undefined && this.#readAuthor(interaction.authorId) === undefined) {
+        throw new NoSuchRecordError('author', interaction.authorId);
+      }
       const result = this.#db
         .prepare(
             `UPDATE interactions SET
-             silo_account_id = ?, silo_item_id = ?, kind = ?, author_identity = ?,
+             silo_account_id = ?, silo_item_id = ?, kind = ?, author_identity = ?, author_id = ?,
              author_display_name = ?, author_handle = ?, author_profile_url = ?,
              author_avatar_url = ?, avatar_version = ?, body = ?, silo_url = ?,
              published_at = ?, links_json = ?, content_hash = ?,
@@ -320,6 +415,7 @@ export class SqliteRepository implements Repository {
           interaction.siloItemId,
           interaction.kind,
           interaction.authorIdentity,
+          bindText(interaction.authorId),
           bindText(interaction.authorDisplayName),
           bindText(interaction.authorHandle),
           bindText(interaction.authorProfileUrl),
@@ -882,6 +978,11 @@ export class SqliteRepository implements Repository {
     return row === undefined ? undefined : toSiloAccount(row);
   }
 
+  #readAuthor(id: string): AuthorRecord | undefined {
+    const row = this.#one('SELECT * FROM authors WHERE id = ?', id);
+    return row === undefined ? undefined : toAuthor(row);
+  }
+
   #readInteraction(id: string): InteractionRecord | undefined {
     const row = this.#one('SELECT * FROM interactions WHERE id = ?', id);
     return row === undefined ? undefined : toInteraction(row);
@@ -969,12 +1070,14 @@ function toInteraction(row: Row): InteractionRecord {
   const authorHandle = optionalTextAt(row, 'author_handle');
   const authorProfileUrl = optionalTextAt(row, 'author_profile_url');
   const authorAvatarUrl = optionalTextAt(row, 'author_avatar_url');
+  const authorId = optionalTextAt(row, 'author_id');
   return {
     id: textAt(row, 'id'),
     siloAccountId: textAt(row, 'silo_account_id'),
     siloItemId: textAt(row, 'silo_item_id'),
     kind: oneOfAt(row, 'kind', INTERACTION_KINDS),
     authorIdentity: textAt(row, 'author_identity'),
+    ...(authorId === undefined ? {} : { authorId }),
     ...(authorDisplayName === undefined ? {} : { authorDisplayName }),
     ...(authorHandle === undefined ? {} : { authorHandle }),
     ...(authorProfileUrl === undefined ? {} : { authorProfileUrl }),
@@ -985,6 +1088,23 @@ function toInteraction(row: Row): InteractionRecord {
     publishedAt: instantAt(row, 'published_at'),
     links: jsonAt<LinkRef[]>(row, 'links_json'),
     contentHash: textAt(row, 'content_hash'),
+    createdAt: instantAt(row, 'created_at'),
+    updatedAt: instantAt(row, 'updated_at'),
+  };
+}
+
+function toAuthor(row: Row): AuthorRecord {
+  const displayName = optionalTextAt(row, 'display_name');
+  const handle = optionalTextAt(row, 'handle');
+  const profileUrl = optionalTextAt(row, 'profile_url');
+  return {
+    id: textAt(row, 'id'),
+    extensionId: textAt(row, 'extension_id'),
+    authorNativeId: textAt(row, 'author_native_id'),
+    authorIdentity: textAt(row, 'author_identity'),
+    ...(displayName === undefined ? {} : { displayName }),
+    ...(handle === undefined ? {} : { handle }),
+    ...(profileUrl === undefined ? {} : { profileUrl }),
     createdAt: instantAt(row, 'created_at'),
     updatedAt: instantAt(row, 'updated_at'),
   };

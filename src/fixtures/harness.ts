@@ -113,6 +113,8 @@ export interface ItemSpec {
   readonly id?: string;
   readonly classified?: Classification | string;
   readonly author?: string;
+  /** Extension-supplied stable author native id; absent keeps per-interaction behaviour. */
+  readonly nativeId?: string;
   readonly body?: string;
   readonly siloUrl?: string;
   readonly publishedAt?: Date | string;
@@ -132,6 +134,7 @@ export function item(spec: ItemSpec = {}): FakeItem {
     classification: spec.classified === undefined ? 'like-of' : spec.classified,
     normalized: {
       authorIdentity: spec.author ?? '@bob@fake.example',
+      ...(spec.nativeId === undefined ? {} : { authorNativeId: spec.nativeId }),
       body: spec.body ?? 'What a lovely post.',
       siloUrl: spec.siloUrl ?? 'https://fake.example/@bob/1',
       publishedAt: new Date(spec.publishedAt ?? '2026-01-01T00:00:00.000Z'),

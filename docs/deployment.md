@@ -254,6 +254,39 @@ transient photo lookup or download failures leave the comment recorded and
 delivered, with a durable retry job that later uses the account's current
 credential.
 
+## Authors
+
+One durable author record is kept per `(extensionId, author native id)` when a
+non-own interaction is recorded with an extension-supplied native id. Every silo
+account of the extension shares the record, and the record remains after all of
+its source pages are tombstoned. It holds only the latest display name, handle
+and profile URL (absent when the latest observation omitted them); no alias
+history is stored. Own posts, refused observations and extensions without a
+native id create no author record. Interactions keep rendering their own
+profile snapshot.
+
+All routes sit under the configured admin root and use the existing
+`adminToken` header or cookie authentication. No new admin web page exists.
+
+- `GET <admin root>/api/authors[?extension=<id>]` lists recorded authors in
+  deterministic `(extensionId, authorNativeId)` order, optionally filtered to
+  one extension. Each entry is
+  `{"id":"…","extensionId":"…","authorNativeId":"…","authorIdentity":"…","displayName":"…","handle":null,"profileUrl":null,"createdAt":"…","updatedAt":"…"}`;
+  the response is `{"count":1,"authors":[…]}`. Absent profile values are
+  `null`.
+
+The CLI reads the same route as a client of the running service:
+
+```sh
+node src/cli.ts authors list --config ./luigi.config.json
+node src/cli.ts authors list --extension mastodon --config ./luigi.config.json
+```
+
+It prints one line per author as `<extensionId> <authorNativeId>
+<authorIdentity>` followed by `displayName="…"`, `handle="…"` and
+`profileUrl="…"` for whichever current values exist, in service order. An empty
+list prints `no authors`, or `no authors for <extension>` when filtered.
+
 ## Account blocklist
 
 Each **channel scope** can carry an account blocklist of exact canonical

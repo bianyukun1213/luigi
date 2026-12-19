@@ -293,6 +293,7 @@ node src/cli.ts import-mappings ./mappings.json --config ./luigi.config.json
 node src/cli.ts blocklist add <scope> <authorIdentity> --config ./luigi.config.json
 node src/cli.ts blocklist list [<scope>] --config ./luigi.config.json
 node src/cli.ts blocklist remove <scope> <authorIdentity> --config ./luigi.config.json
+node src/cli.ts authors list [--extension <id>] --config ./luigi.config.json
 ```
 
 `connect` follows the extension's declared credential flow. A redirect flow
@@ -313,6 +314,15 @@ order and says so when empty; add and remove print confirmations. Invalid input
 or an API error exits non-zero with the problem named. Writes take effect for
 the next poll without a restart and survive a service restart; see
 [`docs/deployment.md`](docs/deployment.md#account-blocklist).
+
+`authors list` reads the authors recorded for non-own interactions that carry
+an extension-supplied author native id, optionally filtered to one extension.
+It prints one line per author in deterministic extension id then native id
+order: `<extensionId> <authorNativeId> <authorIdentity>` followed by
+`displayName="…"`, `handle="…"` and `profileUrl="…"` for whichever current
+values exist. An empty list prints `no authors` (or
+`no authors for <extension>` when filtered). It is a read-only client of the
+running service's authenticated admin API.
 
 ### Local demonstration and logs
 

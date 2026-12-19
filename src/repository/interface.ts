@@ -13,8 +13,9 @@ import type { InteractionKind } from '../core/interaction-types.ts';
  * detail: the pipeline relies on `(extension, identity account)` being unique
  * globally, on `(silo account, silo item id)` and
  * `(source page, target url)` being unique, on one source page per interaction,
- * and on a source page's opaque identifier being unique. Silently accepting a
- * second row is how a duplicate mention starts.
+ * on a source page's opaque identifier being unique, and on one author per
+ * `(extension, author native id)`. Silently accepting a second row is how a
+ * duplicate mention starts.
  */
 
 export interface SiloAccountRecord {
@@ -73,6 +74,12 @@ export interface InteractionRecord {
    * classified as nothing gets no record at all (ADR-0008). */
   readonly kind: InteractionKind;
   readonly authorIdentity: string;
+  /**
+   * The shared author record this interaction belongs to, when the extension
+   * supplied a stable author native id. Absent for extensions without one.
+   * The interaction keeps its own rendered profile snapshot either way.
+   */
+  readonly authorId?: string;
   /** Presentation data captured with the interaction; undefined when absent or empty. */
   readonly authorDisplayName?: string;
   readonly authorHandle?: string;
@@ -93,6 +100,52 @@ export interface InteractionRecord {
   readonly contentHash: string;
   readonly createdAt: Date;
   readonly updatedAt: Date;
+}
+
+/**
+ * One durable author record: the latest observed profile of one silo author,
+ * keyed within an extension by the extension's opaque author native id. Every
+ * silo account of the extension shares the record, and it survives the
+ * tombstoning of all of its source pages.
+ *
+ * The three text fields hold the latest observed values only; an absent value
+ * means the page falls through display name, handle and author identity. Avatar
+ * work and refresh bookkeeping are added by later tickets and own the same row.
+ */
+export interface AuthorRecord {
+  readonly id: string;
+  readonly extensionId: string;
+  /** Extension-supplied stable native id, unique within the extension. */
+  readonly authorNativeId: string;
+  /** The canonical comparable author identity derived from the native id. */
+  readonly authorIdentity: string;
+  readonly displayName?: string;
+  readonly handle?: string;
+  readonly profileUrl?: string;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+/** The fields a caller supplies when recording a new author. */
+export type NewAuthor = Omit<AuthorRecord, 'id' | 'createdAt' | 'updatedAt'>;
+
+export interface ListAuthorsOptions {
+  /** Return only authors recorded for this extension id. */
+  readonly extensionId?: string;
+}
+
+/**
+ * The one author listing order both repositories share: extension id, then
+ * author native id, all ascending by code unit.
+ */
+export function compareAuthors(
+  left: Pick<AuthorRecord, 'extensionId' | 'authorNativeId'>,
+  right: Pick<AuthorRecord, 'extensionId' | 'authorNativeId'>,
+): number {
+  return (
+    compareText(left.extensionId, right.extensionId) ||
+    compareText(left.authorNativeId, right.authorNativeId)
+  );
 }
 
 /**
@@ -328,6 +381,22 @@ export interface Repository {
   getSiloAccount(id: string): Promise<SiloAccountRecord | undefined>;
   listSiloAccounts(): Promise<SiloAccountRecord[]>;
   updateSiloAccount(account: SiloAccountRecord): Promise<void>;
+
+  // Authors.
+  /**
+   * Insert a new author. Throws `UniqueViolationError` when
+   * `(extensionId, authorNativeId)` is already recorded.
+   */
+  createAuthor(author: NewAuthor): Promise<AuthorRecord>;
+  getAuthor(id: string): Promise<AuthorRecord | undefined>;
+  findAuthorByNativeId(
+    extensionId: string,
+    authorNativeId: string,
+  ): Promise<AuthorRecord | undefined>;
+  /** Authors in `(extensionId, authorNativeId)` ascending order, optionally filtered. */
+  listAuthors(options?: ListAuthorsOptions): Promise<AuthorRecord[]>;
+  /** Replace an author by id. Throws `NoSuchRecordError` when it is gone. */
+  updateAuthor(author: AuthorRecord): Promise<void>;
 
   // Interactions.
   createInteraction(interaction: NewInteraction): Promise<InteractionRecord>;

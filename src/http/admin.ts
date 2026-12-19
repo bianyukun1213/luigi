@@ -16,6 +16,7 @@ import {
 import type { CredentialFlow } from '../extension/interface.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
+  AuthorRecord,
   DeliveryState,
   InteractionRecord,
   Repository,
@@ -59,6 +60,22 @@ export interface AdminExtensionView {
   readonly id: string;
   readonly displayName: string;
   readonly credentialFlow: CredentialFlow;
+}
+
+/**
+ * One author in the admin JSON listing: only the current stored profile
+ * values, the stable ids and the record timestamps. No alias history exists.
+ */
+export interface AdminAuthorView {
+  readonly id: string;
+  readonly extensionId: string;
+  readonly authorNativeId: string;
+  readonly authorIdentity: string;
+  readonly displayName: string | null;
+  readonly handle: string | null;
+  readonly profileUrl: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
 }
 
 export interface AdminSurfaceOptions {
@@ -416,6 +433,33 @@ export class AdminSurface {
         activeCount: mappings.filter(isActiveSyndicationMapping).length,
         lastDiscoveryAt: discovery.lastRunAt?.toISOString() ?? null,
         mappings,
+      });
+      return;
+    }
+
+    if (pathname === '/admin/api/authors') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        methodNotAllowed(response, method, 'GET, HEAD');
+        return;
+      }
+      const rawFilter = url.searchParams.has('extension')
+        ? url.searchParams.get('extension')
+        : url.searchParams.has('extensionId')
+          ? url.searchParams.get('extensionId')
+          : undefined;
+      let extensionId: string | undefined;
+      if (rawFilter !== undefined && rawFilter !== null) {
+        extensionId = rawFilter.trim();
+        if (extensionId === '') {
+          throw new HttpRequestError(400, 'extension must be a non-empty string');
+        }
+      }
+      const authors = await this.#repository.listAuthors(
+        extensionId === undefined ? {} : { extensionId },
+      );
+      sendJson(response, method, 200, {
+        count: authors.length,
+        authors: authors.map(authorJson),
       });
       return;
     }
@@ -897,6 +941,20 @@ function blocklistEntryJson(entry: BlocklistEntry): {
     channelKey: entry.scope.channelKey,
     authorIdentity: entry.authorIdentity,
     createdAt: entry.createdAt.toISOString(),
+  };
+}
+
+function authorJson(author: AuthorRecord): AdminAuthorView {
+  return {
+    id: author.id,
+    extensionId: author.extensionId,
+    authorNativeId: author.authorNativeId,
+    authorIdentity: author.authorIdentity,
+    displayName: author.displayName ?? null,
+    handle: author.handle ?? null,
+    profileUrl: author.profileUrl ?? null,
+    createdAt: author.createdAt.toISOString(),
+    updatedAt: author.updatedAt.toISOString(),
   };
 }
 

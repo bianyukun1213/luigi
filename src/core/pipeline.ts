@@ -11,6 +11,7 @@ import type {
 import { siloItemId } from '../extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from '../extension/registry.ts';
 import type {
+  AuthorRecord,
   AvatarJobRecord,
   DiscoveredSyndicationUpdate,
   DeliveryState,
@@ -21,14 +22,18 @@ import type {
   SyndicationMappingRecord,
   TargetRecord,
 } from '../repository/interface.ts';
+import { UniqueViolationError } from '../repository/errors.ts';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import { inspectAvatarImage } from './avatar.ts';
 import type { AvatarUploader } from './avatar-storage.ts';
 import {
+  authorProfileFromSnapshot,
   normalizedAuthorProfile,
+  sameAuthorProfileValues,
   sameAuthorProfileText,
   withoutAuthorProfile,
+  withoutAuthorProfileValues,
 } from './author-profile.ts';
 import type { AvatarJobRunSummary } from './avatar-worker.ts';
 import { runAvatarJobs } from './avatar-worker.ts';
@@ -906,19 +911,29 @@ export class Pipeline {
 
     const existing = await this.#repo.findInteractionBySiloItem(account.id, siloItemId);
     const profileFields = normalizedAuthorProfile(normalized.authorProfile);
+    // A recorded non-own-post interaction with an extension-supplied stable
+    // author native id creates or attaches to its one shared author record on
+    // this same observation. Own posts and refused observations never reach
+    // this point with an author.
+    const author =
+      kind === 'own-post' ? undefined : await this.#recordAuthor(account, normalized);
+    const authorId = author?.id ?? existing?.authorId;
+    const linkChanged = existing !== undefined && existing.authorId !== authorId;
     // The re-send hash covers the semantic interaction only. A profile is a
     // presentation snapshot: a new one refreshes the stored row and its page
     // without turning into a redelivery.
     const contentChanged = existing !== undefined && existing.contentHash !== hash;
     const profileChanged =
       existing !== undefined && !sameAuthorProfileText(existing, profileFields);
-    const unchanged = existing !== undefined && !contentChanged && !profileChanged;
+    const unchanged =
+      existing !== undefined && !contentChanged && !profileChanged && !linkChanged;
 
     const fields = {
       siloAccountId: account.id,
       siloItemId,
       kind,
       authorIdentity: normalized.authorIdentity,
+      ...(authorId === undefined ? {} : { authorId }),
       ...profileFields,
       body: normalized.body,
       siloUrl: normalized.siloUrl,
@@ -1047,6 +1062,60 @@ export class Pipeline {
       page: minted,
       targets,
     };
+  }
+
+  /**
+   * Create or attach the shared author record for one recorded non-own-post
+   * observation and keep its latest text profile current. Extensions without a
+   * native id (or a blank one) keep per-interaction behaviour and get no record.
+   */
+  async #recordAuthor(
+    account: SiloAccountRecord,
+    normalized: NormalizedInteraction,
+  ): Promise<AuthorRecord | undefined> {
+    const nativeId = normalized.authorNativeId;
+    if (nativeId === undefined || nativeId.trim() === '') return undefined;
+    const values = authorProfileFromSnapshot(normalizedAuthorProfile(normalized.authorProfile));
+    let author = await this.#repo.findAuthorByNativeId(account.extensionId, nativeId);
+    if (author === undefined) {
+      try {
+        author = await this.#repo.createAuthor({
+          extensionId: account.extensionId,
+          authorNativeId: nativeId,
+          authorIdentity: normalized.authorIdentity,
+          ...values,
+        });
+        this.#logger.info('author recorded', {
+          authorId: author.id,
+          extensionId: author.extensionId,
+          authorNativeId: author.authorNativeId,
+          authorIdentity: author.authorIdentity,
+          siloAccountId: account.id,
+        });
+        return author;
+      } catch (error) {
+        // Two observations of the same new author can race; the uniqueness of
+        // the key is the arbiter and the loser joins the winner's record.
+        if (!(error instanceof UniqueViolationError)) throw error;
+        author = await this.#repo.findAuthorByNativeId(account.extensionId, nativeId);
+        if (author === undefined) throw error;
+      }
+    }
+    if (!sameAuthorProfileValues(author, values)) {
+      const updated: AuthorRecord = {
+        ...withoutAuthorProfileValues(author),
+        ...values,
+      };
+      await this.#repo.updateAuthor(updated);
+      this.#logger.info('author profile observed', {
+        authorId: author.id,
+        extensionId: author.extensionId,
+        authorNativeId: author.authorNativeId,
+        siloAccountId: account.id,
+        ...values,
+      });
+    }
+    return author;
   }
 
   /**
