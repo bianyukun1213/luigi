@@ -975,10 +975,10 @@ export class Pipeline implements AuthorAvatarObserver {
     const snapshotFrozen = existingPage?.state === 'tombstone';
     const profileFields = normalizedAuthorProfile(normalized.authorProfile);
     const values = authorProfileFromSnapshot(profileFields);
-    // A recorded non-own-post interaction with an extension-supplied stable
-    // author native id creates or attaches to its one shared author record on
-    // this same observation. Own posts and refused observations never reach
-    // this point with an author.
+    // A recorded interaction with an extension-supplied stable author native id
+    // creates or attaches to its one shared author record on this same
+    // observation. Own posts and refused observations never reach this point
+    // with an author.
     let author =
       kind === 'own-post' ? undefined : await this.#recordAuthor(account, normalized);
     if (author === undefined && kind !== 'own-post' && existing?.authorId !== undefined) {
@@ -1213,7 +1213,7 @@ export class Pipeline implements AuthorAvatarObserver {
   }
 
   /**
-   * Find or create the shared author record for one recorded non-own-post
+   * Find or create the shared author record for one recorded interaction
    * observation. Updating its latest text profile and fanning the change out to
    * live snapshots is the separate `applyAuthorProfile` write that ends the
    * observation. Extensions without a native id (or a blank one) keep

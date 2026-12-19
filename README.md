@@ -157,6 +157,12 @@ status remains one `in-reply-to` interaction with its quote links. Nested-reply
 pages published before this rule keep their permanent URLs, stored profiles,
 avatars and pending work unchanged.
 
+Your own public replies, favourites and boosts under your tracked posts are
+considered like any other author's public interaction: they propagate and get
+source pages unless your stable Mastodon author identity is listed in the
+account blocklist. Own top-level posts remain `own-post` subjects and never get
+a source page.
+
 ### Connecting Telegram
 
 `luigi` also ships a `telegram` extension that reads comments on a channel's
@@ -202,9 +208,10 @@ and thread-only replies under it continue to resolve to the channel's own
 post. Excluded comments count in the poll's `dropped` total and are recorded
 by the existing `item classified as nothing` log entry; they create no
 interaction, source page, target, avatar job, or delivery. A direct comment
-authored by the bot itself is refused by the core own-action policy and
-produces no stored interaction; a nested reply authored by the bot is
-classified as nothing by the extension. Channel post URLs are recognized in both
+authored by the bot itself is an ordinary `in-reply-to` candidate and
+propagates unless the bot's author identity is listed in that channel's
+blocklist; a nested reply authored by the bot is classified as nothing by the
+extension. Channel post URLs are recognized in both
 `t.me/<channel>/<id>` and private
 `t.me/c/<channel>/<id>` form, so a
 syndication mapping can point either at the post's own-site link or at the
@@ -252,7 +259,7 @@ linking. Deleting the subject tombstones the page at the same URL (`410`) and
 re-notifies those rows with freshly discovered endpoints. A subject the silo
 reports temporarily unavailable renders a `503` error page and notifies nobody.
 
-The management link printed by `luigi link` opens the read-only admin web UI on
+The management link printed by `luigi link` opens the admin web UI on
 the configured listener. Call its management root `<admin root>`: that is
 `/admin` when `publicUrl` has no subdirectory and `/luigi/admin` when
 `publicUrl` is `https://example.com/luigi`. The first visit to
@@ -263,7 +270,8 @@ extension, identity, last successful poll, last delivery, current interval, and
 any disabled or credential-re-entry state with its reason. The own-sites view
 at `<admin root>/own-sites` lists the configured `ownSites`. Accounts and own
 sites are read-only in the browser; connect and disconnect accounts from the
-CLI.
+CLI. The Blocklist tab at `<admin root>/blocklist` manages the account blocklist
+through server-rendered add, remove and filter forms.
 
 `<admin root>/interactions` lists what `luigi` examined and delivered, and each
 interaction's view shows every target with its delivery state, attempts, last
@@ -274,8 +282,8 @@ before a record is made are shown in a recent, process-local explanation window
 that is kept in memory and cleared on restart. A failed or errored target has a
 `Resend` form that posts to `<admin root>/targets/…/resend`, makes the target
 due immediately, and attempts it without an edit or a wait for its retry time.
-Resend authenticates with the same browser cookie and is the only write the web
-UI offers; its form action carries no token.
+Resend authenticates with the same browser cookie; its form action carries no
+token.
 
 ```sh
 LUIGI_ENCRYPTION_KEY=<64 hex characters> node src/cli.ts serve --config ./luigi.config.json
@@ -316,7 +324,42 @@ or an API error exits non-zero with the problem named. Writes take effect for
 the next poll without a restart and survive a service restart; see
 [`docs/deployment.md`](docs/deployment.md#account-blocklist).
 
-`authors list` reads the authors recorded for non-own interactions that carry
+The account blocklist is the only author-level admission rule. Every public
+interaction is allowed unless its author is listed in the interaction's channel
+scope. Own posts remain subjects and never become source pages; non-public
+refusal and Telegram direct-comment eligibility stay separate gates ahead of
+the blocklist. The connected account's own author identity is an ordinary entry
+managed through the same CLI, admin API and Blocklist tab forms. These commands
+add or remove it:
+
+```sh
+# Mastodon: your own public replies, favourites and boosts on the default extension
+node src/cli.ts blocklist add 'mastodon:mastodon:instance.example:123' 'mastodon:instance.example:123' --config ./luigi.config.json
+# Telegram: the bot's own comments in one channel
+node src/cli.ts blocklist add 'telegram:channel:-1001111' 'telegram:<bot user id>' --config ./luigi.config.json
+# Telegram: your personal account's comments in that channel
+node src/cli.ts blocklist add 'telegram:channel:-1001111' 'telegram:<personal user id>' --config ./luigi.config.json
+```
+
+Mastodon's stable author identity is `mastodon:<instance host>:<account.id>`.
+The default extension's account-scoped channel scope is
+`mastodon:mastodon:<instance host>:<account.id>`; an alias such as
+`mastodon-work` uses its own extension id as the scope prefix
+(`mastodon-work:mastodon:<instance host>:<account.id>`) with the same author
+identity. One Mastodon entry covers the account's public self-interactions. On
+Telegram the scope is per channel, `telegram:channel:<channelChatId>`, and the
+connected identity is the bot (`telegram:<bot user id>`), a different author
+from your personal account (`telegram:<personal user id>`). Add one entry per
+channel for whichever identity you want to suppress.
+
+No entries are seeded on upgrade, so own-authored public interactions propagate
+by default until you add them. The blocklist is prospective: entries intended
+to suppress future self-interactions should be added before the first poll,
+because a later entry leaves already recorded interactions, source pages,
+targets and deliveries untouched. Interactions refused in the past are not
+backfilled, and Telegram updates already consumed are not replayed.
+
+`authors list` reads the authors recorded for interactions that carry
 an extension-supplied author native id, optionally filtered to one extension.
 It prints one line per author in deterministic extension id then native id
 order: `<extensionId> <authorNativeId> <authorIdentity>` followed by

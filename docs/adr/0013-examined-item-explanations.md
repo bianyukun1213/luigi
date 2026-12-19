@@ -5,6 +5,10 @@
 Accepted. Clarifies the silent-drop decision in ADR-0008 and the no-record rule
 in the single-user spec.
 
+Amended by ADR-0023: the own-action refusal is removed; the explanation window
+shows non-public refusals and blocklist refusals, the latter carrying their
+channel scope.
+
 ## Context
 
 The admin UI needs to show why an interaction it examined produced no

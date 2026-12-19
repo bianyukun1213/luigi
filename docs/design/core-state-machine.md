@@ -14,7 +14,7 @@ Terminology is as defined in [GLOSSARY.md](../GLOSSARY.md).
 | `silo_account_id` | Which account saw it. |
 | `silo_item_id` | The extension's stable native id. Unique with `silo_account_id`. |
 | `interaction_type` | One of the six, or null when the extension classified it as not propagatable. |
-| `author_identity` | The extension's comparable identity for the actor — used to drop the user's own actions. |
+| `author_identity` | The extension's comparable identity for the actor — the key for author records, blocklist matching, deduplication and other identity comparisons. |
 | `body` | The normalized content, used to render the source page. |
 | `published_at` | From the silo, not from when we saw it. |
 | `content_hash` | Over the fields that matter for re-sending. Drives resend. |
