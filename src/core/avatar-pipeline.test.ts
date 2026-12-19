@@ -18,7 +18,11 @@ import {
 import { jpegBytes, pngBytes, pngOfLength } from '../fixtures/avatar-images.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
-import { hasElementWithClass } from '../fixtures/html-dom.ts';
+import {
+  attributeOf,
+  elementsWithClass,
+  hasElementWithClass,
+} from '../fixtures/html-dom.ts';
 import { ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
 import { Pipeline } from './pipeline.ts';
 
@@ -221,7 +225,12 @@ test('valid avatar bytes enqueue one persisted job without delaying delivery, th
   assert.ok(after !== undefined);
   assert.notEqual(after.etag, before.etag, 'the rendered page and its ETag changed');
   assert.ok(after.html.includes(publicUrl));
-  assert.match(after.html, /<img[^>]*class="u-photo"[^>]*src="https:\/\/avatars\.example\.com\/avatars\/[0-9a-f]{64}\.jpg"/);
+  const photos = elementsWithClass(after.html, 'u-photo');
+  assert.deepEqual(
+    photos.map((photo) => attributeOf(photo, 'src')),
+    [publicUrl],
+    'the uploaded avatar renders as the author u-photo',
+  );
   const parsed = mf2(after.html, { baseUrl: after.sourceUrl });
   const author = parsed.items[0]?.properties['author']?.[0];
   const authorObject =
@@ -633,7 +642,11 @@ test('a tombstone deletes pending work, keeps the last card and avatar, and reje
   assert.ok(finalRender !== undefined);
   assert.equal(finalRender.state, 'tombstone');
   assert.ok(finalRender.html.includes(firstUrl));
-  assert.ok(finalRender.html.includes('u-photo'));
+  assert.deepEqual(
+    elementsWithClass(finalRender.html, 'u-photo').map((photo) => attributeOf(photo, 'src')),
+    [firstUrl],
+    'the tombstone keeps the last avatar as the author u-photo',
+  );
   assert.ok(finalRender.html.includes('Bob B.'));
   assert.ok(finalRender.html.includes('(deleted)'));
   assert.equal(deliveries(w), 2, 'the tombstone redelivered once; never because of avatar work');
@@ -988,8 +1001,11 @@ test('one author with several live pages has one job, one download, one upload, 
   assert.ok(afterA !== undefined && afterB !== undefined);
   assert.notEqual(afterA.etag, beforeA.etag, 'the first page bytes and ETag changed');
   assert.notEqual(afterB.etag, beforeB.etag, 'the other live page bytes and ETag changed too');
-  assert.ok(afterA.html.includes(`<img class="u-photo" src="${publicUrl}" alt="">`));
-  assert.ok(afterB.html.includes(`<img class="u-photo" src="${publicUrl}" alt="">`));
+  for (const html of [afterA.html, afterB.html]) {
+    const pages = elementsWithClass(html, 'u-photo');
+    assert.equal(pages.length, 1);
+    assert.equal(attributeOf(pages[0]!, 'src'), publicUrl);
+  }
 });
 
 test('a tombstoned page of an author keeps its snapshot while live pages receive the avatar, and an author with no live page runs no avatar work', async () => {

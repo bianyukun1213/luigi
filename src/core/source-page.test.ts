@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mf2 } from 'microformats-parser';
-import { parse } from 'parse5';
 
 import type { InteractionType } from './interaction-types.ts';
 import { INTERACTION_TYPES } from './interaction-types.ts';
@@ -9,23 +8,23 @@ import {
   renderSourcePage,
   renderUnavailableSourcePage,
   sourcePageEtag,
-  type SourcePageView,
 } from './source-page.ts';
-
-const SOURCE_URL = 'https://luigi.example/i/7fK2pQ9vLmZ0aB1cD3eF4g';
-
-function view(overrides: Partial<SourcePageView> = {}): SourcePageView {
-  return {
-    sourceUrl: SOURCE_URL,
-    kind: 'in-reply-to',
-    body: 'What a lovely post.',
-    authorIdentity: '@bob@fake.example',
-    publishedAt: new Date('2026-02-03T04:05:06.000Z'),
-    targetUrls: ['https://own.example/post/1'],
-    state: 'live',
-    ...overrides,
-  };
-}
+import { SOURCE_URL, sourcePageView as view } from '../fixtures/source-page.ts';
+import {
+  attributeOf,
+  attributesOfTag,
+  canonicalOf,
+  elementsOf,
+  elementsOfTag,
+  elementsWithClass,
+  entryUrlAnchors,
+  hasClass,
+  hasElementWithClass,
+  refreshContentOf,
+  refreshDestinationOf,
+  textOf,
+  titleOf,
+} from '../fixtures/html-dom.ts';
 
 function propertiesOf(html: string): Record<string, unknown> {
   const parsed = mf2(html, { baseUrl: SOURCE_URL });
@@ -33,170 +32,6 @@ function propertiesOf(html: string): Record<string, unknown> {
   assert.ok(item !== undefined, 'the page carries an h-entry');
   assert.deepEqual(item.type, ['h-entry']);
   return item.properties;
-}
-
-interface TreeNode {
-  nodeName?: string;
-  tagName?: string;
-  value?: string;
-  attrs?: { name: string; value: string }[];
-  childNodes?: TreeNode[];
-}
-
-function parsedTree(html: string): TreeNode {
-  return parse(html) as unknown as TreeNode;
-}
-
-function attributeOf(node: TreeNode, name: string): string | undefined {
-  return node.attrs?.find((attribute) => attribute.name === name)?.value;
-}
-
-function classesOf(node: TreeNode): string[] {
-  return (attributeOf(node, 'class') ?? '').split(/\s+/).filter((name) => name !== '');
-}
-
-function textOf(node: TreeNode): string {
-  if (node.nodeName === '#text') return node.value ?? '';
-  return (node.childNodes ?? []).map(textOf).join('');
-}
-
-/** The attributes parse5 read back for every element with this tag name. */
-function attributesOfTag(html: string, tagName: string): Record<string, string>[] {
-  const found: Record<string, string>[] = [];
-  const visit = (node: TreeNode): void => {
-    if (node.tagName === tagName) {
-      found.push(Object.fromEntries((node.attrs ?? []).map((a) => [a.name, a.value])));
-    }
-    for (const child of node.childNodes ?? []) visit(child);
-  };
-  visit(parsedTree(html));
-  return found;
-}
-
-function elementsWithClass(html: string, className: string): TreeNode[] {
-  const found: TreeNode[] = [];
-  const visit = (node: TreeNode): void => {
-    if (classesOf(node).includes(className)) found.push(node);
-    for (const child of node.childNodes ?? []) visit(child);
-  };
-  visit(parsedTree(html));
-  return found;
-}
-
-function elementsOfTag(html: string, tagName: string): TreeNode[] {
-  const found: TreeNode[] = [];
-  const visit = (node: TreeNode): void => {
-    if (node.tagName === tagName) found.push(node);
-    for (const child of node.childNodes ?? []) visit(child);
-  };
-  visit(parsedTree(html));
-  return found;
-}
-
-function styleTextOf(html: string): string {
-  const styles = elementsOfTag(html, 'style');
-  assert.equal(styles.length, 1, 'the page carries one inline style element');
-  return textOf(styles[0] as TreeNode);
-}
-
-function viewportContentOf(html: string): string | undefined {
-  const viewports = attributesOfTag(html, 'meta').filter(
-    (meta) => (meta.name ?? '').toLowerCase() === 'viewport',
-  );
-  assert.equal(viewports.length, 1, 'the page carries one viewport declaration');
-  return viewports[0]?.content;
-}
-
-function visibleBodyTextOf(html: string): string {
-  const bodies = elementsOfTag(html, 'body');
-  assert.equal(bodies.length, 1, 'the page has one body');
-  return textOf(bodies[0] as TreeNode).replace(/\s+/g, ' ').trim();
-}
-
-interface Rgb {
-  readonly r: number;
-  readonly g: number;
-  readonly b: number;
-}
-
-function colourOf(value: string | undefined): Rgb | undefined {
-  if (value === undefined) return undefined;
-  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value.trim());
-  if (match === null) return undefined;
-  const hex = match[1] ?? '';
-  const full = hex.length === 3 ? [...hex].map((digit) => digit + digit).join('') : hex;
-  return {
-    r: Number.parseInt(full.slice(0, 2), 16),
-    g: Number.parseInt(full.slice(2, 4), 16),
-    b: Number.parseInt(full.slice(4, 6), 16),
-  };
-}
-
-function relativeLuminance(colour: Rgb): number {
-  const channel = (value: number): number => {
-    const scaled = value / 255;
-    return scaled <= 0.03928 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel(colour.r) + 0.7152 * channel(colour.g) + 0.0722 * channel(colour.b);
-}
-
-function contrastRatio(first: Rgb, second: Rgb): number {
-  const lighter = Math.max(relativeLuminance(first), relativeLuminance(second));
-  const darker = Math.min(relativeLuminance(first), relativeLuminance(second));
-  return (lighter + 0.05) / (darker + 0.05);
-}
-
-function customPropertiesOf(scope: string): Map<string, string> {
-  const blocks = [...scope.matchAll(/:root\s*\{([^}]*)\}/g)];
-  assert.ok(blocks.length > 0, 'the colour scope has a :root block');
-  const properties = new Map<string, string>();
-  for (const declaration of (blocks[0]?.[1] ?? '').split(';')) {
-    const match = /^\s*(--[\w-]+)\s*:\s*([\s\S]+?)\s*$/.exec(declaration);
-    if (match !== null) properties.set(match[1] ?? '', match[2] ?? '');
-  }
-  return properties;
-}
-
-function canonicalOf(html: string): string {
-  const canonical = attributesOfTag(html, 'link').filter((link) => link.rel === 'canonical');
-  assert.equal(canonical.length, 1, 'the page has one canonical link');
-  const href = canonical[0]?.href;
-  assert.ok(href !== undefined, 'the canonical link has an href');
-  return href;
-}
-
-function refreshContentOf(html: string): string | undefined {
-  const refreshes = attributesOfTag(html, 'meta').filter(
-    (meta) => (meta['http-equiv'] ?? '').toLowerCase() === 'refresh',
-  );
-  assert.ok(refreshes.length <= 1, 'the page carries at most one refresh declaration');
-  return refreshes[0]?.content;
-}
-
-function refreshDestinationOf(html: string): string | undefined {
-  const content = refreshContentOf(html);
-  if (content === undefined) return undefined;
-  const match = /^0;url=(.*)$/.exec(content);
-  assert.ok(match !== null, `the refresh has zero delay and a destination: ${content}`);
-  return match[1];
-}
-
-/** Every visible entry-level u-url anchor, skipping the nested author h-card. */
-function entryUrlAnchors(html: string): { href: string; rel: string | undefined; text: string }[] {
-  const found: { href: string; rel: string | undefined; text: string }[] = [];
-  const visit = (node: TreeNode): void => {
-    if (classesOf(node).includes('h-card')) return;
-    if (node.tagName === 'a' && classesOf(node).includes('u-url')) {
-      found.push({
-        href: attributeOf(node, 'href') ?? '',
-        rel: attributeOf(node, 'rel'),
-        text: textOf(node),
-      });
-    }
-    for (const child of node.childNodes ?? []) visit(child);
-  };
-  visit(parsedTree(html));
-  return found;
 }
 
 test('each interaction type renders as its matching microformats2 property', () => {
@@ -270,7 +105,7 @@ test('an interaction with no target still renders, naming no page', () => {
   const html = renderSourcePage(view({ targetUrls: [] }));
 
   assert.equal(propertiesOf(html)['in-reply-to'], undefined);
-  assert.ok(html.includes('h-entry'));
+  assert.ok(hasElementWithClass(html, 'h-entry'));
 });
 
 test('a tombstoned page reports gone and links no target', () => {
@@ -294,14 +129,6 @@ test('a live page with a usable silo permalink identifies and refreshes to it', 
   assert.deepEqual(entryUrlAnchors(html), [
     { href: siloUrl, rel: 'nofollow', text: 'fake.example' },
   ]);
-  assert.ok(
-    html.includes(
-      '<p>Happened on <a class="u-url" href="https://fake.example/@bob/123" rel="nofollow">fake.example</a>.</p>',
-    ),
-    'the existing Happened on anchor is promoted to the entry u-url',
-  );
-  assert.equal(html.includes(`href="${SOURCE_URL}"`), false, 'the standalone self anchor is gone');
-  assert.equal(html.includes(`rel="canonical" href="${SOURCE_URL}"`), false);
   assert.ok(html.includes('<meta name="robots" content="noindex">'));
 });
 
@@ -325,6 +152,94 @@ test('a usable silo permalink may be HTTP or HTTPS, is trimmed, and keeps its pa
   }
 });
 
+test('a stored destination that routes back to the same source page never refreshes', () => {
+  const sourceUrl = 'https://luigi.example/blog/i/abc';
+  const fallback = renderSourcePage(view({ sourceUrl }));
+
+  for (const siloUrl of [
+    sourceUrl,
+    `${sourceUrl}?x=1#frag`,
+    'https://luigi.example/i/abc',
+    'https://luigi.example/i/abc?x=1#frag',
+    'https://LUIGI.example:443/i/abc',
+    'https://luigi.example./i/abc',
+    'https://luigi.example/blog/i/%61bc',
+    'https://luigi.example/i/a%62c',
+  ]) {
+    const html = renderSourcePage(view({ sourceUrl, siloUrl }));
+    assert.equal(html, fallback, JSON.stringify(siloUrl));
+    assert.equal(refreshContentOf(html), undefined, JSON.stringify(siloUrl));
+    assert.equal(canonicalOf(html), sourceUrl, JSON.stringify(siloUrl));
+  }
+});
+
+test('percent-encoded opaque-id routes are the same source page', () => {
+  const sourceUrl = 'https://luigi.example/i/abc';
+  const fallback = renderSourcePage(view({ sourceUrl }));
+
+  for (const siloUrl of [
+    'https://luigi.example/i/%61bc',
+    'https://luigi.example/i/a%62c',
+    'https://luigi.example/i/%61%62%63',
+    'https://luigi.example/i/%61bc?x=1#frag',
+  ]) {
+    assert.equal(renderSourcePage(view({ sourceUrl, siloUrl })), fallback, siloUrl);
+  }
+});
+
+test('ambiguous stored addresses whose browser resolution differs from standalone parsing are rejected', () => {
+  const rootSource = 'https://luigi.example/i/abc';
+  const basePathSource = 'https://luigi.example/blog/i/abc';
+  const cases: [string, string][] = [
+    [rootSource, 'https:/i/abc'],
+    [basePathSource, 'https:/i/abc'],
+    [basePathSource, 'https:luigi.example/i/abc'],
+    [basePathSource, 'https:fake.example/@bob'],
+    [rootSource, 'https:fake.example/@bob'],
+    [rootSource, 'https:/i/other'],
+  ];
+
+  for (const [sourceUrl, siloUrl] of cases) {
+    const html = renderSourcePage(view({ sourceUrl, siloUrl }));
+    assert.equal(html, renderSourcePage(view({ sourceUrl })), `${siloUrl} against ${sourceUrl}`);
+    assert.equal(refreshContentOf(html), undefined, `${siloUrl} against ${sourceUrl}`);
+  }
+});
+
+test('third-party and other-page destinations that happen to resemble the source route stay usable', () => {
+  const sourceUrl = 'https://luigi.example/blog/i/abc';
+
+  for (const siloUrl of [
+    'https://fake.example/i/abc',
+    'https://luigi.example/i/other',
+    'https://luigi.example/blog/i/other',
+    'https://luigi.example/other/i/abc',
+    'https://luigi.example/@bob/1',
+  ]) {
+    const html = renderSourcePage(view({ sourceUrl, siloUrl }));
+    assert.equal(refreshDestinationOf(html), siloUrl, siloUrl);
+    assert.equal(canonicalOf(html), siloUrl, siloUrl);
+    assert.deepEqual(propertiesOf(html).url, [siloUrl], siloUrl);
+  }
+});
+
+test('a same-host destination on another port or scheme is usable when its path matches the source route', () => {
+  const sourceUrl = 'https://luigi.example/i/abc';
+
+  for (const siloUrl of [
+    'http://luigi.example/i/abc',
+    'https://luigi.example:8443/i/abc',
+    'http://luigi.example:8443/i/abc',
+  ]) {
+    const html = renderSourcePage(view({ sourceUrl, siloUrl }));
+    assert.equal(canonicalOf(html), siloUrl, siloUrl);
+    assert.equal(refreshDestinationOf(html), siloUrl, siloUrl);
+    assert.deepEqual(entryUrlAnchors(html), [
+      { href: siloUrl, rel: 'nofollow', text: new URL(siloUrl).host },
+    ], siloUrl);
+  }
+});
+
 test('a silo permalink is escaped in link, canonical, and refresh contexts without changing the value a parser reads back', () => {
   const siloUrl = 'https://fake.example/@bob/1?q="><script>alert(1)</script>&x=1';
   const escaped = siloUrl
@@ -339,7 +254,7 @@ test('a silo permalink is escaped in link, canonical, and refresh contexts witho
   assert.equal(refreshDestinationOf(html), siloUrl);
   assert.ok(html.includes(`<link rel="canonical" href="${escaped}">`));
   assert.ok(html.includes(`<meta http-equiv="refresh" content="0;url=${escaped}">`));
-  assert.ok(html.includes(`<a class="u-url" href="${escaped}" rel="nofollow">fake.example</a>`));
+  assert.ok(html.includes(`href="${escaped}" rel="nofollow">fake.example</a>`));
   assert.deepEqual(entryUrlAnchors(html), [
     { href: siloUrl, rel: 'nofollow', text: 'fake.example' },
   ]);
@@ -431,11 +346,11 @@ test('the temporarily unavailable page has no h-entry, no refresh, and keeps its
 
   assert.equal(refreshContentOf(html), undefined);
   assert.equal(canonicalOf(html), SOURCE_URL);
-  assert.equal(html.includes('h-entry'), false);
-  assert.equal(html.includes('u-url'), false);
+  assert.equal(hasElementWithClass(html, 'h-entry'), false);
+  assert.deepEqual(elementsWithClass(html, 'u-url'), []);
   assert.deepEqual(entryUrlAnchors(html), []);
   assert.match(html, /temporarily unavailable/i);
-  assert.ok(html.includes('<title>Source temporarily unavailable</title>'));
+  assert.equal(titleOf(html), 'Source temporarily unavailable');
   assert.deepEqual(mf2(html, { baseUrl: SOURCE_URL }).items, []);
 });
 
@@ -452,10 +367,10 @@ function authorPropertiesOf(html: string): Record<string, unknown[]> {
   return author.properties;
 }
 
-function titleOf(html: string): string {
-  const match = /<title>([\s\S]*?)<\/title>/.exec(html);
-  assert.ok(match !== null, 'the page has a title');
-  return match[1] ?? '';
+function linkedNameAnchors(html: string) {
+  return elementsOfTag(html, 'a').filter(
+    (anchor) => hasClass(anchor, 'u-url') && hasClass(anchor, 'p-name'),
+  );
 }
 
 test('an author profile renders as p-name, p-nickname and a linked u-url in the h-card', () => {
@@ -471,10 +386,9 @@ test('an author profile renders as p-name, p-nickname and a linked u-url in the 
   assert.deepEqual(author.name, ['Bob B.']);
   assert.deepEqual(author.nickname, ['@bob@fake.example']);
   assert.deepEqual(author.url, ['https://fake.example/@bob']);
-  assert.match(
-    html,
-    /<p class="p-author h-card"><a class="u-url p-name" href="https:\/\/fake\.example\/@bob">Bob B\.<\/a>/,
-  );
+  const links = linkedNameAnchors(html);
+  assert.equal(links.length, 1);
+  assert.equal(attributeOf(links[0]!, 'href'), 'https://fake.example/@bob');
 });
 
 test('the visible author falls back through display name, handle, then identity', () => {
@@ -519,7 +433,7 @@ test('only an absolute http(s) profile URL makes the name a link', () => {
     assert.deepEqual(author.name, ['Bob']);
     assert.equal(author.url, undefined, `${profileUrl} is ignored`);
     assert.equal(html.includes('href="javascript:'), false);
-    assert.match(html, /<span class="p-name">Bob<\/span>/);
+    assert.equal(linkedNameAnchors(html).length, 0, 'the plain name is not a link');
   }
 
   for (const profileUrl of ['http://fake.example/@bob', 'https://fake.example/@bob']) {
@@ -547,7 +461,12 @@ test('profile values are escaped as text and attributes and never become markup'
   assert.ok(html.includes('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;friends&#39;'));
   assert.ok(html.includes('&lt;b&gt;@bob&lt;/b&gt; &amp; &quot;co&quot;'));
   assert.ok(html.includes('href="https://fake.example/@bob?x=1&amp;y=2"'));
-  assert.ok(titleOf(html).includes('&lt;script&gt;'), 'the title is escaped too');
+  assert.equal(
+    titleOf(html),
+    `Interaction from ${name}`,
+    'the title is escaped as text and parses back verbatim',
+  );
+  assert.deepEqual(elementsOfTag(html, 'script'), [], 'no markup element appears in the title');
 
   const author = authorPropertiesOf(html);
   assert.deepEqual(author.name, [name]);
@@ -614,7 +533,10 @@ test('exact target links and existing h-entry properties survive a profile', () 
   assert.deepEqual(authorPropertiesOf(html).url, ['https://fake.example/@bob']);
   assert.equal(titleOf(html), 'Interaction from Bob');
   assert.ok(html.includes('<meta name="robots" content="noindex">'));
-  assert.ok(html.includes('<div class="e-content">What a lovely post.</div>'));
+  assert.deepEqual(
+    elementsWithClass(html, 'e-content').map((element) => textOf(element)),
+    ['What a lovely post.'],
+  );
   assert.ok(html.includes(`href="${awkward.replace(/&/g, '&amp;')}"`));
 });
 
@@ -645,12 +567,19 @@ test('a stored avatar URL renders as img.u-photo inside the author h-card alongs
   assert.deepEqual(author['name'], ['Bob B.']);
   assert.deepEqual(author['nickname'], ['@bob@fake.example']);
   assert.deepEqual(author['url'], ['https://fake.example/@bob']);
-  assert.ok(
-    html.includes(
-      '<p class="p-author h-card"><a class="u-url p-name" href="https://fake.example/@bob"><img class="u-photo" src="https://avatars.example.com/avatars/abc123.jpg" alt=""> Bob B.</a>',
-    ),
-    'both the avatar and the name are inside the profile link',
+
+  const elements = elementsOf(html);
+  const link = elements.find(
+    (element) =>
+      element.tagName === 'a' && hasClass(element, 'u-url') && hasClass(element, 'p-name'),
   );
+  assert.ok(link !== undefined, 'the author name is the profile link');
+  assert.equal(attributeOf(link, 'href'), 'https://fake.example/@bob');
+  const photos = elements.filter((element) => hasClass(element, 'u-photo'));
+  assert.equal(photos.length, 1);
+  const photo = photos[0]!;
+  assert.equal(attributeOf(photo, 'src'), 'https://avatars.example.com/avatars/abc123.jpg');
+  assert.equal(photo.parentNode, link, 'both the avatar and the name are inside the profile link');
   assert.equal(propertiesOf(html)['photo'], undefined, 'u-photo belongs to the nested h-card');
 });
 
@@ -667,12 +596,15 @@ test('an avatar without a valid profile URL stays unlinked beside the plain p-na
   assert.deepEqual(author.name, ['Bob']);
   assert.deepEqual(author.nickname, ['@bob@fake.example']);
   assert.equal(author.url, undefined);
-  assert.ok(
-    html.includes(
-      '<p class="p-author h-card"><img class="u-photo" src="https://avatars.example.com/a.jpg" alt=""> <span class="p-name">Bob</span>',
-    ),
+  const photos = elementsWithClass(html, 'u-photo');
+  assert.equal(photos.length, 1);
+  assert.equal(attributeOf(photos[0]!, 'src'), 'https://avatars.example.com/a.jpg');
+  assert.deepEqual(
+    elementsWithClass(html, 'p-name').map((element) => element.tagName),
+    ['span'],
+    'the plain author name is not a link',
   );
-  assert.equal(html.includes('<a class="u-url p-name"'), false);
+  assert.deepEqual(linkedNameAnchors(html), []);
 
   for (const authorProfileUrl of ['javascript:alert(1)', '/@bob', 'not a url']) {
     const unlinked = renderSourcePage(
@@ -686,6 +618,7 @@ test('an avatar without a valid profile URL stays unlinked beside the plain p-na
     assert.deepEqual(parsed.photo, ['https://avatars.example.com/a.jpg']);
     assert.deepEqual(parsed.name, ['Bob']);
     assert.equal(parsed.url, undefined);
+    assert.deepEqual(linkedNameAnchors(unlinked), []);
   }
 });
 
@@ -705,24 +638,26 @@ test('a linked avatar and name are escaped as text and attributes and still pars
   assert.equal(html.includes('onerror=alert(1)>'), false);
   assert.ok(html.includes('href="https://fake.example/@bob?x=1&amp;y=2"'));
   assert.ok(html.includes('src="https://avatars.example.com/a.jpg?x=1&amp;y=&quot;quoted&quot;"'));
-  assert.match(
-    html,
-    /<a class="u-url p-name" href="https:\/\/fake\.example\/@bob\?x=1&amp;y=2"><img class="u-photo" src="https:\/\/avatars\.example\.com\/a\.jpg\?x=1&amp;y=&quot;quoted&quot;" alt=""> /,
+  assert.deepEqual(
+    attributesOfTag(html, 'img').map((image) => image['src']),
+    [avatarUrl],
+    'the avatar source parses back to the exact URL',
   );
 
   const author = authorPropertiesOf(html);
   assert.deepEqual(author.name, [name]);
   assert.deepEqual(author.url, [profileUrl]);
   assert.deepEqual(author.photo, [avatarUrl]);
+  assert.equal(linkedNameAnchors(html).length, 1);
 });
 
 test('an absent, empty, or non-http(s) avatar URL renders no image element', () => {
   const withoutAvatar = renderSourcePage(view({ authorDisplayName: 'Bob' }));
-  assert.equal(withoutAvatar.includes('<img'), false);
+  assert.deepEqual(attributesOfTag(withoutAvatar, 'img'), []);
   assert.deepEqual(elementsWithClass(withoutAvatar, 'u-photo'), []);
   for (const authorAvatarUrl of ['', '   ', 'javascript:alert(1)', 'data:image/png;base64,AAAA', '/relative.jpg']) {
     const html = renderSourcePage(view({ authorDisplayName: 'Bob', authorAvatarUrl }));
-    assert.equal(html.includes('<img'), false, JSON.stringify(authorAvatarUrl));
+    assert.deepEqual(attributesOfTag(html, 'img'), [], JSON.stringify(authorAvatarUrl));
     assert.deepEqual(elementsWithClass(html, 'u-photo'), [], JSON.stringify(authorAvatarUrl));
     assert.equal(html, withoutAvatar, 'an unusable avatar leaves the page byte-identical');
   }
@@ -735,6 +670,10 @@ test('avatar URLs are escaped as attribute values and survive a tombstone with t
   );
   assert.ok(html.includes('src="https://avatars.example.com/a.jpg?x=1&amp;y=&quot;quoted&quot;"'));
   assert.equal(html.includes('src="https://avatars.example.com/a.jpg?x=1&y="quoted""'), false);
+  assert.deepEqual(
+    attributesOfTag(html, 'img').map((image) => image['src']),
+    [awkward],
+  );
   assert.deepEqual(authorPropertiesOf(html)['photo'], [awkward]);
   assert.equal(titleOf(html), 'Interaction from Bob (deleted)');
   assert.ok(html.includes('was deleted on the application'));
@@ -747,272 +686,4 @@ test('adding an avatar changes the ETag over the exact rendered bytes', () => {
   );
   assert.notEqual(sourcePageEtag(before), sourcePageEtag(after));
   assert.equal(sourcePageEtag(after), sourcePageEtag(after));
-});
-
-test('every public source page state shares one inline stylesheet and responsive viewport', () => {
-  const states: Record<string, string> = {
-    'live with a silo permalink': renderSourcePage(
-      view({ siloUrl: 'https://fake.example/@bob/123' }),
-    ),
-    'live fallback': renderSourcePage(view()),
-    tombstone: renderSourcePage(view({ state: 'tombstone' })),
-    unavailable: renderUnavailableSourcePage(SOURCE_URL),
-  };
-  const styles = new Set<string>();
-
-  for (const [name, html] of Object.entries(states)) {
-    assert.equal(
-      viewportContentOf(html),
-      'width=device-width, initial-scale=1',
-      `${name} declares a responsive viewport`,
-    );
-    const style = styleTextOf(html);
-    assert.ok(style.trim().length > 0, `${name} carries an inline stylesheet`);
-    styles.add(style);
-  }
-
-  assert.equal(styles.size, 1, 'every state carries the same stylesheet');
-});
-
-test('the shared stylesheet centers a narrow bordered card with fluid spacing that lets long content wrap', () => {
-  const css = styleTextOf(renderSourcePage(view()));
-
-  assert.match(css, /max-width\s*:\s*[\d.]+(?:rem|em|ch)\b/, 'the reading column is width-limited');
-  assert.ok(
-    /margin\s*:\s*0\s+auto/.test(css) || /justify-content\s*:\s*center/.test(css),
-    'the reading card is centered horizontally',
-  );
-  const backgroundVars = new Set(
-    [...css.matchAll(/background(?:-color)?\s*:\s*var\((--[\w-]+)\)/g)].map((match) => match[1]),
-  );
-  assert.ok(backgroundVars.size >= 2, 'the page and paper surfaces use separate colour variables');
-  assert.match(css, /border\s*:\s*[^;]*var\(--/, 'the card has a themed hairline border');
-  assert.match(css, /border-radius\s*:\s*[\d.]+(?:rem|em|px)\b/, 'the card has a small corner radius');
-  assert.match(css, /padding[^;]*vw[^;]*;/, 'the page padding responds to the viewport width');
-  assert.match(css, /overflow-wrap\s*:\s*(?:anywhere|break-word)\b/, 'long words and links can wrap');
-});
-
-test('the stylesheet uses local system typography, quieter metadata, blue links, and visible keyboard focus', () => {
-  const css = styleTextOf(renderSourcePage(view()));
-
-  assert.match(css, /font-family\s*:\s*[^;]*system-ui[^;]*;/, 'a local system sans-serif stack');
-  assert.doesNotMatch(css, /@font-face|@import|url\(/i, 'no downloaded font or imported resource');
-
-  const fontSizes = [...css.matchAll(/font-size\s*:\s*([^;]+);/g)].flatMap((match) =>
-    [...(match[1] ?? '').matchAll(/([\d.]+)rem\b/g)].map((size) => Number(size[1])),
-  );
-  assert.ok(fontSizes.length > 0, 'typography sets explicit sizes');
-  assert.ok(Math.max(...fontSizes) >= 1.2, 'the interaction body is larger than default text');
-  assert.ok(Math.min(...fontSizes) <= 0.95, 'author and time metadata are quieter');
-  assert.match(css, /line-height\s*:\s*1\.[5-9]/, 'reading text has comfortable line height');
-
-  const foregroundVars = new Set(
-    [...css.matchAll(/(?:^|[;{\s])color\s*:\s*var\((--[\w-]+)\)/g)].map((match) => match[1]),
-  );
-  assert.ok(foregroundVars.size >= 3, 'body, metadata, and links use distinct text colours');
-  assert.match(css, /text-decoration\s*:\s*underline/, 'links are underlined as well as coloured');
-  assert.match(css, /\ba\b[^{}]*:hover[^{}]*\{[^}]*color\s*:/, 'links respond on hover');
-  assert.match(
-    css,
-    /:focus-visible\s*\{[^}]*outline\s*:\s*[^;]+;/,
-    'keyboard focus has a visible outline',
-  );
-});
-
-test('a dark-mode media query automatically switches shared colour variables with readable contrast', () => {
-  const html = renderSourcePage(view({ siloUrl: 'https://fake.example/@bob/123' }));
-  const css = styleTextOf(html);
-  const darkAt = css.search(/@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/);
-  assert.ok(darkAt >= 0, 'the stylesheet follows the system dark preference automatically');
-  const light = customPropertiesOf(css.slice(0, darkAt));
-  const dark = customPropertiesOf(css.slice(darkAt));
-
-  const backgroundVars = [
-    ...new Set(
-      [...css.matchAll(/background(?:-color)?\s*:\s*var\((--[\w-]+)\)/g)].map(
-        (match) => match[1] ?? '',
-      ),
-    ),
-  ];
-  const textVars = [
-    ...new Set(
-      [...css.matchAll(/(?:^|[;{\s])color\s*:\s*var\((--[\w-]+)\)/g)].map(
-        (match) => match[1] ?? '',
-      ),
-    ),
-  ];
-  assert.ok(backgroundVars.length >= 2, 'page and card surfaces come from colour variables');
-  assert.ok(textVars.length >= 3, 'different text roles come from colour variables');
-
-  const changed = [...dark.keys()].filter(
-    (name) => light.has(name) && dark.get(name) !== light.get(name),
-  );
-  assert.ok(changed.length >= 2, 'dark mode overrides shared colour variables');
-
-  const luminanceOf = (scope: Map<string, string>, name: string): number => {
-    const colour = colourOf(scope.get(name));
-    assert.ok(colour !== undefined, `${name} is a concrete colour in both themes`);
-    return relativeLuminance(colour);
-  };
-
-  for (const name of backgroundVars) {
-    assert.ok(light.has(name) && dark.has(name), `${name} is defined in both themes`);
-    const lightSurface = colourOf(light.get(name));
-    const darkSurface = colourOf(dark.get(name));
-    assert.ok(lightSurface !== undefined && darkSurface !== undefined);
-    assert.ok(
-      relativeLuminance(lightSurface) > 0.75,
-      `${name} is a pale background in the light appearance`,
-    );
-    assert.ok(
-      relativeLuminance(darkSurface) < 0.08,
-      `${name} is a dark background in the dark appearance`,
-    );
-  }
-  const lightSurfaces = backgroundVars.map((name) => luminanceOf(light, name));
-  const darkSurfaces = backgroundVars.map((name) => luminanceOf(dark, name));
-  assert.ok(
-    Math.max(...lightSurfaces) > Math.min(...lightSurfaces),
-    'the light card is lighter than the page behind it',
-  );
-  assert.ok(
-    Math.max(...darkSurfaces) > Math.min(...darkSurfaces),
-    'the dark card is slightly lighter than the page behind it',
-  );
-  assert.ok(
-    Math.max(...darkSurfaces) < Math.min(...lightSurfaces),
-    'the dark appearance is darker than the light appearance',
-  );
-
-  for (const scope of [light, dark]) {
-    for (const textName of textVars) {
-      const textColour = colourOf(scope.get(textName));
-      assert.ok(textColour !== undefined, `${textName} is a concrete text colour`);
-      for (const backgroundName of backgroundVars) {
-        const background = colourOf(scope.get(backgroundName));
-        assert.ok(background !== undefined);
-        assert.ok(
-          contrastRatio(textColour, background) >= 4.5,
-          `${textName} on ${backgroundName} keeps readable contrast`,
-        );
-      }
-    }
-  }
-
-  const brighterBlue = textVars.some((name) => {
-    const lightColour = colourOf(light.get(name));
-    const darkColour = colourOf(dark.get(name));
-    return (
-      lightColour !== undefined &&
-      darkColour !== undefined &&
-      lightColour.b > lightColour.r &&
-      darkColour.b > darkColour.r &&
-      relativeLuminance(darkColour) > relativeLuminance(lightColour)
-    );
-  });
-  assert.ok(brighterBlue, 'the blue link colour is brighter in dark mode');
-
-  assert.equal(html.includes('<script'), false, 'no script switches the theme');
-  for (const control of ['button', 'input', 'select', 'form']) {
-    assert.deepEqual(elementsOfTag(html, control), [], `no ${control} toggles the theme`);
-  }
-});
-
-test('the styling is self-contained: the existing avatar is the only possible image and nothing is fetched or animated', () => {
-  const withAvatar = renderSourcePage(
-    view({
-      authorDisplayName: 'Bob',
-      authorAvatarUrl: 'https://avatars.example.com/a.jpg',
-    }),
-  );
-  const withoutAvatar = renderSourcePage(view());
-  const css = styleTextOf(withAvatar);
-
-  assert.doesNotMatch(css, /@import|@font-face|url\s*\(/i, 'no imported stylesheet, font, or asset');
-  assert.doesNotMatch(css, /@keyframes|\banimation(?:-name)?\s*:|\btransition\s*:/, 'no animation');
-  assert.doesNotMatch(css, /(?:^|[;{\s])content\s*:/, 'the style adds no generated copy');
-
-  const images = attributesOfTag(withAvatar, 'img');
-  assert.equal(images.length, 1, 'the existing avatar is the only image');
-  assert.equal(images[0]?.src, 'https://avatars.example.com/a.jpg');
-  assert.equal(attributesOfTag(withoutAvatar, 'img').length, 0);
-
-  for (const [name, html] of Object.entries({
-    'with avatar': withAvatar,
-    'without avatar': withoutAvatar,
-    tombstone: renderSourcePage(view({ state: 'tombstone' })),
-    unavailable: renderUnavailableSourcePage(SOURCE_URL),
-  })) {
-    assert.deepEqual(
-      attributesOfTag(html, 'link').map((link) => link.rel),
-      ['canonical'],
-      `${name} links no stylesheet`,
-    );
-    for (const tag of ['script', 'iframe', 'object', 'embed', 'svg']) {
-      assert.deepEqual(elementsOfTag(html, tag), [], `${name} carries no ${tag} element`);
-    }
-  }
-});
-
-test('an existing author avatar is styled as a small circle while an absent avatar leaves no placeholder', () => {
-  const css = styleTextOf(renderSourcePage(view()));
-  const avatarRule = /\.u-photo\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
-  assert.match(avatarRule, /border-radius\s*:\s*50%/, 'the avatar is a circle');
-  assert.match(avatarRule, /object-fit\s*:\s*cover/, 'the avatar fills its circle without distortion');
-  const dimensions = [
-    ...avatarRule.matchAll(/(?:^|[;\s])(?:width|height)\s*:\s*([^;]+);/g),
-  ].map((match) => (match[1] ?? '').trim());
-  assert.equal(dimensions.length, 2, 'the avatar has a width and a height');
-  assert.equal(dimensions[0], dimensions[1], 'the avatar is square before the circle clip');
-  const numeric = /^([\d.]+)(rem|em)$/.exec(dimensions[0] ?? '');
-  assert.ok(numeric !== null && Number(numeric[1]) <= 4, 'the avatar stays small');
-
-  const withAvatar = renderSourcePage(
-    view({
-      authorDisplayName: 'Bob',
-      authorAvatarUrl: 'https://avatars.example.com/a.jpg',
-    }),
-  );
-  assert.deepEqual(
-    elementsWithClass(withAvatar, 'u-photo').map((node) => attributeOf(node, 'src')),
-    ['https://avatars.example.com/a.jpg'],
-  );
-
-  const withoutAvatar = renderSourcePage(view({ authorDisplayName: 'Bob' }));
-  assert.equal(attributesOfTag(withoutAvatar, 'img').length, 0);
-  assert.deepEqual(elementsWithClass(withoutAvatar, 'u-photo'), []);
-  assert.ok(visibleBodyTextOf(withoutAvatar).includes('Bob'), 'the author presentation stays intact');
-});
-
-test('presentational wrappers preserve the visible wording and order of every public page state', () => {
-  const timestamp = '2026-02-03T04:05:06.000Z';
-  const cases: { name: string; html: string; text: string }[] = [
-    {
-      name: 'live with a silo permalink',
-      html: renderSourcePage(view({ siloUrl: 'https://fake.example/@bob/123' })),
-      text: `${timestamp} @bob@fake.example What a lovely post. Happened on fake.example. own.example`,
-    },
-    {
-      name: 'live fallback',
-      html: renderSourcePage(view()),
-      text: `${timestamp} @bob@fake.example luigi.example What a lovely post. own.example`,
-    },
-    {
-      name: 'tombstone',
-      html: renderSourcePage(view({ state: 'tombstone' })),
-      text: `${timestamp} @bob@fake.example luigi.example This interaction was deleted on the application it came from.`,
-    },
-    {
-      name: 'unavailable',
-      html: renderUnavailableSourcePage(SOURCE_URL),
-      text: 'This interaction is temporarily unavailable on the application it came from. Try again later.',
-    },
-  ];
-
-  for (const { name, html, text } of cases) {
-    assert.equal(visibleBodyTextOf(html), text, `${name} keeps its visible wording and order`);
-    for (const tag of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']) {
-      assert.deepEqual(elementsOfTag(html, tag), [], `${name} adds no visible heading`);
-    }
-  }
 });

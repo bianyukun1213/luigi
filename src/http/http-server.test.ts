@@ -5,30 +5,22 @@ import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { link, item, walkthrough } from '../fixtures/harness.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { sourcePageEtag } from '../core/source-page.ts';
+import {
+  attributeOf,
+  canonicalOf,
+  elementsWithClass,
+  entryUrlAnchors,
+  hasElementWithClass,
+  refreshContentOf,
+  refreshDestinationOf,
+  textOf,
+} from '../fixtures/html-dom.ts';
 import { LuigiHttpServer } from './http-server.ts';
 
 /**
  * The public face of the listener: a source page one GET away with no token.
  * The full process test lives with the service.
  */
-
-/** The inline reading stylesheet a public source page response carries. */
-function inlineStyleOf(html: string): string {
-  const match = /<style>\n([\s\S]*?)\n<\/style>/.exec(html);
-  assert.ok(match !== null, 'the response carries its inline stylesheet');
-  return match[1] ?? '';
-}
-
-/** Every public state declares the responsive viewport and carries the shared style. */
-function assertReadingShell(html: string): string {
-  assert.ok(
-    html.includes('<meta name="viewport" content="width=device-width, initial-scale=1">'),
-    'the response declares a responsive viewport',
-  );
-  const style = inlineStyleOf(html);
-  assert.ok(style.includes('@media (prefers-color-scheme: dark)'), 'dark mode follows the system');
-  return style;
-}
 
 test('GET /i/<opaqueId> serves the microformats2 page without a token, and its URL uses publicUrl', async (t) => {
   const w = await walkthrough({
@@ -60,20 +52,21 @@ test('GET /i/<opaqueId> serves the microformats2 page without a token, and its U
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
   const html = await response.text();
-  assertReadingShell(html);
+  const sourceUrl = `https://luigi.example/i/${page.opaqueId}`;
   assert.equal(response.headers.get('etag'), sourcePageEtag(html), 'the validator covers the styled bytes');
-  assert.match(html, /class="u-like-of"/);
-  assert.match(html, /href="https:\/\/own\.example\/post\/1"/);
-  assert.ok(
-    html.includes(`https://luigi.example/i/${page.opaqueId}`),
+  assert.deepEqual(
+    elementsWithClass(html, 'u-like-of').map((anchor) => attributeOf(anchor, 'href')),
+    ['https://own.example/post/1'],
+  );
+  assert.equal(
+    canonicalOf(html),
+    sourceUrl,
     'the canonical URL is built from publicUrl, not from the loopback listener',
   );
-  assert.equal(html.includes('http-equiv="refresh"'), false, 'the fallback live page never refreshes');
-  assert.ok(
-    html.includes(
-      `<a class="u-url" href="https://luigi.example/i/${page.opaqueId}">luigi.example</a>`,
-    ),
-  );
+  assert.equal(refreshContentOf(html), undefined, 'the fallback live page never refreshes');
+  assert.deepEqual(entryUrlAnchors(html), [
+    { href: sourceUrl, rel: undefined, text: 'luigi.example' },
+  ]);
   assert.equal(html.includes('Happened on'), false);
 
   const head = await fetch(`http://127.0.0.1:${bound.port}/i/${page.opaqueId}`, {
@@ -114,7 +107,7 @@ test('source pages are also served under a configured public base path, while in
   const prefixed = await fetch(`http://127.0.0.1:${bound.port}/luigi/i/${page.opaqueId}`);
   assert.equal(prefixed.status, 200);
   const html = await prefixed.text();
-  assert.ok(html.includes(`https://luigi.example/i/${page.opaqueId}`));
+  assert.equal(canonicalOf(html), `https://luigi.example/i/${page.opaqueId}`);
 
   const internal = await fetch(`http://127.0.0.1:${bound.port}/i/${page.opaqueId}`);
   assert.equal(internal.status, 200);
@@ -147,17 +140,16 @@ test('a tombstoned source page reports gone with 410', async (t) => {
   assert.equal(response.status, 410);
   assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
   const html = await response.text();
-  assertReadingShell(html);
   assert.equal(response.headers.get('etag'), sourcePageEtag(html));
-  assert.equal(html.includes('http-equiv="refresh"'), false, 'a tombstone never refreshes');
-  assert.ok(
-    html.includes(`<link rel="canonical" href="https://luigi.example/i/${page.opaqueId}">`),
-  );
-  assert.ok(
-    html.includes(
-      `<a class="u-url" href="https://luigi.example/i/${page.opaqueId}">luigi.example</a>`,
-    ),
-  );
+  assert.equal(refreshContentOf(html), undefined, 'a tombstone never refreshes');
+  assert.equal(canonicalOf(html), `https://luigi.example/i/${page.opaqueId}`);
+  assert.deepEqual(entryUrlAnchors(html), [
+    {
+      href: `https://luigi.example/i/${page.opaqueId}`,
+      rel: undefined,
+      text: 'luigi.example',
+    },
+  ]);
   assert.equal(html.includes('Happened on'), false, 'a tombstone shows no silo link');
   assert.equal(html.includes('https://fake.example/@bob/1'), false);
   assert.equal(html.includes('https://own.example/post/1'), false);
@@ -188,20 +180,15 @@ test('a source page returns identical bytes at the same URL and never redirects 
   assert.match(first.headers.get('content-type') ?? '', /^text\/html/);
   const html = await first.text();
   assert.equal(first.headers.get('etag'), sourcePageEtag(html));
-  assert.ok(
-    html.includes('<link rel="canonical" href="https://fake.example/@bob/1">'),
-    'the canonical link names the stored silo permalink',
-  );
-  assert.ok(
-    html.includes('<meta http-equiv="refresh" content="0;url=https://fake.example/@bob/1">'),
+  assert.equal(canonicalOf(html), 'https://fake.example/@bob/1', 'the canonical link names the stored silo permalink');
+  assert.equal(
+    refreshDestinationOf(html),
+    'https://fake.example/@bob/1',
     'browser navigation is the zero-delay HTML refresh',
   );
-  assert.ok(
-    html.includes(
-      '<p>Happened on <a class="u-url" href="https://fake.example/@bob/1" rel="nofollow">fake.example</a>.</p>',
-    ),
-  );
-  assert.equal(html.includes(`<a class="u-url" href="https://luigi.example/i/${page.opaqueId}"`), false);
+  assert.deepEqual(entryUrlAnchors(html), [
+    { href: 'https://fake.example/@bob/1', rel: 'nofollow', text: 'fake.example' },
+  ]);
 
   const second = await fetch(url, { redirect: 'manual' });
   assert.equal(second.status, 200);
@@ -261,7 +248,6 @@ test('a live page with a usable stored silo permalink serves its refresh and fin
   const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'like-1');
   assert.ok(interaction !== undefined);
   const sourceUrl = `https://luigi.example/i/${page.opaqueId}`;
-  const escapedSilo = siloUrl.replace(/&/g, '&amp;');
 
   const server = new LuigiHttpServer({ pipeline: w.pipeline, host: '127.0.0.1', port: 0 });
   t.after(() => server.close());
@@ -273,22 +259,22 @@ test('a live page with a usable stored silo permalink serves its refresh and fin
   assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
   assert.equal(response.headers.get('location'), null);
   const html = await response.text();
-  assertReadingShell(html);
   const etag = response.headers.get('etag') ?? '';
   assert.equal(etag, sourcePageEtag(html), 'the validator covers the exact served bytes');
-  assert.ok(html.includes(`<link rel="canonical" href="${escapedSilo}">`));
-  assert.ok(html.includes(`<meta http-equiv="refresh" content="0;url=${escapedSilo}">`));
-  assert.ok(
-    html.includes(
-      `<p>Happened on <a class="u-url" href="${escapedSilo}" rel="nofollow">fake.example</a>.</p>`,
-    ),
-  );
-  assert.equal(html.includes(`<a class="u-url" href="${sourceUrl}"`), false);
-  assert.ok(
-    html.includes('<a class="u-like-of" href="https://own.example/post/1">own.example</a>'),
+  assert.equal(canonicalOf(html), siloUrl);
+  assert.equal(refreshDestinationOf(html), siloUrl);
+  assert.deepEqual(entryUrlAnchors(html), [
+    { href: siloUrl, rel: 'nofollow', text: 'fake.example' },
+  ]);
+  assert.deepEqual(
+    elementsWithClass(html, 'u-like-of').map((anchor) => attributeOf(anchor, 'href')),
+    ['https://own.example/post/1'],
     'the exact target link stays in the verification document',
   );
-  assert.ok(html.includes('<div class="e-content">stored body</div>'));
+  assert.deepEqual(
+    elementsWithClass(html, 'e-content').map((element) => textOf(element)),
+    ['stored body'],
+  );
   assert.ok(html.includes('<meta name="robots" content="noindex">'));
   assert.equal(transport.requests.length, requestsBefore, 'rendering makes no delivery attempt');
   assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
@@ -320,16 +306,8 @@ test('a live page with a usable stored silo permalink serves its refresh and fin
   const movedEtag = moved.headers.get('etag') ?? '';
   assert.equal(movedEtag, sourcePageEtag(movedHtml));
   assert.notEqual(movedEtag, etag);
-  assert.ok(
-    movedHtml.includes(
-      '<meta http-equiv="refresh" content="0;url=https://fake.example/@bob/2?x=9#moved">',
-    ),
-  );
-  assert.ok(
-    movedHtml.includes(
-      '<link rel="canonical" href="https://fake.example/@bob/2?x=9#moved">',
-    ),
-  );
+  assert.equal(refreshDestinationOf(movedHtml), movedSilo);
+  assert.equal(canonicalOf(movedHtml), movedSilo);
 
   const movedConditional = await fetch(url, { headers: { 'if-none-match': movedEtag } });
   assert.equal(movedConditional.status, 304);
@@ -343,12 +321,12 @@ test('a live page with a usable stored silo permalink serves its refresh and fin
   const fallbackEtag = fallback.headers.get('etag') ?? '';
   assert.equal(fallbackEtag, sourcePageEtag(fallbackHtml));
   assert.notEqual(fallbackEtag, movedEtag);
-  assert.equal(fallbackHtml.includes('http-equiv="refresh"'), false);
+  assert.equal(refreshContentOf(fallbackHtml), undefined);
   assert.equal(fallbackHtml.includes('javascript:'), false);
-  assert.ok(fallbackHtml.includes(`<link rel="canonical" href="${sourceUrl}">`));
-  assert.ok(
-    fallbackHtml.includes(`<a class="u-url" href="${sourceUrl}">luigi.example</a>`),
-  );
+  assert.equal(canonicalOf(fallbackHtml), sourceUrl);
+  assert.deepEqual(entryUrlAnchors(fallbackHtml), [
+    { href: sourceUrl, rel: undefined, text: 'luigi.example' },
+  ]);
   assert.equal(fallbackHtml.includes('Happened on'), false);
   assert.equal(transport.requests.length, requestsBefore);
   assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
@@ -468,15 +446,12 @@ test('a source page whose subject is temporarily unavailable returns an error, n
   assert.notEqual(response.status, 410);
   assert.equal(response.headers.get('location'), null);
   const body = await response.text();
-  assertReadingShell(body);
   assert.doesNotMatch(body, /deleted on the application/);
   assert.match(body, /temporarily unavailable/i);
-  assert.equal(body.includes('http-equiv="refresh"'), false, 'availability errors never refresh');
-  assert.equal(body.includes('h-entry'), false);
-  assert.equal(body.includes('u-url'), false);
-  assert.ok(
-    body.includes(`<link rel="canonical" href="https://luigi.example/i/${page.opaqueId}">`),
-  );
+  assert.equal(refreshContentOf(body), undefined, 'availability errors never refresh');
+  assert.equal(hasElementWithClass(body, 'h-entry'), false);
+  assert.equal(hasElementWithClass(body, 'u-url'), false);
+  assert.equal(canonicalOf(body), `https://luigi.example/i/${page.opaqueId}`);
   assert.equal(transport.requests.length, requestsBefore, 'nothing was notified');
   assert.equal((await w.repo.getSourcePage(page.id))?.state, 'live');
   assert.deepEqual(await w.repo.listTargets(page.id), targetBefore);
@@ -487,7 +462,7 @@ test('a source page whose subject is temporarily unavailable returns an error, n
   assert.equal(transport.requests.length, requestsBefore);
 });
 
-test('a live page, its tombstone, and a temporarily unavailable response share the inline style and validator over their final bytes', async (t) => {
+test('a live page, its tombstone, and a temporarily unavailable response keep their statuses and validators over their final bytes', async (t) => {
   const original = item({
     id: 'like-1',
     classified: 'like-of',
@@ -516,7 +491,8 @@ test('a live page, its tombstone, and a temporarily unavailable response share t
   assert.match(live.headers.get('content-type') ?? '', /^text\/html/);
   assert.equal(live.headers.get('location'), null);
   const liveHtml = await live.text();
-  const style = assertReadingShell(liveHtml);
+  const liveEtag = live.headers.get('etag') ?? '';
+  assert.ok(liveEtag.length > 0, 'the live page offers a validator');
   assert.equal(live.headers.get('etag'), sourcePageEtag(liveHtml));
 
   await w.repo.updateSourcePage({ ...page, state: 'tombstone' });
@@ -524,10 +500,11 @@ test('a live page, its tombstone, and a temporarily unavailable response share t
   assert.equal(tombstone.status, 410);
   assert.equal(tombstone.headers.get('location'), null);
   const tombstoneHtml = await tombstone.text();
-  assert.equal(assertReadingShell(tombstoneHtml), style, 'the tombstone reuses the same style');
-  assert.equal(tombstone.headers.get('etag'), sourcePageEtag(tombstoneHtml));
+  const tombstoneEtag = tombstone.headers.get('etag') ?? '';
+  assert.equal(tombstoneEtag, sourcePageEtag(tombstoneHtml));
+  assert.notEqual(tombstoneEtag, liveEtag);
   const tombstoneConditional = await fetch(url, {
-    headers: { 'if-none-match': sourcePageEtag(tombstoneHtml) },
+    headers: { 'if-none-match': tombstoneEtag },
   });
   assert.equal(tombstoneConditional.status, 304);
   assert.equal(await tombstoneConditional.text(), '');
@@ -537,9 +514,9 @@ test('a live page, its tombstone, and a temporarily unavailable response share t
   const error = await fetch(url, { redirect: 'manual' });
   assert.equal(error.status, 503);
   assert.equal(error.headers.get('location'), null);
+  assert.match(error.headers.get('content-type') ?? '', /^text\/html/);
   const errorHtml = await error.text();
-  assert.equal(assertReadingShell(errorHtml), style, 'the unavailable page reuses the same style');
-  assert.equal(errorHtml.includes('h-entry'), false);
-  assert.equal(errorHtml.includes('http-equiv="refresh"'), false);
+  assert.equal(hasElementWithClass(errorHtml, 'h-entry'), false);
+  assert.equal(refreshContentOf(errorHtml), undefined);
   assert.equal((await w.repo.getSourcePage(page.id))?.state, 'live');
 });

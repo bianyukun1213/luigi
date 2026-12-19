@@ -45,3 +45,17 @@ identical bytes across request headers. Existing raw class-name substring
 checks became DOM-based absence checks so inline stylesheet selectors are not
 mistaken for rendered markup. `npm run typecheck` and `npm test` pass (832
 tests).
+
+Review fixes: the inline stylesheet now lives in its sibling
+`src/core/source-page-style.ts` module. Its `.e-content` `white-space:
+pre-wrap` declaration was removed, so the style leaves visible whitespace to
+normal HTML rendering; every other rendered byte is unchanged. Style coverage
+moved to `src/core/source-page-style.test.ts` and checks behavior-level
+stylesheet properties without pinning exact selector or declaration strings.
+The test DOM helpers are consolidated in one typed fixture backed by
+`walkHtmlElements`; raw class-name substring assertions in the source-page,
+HTTP, avatar, pipeline, extension, demo, and invariant-fixture tests were
+replaced with parsed DOM or microformats checks. HTTP tests now cover
+transport-level status, headers, validators, and conditional/HEAD behavior
+without duplicating stylesheet extraction or style assertions.
+`npm run typecheck` and `npm test` pass (837 tests).

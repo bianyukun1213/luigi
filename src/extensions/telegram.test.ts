@@ -1539,11 +1539,11 @@ test('a mixed Telegram poll records and delivers direct comments by any author w
   assert.equal(botPage.opaqueId, 'opaque-2');
   const rendered = await pipeline.renderSourcePage(page.opaqueId);
   assert.equal(rendered?.statusCode, 200);
-  assert.match(rendered?.html ?? '', /u-in-reply-to/);
+  assert.ok(hasElementWithClass(rendered?.html ?? '', 'u-in-reply-to'));
   assert.ok((rendered?.html ?? '').includes(OWN_POST_URL));
   const renderedBot = await pipeline.renderSourcePage(botPage.opaqueId);
   assert.equal(renderedBot?.statusCode, 200);
-  assert.match(renderedBot?.html ?? '', /u-in-reply-to/);
+  assert.ok(hasElementWithClass(renderedBot?.html ?? '', 'u-in-reply-to'));
   assert.ok((renderedBot?.html ?? '').includes(OWN_POST_URL));
   assert.ok((renderedBot?.html ?? '').includes('A direct reply written by the bot itself.'));
 
@@ -1668,7 +1668,7 @@ test('Telegram admits direct bot-authored comments with text, caption or no cont
     );
     const rendered = await pipeline.renderSourcePage(page.opaqueId);
     assert.equal(rendered?.statusCode, 200);
-    assert.match(rendered?.html ?? '', /u-in-reply-to/);
+    assert.ok(hasElementWithClass(rendered?.html ?? '', 'u-in-reply-to'));
     assert.ok((rendered?.html ?? '').includes(interaction.body));
     if (interaction.siloItemId === 'comment:-1002222:508') {
       assert.ok(rendered?.html.includes('<div class="e-content"></div>'));
@@ -4915,7 +4915,7 @@ test('polling a Telegram photo-only comment records an in-reply-to interaction w
   const html = (await pipeline.renderSourcePage(page.opaqueId))?.html ?? '';
   assert.ok(html.includes('<div class="e-content"></div>'));
   assert.ok(html.includes('This interaction names no page on your own sites.'));
-  assert.equal(html.includes('u-in-reply-to'), false);
+  assert.equal(hasElementWithClass(html, 'u-in-reply-to'), false);
   assert.equal(html.includes('contentless-photo-601'), false);
   assert.equal(JSON.stringify(interaction).includes('contentless-photo-601'), false);
   assert.deepEqual(
@@ -4984,7 +4984,7 @@ test('a captioned Telegram photo comment renders its caption as the source page 
   const html = rendered?.html ?? '';
   assert.ok(html.includes(`<div class="e-content">${caption}</div>`));
   assert.ok(html.includes(`<a class="u-in-reply-to" href="${OWN_POST_URL}">`));
-  assert.equal(html.includes('u-mention'), false);
+  assert.equal(hasElementWithClass(html, 'u-mention'), false);
   assert.equal(html.includes('<img'), false, 'the photo is not archived or rendered');
   assert.equal(hasElementWithClass(html, 'u-photo'), false);
   const photoFileId = photo[0]!.file_id;

@@ -37,3 +37,20 @@ changes without delivery or record writes, GET/HEAD, `Accept` invariance,
 ETag/304, and validators following the rendered bytes. Tests that exercised
 `publicUrl` rendering now use a fallback live page for those assertions.
 `npm run typecheck` and `npm test` pass (824 tests).
+
+Review fixes: the usability check now parses the stored value both on its own
+and against the source URL, rejects ambiguous disagreements such as
+`https:/i/abc`, and checks the browser-resolved destination against every route
+that reaches this source page. That includes the configured base path's
+internal `/i/<opaqueId>` alias, percent-encoded spellings of the same opaque
+id, and host case/default-port/trailing-dot variants. Canonical, refresh, and
+the visible entry-level `u-url` now render from one resolved-destination
+value. Regression tests cover base-path aliases, encoded route identities,
+bare slash and scheme-ambiguous forms, and valid third-party or other-page
+destinations. `npm run typecheck` and `npm test` pass (837 tests).
+
+Follow-up review fix: self detection compares the normalized origin (scheme,
+hostname with case and trailing dots normalized, and the effective port) as
+well as the routed opaque id. A same-hostname destination on another port or
+scheme remains usable when its path matches the source route, with positive
+tests for both. `npm run typecheck` and `npm test` pass (838 tests).

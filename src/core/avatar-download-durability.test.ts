@@ -11,6 +11,7 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { pngBytes } from '../fixtures/avatar-images.ts';
 import { countingIds, item, link, testCredentialCipher } from '../fixtures/harness.ts';
+import { attributeOf, elementsWithClass } from '../fixtures/html-dom.ts';
 import {
   CollectingLogger,
   FakeClock,
@@ -178,8 +179,12 @@ test('a pending download job survives SQLite close and reopen, retries with back
   const after = await secondPipeline.renderSourcePage(page.opaqueId);
   assert.ok(after !== undefined);
   assert.notEqual(after.etag, before.etag, 'the page ETag changed after recovery');
-  assert.ok(after.html.includes(`src="${uploader.publicUrl(inspection.avatar.key)}"`));
-  assert.ok(after.html.includes('u-photo'));
+  const photos = elementsWithClass(after.html, 'u-photo');
+  assert.equal(photos.length, 1, 'the recovered avatar renders as the u-photo');
+  assert.equal(
+    attributeOf(photos[0]!, 'src'),
+    uploader.publicUrl(inspection.avatar.key),
+  );
   assert.equal(transport.requests.length, 1, 'recovery and restart never redeliver the Webmention');
   const targetPage = await secondRepo.findSourcePageByOpaqueId(page.opaqueId);
   assert.ok(targetPage !== undefined);
