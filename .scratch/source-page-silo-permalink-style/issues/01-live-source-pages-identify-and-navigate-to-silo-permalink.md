@@ -8,15 +8,32 @@ This is rendering behavior. Keep the author h-card's profile `u-url`, the `noind
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A successful live page with a usable silo permalink has the same entry-level `u-url`, canonical URL, and zero-delay HTML refresh destination, all set to that silo permalink; its Webmention `source` remains the `luigi` source page URL.
-- [ ] The response retains its successful status, HTML content type, complete microformats2 entry, exact target links and properties, author and publication data, body, title, and `noindex`; no HTTP 3xx, `Location`, or request-header-dependent variant is introduced.
-- [ ] The existing “Happened on” anchor is the entry's one visible entry-level `u-url`, keeps `rel="nofollow"` and the silo host as visible text, and the separate self-pointing entry anchor is removed; the nested author h-card `u-url` remains the profile link.
-- [ ] Usable addresses may use plain HTTP or HTTPS, have surrounding whitespace trimmed, and preserve path, query, and fragment verbatim; their values are HTML-escaped in link and refresh contexts without changing what a parser reads back.
-- [ ] Missing, malformed, relative, non-HTTP(S), credential-bearing, and self-pointing stored addresses fall back to the self-identifying page with no refresh; unusable values never become outbound links, and usability requires no network access.
-- [ ] All six interaction types and existing stored live pages adopt the usable-address behavior on their next render without data migration or extension changes; a live page with no targets follows the same rule.
-- [ ] Tombstones remain 410 self-identifying pages without a refresh or silo link even when the stored address is usable; temporarily unavailable pages retain their status, content, and lack of `h-entry` and refresh.
-- [ ] Rendering makes no delivery attempt, changes no target or delivery state, and queues no proactive redelivery; stored interactions and source pages remain unchanged.
-- [ ] The HTTP contract holds for GET, HEAD, ETag, 304, and varied `Accept` headers; the admin interface keeps its existing source link and adds no viewing bypass.
-- [ ] Renderer-level and HTTP-level tests cover the behavior above, with superseded self-`u-url` expectations updated and exact target, property, author, lifecycle, and delivery assertions preserved. No new test seam, configuration, schema column, public route, or styling requirement is introduced.
+- [x] A successful live page with a usable silo permalink has the same entry-level `u-url`, canonical URL, and zero-delay HTML refresh destination, all set to that silo permalink; its Webmention `source` remains the `luigi` source page URL.
+- [x] The response retains its successful status, HTML content type, complete microformats2 entry, exact target links and properties, author and publication data, body, title, and `noindex`; no HTTP 3xx, `Location`, or request-header-dependent variant is introduced.
+- [x] The existing “Happened on” anchor is the entry's one visible entry-level `u-url`, keeps `rel="nofollow"` and the silo host as visible text, and the separate self-pointing entry anchor is removed; the nested author h-card `u-url` remains the profile link.
+- [x] Usable addresses may use plain HTTP or HTTPS, have surrounding whitespace trimmed, and preserve path, query, and fragment verbatim; their values are HTML-escaped in link and refresh contexts without changing what a parser reads back.
+- [x] Missing, malformed, relative, non-HTTP(S), credential-bearing, and self-pointing stored addresses fall back to the self-identifying page with no refresh; unusable values never become outbound links, and usability requires no network access.
+- [x] All six interaction types and existing stored live pages adopt the usable-address behavior on their next render without data migration or extension changes; a live page with no targets follows the same rule.
+- [x] Tombstones remain 410 self-identifying pages without a refresh or silo link even when the stored address is usable; temporarily unavailable pages retain their status, content, and lack of `h-entry` and refresh.
+- [x] Rendering makes no delivery attempt, changes no target or delivery state, and queues no proactive redelivery; stored interactions and source pages remain unchanged.
+- [x] The HTTP contract holds for GET, HEAD, ETag, 304, and varied `Accept` headers; the admin interface keeps its existing source link and adds no viewing bypass.
+- [x] Renderer-level and HTTP-level tests cover the behavior above, with superseded self-`u-url` expectations updated and exact target, property, author, lifecycle, and delivery assertions preserved. No new test seam, configuration, schema column, public route, or styling requirement is introduced.
+
+## Comments
+
+Implemented in the source-page renderer. A live view with a usable stored silo
+permalink (trimmed absolute HTTP(S) URL, no credentials, not the source page's
+own origin and path) uses it as the entry-level `u-url`, canonical link, and
+zero-delay `meta refresh` destination; the existing "Happened on" anchor
+becomes the one visible entry-level `u-url` with `rel="nofollow"` and the
+standalone self anchor is removed. Missing or unusable values, tombstones, and
+temporarily unavailable pages keep the self-identifying no-refresh shape, and
+the nested author h-card `u-url`, target links, properties, wording, and
+`noindex` are unchanged. Renderer and real-HTTP tests cover all six interaction
+types, targetless live pages, escaping, each fallback reason, stored-value
+changes without delivery or record writes, GET/HEAD, `Accept` invariance,
+ETag/304, and validators following the rendered bytes. Tests that exercised
+`publicUrl` rendering now use a fallback live page for those assertions.
+`npm run typecheck` and `npm test` pass (824 tests).

@@ -65,6 +65,82 @@ test('fetching a source page twice returns identical content at the identical UR
   assert.equal(second.etag, first.etag);
 });
 
+test('a live page follows the stored silo permalink on each render with no delivery or stored-data change', async () => {
+  const transport = new ScriptedTransport();
+  const extension = fakeExtension({
+    items: [
+      item({
+        id: 'reply-1',
+        classified: 'in-reply-to',
+        siloUrl: 'https://fake.example/@bob/original',
+        links: [link(`${OWN}/post/1`)],
+      }),
+    ],
+    capabilities: {
+      canEnumerateReactions: true,
+      canBackfillHistory: true,
+      supportsSingleItemFetch: false,
+    },
+  });
+  const w = await walkthrough({ extension, transport });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = firstPage(poll);
+  assert.equal(transport.requests.length, 1);
+
+  const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1');
+  assert.ok(interaction !== undefined);
+  const pageBefore = await w.repo.getSourcePage(page.id);
+  const targetsBefore = await w.repo.listTargets(page.id);
+  const interactionBefore = await w.repo.getInteraction(interaction.id);
+  assert.ok(interactionBefore !== undefined);
+
+  const first = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(first !== undefined);
+  assert.equal(first.sourceUrl, `${w.baseUrl}/i/${page.opaqueId}`, 'the source remains the luigi URL');
+  assert.ok(first.html.includes('<link rel="canonical" href="https://fake.example/@bob/original">'));
+  assert.ok(
+    first.html.includes(
+      '<meta http-equiv="refresh" content="0;url=https://fake.example/@bob/original">',
+    ),
+  );
+  assert.ok(
+    first.html.includes(
+      '<p>Happened on <a class="u-url" href="https://fake.example/@bob/original" rel="nofollow">fake.example</a>.</p>',
+    ),
+  );
+  assert.equal(first.html.includes(`<a class="u-url" href="${first.sourceUrl}"`), false);
+  assert.equal(transport.requests.length, 1, 'rendering queues no delivery');
+  assert.deepEqual(await w.repo.getSourcePage(page.id), pageBefore);
+  assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
+  assert.deepEqual(await w.repo.getInteraction(interaction.id), interactionBefore);
+
+  const moved = '  https://fake.example/@bob/moved?x=1&y=2#frag  ';
+  await w.repo.updateInteraction({ ...interactionBefore, siloUrl: moved });
+  const storedAfterUpdate = await w.repo.getInteraction(interaction.id);
+
+  const second = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(second !== undefined);
+  assert.notEqual(second.etag, first.etag, 'the rendered bytes and validator follow the stored value');
+  assert.ok(
+    second.html.includes(
+      '<meta http-equiv="refresh" content="0;url=https://fake.example/@bob/moved?x=1&amp;y=2#frag">',
+    ),
+  );
+  assert.ok(
+    second.html.includes(
+      '<link rel="canonical" href="https://fake.example/@bob/moved?x=1&amp;y=2#frag">',
+    ),
+  );
+  assert.equal(transport.requests.length, 1, 'no redelivery was queued proactively');
+  assert.deepEqual(await w.repo.getSourcePage(page.id), pageBefore);
+  assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
+  assert.deepEqual(
+    await w.repo.getInteraction(interaction.id),
+    storedAfterUpdate,
+    'rendering leaves the stored silo value untouched',
+  );
+});
+
 test('editing the interaction to remove one of two links re-notifies both and stops rendering the removed one', async () => {
   const transport = new ScriptedTransport();
   const w = await walkthrough({

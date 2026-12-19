@@ -208,6 +208,8 @@ test('the running process polls a stored account, serves the new source page wit
         id: 'like-1',
         classified: 'like-of',
         links: [link('https://own.example/post/1')],
+        // A fallback live page names its own configured publicUrl.
+        siloUrl: '',
       }),
     ],
     nextCursor: 'cursor-1',
@@ -395,6 +397,8 @@ test('editing the configuration file changes nothing until the next start', asyn
         id: 'old-site-like',
         classified: 'like-of',
         links: [link('https://old.example/post/1')],
+        // A fallback live page names its own configured publicUrl.
+        siloUrl: '',
       }),
     ]);
 

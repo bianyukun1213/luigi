@@ -121,6 +121,21 @@ test('each of the six interaction types renders as its matching property on the 
       [`${OWN}/post/1`],
       `${type} renders as the ${type} property`,
     );
+    assert.deepEqual(
+      parsed.items[0]?.properties.url,
+      ['https://fake.example/@bob/1'],
+      `${type} identifies the stored silo permalink`,
+    );
+    assert.ok(
+      rendered.html.includes(
+        '<meta http-equiv="refresh" content="0;url=https://fake.example/@bob/1">',
+      ),
+      `${type} refreshes to the stored silo permalink`,
+    );
+    assert.ok(
+      rendered.html.includes('<link rel="canonical" href="https://fake.example/@bob/1">'),
+      `${type} names the stored silo permalink as canonical`,
+    );
   }
 });
 

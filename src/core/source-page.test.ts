@@ -1,10 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mf2 } from 'microformats-parser';
+import { parse } from 'parse5';
 
 import type { InteractionType } from './interaction-types.ts';
 import { INTERACTION_TYPES } from './interaction-types.ts';
-import { renderSourcePage, sourcePageEtag, type SourcePageView } from './source-page.ts';
+import {
+  renderSourcePage,
+  renderUnavailableSourcePage,
+  sourcePageEtag,
+  type SourcePageView,
+} from './source-page.ts';
 
 const SOURCE_URL = 'https://luigi.example/i/7fK2pQ9vLmZ0aB1cD3eF4g';
 
@@ -27,6 +33,86 @@ function propertiesOf(html: string): Record<string, unknown> {
   assert.ok(item !== undefined, 'the page carries an h-entry');
   assert.deepEqual(item.type, ['h-entry']);
   return item.properties;
+}
+
+interface TreeNode {
+  nodeName?: string;
+  tagName?: string;
+  value?: string;
+  attrs?: { name: string; value: string }[];
+  childNodes?: TreeNode[];
+}
+
+function parsedTree(html: string): TreeNode {
+  return parse(html) as unknown as TreeNode;
+}
+
+function attributeOf(node: TreeNode, name: string): string | undefined {
+  return node.attrs?.find((attribute) => attribute.name === name)?.value;
+}
+
+function classesOf(node: TreeNode): string[] {
+  return (attributeOf(node, 'class') ?? '').split(/\s+/).filter((name) => name !== '');
+}
+
+function textOf(node: TreeNode): string {
+  if (node.nodeName === '#text') return node.value ?? '';
+  return (node.childNodes ?? []).map(textOf).join('');
+}
+
+/** The attributes parse5 read back for every element with this tag name. */
+function attributesOfTag(html: string, tagName: string): Record<string, string>[] {
+  const found: Record<string, string>[] = [];
+  const visit = (node: TreeNode): void => {
+    if (node.tagName === tagName) {
+      found.push(Object.fromEntries((node.attrs ?? []).map((a) => [a.name, a.value])));
+    }
+    for (const child of node.childNodes ?? []) visit(child);
+  };
+  visit(parsedTree(html));
+  return found;
+}
+
+function canonicalOf(html: string): string {
+  const canonical = attributesOfTag(html, 'link').filter((link) => link.rel === 'canonical');
+  assert.equal(canonical.length, 1, 'the page has one canonical link');
+  const href = canonical[0]?.href;
+  assert.ok(href !== undefined, 'the canonical link has an href');
+  return href;
+}
+
+function refreshContentOf(html: string): string | undefined {
+  const refreshes = attributesOfTag(html, 'meta').filter(
+    (meta) => (meta['http-equiv'] ?? '').toLowerCase() === 'refresh',
+  );
+  assert.ok(refreshes.length <= 1, 'the page carries at most one refresh declaration');
+  return refreshes[0]?.content;
+}
+
+function refreshDestinationOf(html: string): string | undefined {
+  const content = refreshContentOf(html);
+  if (content === undefined) return undefined;
+  const match = /^0;url=(.*)$/.exec(content);
+  assert.ok(match !== null, `the refresh has zero delay and a destination: ${content}`);
+  return match[1];
+}
+
+/** Every visible entry-level u-url anchor, skipping the nested author h-card. */
+function entryUrlAnchors(html: string): { href: string; rel: string | undefined; text: string }[] {
+  const found: { href: string; rel: string | undefined; text: string }[] = [];
+  const visit = (node: TreeNode): void => {
+    if (classesOf(node).includes('h-card')) return;
+    if (node.tagName === 'a' && classesOf(node).includes('u-url')) {
+      found.push({
+        href: attributeOf(node, 'href') ?? '',
+        rel: attributeOf(node, 'rel'),
+        text: textOf(node),
+      });
+    }
+    for (const child of node.childNodes ?? []) visit(child);
+  };
+  visit(parsedTree(html));
+  return found;
 }
 
 test('each interaction type renders as its matching microformats2 property', () => {
@@ -112,12 +198,161 @@ test('a tombstoned page reports gone and links no target', () => {
   assert.ok(!html.includes('href="https://own.example/post/1"'));
 });
 
-test('the page renders at its own URL and links back to the silo', () => {
-  const html = renderSourcePage(view({ siloUrl: 'https://fake.example/@bob/123' }));
+test('a live page with a usable silo permalink identifies and refreshes to it', () => {
+  const siloUrl = 'https://fake.example/@bob/123';
+  const html = renderSourcePage(view({ siloUrl }));
   const properties = propertiesOf(html);
 
-  assert.deepEqual(properties.url, [SOURCE_URL]);
-  assert.ok(html.includes('href="https://fake.example/@bob/123"'));
+  assert.deepEqual(properties.url, [siloUrl], 'the entry-level u-url is the silo permalink');
+  assert.equal(canonicalOf(html), siloUrl, 'canonical names the same preferred address');
+  assert.equal(refreshContentOf(html), `0;url=${siloUrl}`, 'the refresh has zero delay');
+  assert.equal(refreshDestinationOf(html), siloUrl);
+  assert.deepEqual(entryUrlAnchors(html), [
+    { href: siloUrl, rel: 'nofollow', text: 'fake.example' },
+  ]);
+  assert.ok(
+    html.includes(
+      '<p>Happened on <a class="u-url" href="https://fake.example/@bob/123" rel="nofollow">fake.example</a>.</p>',
+    ),
+    'the existing Happened on anchor is promoted to the entry u-url',
+  );
+  assert.equal(html.includes(`href="${SOURCE_URL}"`), false, 'the standalone self anchor is gone');
+  assert.equal(html.includes(`rel="canonical" href="${SOURCE_URL}"`), false);
+  assert.ok(html.includes('<meta name="robots" content="noindex">'));
+});
+
+test('a usable silo permalink may be HTTP or HTTPS, is trimmed, and keeps its path, query, and fragment verbatim', () => {
+  for (const stored of [
+    'http://plain.example/@bob/123?x=1&y=2#top',
+    'https://fake.example:8443/@bob/123?single#frag',
+    '  https://unreachable.invalid/@bob/123?x=1&y=%20+2#frag  ',
+  ]) {
+    const trimmedUrl = stored.trim();
+    const html = renderSourcePage(view({ siloUrl: stored }));
+
+    assert.deepEqual(propertiesOf(html).url, [trimmedUrl], stored);
+    assert.equal(canonicalOf(html), trimmedUrl, stored);
+    assert.equal(refreshDestinationOf(html), trimmedUrl, stored);
+    assert.deepEqual(
+      entryUrlAnchors(html),
+      [{ href: trimmedUrl, rel: 'nofollow', text: new URL(trimmedUrl).host }],
+      stored,
+    );
+  }
+});
+
+test('a silo permalink is escaped in link, canonical, and refresh contexts without changing the value a parser reads back', () => {
+  const siloUrl = 'https://fake.example/@bob/1?q="><script>alert(1)</script>&x=1';
+  const escaped = siloUrl
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const html = renderSourcePage(view({ siloUrl }));
+
+  assert.equal(html.includes('<script>'), false, 'no silo-controlled string becomes markup');
+  assert.equal(canonicalOf(html), siloUrl);
+  assert.equal(refreshDestinationOf(html), siloUrl);
+  assert.ok(html.includes(`<link rel="canonical" href="${escaped}">`));
+  assert.ok(html.includes(`<meta http-equiv="refresh" content="0;url=${escaped}">`));
+  assert.ok(html.includes(`<a class="u-url" href="${escaped}" rel="nofollow">fake.example</a>`));
+  assert.deepEqual(entryUrlAnchors(html), [
+    { href: siloUrl, rel: 'nofollow', text: 'fake.example' },
+  ]);
+});
+
+test('a missing or unusable stored silo address falls back to the self-identifying page with no refresh', () => {
+  const fallback = renderSourcePage(view());
+  const unusable: (string | undefined)[] = [
+    undefined,
+    '',
+    '   ',
+    'not a url',
+    '/@bob/123',
+    '//fake.example/@bob/123',
+    'fake.example/@bob/123',
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'ftp://fake.example/@bob/123',
+    'mailto:bob@fake.example',
+    'https://user:secret@fake.example/@bob/123',
+    'https://user@fake.example/@bob/123',
+    'https://:secret@fake.example/@bob/123',
+    SOURCE_URL,
+    `${SOURCE_URL}?x=1`,
+    `${SOURCE_URL}#frag`,
+    'https://LUIGI.example/i/7fK2pQ9vLmZ0aB1cD3eF4g?x=1#frag',
+    'https://luigi.example:443/i/7fK2pQ9vLmZ0aB1cD3eF4g',
+  ];
+
+  for (const siloUrl of unusable) {
+    const html = renderSourcePage(view({ siloUrl }));
+    assert.equal(html, fallback, JSON.stringify(siloUrl));
+    assert.equal(refreshContentOf(html), undefined, JSON.stringify(siloUrl));
+    assert.equal(canonicalOf(html), SOURCE_URL, JSON.stringify(siloUrl));
+    assert.deepEqual(propertiesOf(html).url, [SOURCE_URL], JSON.stringify(siloUrl));
+    assert.deepEqual(
+      entryUrlAnchors(html),
+      [{ href: SOURCE_URL, rel: undefined, text: 'luigi.example' }],
+      JSON.stringify(siloUrl),
+    );
+    assert.equal(html.includes('Happened on'), false, JSON.stringify(siloUrl));
+  }
+});
+
+test('every interaction type and a targetless live page identify and refresh to the silo permalink', () => {
+  const siloUrl = 'https://fake.example/@bob/77?x=1#frag';
+  const cases: { kind: InteractionType; targetUrls: string[] }[] = [
+    ...INTERACTION_TYPES.map((kind) => ({ kind, targetUrls: ['https://own.example/post/1'] })),
+    { kind: 'in-reply-to', targetUrls: [] },
+  ];
+
+  for (const { kind, targetUrls } of cases) {
+    const html = renderSourcePage(view({ kind, targetUrls, siloUrl }));
+    const properties = propertiesOf(html);
+    assert.deepEqual(properties.url, [siloUrl], kind);
+    assert.equal(canonicalOf(html), siloUrl, kind);
+    assert.equal(refreshDestinationOf(html), siloUrl, kind);
+    if (targetUrls.length === 0) {
+      assert.equal(properties['in-reply-to'], undefined, kind);
+      assert.ok(html.includes('This interaction names no page on your own sites.'), kind);
+    }
+  }
+});
+
+test('a tombstone never refreshes to or links a usable stored silo permalink', () => {
+  const siloUrl = 'https://fake.example/@bob/123';
+  const tombstone = renderSourcePage(view({ state: 'tombstone', siloUrl }));
+
+  assert.equal(
+    tombstone,
+    renderSourcePage(view({ state: 'tombstone' })),
+    'a tombstone keeps its established self-identifying shape',
+  );
+  assert.equal(refreshContentOf(tombstone), undefined);
+  assert.equal(canonicalOf(tombstone), SOURCE_URL);
+  assert.deepEqual(propertiesOf(tombstone).url, [SOURCE_URL]);
+  assert.equal(tombstone.includes(siloUrl), false, 'no silo link or host text appears');
+  assert.equal(tombstone.includes('@bob/123'), false);
+  assert.deepEqual(entryUrlAnchors(tombstone), [
+    { href: SOURCE_URL, rel: undefined, text: 'luigi.example' },
+  ]);
+  assert.equal(tombstone.includes('Happened on'), false);
+  assert.equal(tombstone.includes('href="https://own.example/post/1"'), false);
+  assert.match(tombstone, /deleted on the application/);
+});
+
+test('the temporarily unavailable page has no h-entry, no refresh, and keeps its self canonical', () => {
+  const html = renderUnavailableSourcePage(SOURCE_URL);
+
+  assert.equal(refreshContentOf(html), undefined);
+  assert.equal(canonicalOf(html), SOURCE_URL);
+  assert.equal(html.includes('h-entry'), false);
+  assert.equal(html.includes('u-url'), false);
+  assert.deepEqual(entryUrlAnchors(html), []);
+  assert.match(html, /temporarily unavailable/i);
+  assert.ok(html.includes('<title>Source temporarily unavailable</title>'));
+  assert.deepEqual(mf2(html, { baseUrl: SOURCE_URL }).items, []);
 });
 
 /** The nested h-card the microformats parser finds in the author property. */
@@ -277,22 +512,39 @@ test('a profile change produces a different ETag over the exact rendered bytes',
 
 test('exact target links and existing h-entry properties survive a profile', () => {
   const awkward = 'https://own.example/a?x=1&y=%20+2#frag';
+  const siloUrl = 'https://fake.example/@bob/123';
   const html = renderSourcePage(
     view({
       authorDisplayName: 'Bob',
       authorHandle: '@bob',
       authorProfileUrl: 'https://fake.example/@bob',
       targetUrls: [awkward],
-      siloUrl: 'https://fake.example/@bob/123',
+      siloUrl,
     }),
   );
   const properties = propertiesOf(html);
 
   assert.deepEqual(properties['in-reply-to'], [awkward]);
-  assert.deepEqual(properties.url, [SOURCE_URL]);
+  assert.deepEqual(properties.url, [siloUrl]);
   assert.deepEqual(properties.published, ['2026-02-03T04:05:06.000Z']);
+  assert.deepEqual(authorPropertiesOf(html).url, ['https://fake.example/@bob']);
+  assert.equal(titleOf(html), 'Interaction from Bob');
+  assert.ok(html.includes('<meta name="robots" content="noindex">'));
   assert.ok(html.includes('<div class="e-content">What a lovely post.</div>'));
   assert.ok(html.includes(`href="${awkward.replace(/&/g, '&amp;')}"`));
+});
+
+test('the ETag follows the final bytes when the stored silo address changes the page form', () => {
+  const fallback = renderSourcePage(view());
+  const firstSilo = renderSourcePage(view({ siloUrl: 'https://fake.example/@bob/1' }));
+  const secondSilo = renderSourcePage(view({ siloUrl: 'https://fake.example/@bob/2' }));
+  const sameTrimmed = renderSourcePage(view({ siloUrl: '  https://fake.example/@bob/1  ' }));
+
+  assert.notEqual(firstSilo, fallback);
+  assert.notEqual(sourcePageEtag(firstSilo), sourcePageEtag(fallback));
+  assert.notEqual(sourcePageEtag(secondSilo), sourcePageEtag(firstSilo));
+  assert.equal(sameTrimmed, firstSilo, 'trimming the stored value renders identical bytes');
+  assert.equal(sourcePageEtag(sameTrimmed), sourcePageEtag(firstSilo));
 });
 
 test('a stored avatar URL renders as img.u-photo inside the author h-card alongside the profile text', () => {
