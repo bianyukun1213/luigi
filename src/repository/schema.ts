@@ -11,7 +11,7 @@ import { inTransaction } from './sqlite-transaction.ts';
  * versions so a database from any earlier build is refused without inspecting
  * its tables.
  */
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 /**
  * The fresh single-user schema.
@@ -41,6 +41,23 @@ const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE UNIQUE INDEX silo_accounts_identity
      ON silo_accounts (extension_id, identity_account)`,
 
+  // One row per (extension, extension-supplied author native id). No foreign
+  // key to silo_accounts: every account of the extension shares the author,
+  // and the record outlives all of its source pages.
+  `CREATE TABLE authors (
+     id                TEXT PRIMARY KEY,
+     extension_id      TEXT NOT NULL,
+     author_native_id  TEXT NOT NULL,
+     author_identity   TEXT NOT NULL,
+     display_name      TEXT,
+     handle            TEXT,
+     profile_url       TEXT,
+     created_at        INTEGER NOT NULL,
+     updated_at        INTEGER NOT NULL
+   ) STRICT`,
+  `CREATE UNIQUE INDEX authors_extension_native_id
+     ON authors (extension_id, author_native_id)`,
+
   `CREATE TABLE interactions (
      id                  TEXT PRIMARY KEY,
      silo_account_id     TEXT NOT NULL REFERENCES silo_accounts(id) ON DELETE CASCADE,
@@ -50,6 +67,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
                            'bookmark-of', 'mention-of', 'rsvp', 'own-post'
                          )),
      author_identity     TEXT NOT NULL,
+     author_id           TEXT REFERENCES authors(id),
      author_display_name TEXT,
      author_handle       TEXT,
      author_profile_url  TEXT,
@@ -66,6 +84,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE UNIQUE INDEX interactions_silo_item
      ON interactions (silo_account_id, silo_item_id)`,
   `CREATE INDEX interactions_account ON interactions (silo_account_id)`,
+  `CREATE INDEX interactions_author ON interactions (author_id)`,
 
   `CREATE TABLE source_pages (
      id             TEXT PRIMARY KEY,

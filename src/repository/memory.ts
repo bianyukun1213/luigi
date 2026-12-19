@@ -6,13 +6,16 @@ import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import type {
   AccountBlocklistEntryRecord,
   AddBlocklistEntryResult,
+  AuthorRecord,
   AvatarJobRecord,
   BlocklistEntryKey,
   CrawledPageRecord,
   DiscoveredSyndicationUpdate,
   DiscoveryStateRecord,
   ListAccountBlocklistOptions,
+  ListAuthorsOptions,
   NewAvatarJob,
+  NewAuthor,
   NewInteraction,
   NewSiloAccount,
   NewSourcePage,
@@ -26,7 +29,11 @@ import type {
   SyndicationMappingRecord,
   TargetRecord,
 } from './interface.ts';
-import { compareAccountBlocklistEntries, isActiveSyndicationMapping } from './interface.ts';
+import {
+  compareAccountBlocklistEntries,
+  compareAuthors,
+  isActiveSyndicationMapping,
+} from './interface.ts';
 
 export interface InMemoryRepositoryOptions {
   readonly newId?: () => string;
@@ -50,6 +57,7 @@ export class InMemoryRepository implements Repository {
   readonly #clock: Clock;
 
   readonly #accounts = new Map<string, SiloAccountRecord>();
+  readonly #authors = new Map<string, AuthorRecord>();
   readonly #interactions = new Map<string, InteractionRecord>();
   readonly #interactionBySiloItem = new Map<string, string>();
   readonly #avatarJobs = new Map<string, AvatarJobRecord>();
@@ -102,9 +110,79 @@ export class InMemoryRepository implements Repository {
     this.#accounts.set(account.id, copy(account));
   }
 
+  // -- authors ---------------------------------------------------------------
+
+  async createAuthor(author: NewAuthor): Promise<AuthorRecord> {
+    for (const existing of this.#authors.values()) {
+      if (
+        existing.extensionId === author.extensionId &&
+        existing.authorNativeId === author.authorNativeId
+      ) {
+        throw new UniqueViolationError(
+          'author',
+          `${author.extensionId} ${author.authorNativeId}`,
+        );
+      }
+    }
+    const now = this.#clock.now();
+    const record: AuthorRecord = {
+      ...copy(author),
+      id: this.#newId(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.#authors.set(record.id, record);
+    return copy(record);
+  }
+
+  async getAuthor(id: string): Promise<AuthorRecord | undefined> {
+    return this.#maybe(this.#authors.get(id));
+  }
+
+  async findAuthorByNativeId(
+    extensionId: string,
+    authorNativeId: string,
+  ): Promise<AuthorRecord | undefined> {
+    for (const author of this.#authors.values()) {
+      if (author.extensionId === extensionId && author.authorNativeId === authorNativeId) {
+        return copy(author);
+      }
+    }
+    return undefined;
+  }
+
+  async listAuthors(options: ListAuthorsOptions = {}): Promise<AuthorRecord[]> {
+    return [...this.#authors.values()]
+      .filter(
+        (author) => options.extensionId === undefined || author.extensionId === options.extensionId,
+      )
+      .sort(compareAuthors)
+      .map((author) => copy(author));
+  }
+
+  async updateAuthor(author: AuthorRecord): Promise<void> {
+    this.#require(this.#authors, author.id, 'author');
+    for (const existing of this.#authors.values()) {
+      if (
+        existing.id !== author.id &&
+        existing.extensionId === author.extensionId &&
+        existing.authorNativeId === author.authorNativeId
+      ) {
+        throw new UniqueViolationError(
+          'author',
+          `${author.extensionId} ${author.authorNativeId}`,
+        );
+      }
+    }
+    this.#authors.set(author.id, { ...copy(author), updatedAt: this.#clock.now() });
+  }
+
   // -- interactions ----------------------------------------------------------
 
   async createInteraction(interaction: NewInteraction): Promise<InteractionRecord> {
+    if (interaction.authorId !== undefined && !this.#authors.has(interaction.authorId)) {
+      throw new NoSuchRecordError('author', interaction.authorId);
+    }
     const key = interaction.siloAccountId + SEP + interaction.siloItemId;
     if (this.#interactionBySiloItem.has(key)) {
       throw new UniqueViolationError(
@@ -145,6 +223,9 @@ export class InMemoryRepository implements Repository {
 
   async updateInteraction(interaction: InteractionRecord): Promise<void> {
     this.#require(this.#interactions, interaction.id, 'interaction');
+    if (interaction.authorId !== undefined && !this.#authors.has(interaction.authorId)) {
+      throw new NoSuchRecordError('author', interaction.authorId);
+    }
     const record: InteractionRecord = { ...copy(interaction), updatedAt: this.#clock.now() };
     this.#interactions.set(record.id, record);
   }

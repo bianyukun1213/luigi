@@ -720,6 +720,7 @@ test('a direct comment normalizes as a reply to the channel post links while nes
     { url: 'https://example.org/notes/1', role: 'in-body' },
   ]);
   assert.equal(directNormalized.authorIdentity, 'telegram:501');
+  assert.equal(directNormalized.authorNativeId, '501');
   assert.equal(directNormalized.body, 'Thanks! My notes are at https://example.org/notes/1');
   assert.equal(directNormalized.publishedAt.toISOString(), new Date(1_002_000).toISOString());
 
@@ -1948,6 +1949,7 @@ test('Telegram comment authors map display name, @username handle and t.me profi
     readonly name: string;
     readonly message: TelegramMessage;
     readonly authorIdentity: string;
+    readonly authorNativeId?: string;
     readonly expected: Record<string, unknown> | undefined;
   }[] = [
     {
@@ -1957,6 +1959,7 @@ test('Telegram comment authors map display name, @username handle and t.me profi
         from: { id: 601, first_name: ' Alice ', last_name: ' Smith ', username: 'Alice_User' },
       },
       authorIdentity: 'telegram:601',
+      authorNativeId: '601',
       expected: {
         displayName: 'Alice Smith',
         handle: '@Alice_User',
@@ -1967,24 +1970,28 @@ test('Telegram comment authors map display name, @username handle and t.me profi
       name: 'first name only without username has no handle or link',
       message: { ...base, from: { id: 602, first_name: 'Bob' } },
       authorIdentity: 'telegram:602',
+      authorNativeId: '602',
       expected: { displayName: 'Bob' },
     },
     {
       name: 'last name only with blank first name',
       message: { ...base, from: { id: 603, first_name: '   ', last_name: 'Jones' } },
       authorIdentity: 'telegram:603',
+      authorNativeId: '603',
       expected: { displayName: 'Jones' },
     },
     {
       name: 'username only leaves the display name for the renderer fallback',
       message: { ...base, from: { id: 604, username: 'handle_only' } },
       authorIdentity: 'telegram:604',
+      authorNativeId: '604',
       expected: { handle: '@handle_only', profileUrl: 'https://t.me/handle_only' },
     },
     {
       name: 'no name fields and no username leaves the profile empty',
       message: { ...base, from: { id: 605 } },
       authorIdentity: 'telegram:605',
+      authorNativeId: '605',
       expected: undefined,
     },
     {
@@ -2026,6 +2033,7 @@ test('Telegram comment authors map display name, @username handle and t.me profi
       identity,
     );
     assert.equal(normalized.authorIdentity, scenario.authorIdentity, scenario.name);
+    assert.equal(normalized.authorNativeId, scenario.authorNativeId, scenario.name);
     assert.deepEqual(normalized.authorProfile, scenario.expected, scenario.name);
     assert.equal(
       JSON.stringify(normalized).includes('data:image'),
@@ -2049,6 +2057,7 @@ test('Telegram comment authors map display name, @username handle and t.me profi
     identity,
   );
   assert.equal(both.authorIdentity, 'telegram:610');
+  assert.equal(both.authorNativeId, '610', 'a from user wins over sender_chat');
   assert.deepEqual(both.authorProfile, { displayName: 'User' });
 
   // Downloaded avatar bytes ride on the item into normalization.
@@ -2067,11 +2076,29 @@ test('Telegram comment authors map display name, @username handle and t.me profi
     displayName: 'Photo Person',
     avatar: { kind: 'bytes', bytes: avatarBytes, mediaType: 'image/png' },
   });
+  assert.equal(withAvatar.authorNativeId, '611');
 
   // Channel posts remain own posts with their existing identity and no profile.
   const post = telegramNormalize({ kind: 'channel-post', post: subject }, identity);
   assert.equal(post.authorIdentity, 'telegram:channel:-1001111');
   assert.equal(post.authorProfile, undefined);
+  assert.equal(post.authorNativeId, undefined);
+  assert.equal(
+    telegramNormalize(
+      {
+        kind: 'comment',
+        message: {
+          ...base,
+          sender_chat: { id: -1003333, type: 'channel', title: 'Announcements' },
+        },
+        subject,
+        direct: true,
+      },
+      identity,
+    ).authorNativeId,
+    undefined,
+    'channel and group sender identities carry no author native id',
+  );
 
   // The exported mapping function is pure and agrees with normalize.
   assert.deepEqual(telegramAuthorProfile(cases[0]!.message), {
