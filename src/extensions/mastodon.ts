@@ -8,6 +8,7 @@ import { errorText, fetchAvatarBytes, retryAfterMs, trimmedText } from './avatar
 import type {
   AuthorAvatar,
   AuthorProfile,
+  AuthorProfileResult,
   Capabilities,
   Classification,
   CredentialFlow,
@@ -483,6 +484,51 @@ export function mastodonExtension(
       return { kind: 'bytes', bytes: outcome.bytes, mediaType: outcome.mediaType };
     },
 
+    async fetchAuthorProfile(
+      ctx: ExtensionContext,
+      identity: SiloIdentity,
+      authorNativeId: string,
+      credential: string,
+    ): Promise<AuthorProfileResult> {
+      const accountHost = hostFromIdentity(identity, instanceHost);
+      const parsed = parseMastodonAuthorNativeId(authorNativeId);
+      // A native id names the instance host together with the account id. An
+      // id that is malformed or belongs to another instance can never be
+      // answered by this extension's instance, so it is permanently unknown.
+      if (parsed === undefined || parsed.host !== accountHost) return { kind: 'unavailable' };
+      const url = `${base}/api/v1/accounts/${encodeURIComponent(parsed.accountId)}`;
+      // The credential travels only in the Authorization header through the
+      // injected client; it never appears in the URL or in an error message.
+      const response = await mastodonCall(ctx, credential, url);
+      if (!response.ok) {
+        // A permanently missing or suspended account is the silo's opaque
+        // `unavailable`. Every other failure stays a thrown SiloError so the
+        // core classifies and retries it; this includes an invalid token.
+        if (response.status === 404 || response.status === 410) {
+          return { kind: 'unavailable' };
+        }
+        throw mastodonError(response, 'author lookup');
+      }
+      const account = (await response.json()) as MastodonAccount;
+      if (
+        typeof account.id !== 'string' ||
+        account.id.trim() === '' ||
+        typeof account.username !== 'string'
+      ) {
+        throw new Error('Mastodon author lookup returned no account');
+      }
+      let profile = mastodonAuthorProfile(account, accountHost);
+      if (ctx.avatarsEnabled === true) {
+        // The same candidate resolver the poll paths use: one download per
+        // account and URL, with a credential-free retry descriptor when a
+        // candidate is transiently unavailable. With avatar storage
+        // unconfigured no avatar request is made.
+        const avatar = await createAvatarResolver(ctx).resolve(account);
+        profile = withAvatar(profile, avatar);
+      }
+      return { kind: 'ok', profile };
+    },
+
     classify: mastodonClassify,
     normalize: mastodonNormalize,
 
@@ -775,6 +821,20 @@ function absoluteSiloHttpUrl(value: unknown): string | undefined {
 /** The stable native author id: `<instance host>:<account.id>`. */
 export function mastodonAuthorNativeId(account: MastodonAccount, instanceHost: string): string {
   return `${instanceHost.trim().toLowerCase()}:${account.id.trim()}`;
+}
+
+/** Split `<instance host>:<account.id>` at its last colon; undefined when malformed. */
+function parseMastodonAuthorNativeId(
+  nativeId: string,
+): { readonly host: string; readonly accountId: string } | undefined {
+  if (typeof nativeId !== 'string') return undefined;
+  const trimmed = nativeId.trim();
+  const colon = trimmed.lastIndexOf(':');
+  if (colon <= 0 || colon === trimmed.length - 1) return undefined;
+  const host = trimmed.slice(0, colon).trim().toLowerCase();
+  const accountId = trimmed.slice(colon + 1).trim();
+  if (host === '' || accountId === '') return undefined;
+  return { host, accountId };
 }
 
 /**

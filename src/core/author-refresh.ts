@@ -1,0 +1,615 @@
+import type {
+  AuthorAvatar,
+  AuthorProfile,
+  AuthorProfileResult,
+  ExtensionContext,
+} from '../extension/interface.ts';
+import type { ExtensionRegistry } from '../extension/registry.ts';
+import type { AuthorRecord, Repository, SiloAccountRecord } from '../repository/interface.ts';
+import type { AvatarJobMode } from '../repository/interface.ts';
+import { scrubCredentialText } from './avatar-redaction.ts';
+import type { Clock } from './clock.ts';
+import { systemClock } from './clock.ts';
+import type { CredentialCipher } from './credential-cipher.ts';
+import { CredentialDecryptionError } from './credential-cipher.ts';
+import { errorMessage } from './errors.ts';
+import type { Logger } from './logger.ts';
+import { silentLogger } from './logger.ts';
+import { authorProfileFromSnapshot, normalizedAuthorProfile } from './author-profile.ts';
+
+/**
+ * Author refresh: ask an extension for an author's current profile by stable
+ * native id, write the text through the repository's serialized fan-out, hand
+ * the avatar candidate to the author-level avatar lifecycle, and keep the
+ * persisted refresh bookkeeping that the automatic scheduler (ticket 07) reads.
+ *
+ * One refresh per author is in flight at a time. Concurrent callers — manual
+ * or scheduled — share that one promise and its summary; a call made after it
+ * settles starts a new refresh. A manual refresh bypasses the due time and the
+ * unavailable mark; it still requires a live source page and a usable silo
+ * account of the author's extension.
+ *
+ * Seams for the automatic scheduler (ticket 07): it reads each author's
+ * persisted `refresh` state (`nextDueAt`, `unavailableAt`, `consecutiveFailures`)
+ * from the repository for due and eligibility filtering, then calls
+ * `refreshAuthor(authorId, 'scheduled')`; both manual and scheduled callers go
+ * through the same per-author single-flight map, and `isRefreshing` /
+ * `inFlight` expose that map for joining. Account concurrency and any
+ * `retryAfterMs` hint handling stay in the scheduler layer.
+ */
+
+export const AUTHOR_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1_000;
+export const AUTHOR_REFRESH_JITTER_FRACTION = 0.1;
+export const AUTHOR_REFRESH_RETRY_BASE_MS = 60_000;
+export const AUTHOR_REFRESH_RETRY_MAX_MS = 24 * 60 * 60 * 1_000;
+
+/**
+ * The refresh bookkeeping one author record persists. The scheduler of ticket
+ * 07 reads `nextDueAt`, `unavailableAt` and `consecutiveFailures`; `lastError`
+ * is the scrubbed explanation of the last temporary failure. Optional fields
+ * are absent (never null) when cleared.
+ */
+export interface AuthorRefreshState {
+  readonly lastAttemptAt?: Date;
+  readonly lastSuccessAt?: Date;
+  readonly nextDueAt?: Date;
+  /** Consecutive temporary failures since the last success or unavailable answer. */
+  readonly consecutiveFailures: number;
+  readonly lastError?: string;
+  readonly unavailableAt?: Date;
+}
+
+/**
+ * Delay before the next attempt after `failures` consecutive temporary
+ * failures: one minute, doubling, capped at 24 hours. There is no attempt cap.
+ */
+export function authorRefreshRetryDelayMs(failures: number): number {
+  const exponent = Math.max(0, failures - 1);
+  return Math.min(
+    AUTHOR_REFRESH_RETRY_MAX_MS,
+    AUTHOR_REFRESH_RETRY_BASE_MS * 2 ** Math.min(exponent, 30),
+  );
+}
+
+/**
+ * The next automatic refresh after a success: now plus 24 hours with ±10%
+ * jitter. `random` returns a sample in [0, 1]; zero gives the lower bound
+ * (21.6 hours), one the upper bound (26.4 hours).
+ */
+export function nextAuthorRefreshAt(
+  now: Date,
+  random: () => number = Math.random,
+): Date {
+  const sample = random();
+  const bounded = Number.isFinite(sample) ? Math.min(1, Math.max(0, sample)) : 0.5;
+  const factor = 1 + (bounded * 2 - 1) * AUTHOR_REFRESH_JITTER_FRACTION;
+  return new Date(now.getTime() + Math.round(AUTHOR_REFRESH_INTERVAL_MS * factor));
+}
+
+/** Fill in the closed shape every repository reads back for refresh bookkeeping. */
+export function normalizedAuthorRefreshState(
+  state: Partial<AuthorRefreshState> | undefined,
+): AuthorRefreshState {
+  return {
+    ...(state?.lastAttemptAt === undefined ? {} : { lastAttemptAt: state.lastAttemptAt }),
+    ...(state?.lastSuccessAt === undefined ? {} : { lastSuccessAt: state.lastSuccessAt }),
+    ...(state?.nextDueAt === undefined ? {} : { nextDueAt: state.nextDueAt }),
+    consecutiveFailures: state?.consecutiveFailures ?? 0,
+    ...(state?.lastError === undefined ? {} : { lastError: state.lastError }),
+    ...(state?.unavailableAt === undefined ? {} : { unavailableAt: state.unavailableAt }),
+  };
+}
+
+/** The operator-facing refresh state derived from one author's bookkeeping. */
+export type AuthorRefreshStatus = 'never' | 'scheduled' | 'retrying' | 'unavailable';
+
+export function authorRefreshStatus(author: AuthorRecord): AuthorRefreshStatus {
+  if (author.refresh.unavailableAt !== undefined) return 'unavailable';
+  if (author.refresh.consecutiveFailures > 0) return 'retrying';
+  if (author.refresh.nextDueAt === undefined && author.refresh.lastSuccessAt === undefined) {
+    return 'never';
+  }
+  return 'scheduled';
+}
+
+export interface AuthorRefreshServiceOptions {
+  readonly repo: Repository;
+  readonly registry: ExtensionRegistry;
+  /** Decrypts the chosen account's current credential for the lookup call. */
+  readonly credentialCipher: CredentialCipher;
+  /** The instrumented client handed to the extension. */
+  readonly fetch: typeof globalThis.fetch;
+  /** Applies the profile's avatar candidate through the author avatar lifecycle. */
+  readonly avatarObserver: AuthorAvatarObserver;
+  readonly clock?: Clock;
+  readonly logger?: Logger;
+  readonly signal?: AbortSignal;
+  /** Jitter source for the next due time. Defaults to Math.random. */
+  readonly random?: () => number;
+}
+
+/** The outcome of handing one observation's avatar candidate to the avatar lifecycle. */
+export interface AuthorAvatarObservation {
+  readonly outcome:
+    | 'enqueued'
+    | 'kept'
+    | 'cancelled'
+    | 'discarded'
+    | 'none'
+    | 'skipped';
+  readonly mode?: AvatarJobMode;
+  readonly jobId?: string;
+  readonly version?: number;
+  readonly reason?: string;
+}
+
+/**
+ * The avatar lifecycle an author refresh feeds. `Pipeline` implements it with
+ * the same per-author lock and job/version rules every other observation uses.
+ */
+export interface AuthorAvatarObserver {
+  readonly avatarsEnabled: boolean;
+  observeAuthorAvatar(
+    authorId: string,
+    avatar: AuthorAvatar | undefined,
+    siloAccountId?: string,
+  ): Promise<AuthorAvatarObservation>;
+}
+
+export type AuthorRefreshOutcome =
+  | 'updated'
+  | 'unchanged'
+  | 'unavailable'
+  | 'failed'
+  | 'rejected';
+
+export type AuthorRefreshTrigger = 'manual' | 'scheduled';
+
+/**
+ * What one author refresh did. `ok` is true only when the silo answered with a
+ * profile and it was applied; `reason` explains every other outcome.
+ * `updatedPages` counts the live interaction snapshots rewritten by the text
+ * fan-out; `avatar` reports what happened to the author avatar job.
+ */
+export interface AuthorRefreshSummary {
+  readonly ok: boolean;
+  readonly outcome: AuthorRefreshOutcome;
+  readonly trigger: AuthorRefreshTrigger;
+  readonly extensionId: string;
+  readonly authorId: string;
+  readonly authorNativeId: string;
+  readonly authorIdentity: string;
+  readonly updatedPages: number;
+  readonly profileChanged: boolean;
+  readonly avatar: AuthorAvatarObservation;
+  readonly reason?: string;
+  /** The author record after the refresh, including its refresh bookkeeping. */
+  readonly author: AuthorRecord;
+}
+
+export type AuthorRefreshResolution =
+  | { readonly kind: 'found'; readonly author: AuthorRecord }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'ambiguous'; readonly candidates: readonly AuthorRecord[] };
+
+/** Describe one candidate so an ambiguous-handle error can name its choices. */
+export function describeAuthorCandidate(author: AuthorRecord): string {
+  const parts = [`nativeId=${JSON.stringify(author.authorNativeId)}`, `identity=${JSON.stringify(author.authorIdentity)}`];
+  if (author.handle !== undefined) parts.push(`handle=${JSON.stringify(author.handle)}`);
+  if (author.displayName !== undefined) parts.push(`displayName=${JSON.stringify(author.displayName)}`);
+  return parts.join(' ');
+}
+
+/**
+ * A reference matches a current author by its native id, its canonical author
+ * identity, or its stored current handle, in that order. A handle shared by
+ * several authors is ambiguous and reports every candidate.
+ */
+export function resolveAuthorReference(
+  authors: readonly AuthorRecord[],
+  reference: string,
+): AuthorRefreshResolution {
+  const wanted = reference.trim();
+  if (wanted === '') return { kind: 'unknown' };
+  const byNativeId = authors.find((author) => author.authorNativeId === wanted);
+  if (byNativeId !== undefined) return { kind: 'found', author: byNativeId };
+  const byIdentity = authors.find((author) => author.authorIdentity === wanted);
+  if (byIdentity !== undefined) return { kind: 'found', author: byIdentity };
+  const byHandle = authors.filter(
+    (author) => author.handle !== undefined && author.handle === wanted,
+  );
+  if (byHandle.length === 1) return { kind: 'found', author: byHandle[0] as AuthorRecord };
+  if (byHandle.length > 1) return { kind: 'ambiguous', candidates: byHandle };
+  return { kind: 'unknown' };
+}
+
+/**
+ * Raised when an operator's author reference cannot be resolved to exactly one
+ * current author record. `candidates` is empty for unknown references and
+ * holds every matching author for an ambiguous handle.
+ */
+export class AuthorReferenceError extends Error {
+  readonly extensionId: string;
+  readonly reference: string;
+  readonly candidates: readonly AuthorRecord[];
+
+  constructor(extensionId: string, reference: string, candidates: readonly AuthorRecord[]) {
+    super(
+      candidates.length === 0
+        ? `no author matches ${JSON.stringify(reference)} in extension ${JSON.stringify(extensionId)} ` +
+            '(looked up by author native id, author identity and current stored handle)'
+        : `author reference ${JSON.stringify(reference)} in extension ${JSON.stringify(extensionId)} ` +
+            `is ambiguous: ${candidates.length} authors match; choose one by native id or identity: ` +
+            candidates.map(describeAuthorCandidate).join('; '),
+    );
+    this.name = 'AuthorReferenceError';
+    this.extensionId = extensionId;
+    this.reference = reference;
+    this.candidates = candidates;
+  }
+}
+
+export class AuthorRefreshService {
+  readonly #repo: Repository;
+  readonly #registry: ExtensionRegistry;
+  readonly #cipher: CredentialCipher;
+  readonly #fetch: typeof globalThis.fetch;
+  readonly #avatarObserver: AuthorAvatarObserver;
+  readonly #clock: Clock;
+  readonly #logger: Logger;
+  readonly #signal: AbortSignal;
+  readonly #random: () => number;
+  readonly #inFlight = new Map<string, Promise<AuthorRefreshSummary>>();
+
+  constructor(options: AuthorRefreshServiceOptions) {
+    this.#repo = options.repo;
+    this.#registry = options.registry;
+    this.#cipher = options.credentialCipher;
+    this.#fetch = options.fetch;
+    this.#avatarObserver = options.avatarObserver;
+    this.#clock = options.clock ?? systemClock;
+    this.#logger = options.logger ?? silentLogger;
+    this.#signal = options.signal ?? new AbortController().signal;
+    this.#random = options.random ?? Math.random;
+  }
+
+  /** Resolve one operator reference against the extension's current authors. */
+  async resolveAuthor(extensionId: string, reference: string): Promise<AuthorRecord> {
+    const authors = await this.#repo.listAuthors({ extensionId });
+    const resolution = resolveAuthorReference(authors, reference);
+    if (resolution.kind === 'found') return resolution.author;
+    throw new AuthorReferenceError(
+      extensionId,
+      reference,
+      resolution.kind === 'ambiguous' ? resolution.candidates : [],
+    );
+  }
+
+  /** Resolve an operator reference and refresh that author immediately. */
+  async refreshAuthorByReference(
+    extensionId: string,
+    reference: string,
+  ): Promise<AuthorRefreshSummary> {
+    const author = await this.resolveAuthor(extensionId, reference);
+    return this.refreshAuthor(author.id, 'manual');
+  }
+
+  /**
+   * Refresh one author by id. Concurrent calls for the same author — manual
+   * and scheduled alike — share one in-flight promise and its summary; once it
+   * settles, the next call starts a new refresh. The trigger only labels the
+   * summary; the caller decides eligibility and the due-time / unavailable
+   * bypasses are the refresh's own invariants.
+   */
+  refreshAuthor(
+    authorId: string,
+    trigger: AuthorRefreshTrigger = 'manual',
+  ): Promise<AuthorRefreshSummary> {
+    const pending = this.#inFlight.get(authorId);
+    if (pending !== undefined) return pending;
+    const run = this.#runRefresh(authorId, trigger).finally(() => {
+      if (this.#inFlight.get(authorId) === run) this.#inFlight.delete(authorId);
+    });
+    this.#inFlight.set(authorId, run);
+    return run;
+  }
+
+  /** Whether one refresh for this author is currently in flight. */
+  isRefreshing(authorId: string): boolean {
+    return this.#inFlight.has(authorId);
+  }
+
+  /** The in-flight summary promise for this author, if any (ticket 07 joins this). */
+  inFlight(authorId: string): Promise<AuthorRefreshSummary> | undefined {
+    return this.#inFlight.get(authorId);
+  }
+
+  async #runRefresh(
+    authorId: string,
+    trigger: AuthorRefreshTrigger,
+  ): Promise<AuthorRefreshSummary> {
+    const author = await this.#repo.getAuthor(authorId);
+    if (author === undefined) {
+      throw new Error(`no such author: ${authorId}`);
+    }
+    const rejected = (reason: string): AuthorRefreshSummary =>
+      this.#summary({
+        ok: false,
+        outcome: 'rejected',
+        trigger,
+        author,
+        updatedPages: 0,
+        profileChanged: false,
+        avatar: { outcome: 'skipped' },
+        reason,
+      });
+
+    if (!(await this.#authorHasLivePage(authorId))) {
+      return rejected(`author ${author.authorNativeId} has no live source page to refresh`);
+    }
+    const extension = this.#registry.get(author.extensionId);
+    if (extension === undefined) {
+      return rejected(`no extension registered: ${author.extensionId}`);
+    }
+    if (extension.fetchAuthorProfile === undefined) {
+      return rejected(
+        `extension ${author.extensionId} does not implement author profile lookup (fetchAuthorProfile)`,
+      );
+    }
+    const chosen = await this.#chooseUsableAccount(author.extensionId);
+    if (chosen === undefined) {
+      return rejected(
+        `no usable silo account for extension ${author.extensionId}: every account is disabled or its credential cannot be decrypted`,
+      );
+    }
+    const { account, credential } = chosen;
+    const attemptedAt = this.#clock.now();
+    const extensionContext: ExtensionContext = {
+      fetch: this.#fetch,
+      signal: this.#signal,
+      logger: this.#logger,
+      avatarsEnabled: this.#avatarObserver.avatarsEnabled,
+    };
+
+    let result: AuthorProfileResult;
+    try {
+      result = await extension.fetchAuthorProfile(
+        extensionContext,
+        account.identity,
+        author.authorNativeId,
+        credential,
+      );
+    } catch (error) {
+      return this.#recordFailure(author, attemptedAt, trigger, error, credential);
+    }
+
+    if (isUnavailable(result)) {
+      return this.#recordUnavailable(author, attemptedAt, trigger);
+    }
+    if (!isOkProfileResult(result)) {
+      return this.#recordFailure(
+        author,
+        attemptedAt,
+        trigger,
+        new Error('the extension returned an unexpected author profile result'),
+        credential,
+      );
+    }
+
+    const profile: AuthorProfile = result.profile;
+    const values = authorProfileFromSnapshot(normalizedAuthorProfile(profile));
+    // The one repository write path for profile text: latest values on the
+    // author and changed fields copied into every live snapshot of that author,
+    // with absent text clearing the field. A no-op for an unchanged profile.
+    const applied = await this.#repo.applyAuthorProfile(authorId, values);
+    // Avatar work is enqueued or replaced (or stale pending work cancelled)
+    // before this call returns; downloading and uploading stay background work.
+    const avatar = await this.#avatarObserver.observeAuthorAvatar(
+      authorId,
+      profile.avatar,
+      account.id,
+    );
+    const now = this.#clock.now();
+    const latest = (await this.#repo.getAuthor(authorId)) ?? applied.author;
+    const updated = await this.#repo.setAuthorRefreshState(authorId, {
+      ...latest.refresh,
+      lastAttemptAt: attemptedAt,
+      lastSuccessAt: now,
+      nextDueAt: nextAuthorRefreshAt(now, this.#random),
+      consecutiveFailures: 0,
+      lastError: undefined,
+      unavailableAt: undefined,
+    });
+    const avatarChanged = avatar.outcome === 'enqueued' || avatar.outcome === 'cancelled';
+    const changed = applied.changed || avatarChanged;
+    this.#logger.info('author refresh succeeded', {
+      authorId: updated.id,
+      extensionId: updated.extensionId,
+      authorNativeId: updated.authorNativeId,
+      authorIdentity: updated.authorIdentity,
+      trigger,
+      outcome: changed ? 'updated' : 'unchanged',
+      updatedPages: applied.interactionsUpdated,
+      avatarOutcome: avatar.outcome,
+      nextDueAt: updated.refresh.nextDueAt?.toISOString() ?? null,
+    });
+    return this.#summary({
+      ok: true,
+      outcome: changed ? 'updated' : 'unchanged',
+      trigger,
+      author: updated,
+      updatedPages: applied.interactionsUpdated,
+      profileChanged: applied.changed,
+      avatar,
+    });
+  }
+
+  async #recordUnavailable(
+    author: AuthorRecord,
+    attemptedAt: Date,
+    trigger: AuthorRefreshTrigger,
+  ): Promise<AuthorRefreshSummary> {
+    const now = this.#clock.now();
+    const latest = (await this.#repo.getAuthor(author.id)) ?? author;
+    // Permanent absence keeps every stored snapshot: only the unavailable mark
+    // and the stopped schedule are written. The backoff/failure state clears
+    // because the silo gave a definitive answer.
+    const updated = await this.#repo.setAuthorRefreshState(author.id, {
+      lastAttemptAt: attemptedAt,
+      ...(latest.refresh.lastSuccessAt === undefined
+        ? {}
+        : { lastSuccessAt: latest.refresh.lastSuccessAt }),
+      consecutiveFailures: 0,
+      unavailableAt: now,
+    });
+    const reason = 'the silo reports this author as unavailable';
+    this.#logger.warn('author refresh marked the author unavailable', {
+      authorId: updated.id,
+      extensionId: updated.extensionId,
+      authorNativeId: updated.authorNativeId,
+      authorIdentity: updated.authorIdentity,
+      trigger,
+      unavailableAt: now.toISOString(),
+    });
+    return this.#summary({
+      ok: false,
+      outcome: 'unavailable',
+      trigger,
+      author: updated,
+      updatedPages: 0,
+      profileChanged: false,
+      avatar: { outcome: 'skipped' },
+      reason,
+    });
+  }
+
+  async #recordFailure(
+    author: AuthorRecord,
+    attemptedAt: Date,
+    trigger: AuthorRefreshTrigger,
+    error: unknown,
+    credential: string,
+  ): Promise<AuthorRefreshSummary> {
+    const now = this.#clock.now();
+    const latest = (await this.#repo.getAuthor(author.id)) ?? author;
+    const failures = latest.refresh.consecutiveFailures + 1;
+    const reason = scrubCredentialText(errorMessage(error), [credential]);
+    const nextDueAt = new Date(now.getTime() + authorRefreshRetryDelayMs(failures));
+    // A thrown error is a temporary failure: one minute, doubling, capped at
+    // 24 hours, no attempt cap. An unavailable mark, once set, stays until a
+    // success clears it; a transient failure does not revoke it.
+    const updated = await this.#repo.setAuthorRefreshState(author.id, {
+      ...latest.refresh,
+      lastAttemptAt: attemptedAt,
+      nextDueAt,
+      consecutiveFailures: failures,
+      lastError: reason,
+    });
+    this.#logger.warn('author refresh failed', {
+      authorId: updated.id,
+      extensionId: updated.extensionId,
+      authorNativeId: updated.authorNativeId,
+      authorIdentity: updated.authorIdentity,
+      trigger,
+      failures,
+      nextDueAt: nextDueAt.toISOString(),
+      reason,
+    });
+    return this.#summary({
+      ok: false,
+      outcome: 'failed',
+      trigger,
+      author: updated,
+      updatedPages: 0,
+      profileChanged: false,
+      avatar: { outcome: 'skipped' },
+      reason,
+    });
+  }
+
+  /** Whether the author still has at least one live non-own source page. */
+  async #authorHasLivePage(authorId: string): Promise<boolean> {
+    for (const interaction of await this.#repo.listInteractionsByAuthor(authorId)) {
+      if (interaction.kind === 'own-post') continue;
+      const page = await this.#repo.findSourcePageByInteraction(interaction.id);
+      if (page?.state === 'live') return true;
+    }
+    return false;
+  }
+
+  /**
+   * All silo accounts of the extension are candidates: prefer the earliest
+   * usable one (enabled, a stored credential, and that credential decrypts),
+   * skip the rest. A credential that cannot be decrypted is an account fault,
+   * recorded on that account so the admin view can ask for it again.
+   */
+  async #chooseUsableAccount(
+    extensionId: string,
+  ): Promise<{ readonly account: SiloAccountRecord; readonly credential: string } | undefined> {
+    for (const account of await this.#repo.listSiloAccounts()) {
+      if (account.extensionId !== extensionId) continue;
+      if (account.disabledAt !== undefined) continue;
+      if (account.credentialError !== undefined) continue;
+      if (account.credential === '') continue;
+      try {
+        return { account, credential: this.#cipher.decrypt(account.credential) };
+      } catch (error) {
+        if (!(error instanceof CredentialDecryptionError)) throw error;
+        const latest = (await this.#repo.getSiloAccount(account.id)) ?? account;
+        if (latest.credential === account.credential) {
+          await this.#repo.updateSiloAccount({
+            ...latest,
+            credentialError: error.message,
+          });
+          this.#logger.warn('stored credential cannot be decrypted', {
+            siloAccountId: account.id,
+            extensionId: account.extensionId,
+            reason: error.message,
+          });
+        }
+      }
+    }
+    return undefined;
+  }
+
+  #summary(input: {
+    readonly ok: boolean;
+    readonly outcome: AuthorRefreshOutcome;
+    readonly trigger: AuthorRefreshTrigger;
+    readonly author: AuthorRecord;
+    readonly updatedPages: number;
+    readonly profileChanged: boolean;
+    readonly avatar: AuthorAvatarObservation;
+    readonly reason?: string;
+  }): AuthorRefreshSummary {
+    return {
+      ok: input.ok,
+      outcome: input.outcome,
+      trigger: input.trigger,
+      extensionId: input.author.extensionId,
+      authorId: input.author.id,
+      authorNativeId: input.author.authorNativeId,
+      authorIdentity: input.author.authorIdentity,
+      updatedPages: input.updatedPages,
+      profileChanged: input.profileChanged,
+      avatar: input.avatar,
+      ...(input.reason === undefined ? {} : { reason: input.reason }),
+      author: input.author,
+    };
+  }
+}
+
+function isUnavailable(result: unknown): boolean {
+  return (
+    typeof result === 'object' &&
+    result !== null &&
+    (result as { readonly kind?: unknown }).kind === 'unavailable'
+  );
+}
+
+function isOkProfileResult(result: unknown): result is Extract<AuthorProfileResult, { kind: 'ok' }> {
+  if (typeof result !== 'object' || result === null) return false;
+  const candidate = result as { readonly kind?: unknown; readonly profile?: unknown };
+  if (candidate.kind !== 'ok') return false;
+  return typeof candidate.profile === 'object' && candidate.profile !== null;
+}

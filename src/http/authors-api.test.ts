@@ -69,6 +69,7 @@ async function startedService(t: TestContext): Promise<Started> {
     clock,
     logger: new CollectingLogger(),
     deliveryIntervalMs: 60_000,
+    random: () => 0.5,
   });
   services.push(service);
   return { service, fake, chat, base: `http://127.0.0.1:${service.address.port}` };
@@ -86,6 +87,17 @@ interface AuthorJson {
   readonly displayName: string | null;
   readonly handle: string | null;
   readonly profileUrl: string | null;
+  readonly avatarUrl: string | null;
+  readonly avatarVersion: number;
+  readonly refresh: {
+    readonly state: string;
+    readonly lastAttemptAt: string | null;
+    readonly lastSuccessAt: string | null;
+    readonly nextDueAt: string | null;
+    readonly consecutiveFailures: number;
+    readonly lastError: string | null;
+    readonly unavailableAt: string | null;
+  };
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -194,12 +206,15 @@ test('the authors API lists current profiles, filters by extension and survives 
   assert.deepEqual(Object.keys(bob).sort(), [
     'authorIdentity',
     'authorNativeId',
+    'avatarUrl',
+    'avatarVersion',
     'createdAt',
     'displayName',
     'extensionId',
     'handle',
     'id',
     'profileUrl',
+    'refresh',
     'updatedAt',
   ]);
   assert.deepEqual(bob, {
@@ -210,6 +225,17 @@ test('the authors API lists current profiles, filters by extension and survives 
     displayName: 'Bob B.',
     handle: '@bob@fake.example',
     profileUrl: 'https://fake.example/@bob',
+    avatarUrl: null,
+    avatarVersion: 0,
+    refresh: {
+      state: 'scheduled',
+      lastAttemptAt: null,
+      lastSuccessAt: null,
+      nextDueAt: '2026-01-02T00:00:00.000Z',
+      consecutiveFailures: 0,
+      lastError: null,
+      unavailableAt: null,
+    },
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
   });
@@ -221,6 +247,17 @@ test('the authors API lists current profiles, filters by extension and survives 
     displayName: 'Carol',
     handle: null,
     profileUrl: null,
+    avatarUrl: null,
+    avatarVersion: 0,
+    refresh: {
+      state: 'scheduled',
+      lastAttemptAt: null,
+      lastSuccessAt: null,
+      nextDueAt: '2026-01-02T00:00:00.000Z',
+      consecutiveFailures: 0,
+      lastError: null,
+      unavailableAt: null,
+    },
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
   });

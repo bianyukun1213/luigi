@@ -261,6 +261,17 @@ export type DeferredAvatarResult =
   | { readonly kind: 'unavailable' };
 
 /**
+ * What an extension's optional author-profile lookup returns for one author:
+ * the author's current profile, or a permanent "this author is unavailable"
+ * answer. A thrown error is deliberately absent here: throwing means a
+ * retryable failure (network, rate limit, server error), while `unavailable`
+ * means the silo says the author is gone or disabled.
+ */
+export type AuthorProfileResult =
+  | { readonly kind: 'ok'; readonly profile: AuthorProfile }
+  | { readonly kind: 'unavailable' };
+
+/**
  * Presentation data a silo supplies for the author of one interaction.
  *
  * It is a snapshot, independent of the internal `authorIdentity` used for
@@ -415,6 +426,24 @@ export interface SiloExtension<Item> {
     descriptor: string,
     credential: string,
   ): Promise<DeferredAvatarResult>;
+
+  /**
+   * Optional author-profile lookup by the stable author native id an earlier
+   * observation supplied. Return `{ kind: 'ok', profile }` with the author's
+   * current profile, or `{ kind: 'unavailable' }` when the silo permanently
+   * reports the author missing or disabled. Throw for any retryable failure
+   * (transport, rate limit, server error); the core backs off and retries.
+   * `ctx.avatarsEnabled` gates every avatar network request exactly as for the
+   * fetch methods: with it absent or false return the text profile only.
+   * Extensions without this method remain valid and their authors simply are
+   * not refreshable.
+   */
+  fetchAuthorProfile?(
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    authorNativeId: string,
+    credential: string,
+  ): Promise<AuthorProfileResult>;
 
   readonly classify: Classify<Item>;
   readonly normalize: Normalize<Item>;
