@@ -73,6 +73,90 @@ function attributesOfTag(html: string, tagName: string): Record<string, string>[
   return found;
 }
 
+function elementsWithClass(html: string, className: string): TreeNode[] {
+  const found: TreeNode[] = [];
+  const visit = (node: TreeNode): void => {
+    if (classesOf(node).includes(className)) found.push(node);
+    for (const child of node.childNodes ?? []) visit(child);
+  };
+  visit(parsedTree(html));
+  return found;
+}
+
+function elementsOfTag(html: string, tagName: string): TreeNode[] {
+  const found: TreeNode[] = [];
+  const visit = (node: TreeNode): void => {
+    if (node.tagName === tagName) found.push(node);
+    for (const child of node.childNodes ?? []) visit(child);
+  };
+  visit(parsedTree(html));
+  return found;
+}
+
+function styleTextOf(html: string): string {
+  const styles = elementsOfTag(html, 'style');
+  assert.equal(styles.length, 1, 'the page carries one inline style element');
+  return textOf(styles[0] as TreeNode);
+}
+
+function viewportContentOf(html: string): string | undefined {
+  const viewports = attributesOfTag(html, 'meta').filter(
+    (meta) => (meta.name ?? '').toLowerCase() === 'viewport',
+  );
+  assert.equal(viewports.length, 1, 'the page carries one viewport declaration');
+  return viewports[0]?.content;
+}
+
+function visibleBodyTextOf(html: string): string {
+  const bodies = elementsOfTag(html, 'body');
+  assert.equal(bodies.length, 1, 'the page has one body');
+  return textOf(bodies[0] as TreeNode).replace(/\s+/g, ' ').trim();
+}
+
+interface Rgb {
+  readonly r: number;
+  readonly g: number;
+  readonly b: number;
+}
+
+function colourOf(value: string | undefined): Rgb | undefined {
+  if (value === undefined) return undefined;
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value.trim());
+  if (match === null) return undefined;
+  const hex = match[1] ?? '';
+  const full = hex.length === 3 ? [...hex].map((digit) => digit + digit).join('') : hex;
+  return {
+    r: Number.parseInt(full.slice(0, 2), 16),
+    g: Number.parseInt(full.slice(2, 4), 16),
+    b: Number.parseInt(full.slice(4, 6), 16),
+  };
+}
+
+function relativeLuminance(colour: Rgb): number {
+  const channel = (value: number): number => {
+    const scaled = value / 255;
+    return scaled <= 0.03928 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(colour.r) + 0.7152 * channel(colour.g) + 0.0722 * channel(colour.b);
+}
+
+function contrastRatio(first: Rgb, second: Rgb): number {
+  const lighter = Math.max(relativeLuminance(first), relativeLuminance(second));
+  const darker = Math.min(relativeLuminance(first), relativeLuminance(second));
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function customPropertiesOf(scope: string): Map<string, string> {
+  const blocks = [...scope.matchAll(/:root\s*\{([^}]*)\}/g)];
+  assert.ok(blocks.length > 0, 'the colour scope has a :root block');
+  const properties = new Map<string, string>();
+  for (const declaration of (blocks[0]?.[1] ?? '').split(';')) {
+    const match = /^\s*(--[\w-]+)\s*:\s*([\s\S]+?)\s*$/.exec(declaration);
+    if (match !== null) properties.set(match[1] ?? '', match[2] ?? '');
+  }
+  return properties;
+}
+
 function canonicalOf(html: string): string {
   const canonical = attributesOfTag(html, 'link').filter((link) => link.rel === 'canonical');
   assert.equal(canonical.length, 1, 'the page has one canonical link');
@@ -416,7 +500,7 @@ test('a handle equal to the display name is omitted', () => {
 
   assert.deepEqual(authorPropertiesOf(html).name, ['Bob']);
   assert.equal(authorPropertiesOf(html).nickname, undefined);
-  assert.equal(html.includes('p-nickname'), false);
+  assert.deepEqual(elementsWithClass(html, 'p-nickname'), []);
 });
 
 test('only an absolute http(s) profile URL makes the name a link', () => {
@@ -635,11 +719,11 @@ test('a linked avatar and name are escaped as text and attributes and still pars
 test('an absent, empty, or non-http(s) avatar URL renders no image element', () => {
   const withoutAvatar = renderSourcePage(view({ authorDisplayName: 'Bob' }));
   assert.equal(withoutAvatar.includes('<img'), false);
-  assert.equal(withoutAvatar.includes('u-photo'), false);
+  assert.deepEqual(elementsWithClass(withoutAvatar, 'u-photo'), []);
   for (const authorAvatarUrl of ['', '   ', 'javascript:alert(1)', 'data:image/png;base64,AAAA', '/relative.jpg']) {
     const html = renderSourcePage(view({ authorDisplayName: 'Bob', authorAvatarUrl }));
     assert.equal(html.includes('<img'), false, JSON.stringify(authorAvatarUrl));
-    assert.equal(html.includes('u-photo'), false, JSON.stringify(authorAvatarUrl));
+    assert.deepEqual(elementsWithClass(html, 'u-photo'), [], JSON.stringify(authorAvatarUrl));
     assert.equal(html, withoutAvatar, 'an unusable avatar leaves the page byte-identical');
   }
 });
@@ -663,4 +747,272 @@ test('adding an avatar changes the ETag over the exact rendered bytes', () => {
   );
   assert.notEqual(sourcePageEtag(before), sourcePageEtag(after));
   assert.equal(sourcePageEtag(after), sourcePageEtag(after));
+});
+
+test('every public source page state shares one inline stylesheet and responsive viewport', () => {
+  const states: Record<string, string> = {
+    'live with a silo permalink': renderSourcePage(
+      view({ siloUrl: 'https://fake.example/@bob/123' }),
+    ),
+    'live fallback': renderSourcePage(view()),
+    tombstone: renderSourcePage(view({ state: 'tombstone' })),
+    unavailable: renderUnavailableSourcePage(SOURCE_URL),
+  };
+  const styles = new Set<string>();
+
+  for (const [name, html] of Object.entries(states)) {
+    assert.equal(
+      viewportContentOf(html),
+      'width=device-width, initial-scale=1',
+      `${name} declares a responsive viewport`,
+    );
+    const style = styleTextOf(html);
+    assert.ok(style.trim().length > 0, `${name} carries an inline stylesheet`);
+    styles.add(style);
+  }
+
+  assert.equal(styles.size, 1, 'every state carries the same stylesheet');
+});
+
+test('the shared stylesheet centers a narrow bordered card with fluid spacing that lets long content wrap', () => {
+  const css = styleTextOf(renderSourcePage(view()));
+
+  assert.match(css, /max-width\s*:\s*[\d.]+(?:rem|em|ch)\b/, 'the reading column is width-limited');
+  assert.ok(
+    /margin\s*:\s*0\s+auto/.test(css) || /justify-content\s*:\s*center/.test(css),
+    'the reading card is centered horizontally',
+  );
+  const backgroundVars = new Set(
+    [...css.matchAll(/background(?:-color)?\s*:\s*var\((--[\w-]+)\)/g)].map((match) => match[1]),
+  );
+  assert.ok(backgroundVars.size >= 2, 'the page and paper surfaces use separate colour variables');
+  assert.match(css, /border\s*:\s*[^;]*var\(--/, 'the card has a themed hairline border');
+  assert.match(css, /border-radius\s*:\s*[\d.]+(?:rem|em|px)\b/, 'the card has a small corner radius');
+  assert.match(css, /padding[^;]*vw[^;]*;/, 'the page padding responds to the viewport width');
+  assert.match(css, /overflow-wrap\s*:\s*(?:anywhere|break-word)\b/, 'long words and links can wrap');
+});
+
+test('the stylesheet uses local system typography, quieter metadata, blue links, and visible keyboard focus', () => {
+  const css = styleTextOf(renderSourcePage(view()));
+
+  assert.match(css, /font-family\s*:\s*[^;]*system-ui[^;]*;/, 'a local system sans-serif stack');
+  assert.doesNotMatch(css, /@font-face|@import|url\(/i, 'no downloaded font or imported resource');
+
+  const fontSizes = [...css.matchAll(/font-size\s*:\s*([^;]+);/g)].flatMap((match) =>
+    [...(match[1] ?? '').matchAll(/([\d.]+)rem\b/g)].map((size) => Number(size[1])),
+  );
+  assert.ok(fontSizes.length > 0, 'typography sets explicit sizes');
+  assert.ok(Math.max(...fontSizes) >= 1.2, 'the interaction body is larger than default text');
+  assert.ok(Math.min(...fontSizes) <= 0.95, 'author and time metadata are quieter');
+  assert.match(css, /line-height\s*:\s*1\.[5-9]/, 'reading text has comfortable line height');
+
+  const foregroundVars = new Set(
+    [...css.matchAll(/(?:^|[;{\s])color\s*:\s*var\((--[\w-]+)\)/g)].map((match) => match[1]),
+  );
+  assert.ok(foregroundVars.size >= 3, 'body, metadata, and links use distinct text colours');
+  assert.match(css, /text-decoration\s*:\s*underline/, 'links are underlined as well as coloured');
+  assert.match(css, /\ba\b[^{}]*:hover[^{}]*\{[^}]*color\s*:/, 'links respond on hover');
+  assert.match(
+    css,
+    /:focus-visible\s*\{[^}]*outline\s*:\s*[^;]+;/,
+    'keyboard focus has a visible outline',
+  );
+});
+
+test('a dark-mode media query automatically switches shared colour variables with readable contrast', () => {
+  const html = renderSourcePage(view({ siloUrl: 'https://fake.example/@bob/123' }));
+  const css = styleTextOf(html);
+  const darkAt = css.search(/@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/);
+  assert.ok(darkAt >= 0, 'the stylesheet follows the system dark preference automatically');
+  const light = customPropertiesOf(css.slice(0, darkAt));
+  const dark = customPropertiesOf(css.slice(darkAt));
+
+  const backgroundVars = [
+    ...new Set(
+      [...css.matchAll(/background(?:-color)?\s*:\s*var\((--[\w-]+)\)/g)].map(
+        (match) => match[1] ?? '',
+      ),
+    ),
+  ];
+  const textVars = [
+    ...new Set(
+      [...css.matchAll(/(?:^|[;{\s])color\s*:\s*var\((--[\w-]+)\)/g)].map(
+        (match) => match[1] ?? '',
+      ),
+    ),
+  ];
+  assert.ok(backgroundVars.length >= 2, 'page and card surfaces come from colour variables');
+  assert.ok(textVars.length >= 3, 'different text roles come from colour variables');
+
+  const changed = [...dark.keys()].filter(
+    (name) => light.has(name) && dark.get(name) !== light.get(name),
+  );
+  assert.ok(changed.length >= 2, 'dark mode overrides shared colour variables');
+
+  const luminanceOf = (scope: Map<string, string>, name: string): number => {
+    const colour = colourOf(scope.get(name));
+    assert.ok(colour !== undefined, `${name} is a concrete colour in both themes`);
+    return relativeLuminance(colour);
+  };
+
+  for (const name of backgroundVars) {
+    assert.ok(light.has(name) && dark.has(name), `${name} is defined in both themes`);
+    const lightSurface = colourOf(light.get(name));
+    const darkSurface = colourOf(dark.get(name));
+    assert.ok(lightSurface !== undefined && darkSurface !== undefined);
+    assert.ok(
+      relativeLuminance(lightSurface) > 0.75,
+      `${name} is a pale background in the light appearance`,
+    );
+    assert.ok(
+      relativeLuminance(darkSurface) < 0.08,
+      `${name} is a dark background in the dark appearance`,
+    );
+  }
+  const lightSurfaces = backgroundVars.map((name) => luminanceOf(light, name));
+  const darkSurfaces = backgroundVars.map((name) => luminanceOf(dark, name));
+  assert.ok(
+    Math.max(...lightSurfaces) > Math.min(...lightSurfaces),
+    'the light card is lighter than the page behind it',
+  );
+  assert.ok(
+    Math.max(...darkSurfaces) > Math.min(...darkSurfaces),
+    'the dark card is slightly lighter than the page behind it',
+  );
+  assert.ok(
+    Math.max(...darkSurfaces) < Math.min(...lightSurfaces),
+    'the dark appearance is darker than the light appearance',
+  );
+
+  for (const scope of [light, dark]) {
+    for (const textName of textVars) {
+      const textColour = colourOf(scope.get(textName));
+      assert.ok(textColour !== undefined, `${textName} is a concrete text colour`);
+      for (const backgroundName of backgroundVars) {
+        const background = colourOf(scope.get(backgroundName));
+        assert.ok(background !== undefined);
+        assert.ok(
+          contrastRatio(textColour, background) >= 4.5,
+          `${textName} on ${backgroundName} keeps readable contrast`,
+        );
+      }
+    }
+  }
+
+  const brighterBlue = textVars.some((name) => {
+    const lightColour = colourOf(light.get(name));
+    const darkColour = colourOf(dark.get(name));
+    return (
+      lightColour !== undefined &&
+      darkColour !== undefined &&
+      lightColour.b > lightColour.r &&
+      darkColour.b > darkColour.r &&
+      relativeLuminance(darkColour) > relativeLuminance(lightColour)
+    );
+  });
+  assert.ok(brighterBlue, 'the blue link colour is brighter in dark mode');
+
+  assert.equal(html.includes('<script'), false, 'no script switches the theme');
+  for (const control of ['button', 'input', 'select', 'form']) {
+    assert.deepEqual(elementsOfTag(html, control), [], `no ${control} toggles the theme`);
+  }
+});
+
+test('the styling is self-contained: the existing avatar is the only possible image and nothing is fetched or animated', () => {
+  const withAvatar = renderSourcePage(
+    view({
+      authorDisplayName: 'Bob',
+      authorAvatarUrl: 'https://avatars.example.com/a.jpg',
+    }),
+  );
+  const withoutAvatar = renderSourcePage(view());
+  const css = styleTextOf(withAvatar);
+
+  assert.doesNotMatch(css, /@import|@font-face|url\s*\(/i, 'no imported stylesheet, font, or asset');
+  assert.doesNotMatch(css, /@keyframes|\banimation(?:-name)?\s*:|\btransition\s*:/, 'no animation');
+  assert.doesNotMatch(css, /(?:^|[;{\s])content\s*:/, 'the style adds no generated copy');
+
+  const images = attributesOfTag(withAvatar, 'img');
+  assert.equal(images.length, 1, 'the existing avatar is the only image');
+  assert.equal(images[0]?.src, 'https://avatars.example.com/a.jpg');
+  assert.equal(attributesOfTag(withoutAvatar, 'img').length, 0);
+
+  for (const [name, html] of Object.entries({
+    'with avatar': withAvatar,
+    'without avatar': withoutAvatar,
+    tombstone: renderSourcePage(view({ state: 'tombstone' })),
+    unavailable: renderUnavailableSourcePage(SOURCE_URL),
+  })) {
+    assert.deepEqual(
+      attributesOfTag(html, 'link').map((link) => link.rel),
+      ['canonical'],
+      `${name} links no stylesheet`,
+    );
+    for (const tag of ['script', 'iframe', 'object', 'embed', 'svg']) {
+      assert.deepEqual(elementsOfTag(html, tag), [], `${name} carries no ${tag} element`);
+    }
+  }
+});
+
+test('an existing author avatar is styled as a small circle while an absent avatar leaves no placeholder', () => {
+  const css = styleTextOf(renderSourcePage(view()));
+  const avatarRule = /\.u-photo\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  assert.match(avatarRule, /border-radius\s*:\s*50%/, 'the avatar is a circle');
+  assert.match(avatarRule, /object-fit\s*:\s*cover/, 'the avatar fills its circle without distortion');
+  const dimensions = [
+    ...avatarRule.matchAll(/(?:^|[;\s])(?:width|height)\s*:\s*([^;]+);/g),
+  ].map((match) => (match[1] ?? '').trim());
+  assert.equal(dimensions.length, 2, 'the avatar has a width and a height');
+  assert.equal(dimensions[0], dimensions[1], 'the avatar is square before the circle clip');
+  const numeric = /^([\d.]+)(rem|em)$/.exec(dimensions[0] ?? '');
+  assert.ok(numeric !== null && Number(numeric[1]) <= 4, 'the avatar stays small');
+
+  const withAvatar = renderSourcePage(
+    view({
+      authorDisplayName: 'Bob',
+      authorAvatarUrl: 'https://avatars.example.com/a.jpg',
+    }),
+  );
+  assert.deepEqual(
+    elementsWithClass(withAvatar, 'u-photo').map((node) => attributeOf(node, 'src')),
+    ['https://avatars.example.com/a.jpg'],
+  );
+
+  const withoutAvatar = renderSourcePage(view({ authorDisplayName: 'Bob' }));
+  assert.equal(attributesOfTag(withoutAvatar, 'img').length, 0);
+  assert.deepEqual(elementsWithClass(withoutAvatar, 'u-photo'), []);
+  assert.ok(visibleBodyTextOf(withoutAvatar).includes('Bob'), 'the author presentation stays intact');
+});
+
+test('presentational wrappers preserve the visible wording and order of every public page state', () => {
+  const timestamp = '2026-02-03T04:05:06.000Z';
+  const cases: { name: string; html: string; text: string }[] = [
+    {
+      name: 'live with a silo permalink',
+      html: renderSourcePage(view({ siloUrl: 'https://fake.example/@bob/123' })),
+      text: `${timestamp} @bob@fake.example What a lovely post. Happened on fake.example. own.example`,
+    },
+    {
+      name: 'live fallback',
+      html: renderSourcePage(view()),
+      text: `${timestamp} @bob@fake.example luigi.example What a lovely post. own.example`,
+    },
+    {
+      name: 'tombstone',
+      html: renderSourcePage(view({ state: 'tombstone' })),
+      text: `${timestamp} @bob@fake.example luigi.example This interaction was deleted on the application it came from.`,
+    },
+    {
+      name: 'unavailable',
+      html: renderUnavailableSourcePage(SOURCE_URL),
+      text: 'This interaction is temporarily unavailable on the application it came from. Try again later.',
+    },
+  ];
+
+  for (const { name, html, text } of cases) {
+    assert.equal(visibleBodyTextOf(html), text, `${name} keeps its visible wording and order`);
+    for (const tag of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']) {
+      assert.deepEqual(elementsOfTag(html, tag), [], `${name} adds no visible heading`);
+    }
+  }
 });

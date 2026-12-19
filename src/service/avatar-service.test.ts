@@ -17,6 +17,7 @@ import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
+import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import {
   TEST_ENCRYPTION_KEY,
   countingIds,
@@ -880,7 +881,7 @@ test('without avatarStorage the service renders profile text, omits avatars, and
   assert.ok(rendered.html.includes('Bob B.'));
   assert.ok(rendered.html.includes('@bob@fake.example'));
   assert.equal(rendered.html.includes('<img'), false);
-  assert.equal(rendered.html.includes('u-photo'), false);
+  assert.equal(hasElementWithClass(rendered.html, 'u-photo'), false);
   await service.stop();
   removeOnExit(t, directory);
 });

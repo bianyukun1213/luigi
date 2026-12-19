@@ -18,6 +18,7 @@ import {
 import { jpegBytes, pngBytes, pngOfLength } from '../fixtures/avatar-images.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
+import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import { ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
 import { Pipeline } from './pipeline.ts';
 
@@ -147,7 +148,7 @@ test('without avatarStorage an observation carrying avatar bytes is ignored enti
   assert.ok(rendered !== undefined);
   assert.ok(rendered.html.includes('Bob B.'), 'the profile text is still rendered');
   assert.equal(rendered.html.includes('<img'), false, 'no avatar image element appears');
-  assert.equal(rendered.html.includes('u-photo'), false);
+  assert.equal(hasElementWithClass(rendered.html, 'u-photo'), false);
 });
 
 test('valid avatar bytes enqueue one persisted job without delaying delivery, then upload and refresh the page without redelivery', async () => {
@@ -193,7 +194,7 @@ test('valid avatar bytes enqueue one persisted job without delaying delivery, th
   const before = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(before !== undefined);
   assert.equal(before.html.includes('<img'), false);
-  assert.equal(before.html.includes('u-photo'), false);
+  assert.equal(hasElementWithClass(before.html, 'u-photo'), false);
 
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.attempted, 1);

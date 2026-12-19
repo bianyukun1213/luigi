@@ -8,6 +8,7 @@ import { CREDENTIAL_REENTRY_REASON } from './credential-cipher.ts';
 import { InvalidClassificationError } from './errors.ts';
 import { INTERACTION_TYPES } from './interaction-types.ts';
 import { BASE_URL, item, link, sourcePages, walkthrough } from '../fixtures/harness.ts';
+import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { stubFetch } from '../fixtures/test-doubles.ts';
@@ -609,7 +610,7 @@ test('empty profile values are stored as absent and fall back to the identity on
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(rendered !== undefined);
   assert.ok(rendered.html.includes('<span class="p-name">@bob@fake.example</span>'));
-  assert.equal(rendered.html.includes('p-nickname'), false);
+  assert.equal(hasElementWithClass(rendered.html, 'p-nickname'), false);
   assert.equal(rendered.html.includes('u-url p-name'), false);
   assert.equal(rendered.html.includes('href="https://fake.example/@bob"'), false);
 });
@@ -757,7 +758,7 @@ test('a later observation without profile fields clears the snapshot and falls b
   assert.ok(rendered !== undefined);
   assert.ok(rendered.html.includes('<span class="p-name">@bob@fake.example</span>'));
   assert.equal(rendered.html.includes('Bob'), false);
-  assert.equal(rendered.html.includes('p-nickname'), false);
+  assert.equal(hasElementWithClass(rendered.html, 'p-nickname'), false);
   assert.equal(first.updated, 0);
 });
 
