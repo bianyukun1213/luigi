@@ -192,6 +192,7 @@ function avatarItem(options: {
   return item({
     id: options.id ?? 'avatar-comment-1',
     classified: 'in-reply-to',
+    nativeId: 'fake-native-1',
     body: 'What a lovely post.',
     links: [link(options.linkUrl ?? 'https://own.example/post/1')],
     profile: {
@@ -223,6 +224,20 @@ async function waitForStoredAvatar(service: ConfiguredService, itemId = 'avatar-
   await waiter.promise;
   assert.ok(url !== undefined);
   return url;
+}
+
+async function avatarAuthor(
+  repo: {
+    findAuthorByNativeId(
+      extensionId: string,
+      authorNativeId: string,
+    ): Promise<{ readonly id: string } | undefined>;
+  },
+  nativeId = 'fake-native-1',
+) {
+  const author = await repo.findAuthorByNativeId('fake', nativeId);
+  assert.ok(author !== undefined);
+  return author;
 }
 
 function pathOf(request: RecordedRequest): string {
@@ -284,7 +299,7 @@ test('the service loads avatarStorage without probing storage; the real SDK PUT 
   assert.ok(interaction !== undefined);
   assert.equal(interaction.authorAvatarUrl, undefined, 'the avatar URL is absent while the upload is pending');
   assert.equal(interaction.avatarVersion, 1);
-  const pendingJob = await service.repository.getAvatarJob(interaction.id);
+  const pendingJob = await service.repository.getAvatarJob((await avatarAuthor(service.repository)).id);
   assert.ok(pendingJob !== undefined);
   assert.equal(pendingJob.mode, 'upload');
   assert.equal(pendingJob.snapshotVersion, 1);
@@ -329,7 +344,7 @@ test('the service loads avatarStorage without probing storage; the real SDK PUT 
   const storedUrl = await waitForStoredAvatar(service);
   assert.equal(storedUrl, expectedUrl);
   const done = waitFor(
-    async () => (await service.repository.getAvatarJob(interaction.id)) === undefined,
+    async () => (await service.repository.getAvatarJob((await avatarAuthor(service.repository)).id)) === undefined,
     'the completed avatar job to be deleted',
   );
   await done.promise;
@@ -485,14 +500,14 @@ test('the background loop retries a failed upload after the 5s backoff, logs san
   const failedWaiter = waitFor(async () => {
     const interaction = await service.repository.findInteractionBySiloItem(account.id, 'avatar-comment-1');
     if (interaction === undefined) return false;
-    const job = await service.repository.getAvatarJob(interaction.id);
+    const job = await service.repository.getAvatarJob((await avatarAuthor(service.repository)).id);
     return job !== undefined && job.attempts === 1;
   }, 'the first upload attempt to fail and persist its backoff');
   await failedWaiter.promise;
 
   const interaction = await service.repository.findInteractionBySiloItem(account.id, 'avatar-comment-1');
   assert.ok(interaction !== undefined);
-  const job = await service.repository.getAvatarJob(interaction.id);
+  const job = await service.repository.getAvatarJob((await avatarAuthor(service.repository)).id);
   assert.ok(job !== undefined);
   assert.equal(job.attempts, 1);
   assert.match(job.lastError ?? '', /InternalError/);
@@ -511,7 +526,7 @@ test('the background loop retries a failed upload after the 5s backoff, logs san
   assert.equal(storedUrl, `${PANEL}/avatars/${inspection.avatar.contentHash}.jpg`);
   assert.equal(s3.seen('PUT').length, 2);
   const done = waitFor(
-    async () => (await service.repository.getAvatarJob(interaction.id)) === undefined,
+    async () => (await service.repository.getAvatarJob((await avatarAuthor(service.repository)).id)) === undefined,
     'the retried job to be deleted',
   );
   await done.promise;
@@ -578,7 +593,10 @@ test('a due avatar job persisted in SQLite resumes on service start without a ne
     await seedPipeline.recordPoll(account.id);
     const interaction = await seedRepo.findInteractionBySiloItem(account.id, 'persisted-comment');
     assert.ok(interaction !== undefined);
-    assert.ok((await seedRepo.getAvatarJob(interaction.id)) !== undefined, 'the job is persisted by the first boot');
+    assert.ok(
+      (await seedRepo.getAvatarJob((await avatarAuthor(seedRepo)).id)) !== undefined,
+      'the job is persisted by the first boot',
+    );
     assert.equal(uploads.length, 0, 'the first boot never ran the upload worker');
   } finally {
     await seedRepo.close();
@@ -621,7 +639,7 @@ test('a due avatar job persisted in SQLite resumes on service start without a ne
   assert.equal(serviceExtension.log.methods().includes('fetchItems'), false, 'the avatar resumed without a new poll');
   const after = await service.repository.findInteractionBySiloItem(accountId, 'persisted-comment');
   assert.equal(after?.authorAvatarUrl, storedUrl);
-  assert.equal(await service.repository.getAvatarJob(after!.id), undefined);
+  assert.equal(await service.repository.getAvatarJob((await avatarAuthor(service.repository)).id), undefined);
   const accountAfter = await service.repository.getSiloAccount(accountId);
   assert.equal(
     accountAfter?.nextPollAt?.getTime(),
@@ -854,7 +872,7 @@ test('without avatarStorage the service renders profile text, omits avatars, and
   assert.ok(interaction !== undefined);
   assert.equal(interaction.authorAvatarUrl, undefined);
   assert.equal(interaction.avatarVersion, 0);
-  assert.equal(await service.repository.getAvatarJob(interaction.id), undefined);
+  assert.equal(await service.repository.getAvatarJob((await avatarAuthor(service.repository)).id), undefined);
   const page = await service.repository.findSourcePageByInteraction(interaction.id);
   assert.ok(page !== undefined);
   const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
@@ -899,6 +917,7 @@ test('the service gives the download worker the registry, cipher, injected fetch
       item({
         id: 'descriptor-comment-1',
         classified: 'in-reply-to',
+        nativeId: 'fake-native-1',
         body: 'A reply whose avatar downloads later.',
         links: [link('https://own.example/post/1')],
         profile: {
@@ -957,7 +976,7 @@ test('the service gives the download worker the registry, cipher, injected fetch
   );
   assert.ok(interaction !== undefined);
   const finished = waitFor(
-    async () => (await service.repository.getAvatarJob(interaction.id)) === undefined,
+    async () => (await service.repository.getAvatarJob((await avatarAuthor(service.repository)).id)) === undefined,
     'the completed download and upload job to be deleted',
   );
   await finished.promise;
@@ -995,6 +1014,7 @@ test('the service gives the download worker the registry, cipher, injected fetch
     item({
       id: 'descriptor-comment-1',
       classified: 'in-reply-to',
+      nativeId: 'fake-native-1',
       body: 'A reply whose avatar downloads later.',
       links: [link('https://own.example/post/1')],
       profile: {
@@ -1010,7 +1030,7 @@ test('the service gives the download worker the registry, cipher, injected fetch
   assert.ok(rendered !== undefined);
   assert.ok(rendered.html.includes(`<img class="u-photo" src="${expectedUrl}" alt="">`));
   assert.ok(rendered.html.includes('Bob B.'));
-  assert.equal(await service.repository.getAvatarJob(interaction.id), undefined);
+  assert.equal(await service.repository.getAvatarJob((await avatarAuthor(service.repository)).id), undefined);
   assert.equal((await service.repository.getInteraction(interaction.id))?.avatarVersion, 1);
 
   const messages = logger.messages();

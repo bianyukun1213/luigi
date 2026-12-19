@@ -7,11 +7,19 @@ import type { AvatarUploader, AvatarUploadInput } from './avatar-storage.ts';
 import { AvatarUploadError } from './avatar-storage.ts';
 import { AVATAR_MAX_BYTES, inspectAvatarImage } from './avatar.ts';
 import type { AuthorAvatar, AuthorProfile } from '../extension/interface.ts';
-import { item, link, walkthrough, type Walkthrough } from '../fixtures/harness.ts';
+import {
+  DEFAULT_OWN_DOMAINS,
+  countingIds,
+  item,
+  link,
+  walkthrough,
+  type Walkthrough,
+} from '../fixtures/harness.ts';
 import { jpegBytes, pngBytes, pngOfLength } from '../fixtures/avatar-images.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
-import { ScriptedTransport } from '../fixtures/test-doubles.ts';
+import { ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
+import { Pipeline } from './pipeline.ts';
 
 class FakeUploader implements AvatarUploader {
   readonly uploads: AvatarUploadInput[] = [];
@@ -75,12 +83,25 @@ function bytesAvatar(bytes: Uint8Array, declaredMediaType?: string): AuthorAvata
   };
 }
 
-function postItem(options: { id?: string; linkUrl?: string; avatar?: AuthorAvatar } = {}): FakeItem {
+const NATIVE = 'fake-native-1';
+
+function postItem(
+  options: {
+    id?: string;
+    linkUrl?: string;
+    avatar?: AuthorAvatar;
+    nativeId?: string | null;
+    author?: string;
+  } = {},
+): FakeItem {
+  const nativeId = options.nativeId === undefined ? NATIVE : options.nativeId;
   return item({
     id: options.id ?? 'reply-1',
     classified: 'in-reply-to',
     body: 'A reply.',
     links: [link(options.linkUrl ?? 'https://own.example/post/1')],
+    ...(nativeId === null ? {} : { nativeId }),
+    ...(options.author === undefined ? {} : { author: options.author }),
     profile: profile(options.avatar),
   });
 }
@@ -97,6 +118,12 @@ async function interactionOf(w: Walkthrough, itemId = 'reply-1') {
   return interaction;
 }
 
+async function authorOf(w: Walkthrough, nativeId = NATIVE) {
+  const author = await w.repo.findAuthorByNativeId('fake', nativeId);
+  assert.ok(author !== undefined);
+  return author;
+}
+
 function deliveries(w: Walkthrough): number {
   return (w.transport as ScriptedTransport).requests.length;
 }
@@ -111,7 +138,7 @@ test('without avatarStorage an observation carrying avatar bytes is ignored enti
   const interaction = await interactionOf(w);
   assert.equal(interaction.authorAvatarUrl, undefined);
   assert.equal(interaction.avatarVersion, 0);
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined);
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.attempted, 0);
 
@@ -147,7 +174,7 @@ test('valid avatar bytes enqueue one persisted job without delaying delivery, th
   const contentHashBefore = interaction.contentHash;
   assert.equal(interaction.avatarVersion, 1);
   assert.equal(interaction.authorAvatarUrl, undefined);
-  const job = await w.repo.getAvatarJob(interaction.id);
+  const job = await w.repo.getAvatarJob((await authorOf(w)).id);
   assert.ok(job !== undefined);
   assert.equal(job.mode, 'upload');
   assert.equal(job.snapshotVersion, 1);
@@ -184,7 +211,7 @@ test('valid avatar bytes enqueue one persisted job without delaying delivery, th
   assert.equal(interaction.authorAvatarUrl, publicUrl);
   assert.equal(interaction.avatarVersion, 1);
   assert.equal(interaction.contentHash, contentHashBefore);
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined, 'the completed job is deleted');
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined, 'the completed job is deleted');
   assert.equal(deliveries(w), 1, 'an avatar upload never resends the Webmention');
   assert.ok(w.logger.messages().includes('avatar upload attempted'));
   assert.ok(w.logger.messages().includes('avatar upload recovered'));
@@ -209,7 +236,7 @@ test('valid avatar bytes enqueue one persisted job without delaying delivery, th
   // Polling the same unchanged observation after the upload must not upload again.
   await w.pipeline.recordPoll(w.account.id);
   assert.equal(uploader.uploads.length, 1, 'unchanged bytes are not re-uploaded');
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined);
   assert.equal((await interactionOf(w)).avatarVersion, 1, 'the snapshot version did not churn');
   assert.equal(deliveries(w), 1);
 });
@@ -227,7 +254,6 @@ test('upload failures retry with 5s doubling backoff capped at 30 minutes and wi
     avatarStorage: uploader,
   });
   await w.pipeline.recordPoll(w.account.id);
-  const interaction = await interactionOf(w);
 
   const expectedDelays = [
     5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 320_000, 640_000, 1_280_000,
@@ -238,7 +264,7 @@ test('upload failures retry with 5s doubling backoff capped at 30 minutes and wi
     assert.equal(summary.attempted, 1, `attempt ${attempt} was made`);
     assert.equal(summary.failed, 1);
     assert.equal(uploader.uploads.length, attempt);
-    const job = await w.repo.getAvatarJob(interaction.id);
+    const job = await w.repo.getAvatarJob((await authorOf(w)).id);
     assert.ok(job !== undefined, `attempt ${attempt} kept the job`);
     assert.equal(job.attempts, attempt);
     assert.match(job.lastError ?? '', /temporary blip/);
@@ -273,7 +299,7 @@ test('upload failures retry with 5s doubling backoff capped at 30 minutes and wi
   const inspection = inspectAvatarImage(bytes);
   assert.ok(inspection.ok);
   if (inspection.ok) assert.equal(recovered.authorAvatarUrl, uploader.publicUrl(inspection.avatar.key));
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined);
 });
 
 test('a newer observation replaces the pending job and a stale in-flight completion cannot overwrite it', async () => {
@@ -289,8 +315,7 @@ test('a newer observation replaces the pending job and a stale in-flight complet
     avatarStorage: uploader,
   });
   await w.pipeline.recordPoll(w.account.id);
-  const interaction = await interactionOf(w);
-  const firstJob = await w.repo.getAvatarJob(interaction.id);
+  const firstJob = await w.repo.getAvatarJob((await authorOf(w)).id);
   assert.ok(firstJob !== undefined);
   assert.equal(firstJob.snapshotVersion, 1);
   assert.ok(w.logger.messages().includes('avatar job enqueued'));
@@ -300,7 +325,7 @@ test('a newer observation replaces the pending job and a stale in-flight complet
 
   w.extension.setItems([postItem({ avatar: bytesAvatar(bytesB) })]);
   await w.pipeline.recordPoll(w.account.id);
-  const secondJob = await w.repo.getAvatarJob(interaction.id);
+  const secondJob = await w.repo.getAvatarJob((await authorOf(w)).id);
   assert.ok(secondJob !== undefined);
   assert.notEqual(secondJob.id, firstJob.id, 'the pending job was replaced');
   assert.equal(secondJob.snapshotVersion, 2);
@@ -313,7 +338,7 @@ test('a newer observation replaces the pending job and a stale in-flight complet
   const staleSummary = await inFlight;
   assert.equal(staleSummary.succeeded, 0, 'the older completion wrote nothing');
   assert.equal((await interactionOf(w)).authorAvatarUrl, undefined);
-  assert.equal((await w.repo.getAvatarJob(interaction.id))?.id, secondJob.id, 'the newer job is still pending');
+  assert.equal((await w.repo.getAvatarJob((await authorOf(w)).id))?.id, secondJob.id, 'the newer job is still pending');
   assert.ok(w.logger.messages().includes('avatar upload completion discarded as stale'));
 
   const nextSummary = await w.pipeline.runAvatarJobs();
@@ -324,7 +349,7 @@ test('a newer observation replaces the pending job and a stale in-flight complet
   if (inspectionB.ok) {
     assert.equal((await interactionOf(w)).authorAvatarUrl, uploader.publicUrl(inspectionB.avatar.key));
   }
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined);
 });
 
 test('re-observing the same pending bytes keeps the job id, attempts, and backoff', async () => {
@@ -337,17 +362,16 @@ test('re-observing the same pending bytes keeps the job id, attempts, and backof
     avatarStorage: uploader,
   });
   await w.pipeline.recordPoll(w.account.id);
-  const interaction = await interactionOf(w);
-  const firstJob = await w.repo.getAvatarJob(interaction.id);
+  const firstJob = await w.repo.getAvatarJob((await authorOf(w)).id);
   assert.ok(firstJob !== undefined);
   await w.pipeline.runAvatarJobs();
-  const failedJob = await w.repo.getAvatarJob(interaction.id);
+  const failedJob = await w.repo.getAvatarJob((await authorOf(w)).id);
   assert.ok(failedJob !== undefined);
   assert.equal(failedJob.attempts, 1);
   assert.equal(failedJob.id, firstJob.id);
 
   await w.pipeline.recordPoll(w.account.id);
-  const afterPoll = await w.repo.getAvatarJob(interaction.id);
+  const afterPoll = await w.repo.getAvatarJob((await authorOf(w)).id);
   assert.equal(afterPoll?.id, firstJob.id);
   assert.equal(afterPoll?.attempts, 1, 'attempts were not reset');
   assert.equal(afterPoll?.nextAttemptAt.getTime(), failedJob.nextAttemptAt.getTime(), 'backoff was not reset');
@@ -359,7 +383,7 @@ test('re-observing the same pending bytes keeps the job id, attempts, and backof
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.succeeded, 1);
   assert.equal(uploader.uploads.length, 2);
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined);
 });
 
 test('invalid or oversized avatar bytes are permanently discarded with a warning and no retry', async () => {
@@ -377,7 +401,7 @@ test('invalid or oversized avatar bytes are permanently discarded with a warning
     const interaction = await interactionOf(w);
     assert.equal(interaction.authorAvatarUrl, undefined, label);
     assert.equal(interaction.avatarVersion, 0, `${label}: no prior avatar intent so no version bump`);
-    assert.equal(await w.repo.getAvatarJob(interaction.id), undefined, `${label}: no job exists`);
+    assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined, `${label}: no job exists`);
     assert.equal(uploader.uploads.length, 0, label);
 
     const warning = w.logger.entries.find(
@@ -398,7 +422,7 @@ test('invalid or oversized avatar bytes are permanently discarded with a warning
 
     // A repeated observation of the same invalid bytes still does not enqueue work.
     await w.pipeline.recordPoll(w.account.id);
-    assert.equal(await w.repo.getAvatarJob(interaction.id), undefined, label);
+    assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined, label);
     assert.equal(uploader.uploads.length, 0, label);
   }
 });
@@ -411,8 +435,7 @@ test('exactly 1 MiB of valid image bytes is accepted and uploaded', async () => 
     avatarStorage: uploader,
   });
   await w.pipeline.recordPoll(w.account.id);
-  const interaction = await interactionOf(w);
-  const job = await w.repo.getAvatarJob(interaction.id);
+  const job = await w.repo.getAvatarJob((await authorOf(w)).id);
   assert.ok(job !== undefined);
   assert.equal(job.bytes?.byteLength, AVATAR_MAX_BYTES);
   assert.equal(job.mediaType, 'image/png');
@@ -431,15 +454,14 @@ test('a later invalid observation deletes pending work and its in-flight complet
     avatarStorage: uploader,
   });
   await w.pipeline.recordPoll(w.account.id);
-  const interaction = await interactionOf(w);
-  const firstJob = await w.repo.getAvatarJob(interaction.id);
+  const firstJob = await w.repo.getAvatarJob((await authorOf(w)).id);
   assert.ok(firstJob !== undefined);
   const inFlight = w.pipeline.runAvatarJobs();
   await until(() => uploader.uploads.length === 1, 'the upload to start');
 
   w.extension.setItems([postItem({ avatar: bytesAvatar(Buffer.from('<svg></svg>', 'utf8'), 'image/svg+xml') })]);
   await w.pipeline.recordPoll(w.account.id);
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined, 'pending work was superseded by the invalid observation');
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined, 'pending work was superseded by the invalid observation');
   assert.equal((await interactionOf(w)).avatarVersion, 2);
   assert.ok(
     w.logger.entries.some(
@@ -454,7 +476,7 @@ test('a later invalid observation deletes pending work and its in-flight complet
   if (inspection.ok) held.resolve({ url: uploader.publicUrl(inspection.avatar.key) });
   await inFlight;
   assert.equal((await interactionOf(w)).authorAvatarUrl, undefined, 'the stale upload wrote no URL');
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined);
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.attempted, 0);
   assert.equal(uploader.uploads.length, 1);
@@ -479,14 +501,14 @@ test('an observation without an avatar stops pending work while keeping the last
 
   w.extension.setItems([postItem({ avatar: bytesAvatar(jpegBytes(2)) })]);
   await w.pipeline.recordPoll(w.account.id);
-  const pending = await w.repo.getAvatarJob(interaction.id);
+  const pending = await w.repo.getAvatarJob((await authorOf(w)).id);
   assert.ok(pending !== undefined);
   assert.equal((await interactionOf(w)).avatarVersion, 2);
 
   w.extension.setItems([postItem()]);
   await w.pipeline.recordPoll(w.account.id);
   const afterAbsent = await interactionOf(w);
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined, 'the pending job was removed');
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined, 'the pending job was removed');
   assert.equal(afterAbsent.avatarVersion, 3, 'the snapshot version moved so in-flight work is stale');
   assert.equal(afterAbsent.authorAvatarUrl, firstUrl, 'the last uploaded avatar URL is kept');
   const summary = await w.pipeline.runAvatarJobs();
@@ -498,6 +520,16 @@ test('an observation without an avatar stops pending work while keeping the last
   assert.ok(rendered !== undefined);
   assert.ok(rendered.html.includes(firstUrl));
   assert.ok(rendered.html.includes('Bob B.'));
+
+  // A further observation without any candidate, and with no pending work to
+  // cancel, keeps the last uploaded URL and advances no version.
+  w.extension.setItems([postItem()]);
+  await w.pipeline.recordPoll(w.account.id);
+  assert.equal((await authorOf(w)).avatarUrl, firstUrl, 'the author keeps the last uploaded URL');
+  assert.equal((await authorOf(w)).avatarVersion, 3, 'no pending work means no version churn');
+  const afterSecondAbsent = await interactionOf(w);
+  assert.equal(afterSecondAbsent.authorAvatarUrl, firstUrl);
+  assert.equal(afterSecondAbsent.avatarVersion, 3);
 });
 
 test('a tombstone deletes pending work, keeps the last card and avatar, and rejects an in-flight completion', async () => {
@@ -522,7 +554,7 @@ test('a tombstone deletes pending work, keeps the last card and avatar, and reje
   w.extension.setItems([postItem({ avatar: bytesAvatar(jpegBytes(2)) })]);
   await w.pipeline.recordPoll(w.account.id);
   assert.equal((await interactionOf(w)).avatarVersion, 2);
-  assert.ok((await w.repo.getAvatarJob(interaction.id)) !== undefined);
+  assert.ok((await w.repo.getAvatarJob((await authorOf(w)).id)) !== undefined);
 
   const inFlight = w.pipeline.runAvatarJobs();
   await until(() => uploader.uploads.length === 2, 'the second upload to start');
@@ -533,10 +565,11 @@ test('a tombstone deletes pending work, keeps the last card and avatar, and reje
   assert.ok(rendered !== undefined);
   assert.equal(rendered.state, 'tombstone');
   assert.equal(rendered.statusCode, 410);
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined, 'the tombstone deleted the pending job');
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined, 'the tombstone deleted the pending job');
   const afterTombstone = await interactionOf(w);
-  assert.equal(afterTombstone.avatarVersion, 3, 'the tombstone bumped the snapshot version');
+  assert.equal(afterTombstone.avatarVersion, 2, 'the tombstoned snapshot is left untouched');
   assert.equal(afterTombstone.authorAvatarUrl, firstUrl, 'the last avatar URL stays on the tombstone');
+  assert.equal((await authorOf(w)).avatarVersion, 3, 'the author version advanced so in-flight work is stale');
 
   const inspectionB = inspectAvatarImage(jpegBytes(2));
   assert.ok(inspectionB.ok);
@@ -544,7 +577,7 @@ test('a tombstone deletes pending work, keeps the last card and avatar, and reje
   const summary = await inFlight;
   assert.equal(summary.succeeded, 0);
   assert.equal((await interactionOf(w)).authorAvatarUrl, firstUrl, 'the in-flight upload did not replace the card avatar');
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined);
 
   const finalRender = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(finalRender !== undefined);
@@ -573,7 +606,8 @@ test('own posts ignore avatar bytes even when avatar storage is configured', asy
   assert.equal(poll.ownPosts, 1);
   const interaction = await interactionOf(w, 'own-post-1');
   assert.equal(interaction.avatarVersion, 0);
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
+  assert.deepEqual(await w.repo.listAuthors(), [], 'an own post creates no author record');
+  assert.deepEqual(await w.repo.listDueAvatarJobs(w.clock.now()), []);
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.attempted, 0);
   assert.equal(uploader.uploads.length, 0);
@@ -589,7 +623,7 @@ test('a download job is permanently discarded when its extension has no deferred
   const interaction = await interactionOf(w);
   const due = w.clock.now();
   const job = await w.repo.replaceAvatarJob({
-    interactionId: interaction.id,
+    authorId: (await authorOf(w)).id,
     mode: 'download',
     descriptor: 'https://fake.example/avatar/1',
     snapshotVersion: interaction.avatarVersion,
@@ -599,7 +633,7 @@ test('a download job is permanently discarded when its extension has no deferred
   assert.equal(summary.attempted, 0);
   assert.equal(summary.discarded, 1);
   assert.equal(uploader.uploads.length, 0);
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined);
   const discarded = w.logger.entries.find(
     (entry) => entry.message === 'avatar permanently discarded' && entry.level === 'warn',
   );
@@ -617,8 +651,7 @@ test('jobs are skipped while the account is disabled and resume after a reconnec
     avatarStorage: uploader,
   });
   await w.pipeline.recordPoll(w.account.id);
-  const interaction = await interactionOf(w);
-  const before = await w.repo.getAvatarJob(interaction.id);
+  const before = await w.repo.getAvatarJob((await authorOf(w)).id);
   assert.ok(before !== undefined);
 
   await w.repo.updateSiloAccount({
@@ -630,7 +663,7 @@ test('jobs are skipped while the account is disabled and resume after a reconnec
   assert.equal(skipped.attempted, 0);
   assert.equal(skipped.skipped, 1);
   assert.equal(uploader.uploads.length, 0);
-  assert.deepEqual(await w.repo.getAvatarJob(interaction.id), before, 'no state changed while disabled');
+  assert.deepEqual(await w.repo.getAvatarJob((await authorOf(w)).id), before, 'no state changed while disabled');
 
   const disabled = await w.repo.getSiloAccount(w.account.id);
   assert.ok(disabled !== undefined);
@@ -638,7 +671,7 @@ test('jobs are skipped while the account is disabled and resume after a reconnec
   const resumed = await w.pipeline.runAvatarJobs();
   assert.equal(resumed.succeeded, 1);
   assert.equal(uploader.uploads.length, 1);
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined);
   const inspection = inspectAvatarImage(jpegBytes(5));
   assert.ok(inspection.ok);
   if (inspection.ok) {
@@ -650,16 +683,27 @@ test('two interactions keep independent pending jobs and uploaded avatars', asyn
   const uploader = new FakeUploader();
   const w = await walkthrough({
     items: [
-      postItem({ id: 'reply-a', linkUrl: 'https://own.example/post/a', avatar: bytesAvatar(jpegBytes(1)) }),
-      postItem({ id: 'reply-b', linkUrl: 'https://own.example/post/b', avatar: bytesAvatar(pngBytes(2)) }),
+      postItem({
+        id: 'reply-a',
+        linkUrl: 'https://own.example/post/a',
+        avatar: bytesAvatar(jpegBytes(1)),
+        nativeId: 'fake-native-a',
+        author: 'fake:author-a',
+      }),
+      postItem({
+        id: 'reply-b',
+        linkUrl: 'https://own.example/post/b',
+        avatar: bytesAvatar(pngBytes(2)),
+        nativeId: 'fake-native-b',
+        author: 'fake:author-b',
+      }),
     ],
     avatarStorage: uploader,
   });
   await w.pipeline.recordPoll(w.account.id);
-  const a = await interactionOf(w, 'reply-a');
-  const b = await interactionOf(w, 'reply-b');
-  assert.equal((await w.repo.getAvatarJob(a.id))?.mediaType, 'image/jpeg');
-  assert.equal((await w.repo.getAvatarJob(b.id))?.mediaType, 'image/png');
+  assert.equal((await w.repo.getAvatarJob((await authorOf(w, 'fake-native-a')).id))?.mediaType, 'image/jpeg');
+  assert.equal((await w.repo.getAvatarJob((await authorOf(w, 'fake-native-b')).id))?.mediaType, 'image/png');
+  assert.notEqual((await authorOf(w, 'fake-native-a')).id, (await authorOf(w, 'fake-native-b')).id);
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.succeeded, 2);
   assert.equal(uploader.uploads.length, 2);
@@ -695,8 +739,7 @@ test('an upload writes the URL its upload resolves with, and publicUrl predicts 
     avatarStorage: uploader,
   });
   await w.pipeline.recordPoll(w.account.id);
-  const interaction = await interactionOf(w);
-  assert.ok((await w.repo.getAvatarJob(interaction.id)) !== undefined);
+  assert.ok((await w.repo.getAvatarJob((await authorOf(w)).id)) !== undefined);
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.succeeded, 1);
   assert.equal(uploads.length, 1);
@@ -712,7 +755,7 @@ test('an upload writes the URL its upload resolves with, and publicUrl predicts 
     1,
     'publicUrl recognises the already-published bytes without another upload',
   );
-  assert.equal(await w.repo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await w.repo.getAvatarJob((await authorOf(w)).id), undefined);
   const summaryAgain = await w.pipeline.runAvatarJobs();
   assert.equal(summaryAgain.attempted, 0);
 });
@@ -725,6 +768,7 @@ test('every extension context carries avatarsEnabled true only when avatarStorag
         item({
           id: 'ctx-1',
           classified: 'in-reply-to',
+          nativeId: 'ctx-native',
           body: 'A reply.',
           links: [link('https://own.example/post/1')],
           profile: {
@@ -786,4 +830,302 @@ test('every extension context carries avatarsEnabled true only when avatarStorag
     false,
     'no deferred avatar fetch runs without storage',
   );
+});
+
+test('one author with several live pages has one job, one download, one upload, and every live snapshot receives the URL and version', async () => {
+  const bytes = pngBytes(201);
+  const otherBytes = pngBytes(202);
+  const calls: Record<string, number> = { multi: 0, other: 0 };
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [
+      postItem({
+        id: 'reply-a',
+        linkUrl: 'https://own.example/post/a',
+        nativeId: 'multi-native',
+        avatar: { kind: 'descriptor', descriptor: 'multi-descriptor' },
+      }),
+      postItem({
+        id: 'reply-b',
+        linkUrl: 'https://own.example/post/b',
+        nativeId: 'multi-native',
+        avatar: { kind: 'descriptor', descriptor: 'multi-descriptor' },
+      }),
+      postItem({
+        id: 'reply-other',
+        linkUrl: 'https://own.example/post/c',
+        nativeId: 'other-native',
+        author: 'fake:other',
+        avatar: { kind: 'descriptor', descriptor: 'other-descriptor' },
+      }),
+    ],
+    fetchAvatar: async (_ctx, _identity, _authorIdentity, descriptor) => {
+      calls[descriptor === 'multi-descriptor' ? 'multi' : 'other'] =
+        (calls[descriptor === 'multi-descriptor' ? 'multi' : 'other'] ?? 0) + 1;
+      return {
+        kind: 'bytes',
+        bytes: descriptor === 'multi-descriptor' ? bytes : otherBytes,
+        mediaType: 'image/png',
+      };
+    },
+  });
+  const uploader = new FakeUploader();
+  const w = await walkthrough({ extension, avatarStorage: uploader });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(poll.created, 3);
+  assert.equal(deliveries(w), 3, 'delivery does not wait for any avatar');
+
+  const author = await authorOf(w, 'multi-native');
+  const otherAuthor = await authorOf(w, 'other-native');
+  let a = await interactionOf(w, 'reply-a');
+  let b = await interactionOf(w, 'reply-b');
+  const other = await interactionOf(w, 'reply-other');
+  assert.equal(a.authorId, author.id);
+  assert.equal(b.authorId, author.id);
+  assert.equal(other.authorId, otherAuthor.id);
+  assert.equal((await w.repo.listDueAvatarJobs(w.clock.now())).length, 2, 'one job per author, never one per interaction');
+  assert.ok((await w.repo.getAvatarJob(author.id)) !== undefined);
+  assert.equal(a.avatarVersion, 1, 'the live snapshots carry the pending author version');
+  assert.equal(b.avatarVersion, 1);
+  const contentHashBefore = a.contentHash;
+  assert.equal(a.authorAvatarUrl, undefined);
+  assert.equal(b.authorAvatarUrl, undefined);
+
+  const pageA = await pageOf(w, a.id);
+  const pageB = await pageOf(w, b.id);
+  const beforeA = await w.pipeline.renderSourcePage(pageA.opaqueId);
+  const beforeB = await w.pipeline.renderSourcePage(pageB.opaqueId);
+  assert.ok(beforeA !== undefined && beforeB !== undefined);
+  assert.equal(beforeA.html.includes('<img'), false);
+  assert.equal(beforeB.html.includes('<img'), false);
+
+  const summary = await w.pipeline.runAvatarJobs();
+  assert.equal(summary.attempted, 4, 'two authors, each one download and one upload');
+  assert.equal(summary.succeeded, 2);
+  assert.equal(calls['multi'], 1, 'the shared author downloaded once');
+  assert.equal(calls['other'], 1);
+  assert.equal(uploader.uploads.length, 2, 'the shared author uploaded once');
+
+  const inspection = inspectAvatarImage(bytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  const publicUrl = uploader.publicUrl(inspection.avatar.key);
+  a = await interactionOf(w, 'reply-a');
+  b = await interactionOf(w, 'reply-b');
+  assert.equal(a.authorAvatarUrl, publicUrl);
+  assert.equal(b.authorAvatarUrl, publicUrl, 'the URL is copied into every live snapshot');
+  assert.equal(a.avatarVersion, 1);
+  assert.equal(b.avatarVersion, 1);
+  assert.equal(a.contentHash, contentHashBefore, 'avatar work leaves the re-send hash untouched');
+  assert.equal(await w.repo.getAvatarJob(author.id), undefined);
+  const storedAuthor = await authorOf(w, 'multi-native');
+  assert.equal(storedAuthor.avatarUrl, publicUrl);
+  assert.equal(storedAuthor.avatarVersion, 1);
+  const otherInspection = inspectAvatarImage(otherBytes);
+  assert.ok(otherInspection.ok);
+  if (otherInspection.ok) {
+    assert.equal(
+      (await interactionOf(w, 'reply-other')).authorAvatarUrl,
+      uploader.publicUrl(otherInspection.avatar.key),
+      'another author keeps its own uploaded avatar',
+    );
+    assert.notEqual(uploader.publicUrl(otherInspection.avatar.key), publicUrl);
+  }
+  assert.equal(deliveries(w), 3, 'avatar work never redelivers a Webmention');
+
+  const afterA = await w.pipeline.renderSourcePage(pageA.opaqueId);
+  const afterB = await w.pipeline.renderSourcePage(pageB.opaqueId);
+  assert.ok(afterA !== undefined && afterB !== undefined);
+  assert.notEqual(afterA.etag, beforeA.etag, 'the first page bytes and ETag changed');
+  assert.notEqual(afterB.etag, beforeB.etag, 'the other live page bytes and ETag changed too');
+  assert.ok(afterA.html.includes(`<img class="u-photo" src="${publicUrl}" alt="">`));
+  assert.ok(afterB.html.includes(`<img class="u-photo" src="${publicUrl}" alt="">`));
+});
+
+test('a tombstoned page of an author keeps its snapshot while live pages receive the avatar, and an author with no live page runs no avatar work', async () => {
+  const uploader = new FakeUploader();
+  const bytes1 = jpegBytes(101);
+  const bytes2 = jpegBytes(102);
+  const bytes3 = jpegBytes(103);
+  const bytes4 = jpegBytes(104);
+  const w = await walkthrough({
+    items: [
+      postItem({ id: 'reply-a', linkUrl: 'https://own.example/post/a', avatar: bytesAvatar(bytes1) }),
+      postItem({ id: 'reply-b', linkUrl: 'https://own.example/post/b', avatar: bytesAvatar(bytes1) }),
+    ],
+    avatarStorage: uploader,
+  });
+  await w.pipeline.recordPoll(w.account.id);
+  const author = await authorOf(w);
+  assert.equal((await w.repo.listDueAvatarJobs(w.clock.now())).length, 1, 'two pages of one author share one job');
+  assert.equal((await w.pipeline.runAvatarJobs()).succeeded, 1);
+  assert.equal(uploader.uploads.length, 1);
+  const inspection1 = inspectAvatarImage(bytes1);
+  assert.ok(inspection1.ok);
+  if (!inspection1.ok) return;
+  const url1 = uploader.publicUrl(inspection1.avatar.key);
+  let a = await interactionOf(w, 'reply-a');
+  let b = await interactionOf(w, 'reply-b');
+  assert.equal(a.authorAvatarUrl, url1);
+  assert.equal(b.authorAvatarUrl, url1);
+  assert.equal(a.avatarVersion, 1);
+  assert.equal(b.avatarVersion, 1);
+
+  // A new observation replaces the one pending job and advances the version on
+  // every live snapshot while keeping the last uploaded URL until completion.
+  w.extension.setItems([
+    postItem({ id: 'reply-a', linkUrl: 'https://own.example/post/a', avatar: bytesAvatar(bytes2) }),
+    postItem({ id: 'reply-b', linkUrl: 'https://own.example/post/b', avatar: bytesAvatar(bytes2) }),
+  ]);
+  await w.pipeline.recordPoll(w.account.id);
+  assert.equal((await w.repo.listDueAvatarJobs(w.clock.now())).length, 1);
+  a = await interactionOf(w, 'reply-a');
+  b = await interactionOf(w, 'reply-b');
+  assert.equal(a.avatarVersion, 2);
+  assert.equal(b.avatarVersion, 2);
+  assert.equal(a.authorAvatarUrl, url1);
+  assert.equal(b.authorAvatarUrl, url1);
+
+  // Tombstone only page A: the author still has live page B, so pending work stays.
+  w.extension.setItems([
+    postItem({ id: 'reply-b', linkUrl: 'https://own.example/post/b', avatar: bytesAvatar(bytes2) }),
+  ]);
+  const pageA = await w.repo.findSourcePageByInteraction(a.id);
+  assert.ok(pageA !== undefined);
+  const renderedA = await w.pipeline.renderSourcePage(pageA.opaqueId);
+  assert.equal(renderedA?.statusCode, 410);
+  assert.ok(
+    (await w.repo.getAvatarJob(author.id)) !== undefined,
+    'tombstoning one page does not cancel the author work while another live page exists',
+  );
+  const second = await w.pipeline.runAvatarJobs();
+  assert.equal(second.succeeded, 1);
+  assert.equal(uploader.uploads.length, 2, 'the replacement avatar uploaded once');
+  const inspection2 = inspectAvatarImage(bytes2);
+  assert.ok(inspection2.ok);
+  if (!inspection2.ok) return;
+  const url2 = uploader.publicUrl(inspection2.avatar.key);
+  a = await interactionOf(w, 'reply-a');
+  b = await interactionOf(w, 'reply-b');
+  assert.equal(b.authorAvatarUrl, url2);
+  assert.equal(b.avatarVersion, 2);
+  assert.equal(a.authorAvatarUrl, url1, 'the tombstoned snapshot keeps its own avatar URL');
+  assert.equal(a.avatarVersion, 2, 'the tombstoned snapshot is not rewritten by fan-out');
+  assert.equal((await authorOf(w)).avatarUrl, url2);
+
+  // Tombstone the last live page: pending work is discarded and the author
+  // version advances so nothing in flight may publish later.
+  w.extension.setItems([
+    postItem({ id: 'reply-b', linkUrl: 'https://own.example/post/b', avatar: bytesAvatar(bytes3) }),
+  ]);
+  await w.pipeline.recordPoll(w.account.id);
+  assert.ok((await w.repo.getAvatarJob(author.id)) !== undefined);
+  w.extension.setItems([]);
+  const pageB = await w.repo.findSourcePageByInteraction(b.id);
+  assert.ok(pageB !== undefined);
+  const renderedB = await w.pipeline.renderSourcePage(pageB.opaqueId);
+  assert.equal(renderedB?.statusCode, 410);
+  assert.equal(await w.repo.getAvatarJob(author.id), undefined, 'the last tombstone removes pending work');
+  const afterTombstones = await authorOf(w);
+  assert.equal(afterTombstones.avatarUrl, url2, 'the last uploaded URL is kept');
+  assert.equal(afterTombstones.avatarVersion, 4);
+  const uploadsAfterTombstone = uploader.uploads.length;
+
+  // An author with only tombstoned pages creates no job, advances no version
+  // and runs no upload or download for a fresh avatar candidate.
+  w.extension.setItems([
+    postItem({ id: 'reply-b', linkUrl: 'https://own.example/post/b', avatar: bytesAvatar(bytes4) }),
+  ]);
+  await w.pipeline.recordPoll(w.account.id);
+  assert.equal(await w.repo.getAvatarJob(author.id), undefined);
+  assert.equal((await authorOf(w)).avatarVersion, 4);
+  assert.equal((await authorOf(w)).avatarUrl, url2);
+  const summary = await w.pipeline.runAvatarJobs();
+  assert.equal(summary.attempted, 0);
+  assert.equal(uploader.uploads.length, uploadsAfterTombstone);
+  const aFinal = await interactionOf(w, 'reply-a');
+  const bFinal = await interactionOf(w, 'reply-b');
+  assert.equal(aFinal.authorAvatarUrl, url1);
+  assert.equal(bFinal.authorAvatarUrl, url2);
+  assert.equal(aFinal.avatarVersion, 2);
+  assert.equal(bFinal.avatarVersion, 3, 'the last live snapshot keeps the version it had when tombstoned');
+  const finalB = await w.pipeline.renderSourcePage(pageB.opaqueId);
+  assert.equal(finalB?.state, 'tombstone');
+  assert.ok(finalB?.html.includes(url2));
+});
+
+test('with avatar storage unconfigured an observation makes no avatar request and keeps the last uploaded URL', async () => {
+  const bytes = pngBytes(203);
+  let downloads = 0;
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [postItem({ avatar: { kind: 'descriptor', descriptor: 'descriptor-one' } })],
+    fetchAvatar: async () => {
+      downloads += 1;
+      return { kind: 'bytes', bytes, mediaType: 'image/png' };
+    },
+  });
+  const uploader = new FakeUploader();
+  const w = await walkthrough({ extension, avatarStorage: uploader });
+  await w.pipeline.recordPoll(w.account.id);
+  await w.pipeline.runAvatarJobs();
+  assert.equal(downloads, 1);
+  assert.equal(uploader.uploads.length, 1);
+  const author = await authorOf(w);
+  const inspection = inspectAvatarImage(bytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  const url = uploader.publicUrl(inspection.avatar.key);
+  assert.equal(author.avatarUrl, url);
+  assert.equal(author.avatarVersion, 1);
+
+  // The same repository served by a pipeline with avatar storage unconfigured.
+  const plain = new Pipeline({
+    repo: w.repo,
+    registry: w.registry,
+    transport: w.transport,
+    credentialCipher: w.credentialCipher,
+    baseUrl: w.baseUrl,
+    ownSites: DEFAULT_OWN_DOMAINS,
+    clock: w.clock,
+    logger: w.logger,
+    fetch: stubFetch(),
+    mintOpaqueId: countingIds('plain-opaque'),
+  });
+  w.extension.setItems([
+    postItem({ avatar: { kind: 'descriptor', descriptor: 'descriptor-two' } }),
+  ]);
+  await plain.recordPoll(w.account.id);
+  assert.equal(downloads, 1, 'no deferred avatar download when storage is unconfigured');
+  assert.equal(uploader.uploads.length, 1, 'no upload when storage is unconfigured');
+  assert.equal(await w.repo.getAvatarJob(author.id), undefined, 'no job is created');
+  const after = await authorOf(w);
+  assert.equal(after.avatarUrl, url, 'the existing avatar URL stays');
+  assert.equal(after.avatarVersion, 1, 'the author avatar version does not advance');
+  const interaction = await interactionOf(w);
+  assert.equal(interaction.authorAvatarUrl, url);
+  assert.equal(interaction.avatarVersion, 1);
+  const page = await pageOf(w, interaction.id);
+  const rendered = await plain.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined && rendered.html.includes(`src="${url}"`));
+  assert.equal((await plain.runAvatarJobs()).attempted, 0, 'no avatar job to run');
+});
+
+test('an interaction without an author native id keeps its own snapshot and gets no author avatar work', async () => {
+  const uploader = new FakeUploader();
+  const w = await walkthrough({
+    items: [postItem({ nativeId: null, avatar: bytesAvatar(jpegBytes(105)) })],
+    avatarStorage: uploader,
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(poll.created, 1);
+  assert.deepEqual(await w.repo.listAuthors(), []);
+  const interaction = await interactionOf(w);
+  assert.equal(interaction.authorId, undefined);
+  assert.equal(interaction.authorAvatarUrl, undefined);
+  assert.equal(interaction.avatarVersion, 0);
+  assert.deepEqual(await w.repo.listDueAvatarJobs(w.clock.now()), []);
+  assert.equal((await w.pipeline.runAvatarJobs()).attempted, 0);
+  assert.equal(uploader.uploads.length, 0);
+  assert.equal(deliveries(w), 1);
 });

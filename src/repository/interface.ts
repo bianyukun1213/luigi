@@ -110,8 +110,9 @@ export interface InteractionRecord {
  * tombstoning of all of its source pages.
  *
  * The three text fields hold the latest observed values only; an absent value
- * means the page falls through display name, handle and author identity. Avatar
- * work and refresh bookkeeping are added by later tickets and own the same row.
+ * means the page falls through display name, handle and author identity. The
+ * avatar URL and version are the author's current uploaded avatar, copied into
+ * every live interaction snapshot; refresh bookkeeping is added by later tickets.
  */
 export interface AuthorRecord {
   readonly id: string;
@@ -123,12 +124,21 @@ export interface AuthorRecord {
   readonly displayName?: string;
   readonly handle?: string;
   readonly profileUrl?: string;
+  /** Final public URL of the uploaded avatar; kept when later observations omit a candidate. */
+  readonly avatarUrl?: string;
+  /**
+   * Monotonic author avatar version. A pending avatar job records the version
+   * it was created for; a completion for an older version is discarded.
+   */
+  readonly avatarVersion: number;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }
 
 /** The fields a caller supplies when recording a new author. */
-export type NewAuthor = Omit<AuthorRecord, 'id' | 'createdAt' | 'updatedAt'>;
+export type NewAuthor = Omit<AuthorRecord, 'id' | 'createdAt' | 'updatedAt' | 'avatarVersion'> & {
+  readonly avatarVersion?: number;
+};
 
 export interface ListAuthorsOptions {
   /** Return only authors recorded for this extension id. */
@@ -343,13 +353,13 @@ export const AVATAR_JOB_MODES = ['download', 'upload'] as const;
 export type AvatarJobMode = (typeof AVATAR_JOB_MODES)[number];
 
 /**
- * One durable unit of pending avatar work for an interaction: either a
- * descriptor still to download, or validated bytes waiting to be uploaded.
- * There is at most one job per interaction.
+ * One durable unit of pending avatar work for an author: either a descriptor
+ * still to download, or validated bytes waiting to be uploaded. There is at
+ * most one job per author.
  */
 export interface AvatarJobRecord {
   readonly id: string;
-  readonly interactionId: string;
+  readonly authorId: string;
   readonly mode: AvatarJobMode;
   /** Download mode: an extension-owned, credential-free retry descriptor. */
   readonly descriptor?: string;
@@ -411,6 +421,26 @@ export interface Repository {
   listAuthors(options?: ListAuthorsOptions): Promise<AuthorRecord[]>;
   /** Replace an author by id. Throws `NoSuchRecordError` when it is gone. */
   updateAuthor(author: AuthorRecord): Promise<void>;
+  /** Every interaction that points at this author, in creation order. */
+  listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]>;
+  /**
+   * Advance an author's avatar version by one when it is still
+   * `expectedVersion`, copying the new version into every live interaction
+   * snapshot of that author. Tombstoned snapshots are left untouched. Returns
+   * the updated author, or undefined when the author is gone or its version
+   * moved on (in which case nothing is written).
+   */
+  advanceAuthorAvatarVersion(
+    authorId: string,
+    expectedVersion: number,
+  ): Promise<AuthorRecord | undefined>;
+  /**
+   * Write the public URL of a completed avatar upload onto the author and on
+   * every live interaction snapshot of that author, when the author's avatar
+   * version is still `version`. Returns false and writes nothing for a stale
+   * completion, a missing author or a version mismatch.
+   */
+  completeAuthorAvatar(authorId: string, version: number, url: string): Promise<boolean>;
   /**
    * Apply one observed author profile: replace the author's latest display
    * name, handle and profile URL, and copy the values into every live
@@ -439,9 +469,9 @@ export interface Repository {
   updateInteraction(interaction: InteractionRecord): Promise<void>;
 
   // Avatar jobs.
-  /** Remove any existing job for the interaction and insert this one with a new id. */
+  /** Remove any existing job for the author and insert this one with a new id. */
   replaceAvatarJob(job: NewAvatarJob): Promise<AvatarJobRecord>;
-  getAvatarJob(interactionId: string): Promise<AvatarJobRecord | undefined>;
+  getAvatarJob(authorId: string): Promise<AvatarJobRecord | undefined>;
   /** Jobs whose next attempt is due, ascending nextAttemptAt then createdAt and id. */
   listDueAvatarJobs(now: Date): Promise<AvatarJobRecord[]>;
   /** The earliest next attempt across all jobs, or undefined when there are none. */

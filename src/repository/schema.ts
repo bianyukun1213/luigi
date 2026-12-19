@@ -11,7 +11,7 @@ import { inTransaction } from './sqlite-transaction.ts';
  * versions so a database from any earlier build is refused without inspecting
  * its tables.
  */
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 /**
  * The fresh single-user schema.
@@ -52,6 +52,8 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      display_name      TEXT,
      handle            TEXT,
      profile_url       TEXT,
+     avatar_url        TEXT,
+     avatar_version    INTEGER NOT NULL DEFAULT 0,
      created_at        INTEGER NOT NULL,
      updated_at        INTEGER NOT NULL
    ) STRICT`,
@@ -149,9 +151,12 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      last_run_at INTEGER NOT NULL
    ) STRICT`,
 
+  // One durable avatar job per author: either a descriptor still to download
+  // or validated bytes waiting to upload. `snapshot_version` is the author's
+  // avatar version the work was created for. There is no per-interaction job.
   `CREATE TABLE avatar_jobs (
      id               TEXT PRIMARY KEY,
-     interaction_id   TEXT NOT NULL UNIQUE REFERENCES interactions(id) ON DELETE CASCADE,
+     author_id        TEXT NOT NULL UNIQUE REFERENCES authors(id) ON DELETE CASCADE,
      mode             TEXT NOT NULL CHECK (mode IN ('download', 'upload')),
      descriptor       TEXT,
      bytes_blob       BLOB,
