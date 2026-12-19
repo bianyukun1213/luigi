@@ -1,5 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
-
 import type { Configuration } from '../config/configuration.ts';
 import { formatClientListenAddress, loadServiceSettings } from '../config/configuration.ts';
 import { S3AvatarStorage } from '../core/avatar-storage.ts';
@@ -26,6 +24,8 @@ import { AdminSurface } from '../http/admin.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
 import type { Sleep } from '../scheduling/poll-scheduler.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
+import { ScheduledLoop } from '../scheduling/scheduled-loop.ts';
+import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
 import { DataDirectoryLock } from './data-directory-lock.ts';
 
 /** How often the h-feed crawler refreshes the syndication mapping store. */
@@ -60,6 +60,8 @@ export interface ServiceOptions {
   /** Jitter source for the poll scheduler. Defaults to Math.random. */
   readonly random?: () => number;
   readonly sleep?: Sleep;
+  /** Wait used by the delivery and discovery loops. Defaults to a Croner one-shot timer. */
+  readonly waitUntil?: WaitUntil;
   readonly idleSleepMs?: number;
   /** How often the delivery loop looks for due targets. Defaults to 30 seconds. */
   readonly deliveryIntervalMs?: number;
@@ -89,8 +91,8 @@ export class ConfiguredService {
   /** Present only when `avatarStorage` is configured. */
   readonly avatarWorker?: AvatarWorker;
   readonly #controller: AbortController;
-  readonly #deliveryLoop: RepeatingLoop;
-  readonly #discoveryLoop: RepeatingLoop;
+  readonly #deliveryLoop: ScheduledLoop;
+  readonly #discoveryLoop: ScheduledLoop;
   readonly #logger: Logger;
   #stopping: Promise<void> | undefined;
 
@@ -103,8 +105,8 @@ export class ConfiguredService {
     lock: DataDirectoryLock;
     address: BoundAddress;
     controller: AbortController;
-    deliveryLoop: RepeatingLoop;
-    discoveryLoop: RepeatingLoop;
+    deliveryLoop: ScheduledLoop;
+    discoveryLoop: ScheduledLoop;
     avatarWorker?: AvatarWorker;
     logger: Logger;
   }) {
@@ -156,8 +158,8 @@ export class ConfiguredService {
 
 interface OwnedResources {
   readonly scheduler?: PollScheduler;
-  readonly deliveryLoop?: RepeatingLoop;
-  readonly discoveryLoop?: RepeatingLoop;
+  readonly deliveryLoop?: ScheduledLoop;
+  readonly discoveryLoop?: ScheduledLoop;
   readonly avatarWorker?: AvatarWorker;
   readonly server?: LuigiHttpServer;
   readonly repository?: SqliteRepository;
@@ -219,8 +221,8 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
   let repository: SqliteRepository | undefined;
   let server: LuigiHttpServer | undefined;
   let scheduler: PollScheduler | undefined;
-  let deliveryLoop: RepeatingLoop | undefined;
-  let discoveryLoop: RepeatingLoop | undefined;
+  let deliveryLoop: ScheduledLoop | undefined;
+  let discoveryLoop: ScheduledLoop | undefined;
   let avatarWorker: AvatarWorker | undefined;
   const controller = new AbortController();
 
@@ -340,13 +342,15 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       idleSleepMs: options.idleSleepMs,
     });
 
-    deliveryLoop = new RepeatingLoop(
-      () => pipeline.deliverPending(),
-      Math.max(1, options.deliveryIntervalMs ?? 30_000),
-      controller.signal,
+    deliveryLoop = new ScheduledLoop({
+      run: () => pipeline.deliverPending(),
+      intervalMs: Math.max(1, options.deliveryIntervalMs ?? 30_000),
+      failureMessage: 'a delivery pass failed',
+      clock,
       logger,
-      'a delivery pass failed',
-    );
+      signal: controller.signal,
+      waitUntil: options.waitUntil,
+    });
     const crawler = new DiscoveryCrawler({
       pipeline,
       repository,
@@ -356,16 +360,18 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       logger,
       signal: controller.signal,
     });
-    discoveryLoop = new RepeatingLoop(
-      async () => {
+    discoveryLoop = new ScheduledLoop({
+      run: async () => {
         const result = await crawler.run();
         logger.info('discovery run complete', { ...result });
       },
-      Math.max(1, options.discoveryIntervalMs ?? DEFAULT_DISCOVERY_INTERVAL_MS),
-      controller.signal,
+      intervalMs: Math.max(1, options.discoveryIntervalMs ?? DEFAULT_DISCOVERY_INTERVAL_MS),
+      failureMessage: 'a discovery run failed',
+      clock,
       logger,
-      'a discovery run failed',
-    );
+      signal: controller.signal,
+      waitUntil: options.waitUntil,
+    });
 
     scheduler.start();
     deliveryLoop.start();
@@ -408,61 +414,4 @@ export async function startConfiguredService(
   const { configPath, env, ...rest } = options;
   const { config, credentialCipher } = loadServiceSettings(configPath, env);
   return startService({ ...rest, config, credentialCipher });
-}
-
-/** A repeating pass, started immediately, that never overlaps itself. */
-class RepeatingLoop {
-  readonly #task: () => Promise<unknown>;
-  readonly #intervalMs: number;
-  readonly #signal: AbortSignal;
-  readonly #logger: Logger;
-  readonly #failureMessage: string;
-  readonly #localStop = new AbortController();
-  #done: Promise<void> | undefined;
-  #running = false;
-
-  constructor(
-    task: () => Promise<unknown>,
-    intervalMs: number,
-    signal: AbortSignal,
-    logger: Logger,
-    failureMessage: string,
-  ) {
-    this.#task = task;
-    this.#intervalMs = intervalMs;
-    this.#signal = signal;
-    this.#logger = logger;
-    this.#failureMessage = failureMessage;
-  }
-
-  start(): void {
-    if (this.#done !== undefined) return;
-    this.#running = true;
-    this.#done = this.#run();
-  }
-
-  async stop(): Promise<void> {
-    this.#running = false;
-    this.#localStop.abort();
-    await this.#done;
-    this.#done = undefined;
-  }
-
-  async #run(): Promise<void> {
-    while (this.#running && !this.#signal.aborted) {
-      try {
-        await this.#task();
-      } catch (error) {
-        if (!this.#signal.aborted && !this.#localStop.signal.aborted) {
-          this.#logger.error(this.#failureMessage, { error: String(error) });
-        }
-      }
-      if (!this.#running || this.#signal.aborted) break;
-      try {
-        await delay(this.#intervalMs, undefined, { signal: this.#localStop.signal });
-      } catch {
-        break;
-      }
-    }
-  }
 }
