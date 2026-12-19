@@ -33,6 +33,7 @@ import { LuigiHttpServer } from '../http/http-server.ts';
 import { InMemoryRepository } from '../repository/memory.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
+import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
 import { startService } from '../service/service.ts';
 import { createExtensionRegistry } from './index.ts';
 import {
@@ -132,6 +133,22 @@ interface FakeTelegramState {
   photosByUser: Record<string, TelegramPhotoSize[][]>;
   /** `getChat` result photo per chat id; a missing entry answers ChatFullInfo without a photo. */
   chatPhotos: Record<string, TelegramChatPhoto>;
+  /**
+   * `getChat` results for numeric user ids (private chats). The fields are the
+   * user fields of a Bot API ChatFullInfo; an absent entry keeps the generic
+   * channel-shaped result existing tests use for sender chats.
+   */
+  userChats: Record<
+    string,
+    {
+      readonly first_name?: string;
+      readonly last_name?: string;
+      readonly username?: string;
+      readonly is_bot?: boolean;
+      readonly type?: string;
+      readonly photo?: TelegramChatPhoto;
+    }
+  >;
   /** `getFile` result and downloadable bytes per file id. */
   files: Record<string, FakeTelegramFile>;
   /** A failing binary download, optionally limited to one file path. */
@@ -180,6 +197,7 @@ async function startFakeTelegram(
     rejectToken: false,
     photosByUser: {},
     chatPhotos: {},
+    userChats: {},
     files: {},
     ...overrides,
   };
@@ -300,6 +318,20 @@ async function startFakeTelegram(
           ok: false,
           error_code: 400,
           description: 'Bad Request: chat_id is empty',
+        });
+        return;
+      }
+      const userChat = state.userChats[chatIdText];
+      if (userChat !== undefined) {
+        const photo = userChat.photo ?? state.chatPhotos[chatIdText];
+        respondJson(response, 200, {
+          ok: true,
+          result: {
+            id: chatId,
+            type: 'private',
+            ...userChat,
+            ...(photo === undefined ? {} : { photo }),
+          },
         });
         return;
       }
@@ -4417,4 +4449,867 @@ test('an ignored Telegram image-only comment stays in the routing state so neste
   assert.equal(storedCursor.links['-1002222:602'], '-1001111:10');
   assert.equal(storedCursor.threads['-1002222:500'], '-1001111:10');
   assert.equal(storedCursor.nextOffset, 105);
+});
+
+// -- ticket 06: author profile lookup ----------------------------------------
+
+test('Telegram fetchAuthorProfile looks a numeric user id up with getChat, maps its text profile and gates avatar work on avatarsEnabled', async (t) => {
+  const fake = await startFakeTelegram(t);
+  const chatBytes = pngBytes(131);
+  fake.state.userChats['501'] = {
+    first_name: ' Bob ',
+    last_name: ' Builder ',
+    username: 'bobby',
+    photo: { big_file_id: 'bob-big', small_file_id: 'bob-small' },
+  };
+  fake.state.files['bob-big'] = {
+    filePath: 'photos/bob_big.png',
+    bytes: chatBytes,
+    contentType: 'image/png',
+  };
+  fake.state.files['bob-small'] = {
+    filePath: 'photos/bob_small.png',
+    bytes: pngBytes(132),
+    contentType: 'image/png',
+  };
+  const listedBytes = jpegBytes(133);
+  addUserPhoto(fake, 502, [
+    {
+      fileId: 'carol-photo',
+      filePath: 'photos/carol.jpg',
+      bytes: listedBytes,
+      contentType: 'image/jpeg',
+    },
+  ]);
+  fake.state.userChats['502'] = { first_name: 'Carol', username: 'carol' };
+  const extension = localExtension(fake);
+  const identity = await extension.deriveIdentity(context(), TOKEN);
+  const requested: string[] = [];
+  const recordingFetch: typeof globalThis.fetch = async (input, init) => {
+    requested.push(new Request(input, init).url);
+    return await globalThis.fetch(input, init);
+  };
+  const enabled: ExtensionContext = {
+    fetch: recordingFetch,
+    signal: new AbortController().signal,
+    logger: LOGGER,
+    avatarsEnabled: true,
+  };
+
+  const result = await extension.fetchAuthorProfile!(enabled, identity, '501', TOKEN);
+  assert.equal(result.kind, 'ok');
+  if (result.kind !== 'ok') return;
+  assert.equal(result.profile.displayName, 'Bob Builder');
+  assert.equal(result.profile.handle, '@bobby');
+  assert.equal(result.profile.profileUrl, 'https://t.me/bobby');
+  assert.ok(result.profile.avatar !== undefined);
+  assert.equal(result.profile.avatar.kind, 'bytes');
+  if (result.profile.avatar.kind === 'bytes') {
+    assert.deepEqual(Buffer.from(result.profile.avatar.bytes), Buffer.from(chatBytes));
+    assert.equal(result.profile.avatar.mediaType, 'image/png');
+  }
+  assert.ok(
+    fake.calls.some(
+      (call) => call.method === 'getChat' && call.params.get('chat_id') === '501',
+    ),
+    'the lookup asks getChat for the numeric user id',
+  );
+  assert.equal(
+    fake.calls.some((call) => call.method === 'getUserProfilePhotos'),
+    false,
+    'the getChat private-chat photo is used before listing profile photos',
+  );
+  assert.deepEqual(
+    fake.downloads.map((call) => call.filePath),
+    ['photos/bob_big.png'],
+    'the largest chat photo is downloaded through the injected client',
+  );
+  assert.equal(
+    requested.some((url) => !url.startsWith(fake.server.origin)),
+    false,
+    'every request goes through the injected fetch',
+  );
+
+  // A private getChat answer without a photo falls back to the user's profile
+  // photo listing, the same source comment avatars already use.
+  fake.calls.length = 0;
+  fake.downloads.length = 0;
+  const second = await extension.fetchAuthorProfile!(enabled, identity, '502', TOKEN);
+  assert.equal(second.kind, 'ok');
+  if (second.kind !== 'ok') return;
+  assert.equal(second.profile.displayName, 'Carol');
+  assert.equal(second.profile.handle, '@carol');
+  assert.equal(second.profile.profileUrl, 'https://t.me/carol');
+  assert.ok(second.profile.avatar !== undefined);
+  if (second.profile.avatar?.kind === 'bytes') {
+    assert.deepEqual(Buffer.from(second.profile.avatar.bytes), Buffer.from(listedBytes));
+    assert.equal(second.profile.avatar.mediaType, 'image/jpeg');
+  }
+  assert.ok(
+    fake.calls.some(
+      (call) => call.method === 'getUserProfilePhotos' && call.params.get('user_id') === '502',
+    ),
+  );
+  assert.deepEqual(
+    fake.downloads.map((call) => call.filePath),
+    ['photos/carol.jpg'],
+  );
+
+  // With avatar storage disabled only the text lookup is made, and the profile
+  // carries no avatar candidate.
+  fake.calls.length = 0;
+  fake.downloads.length = 0;
+  const disabled = await extension.fetchAuthorProfile!(
+    { ...enabled, avatarsEnabled: false },
+    identity,
+    '501',
+    TOKEN,
+  );
+  assert.equal(disabled.kind, 'ok');
+  if (disabled.kind !== 'ok') return;
+  assert.equal(disabled.profile.displayName, 'Bob Builder');
+  assert.equal(disabled.profile.handle, '@bobby');
+  assert.equal(disabled.profile.profileUrl, 'https://t.me/bobby');
+  assert.equal(disabled.profile.avatar, undefined);
+  assert.deepEqual(fake.calls.map((call) => call.method), ['getChat']);
+  assert.equal(fake.calls[0]?.params.get('chat_id'), '501');
+  assert.equal(fake.downloads.length, 0, 'no photo is downloaded while avatars are disabled');
+
+  fake.calls.length = 0;
+  const absentFlag = await extension.fetchAuthorProfile!(
+    {
+      fetch: recordingFetch,
+      signal: new AbortController().signal,
+      logger: LOGGER,
+    },
+    identity,
+    '502',
+    TOKEN,
+  );
+  assert.equal(absentFlag.kind, 'ok');
+  if (absentFlag.kind !== 'ok') return;
+  assert.equal(absentFlag.profile.displayName, 'Carol');
+  assert.equal(absentFlag.profile.avatar, undefined);
+  assert.deepEqual(fake.calls.map((call) => call.method), ['getChat']);
+  assert.equal(fake.downloads.length, 0, 'an absent avatarsEnabled flag also disables photo work');
+});
+
+test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deactivated users to unavailable and keeps retryable failures thrown and sanitized', async (t) => {
+  const fake = await startFakeTelegram(t);
+  const extension = localExtension(fake);
+  const identity = await extension.deriveIdentity(context(), TOKEN);
+  const ctx: ExtensionContext = {
+    fetch: globalThis.fetch,
+    signal: new AbortController().signal,
+    logger: LOGGER,
+    avatarsEnabled: false,
+  };
+  for (const [status, description] of [
+    [400, 'Bad Request: chat not found'],
+    [400, 'Bad Request: user not found'],
+    [400, 'Bad Request: user is deactivated'],
+    [400, 'Bad Request: USER_DEACTIVATED'],
+    [403, 'Forbidden: bot was blocked by the user'],
+    [403, 'Forbidden: user is deactivated'],
+    [403, "Forbidden: bot can't initiate conversation with a user"],
+    [404, 'Not Found'],
+    [410, 'Gone'],
+  ] as const) {
+    fake.state.forcedError = {
+      method: 'getChat',
+      status,
+      remaining: 1,
+      body: { ok: false, error_code: status, description },
+    };
+    const callsBefore = fake.calls.length;
+    assert.deepEqual(
+      await extension.fetchAuthorProfile!(ctx, identity, '501', TOKEN),
+      { kind: 'unavailable' },
+      `${status} ${description}`,
+    );
+    assert.equal(fake.calls.length, callsBefore + 1, 'the permanent answer came from a real getChat call');
+  }
+  fake.state.forcedError = undefined;
+
+  // A 400 or 403 that does not name a missing/blocked/deactivated user stays a
+  // thrown classified failure instead of marking the author unavailable.
+  for (const [status, description] of [
+    [400, 'Bad Request: chat_id is empty'],
+    [403, 'Forbidden: not enough rights'],
+  ] as const) {
+    fake.state.forcedError = {
+      method: 'getChat',
+      status,
+      remaining: 1,
+      body: { ok: false, error_code: status, description },
+    };
+    await assert.rejects(
+      () => extension.fetchAuthorProfile!(ctx, identity, '501', TOKEN),
+      (error: unknown) => {
+        assert.ok(error instanceof SiloError, description);
+        assert.equal(error.status, status);
+        assert.equal(error.message.includes(TOKEN), false);
+        return true;
+      },
+    );
+  }
+  fake.state.forcedError = undefined;
+
+  // A server failure is thrown with its status and retry hint, and a token
+  // echoed by the description or a transport error is redacted.
+  fake.state.forcedError = {
+    method: 'getChat',
+    status: 503,
+    remaining: 1,
+    body: {
+      ok: false,
+      error_code: 503,
+      description: `Service Unavailable for ${TOKEN}`,
+    },
+  };
+  await assert.rejects(
+    () => extension.fetchAuthorProfile!(ctx, identity, '501', TOKEN),
+    (error: unknown) => {
+      assert.ok(error instanceof SiloError);
+      assert.equal(error.status, 503);
+      assert.equal(extension.classifyError(error), 'transient');
+      assert.equal(error.message.includes(TOKEN), false);
+      assert.equal(error.message.includes(encodeURIComponent(TOKEN)), false);
+      return true;
+    },
+  );
+  fake.state.forcedError = undefined;
+
+  fake.state.forcedError = {
+    method: 'getChat',
+    status: 429,
+    remaining: 1,
+    body: {
+      ok: false,
+      error_code: 429,
+      description: 'Too Many Requests: retry after 2',
+      parameters: { retry_after: 2 },
+    },
+  };
+  await assert.rejects(
+    () => extension.fetchAuthorProfile!(ctx, identity, '501', TOKEN),
+    (error: unknown) => {
+      assert.ok(error instanceof SiloError);
+      assert.equal(error.status, 429);
+      assert.equal(error.retryAfterMs, 2_000);
+      assert.equal(extension.classifyError(error), 'rateLimited');
+      assert.equal(error.message.includes(TOKEN), false);
+      return true;
+    },
+  );
+  fake.state.forcedError = undefined;
+
+  fake.state.rejectToken = true;
+  await assert.rejects(
+    () => extension.fetchAuthorProfile!(ctx, identity, '501', TOKEN),
+    (error: unknown) => {
+      assert.ok(error instanceof SiloError);
+      assert.equal(error.status, 401, 'an invalid token is a thrown failure, not unavailable');
+      assert.equal(error.message.includes(TOKEN), false);
+      return true;
+    },
+  );
+  fake.state.rejectToken = false;
+
+  const failingFetch: typeof globalThis.fetch = async (input) => {
+    throw new Error(`request to ${String(input)} failed with ${TOKEN}`);
+  };
+  await assert.rejects(
+    () => extension.fetchAuthorProfile!({ ...ctx, fetch: failingFetch }, identity, '501', TOKEN),
+    (error: unknown) => {
+      assert.ok(error instanceof SiloError);
+      assert.equal(error.status, 503);
+      assert.equal(error.message.includes(TOKEN), false);
+      assert.equal(error.message.includes(encodeURIComponent(TOKEN)), false);
+      assert.equal(error.message.includes(`/bot${TOKEN}`), false);
+      return true;
+    },
+  );
+
+  // A positive id that the Bot API answers with something other than a
+  // private chat is a malformed answer, so it stays a retryable thrown error.
+  fake.state.userChats['777'] = { type: 'channel', first_name: 'Not a user' };
+  await assert.rejects(
+    () => extension.fetchAuthorProfile!(ctx, identity, '777', TOKEN),
+    (error: unknown) =>
+      error instanceof SiloError &&
+      error.status === 502 &&
+      extension.classifyError(error) === 'transient' &&
+      !error.message.includes(TOKEN),
+  );
+
+  // Malformed, prefixed, signed, zero and out-of-range ids can never name a
+  // Telegram user, so they are unavailable without a Bot API request.
+  fake.state.forcedError = undefined;
+  const callsBefore = fake.calls.length;
+  const downloadsBefore = fake.downloads.length;
+  for (const nativeId of [
+    '',
+    ' ',
+    '501 ',
+    ' 501',
+    '0501',
+    '0',
+    '-1001111',
+    'channel:-1001111',
+    'chat:-1002222',
+    'telegram:501',
+    'bob',
+    '1.5',
+    '+501',
+    '99999999999999999999',
+  ]) {
+    assert.deepEqual(
+      await extension.fetchAuthorProfile!(ctx, identity, nativeId, TOKEN),
+      { kind: 'unavailable' },
+      nativeId,
+    );
+  }
+  assert.equal(fake.calls.length, callsBefore, 'invalid or unsupported ids make no request');
+  assert.equal(fake.downloads.length, downloadsBefore);
+});
+
+function dormantLoopWait(): WaitUntil {
+  return (_at, signal) =>
+    new Promise<void>((resolve) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+}
+
+const TELEGRAM_AUTHOR_ADMIN_TOKEN = 'telegram-author-refresh-admin-token';
+
+async function startTelegramAuthorService(
+  t: TestContext,
+  fake: FakeTelegram,
+  s3: { readonly server: LocalServer },
+) {
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-telegram-author-refresh-'));
+  const dataDirectory = join(directory, 'data');
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const logger = new CollectingLogger();
+  const transport = new ScriptedTransport();
+  const registry = new ExtensionRegistry();
+  registry.register(localExtension(fake, () => clock.now()));
+  const config = parseConfiguration(
+    JSON.stringify({
+      ownSites: ['own.example'],
+      publicUrl: 'https://luigi.example',
+      dataDir: dataDirectory,
+      listen: '127.0.0.1:0',
+      adminToken: TELEGRAM_AUTHOR_ADMIN_TOKEN,
+      avatarStorage: {
+        endpoint: s3.server.origin,
+        bucket: 'avatar-bucket',
+        publicBaseUrl: 'https://bucket-eo.hollisdevhub.com',
+        keyPrefix: 'avatars/',
+        forcePathStyle: true,
+      },
+    }),
+    { env: AWS_ENV },
+  );
+  const service = await startService({
+    config,
+    credentialCipher: testCredentialCipher(),
+    registry,
+    transport,
+    clock,
+    logger,
+    isAddressAllowed: isLoopbackAddress,
+    lookup: async () => ['127.0.0.1'],
+    requestTimeoutMs: 2_000,
+    random: () => 0.5,
+    waitUntil: dormantLoopWait(),
+    deliveryIntervalMs: 60_000,
+    discoveryIntervalMs: 60 * 60 * 1_000,
+    avatarIdleSleepMs: 15,
+  });
+  t.after(async () => {
+    await service.stop();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  assert.ok(service.avatarWorker !== undefined, 'avatar storage configured a worker');
+  const account = await service.pipeline.connectAccount({
+    extensionId: 'telegram',
+    credential: TOKEN,
+  });
+  const poll = await service.pipeline.recordPoll(account.id);
+  assert.equal(poll.created, 2, 'the two Telegram user comments became interactions');
+  assert.equal(poll.ownPosts, 1);
+  const configPath = join(directory, 'client.json');
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      ownSites: ['own.example'],
+      publicUrl: 'https://luigi.example',
+      dataDir: dataDirectory,
+      listen: `127.0.0.1:${service.address.port}`,
+      adminToken: TELEGRAM_AUTHOR_ADMIN_TOKEN,
+    }),
+    'utf8',
+  );
+  return {
+    service,
+    clock,
+    logger,
+    transport,
+    account,
+    directory,
+    configPath,
+    base: `http://127.0.0.1:${service.address.port}`,
+  };
+}
+
+function telegramAuthorRefreshUpdates(): TelegramUpdate[] {
+  return [
+    { update_id: 101, channel_post: channelPostMessage() },
+    { update_id: 102, message: directCommentMessage(501) },
+    { update_id: 103, message: directCommentMessage(502) },
+  ];
+}
+
+async function postTelegramAuthorRefresh(
+  base: string,
+  author: string,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await fetch(`${base}/admin/api/authors/refresh`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${TELEGRAM_AUTHOR_ADMIN_TOKEN}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ extensionId: 'telegram', author }),
+  });
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+test('admin API refresh of a Telegram user author updates every live page and uploads the new avatar without redelivery', async (t) => {
+  const fake = await startFakeTelegram(t, { updates: telegramAuthorRefreshUpdates() });
+  const s3 = await startHeldS3(t);
+  const started = await startTelegramAuthorService(t, fake, s3);
+  const { service, transport, base, logger } = started;
+  const author = await service.repository.findAuthorByNativeId('telegram', '501');
+  assert.ok(author !== undefined);
+  assert.equal(author.authorIdentity, 'telegram:501');
+  assert.equal(author.displayName, 'Bob');
+  assert.equal(author.handle, '@bob');
+  assert.equal(author.profileUrl, 'https://t.me/bob');
+  assert.equal(author.avatarUrl, undefined);
+  assert.equal(author.avatarVersion, 0);
+
+  const interactions = (await service.repository.listInteractionsByAuthor(author.id)).filter(
+    (interaction) => interaction.kind !== 'own-post',
+  );
+  assert.equal(interactions.length, 2, 'both comments of the Telegram user share one author');
+  const before = new Map<string, { html: string; etag: string | undefined }>();
+  for (const interaction of interactions) {
+    const page = await service.repository.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    assert.ok(rendered.html.includes('<a class="u-url p-name" href="https://t.me/bob">Bob</a>'));
+    assert.equal(rendered.html.includes('<img'), false, 'the initial poll had no avatar photo');
+    before.set(interaction.id, { html: rendered.html, etag: rendered.etag });
+  }
+  const deliveriesBefore = transport.requests.length;
+  assert.ok(deliveriesBefore >= 2, 'the initial poll delivered the comments normally');
+
+  const photoBytes = pngBytes(201);
+  const inspection = inspectAvatarImage(photoBytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  fake.state.userChats['501'] = {
+    first_name: 'Bobby',
+    last_name: 'Builder',
+    username: 'bobby',
+    photo: { big_file_id: 'bob-refresh-big', small_file_id: 'bob-refresh-small' },
+  };
+  fake.state.files['bob-refresh-big'] = {
+    filePath: 'photos/bob_refresh_big.png',
+    bytes: photoBytes,
+    contentType: 'image/png',
+  };
+  const callsBefore = fake.calls.length;
+  const refresh = await postTelegramAuthorRefresh(base, '501');
+  assert.equal(refresh.status, 200);
+  assert.equal(refresh.body['ok'], true);
+  assert.equal(refresh.body['outcome'], 'updated');
+  assert.equal(refresh.body['updatedPages'], 2);
+  assert.equal(refresh.body['profileChanged'], true);
+  assert.equal(refresh.body['authorNativeId'], '501');
+  assert.equal(refresh.body['authorIdentity'], 'telegram:501');
+  const refreshAvatar = refresh.body['avatar'] as Record<string, unknown>;
+  assert.equal(refreshAvatar['outcome'], 'enqueued');
+  assert.equal(refreshAvatar['mode'], 'upload');
+  assert.equal(refreshAvatar['version'], 1);
+
+  // The synchronous part has written the text to the author and every live
+  // snapshot, and left the upload job durable while the fake S3 holds it.
+  const stored = await service.repository.findAuthorByNativeId('telegram', '501');
+  assert.equal(stored?.displayName, 'Bobby Builder');
+  assert.equal(stored?.handle, '@bobby');
+  assert.equal(stored?.profileUrl, 'https://t.me/bobby');
+  assert.equal(stored?.avatarVersion, 1);
+  assert.equal(stored?.avatarUrl, undefined, 'the URL is absent while the upload is unanswered');
+  const job = await service.repository.getAvatarJob(author.id);
+  assert.ok(job !== undefined);
+  assert.equal(job.mode, 'upload');
+  assert.equal(job.snapshotVersion, 1);
+  assert.equal(job.attempts, 0);
+  assert.equal(JSON.stringify(job).includes(TOKEN), false, 'the job carries no bot token');
+  for (const interaction of interactions) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorDisplayName, 'Bobby Builder');
+    assert.equal(current?.authorHandle, '@bobby');
+    assert.equal(current?.authorProfileUrl, 'https://t.me/bobby');
+    assert.equal(current?.avatarVersion, 1);
+    assert.equal(current?.authorAvatarUrl, undefined);
+  }
+  assert.equal(transport.requests.length, deliveriesBefore, 'the refresh stages no redelivery');
+  const refreshCalls = fake.calls.slice(callsBefore);
+  assert.ok(
+    refreshCalls.some(
+      (call) => call.method === 'getChat' && call.params.get('chat_id') === '501',
+    ),
+    'the refresh looked the user up by numeric id',
+  );
+  assert.ok(
+    refreshCalls.some(
+      (call) => call.method === 'getFile' && call.params.get('file_id') === 'bob-refresh-big',
+    ),
+    'the refresh downloaded the photo candidate through the Bot API',
+  );
+
+  await waitUntil(
+    () => s3.held.length === 1,
+    'the background Telegram author avatar upload to reach the fake S3',
+  );
+  const put = s3.held[0]!.request;
+  assert.equal(put.method, 'PUT');
+  assert.equal(
+    new URL(put.path, 'http://fake.example').pathname,
+    `/avatar-bucket/avatars/${inspection.avatar.key}`,
+  );
+  assert.equal(put.headers['content-type'], 'image/png');
+  assert.deepEqual(put.bodyBytes, Buffer.from(photoBytes));
+  s3.held[0]!.respond(200);
+  const expectedUrl = `https://bucket-eo.hollisdevhub.com/avatars/${inspection.avatar.key}`;
+  await waitUntil(
+    async () =>
+      (await service.repository.findAuthorByNativeId('telegram', '501'))?.avatarUrl === expectedUrl,
+    'the Telegram author avatar completion',
+  );
+  const completed = await service.repository.findAuthorByNativeId('telegram', '501');
+  assert.equal(completed?.avatarVersion, 1);
+  assert.equal(completed?.displayName, 'Bobby Builder');
+  assert.equal(await service.repository.getAvatarJob(author.id), undefined);
+  for (const interaction of interactions) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorAvatarUrl, expectedUrl);
+    assert.equal(current?.avatarVersion, 1);
+    assert.equal(current?.authorDisplayName, 'Bobby Builder');
+    const page = await service.repository.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    assert.notEqual(rendered.etag, before.get(interaction.id)?.etag);
+    assert.ok(rendered.html.includes('Bobby'));
+    assert.ok(rendered.html.includes('@bobby'));
+    assert.ok(rendered.html.includes(`<img class="u-photo" src="${expectedUrl}" alt="">`));
+    assert.equal(rendered.html.includes(TOKEN), false);
+  }
+  assert.equal(transport.requests.length, deliveriesBefore, 'the avatar completion never redelivers');
+  assert.equal(JSON.stringify(logger.entries).includes(TOKEN), false, 'no log names the bot token');
+});
+
+test('admin API refresh keeps Telegram snapshots on an unavailable user and reports a temporary Bot API failure as retryable and sanitized', async (t) => {
+  const fake = await startFakeTelegram(t, { updates: telegramAuthorRefreshUpdates() });
+  const s3 = await startHeldS3(t);
+  const started = await startTelegramAuthorService(t, fake, s3);
+  const { service, clock, transport, base } = started;
+  const author = await service.repository.findAuthorByNativeId('telegram', '501');
+  assert.ok(author !== undefined);
+  const interactions = (await service.repository.listInteractionsByAuthor(author.id)).filter(
+    (interaction) => interaction.kind !== 'own-post',
+  );
+  assert.equal(interactions.length, 2);
+  const before = new Map<string, { html: string; etag: string | undefined }>();
+  for (const interaction of interactions) {
+    const page = await service.repository.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    before.set(interaction.id, { html: rendered.html, etag: rendered.etag });
+  }
+  const deliveriesBefore = transport.requests.length;
+  assert.ok(deliveriesBefore >= 2);
+  const assertSnapshotsKept = async (): Promise<void> => {
+    for (const interaction of interactions) {
+      const current = await service.repository.getInteraction(interaction.id);
+      assert.equal(current?.authorDisplayName, 'Bob');
+      assert.equal(current?.authorHandle, '@bob');
+      assert.equal(current?.authorProfileUrl, 'https://t.me/bob');
+      assert.equal(current?.avatarVersion, 0);
+      assert.equal(current?.authorAvatarUrl, undefined);
+      const page = await service.repository.findSourcePageByInteraction(interaction.id);
+      assert.ok(page !== undefined);
+      const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
+      assert.ok(rendered !== undefined);
+      assert.equal(rendered.etag, before.get(interaction.id)?.etag);
+      assert.equal(rendered.html, before.get(interaction.id)?.html);
+      assert.equal(rendered.html.includes(TOKEN), false);
+    }
+  };
+
+  // A permanently missing user marks the author unavailable and keeps every
+  // stored snapshot and live page byte-for-byte.
+  clock.advance(60_000);
+  const unavailableAt = clock.now();
+  fake.state.forcedError = {
+    method: 'getChat',
+    status: 400,
+    remaining: 1,
+    body: { ok: false, error_code: 400, description: 'Bad Request: chat not found' },
+  };
+  const unavailable = await postTelegramAuthorRefresh(base, '501');
+  assert.equal(unavailable.status, 200);
+  assert.equal(unavailable.body['ok'], false);
+  assert.equal(unavailable.body['outcome'], 'unavailable');
+  assert.equal(unavailable.body['updatedPages'], 0);
+  assert.equal(unavailable.body['profileChanged'], false);
+  assert.equal((unavailable.body['avatar'] as Record<string, unknown>)['outcome'], 'skipped');
+  assert.match(String(unavailable.body['reason']), /unavailable/);
+  const marked = await service.repository.findAuthorByNativeId('telegram', '501');
+  assert.equal(marked?.displayName, 'Bob');
+  assert.equal(marked?.handle, '@bob');
+  assert.equal(marked?.refresh.unavailableAt?.toISOString(), unavailableAt.toISOString());
+  assert.equal(marked?.refresh.consecutiveFailures, 0);
+  assert.equal(marked?.refresh.nextDueAt, undefined);
+  assert.equal(marked?.refresh.lastError, undefined);
+  await assertSnapshotsKept();
+  assert.equal(transport.requests.length, deliveriesBefore, 'unavailable never redelivers');
+  assert.equal(
+    s3.held.length,
+    0,
+    'an unavailable answer runs no avatar download or upload work',
+  );
+
+  // A 503 is a thrown temporary failure: the summary reports the attempt as
+  // failed and retrying, its reason redacts the token echoed by the Bot API,
+  // and the unavailable mark remains until a success clears it.
+  clock.advance(60_000);
+  const failedAt = clock.now();
+  fake.state.forcedError = {
+    method: 'getChat',
+    status: 503,
+    remaining: 1,
+    body: {
+      ok: false,
+      error_code: 503,
+      description: `Service Unavailable while handling ${TOKEN}`,
+    },
+  };
+  const failed = await postTelegramAuthorRefresh(base, '501');
+  assert.equal(failed.status, 200);
+  assert.equal(failed.body['ok'], false);
+  assert.equal(failed.body['outcome'], 'failed');
+  assert.equal(failed.body['updatedPages'], 0);
+  assert.equal(failed.body['profileChanged'], false);
+  assert.equal((failed.body['avatar'] as Record<string, unknown>)['outcome'], 'skipped');
+  const reason = String(failed.body['reason']);
+  assert.match(reason, /503/);
+  assert.match(reason, /Service Unavailable/);
+  assert.equal(reason.includes(TOKEN), false, 'the failure reason never carries the bot token');
+  assert.equal(reason.includes(encodeURIComponent(TOKEN)), false);
+  const retrying = await service.repository.findAuthorByNativeId('telegram', '501');
+  assert.equal(retrying?.refresh.consecutiveFailures, 1);
+  assert.equal(retrying?.refresh.lastError, reason);
+  assert.equal(retrying?.refresh.unavailableAt?.toISOString(), unavailableAt.toISOString());
+  assert.equal(
+    retrying?.refresh.nextDueAt?.toISOString(),
+    new Date(failedAt.getTime() + 60_000).toISOString(),
+  );
+  assert.equal(JSON.stringify(retrying).includes(TOKEN), false);
+  await assertSnapshotsKept();
+  assert.equal(transport.requests.length, deliveriesBefore, 'a temporary failure never redelivers');
+  assert.equal(s3.held.length, 0);
+
+  // A successful manual refresh of the now-existing user clears the mark,
+  // resets the backoff, updates the live pages and resumes the schedule.
+  clock.advance(60_000);
+  const successAt = clock.now();
+  fake.state.forcedError = undefined;
+  fake.state.userChats['501'] = { first_name: 'Bobby', username: 'bobby' };
+  const recovered = await postTelegramAuthorRefresh(base, '501');
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.body['ok'], true);
+  assert.equal(recovered.body['outcome'], 'updated');
+  assert.equal(recovered.body['updatedPages'], 2);
+  assert.equal(recovered.body['profileChanged'], true);
+  assert.equal((recovered.body['avatar'] as Record<string, unknown>)['outcome'], 'none');
+  const cleared = await service.repository.findAuthorByNativeId('telegram', '501');
+  assert.equal(cleared?.displayName, 'Bobby');
+  assert.equal(cleared?.handle, '@bobby');
+  assert.equal(cleared?.profileUrl, 'https://t.me/bobby');
+  assert.equal(cleared?.refresh.unavailableAt, undefined);
+  assert.equal(cleared?.refresh.consecutiveFailures, 0);
+  assert.equal(cleared?.refresh.lastError, undefined);
+  assert.equal(cleared?.refresh.lastSuccessAt?.toISOString(), successAt.toISOString());
+  assert.equal(
+    cleared?.refresh.nextDueAt?.toISOString(),
+    new Date(successAt.getTime() + 24 * 60 * 60 * 1_000).toISOString(),
+  );
+  for (const interaction of interactions) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorDisplayName, 'Bobby');
+    assert.equal(current?.authorHandle, '@bobby');
+    const page = await service.repository.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    assert.notEqual(rendered.etag, before.get(interaction.id)?.etag);
+    assert.ok(rendered.html.includes('Bobby'));
+    assert.equal(rendered.html.includes(TOKEN), false);
+  }
+  assert.equal(transport.requests.length, deliveriesBefore, 'the recovery never redelivers');
+  assert.equal(s3.held.length, 0, 'a text-only profile runs no avatar upload');
+});
+
+test('luigi authors refresh updates a Telegram user author through the running service and completes its avatar upload after returning', async (t) => {
+  const fake = await startFakeTelegram(t, { updates: telegramAuthorRefreshUpdates() });
+  const s3 = await startHeldS3(t);
+  const started = await startTelegramAuthorService(t, fake, s3);
+  const { service, transport, directory, configPath, logger } = started;
+  const author = await service.repository.findAuthorByNativeId('telegram', '501');
+  assert.ok(author !== undefined);
+  const interactions = (await service.repository.listInteractionsByAuthor(author.id)).filter(
+    (interaction) => interaction.kind !== 'own-post',
+  );
+  assert.equal(interactions.length, 2);
+  const before = new Map<string, { html: string; etag: string | undefined }>();
+  for (const interaction of interactions) {
+    const page = await service.repository.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    before.set(interaction.id, { html: rendered.html, etag: rendered.etag });
+  }
+  const deliveriesBefore = transport.requests.length;
+  assert.ok(deliveriesBefore >= 2);
+
+  const photoBytes = jpegBytes(203);
+  const inspection = inspectAvatarImage(photoBytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  fake.state.userChats['501'] = {
+    first_name: 'Bobby',
+    last_name: 'Builder',
+    username: 'bobby',
+    photo: { big_file_id: 'bob-cli-big', small_file_id: 'bob-cli-small' },
+  };
+  fake.state.files['bob-cli-big'] = {
+    filePath: 'photos/bob_cli_big.jpg',
+    bytes: photoBytes,
+    contentType: 'image/jpeg',
+  };
+
+  let stdout = '';
+  let stderr = '';
+  const code = await runCli(['authors', 'refresh', 'telegram', '501', '--config', configPath], {
+    cwd: directory,
+    env: { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY },
+    stdout: (text) => {
+      stdout += text;
+    },
+    stderr: (text) => {
+      stderr += text;
+    },
+  });
+  assert.equal(code, 0, stderr);
+  assert.equal(stderr, '');
+  assert.equal(
+    stdout,
+    'refreshed telegram 501 (telegram:501) outcome=updated updatedPages=2 profileChanged=true avatar=outcome=enqueued:mode=upload:version=1\n',
+  );
+
+  // The CLI returned after the synchronous text write and the durable avatar
+  // job; the fake S3 still holds the background upload.
+  const stored = await service.repository.findAuthorByNativeId('telegram', '501');
+  assert.equal(stored?.displayName, 'Bobby Builder');
+  assert.equal(stored?.handle, '@bobby');
+  assert.equal(stored?.profileUrl, 'https://t.me/bobby');
+  assert.equal(stored?.avatarVersion, 1);
+  assert.equal(stored?.avatarUrl, undefined);
+  const job = await service.repository.getAvatarJob(author.id);
+  assert.ok(job !== undefined);
+  assert.equal(job.mode, 'upload');
+  assert.equal(job.snapshotVersion, 1);
+  assert.equal(job.attempts, 0);
+  assert.equal(JSON.stringify(job).includes(TOKEN), false);
+  for (const interaction of interactions) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorDisplayName, 'Bobby Builder');
+    assert.equal(current?.authorHandle, '@bobby');
+    assert.equal(current?.avatarVersion, 1);
+    assert.equal(current?.authorAvatarUrl, undefined);
+  }
+  assert.equal(transport.requests.length, deliveriesBefore, 'the CLI refresh never redelivers');
+  assert.ok(
+    fake.calls.some(
+      (call) => call.method === 'getChat' && call.params.get('chat_id') === '501',
+    ),
+    'the running service looked the Telegram user up by numeric id',
+  );
+  assert.ok(
+    fake.calls.some(
+      (call) => call.method === 'getFile' && call.params.get('file_id') === 'bob-cli-big',
+    ),
+  );
+
+  await waitUntil(
+    () => s3.held.length === 1,
+    'the background CLI-triggered Telegram avatar upload to reach the fake S3',
+  );
+  const put = s3.held[0]!.request;
+  assert.equal(put.method, 'PUT');
+  assert.equal(
+    new URL(put.path, 'http://fake.example').pathname,
+    `/avatar-bucket/avatars/${inspection.avatar.key}`,
+  );
+  assert.equal(put.headers['content-type'], 'image/jpeg');
+  assert.deepEqual(put.bodyBytes, Buffer.from(photoBytes));
+  s3.held[0]!.respond(200);
+  const expectedUrl = `https://bucket-eo.hollisdevhub.com/avatars/${inspection.avatar.key}`;
+  await waitUntil(
+    async () =>
+      (await service.repository.findAuthorByNativeId('telegram', '501'))?.avatarUrl === expectedUrl,
+    'the CLI-triggered Telegram avatar upload completion',
+  );
+  const completed = await service.repository.findAuthorByNativeId('telegram', '501');
+  assert.equal(completed?.avatarVersion, 1);
+  assert.equal(completed?.displayName, 'Bobby Builder');
+  assert.equal(await service.repository.getAvatarJob(author.id), undefined);
+  for (const interaction of interactions) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorAvatarUrl, expectedUrl);
+    assert.equal(current?.avatarVersion, 1);
+    const page = await service.repository.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    assert.notEqual(rendered.etag, before.get(interaction.id)?.etag);
+    assert.ok(rendered.html.includes('Bobby'));
+    assert.ok(rendered.html.includes(`<img class="u-photo" src="${expectedUrl}" alt="">`));
+    assert.equal(rendered.html.includes(TOKEN), false);
+  }
+  assert.equal(transport.requests.length, deliveriesBefore, 'the avatar completion never redelivers');
+  assert.equal(JSON.stringify(logger.entries).includes(TOKEN), false);
 });
