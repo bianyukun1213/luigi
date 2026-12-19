@@ -15,6 +15,15 @@
             "webmentionEnabled": "Webmentions are now on for your comments.",
             "webmentionAlreadyEnabled": "Webmentions are already on for your comments."
           }
+        },
+        "zh": {
+          "menuDescription": "发送 /webmention off 或 /webmention on，控制你的评论是否发送 Webmention。",
+          "replies": {
+            "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
+            "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",
+            "webmentionEnabled": "现在开始，你的评论会恢复发送 Webmention。",
+            "webmentionAlreadyEnabled": "你的评论已经开启 Webmention。"
+          }
         }
       }
     }

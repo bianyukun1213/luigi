@@ -60,6 +60,7 @@ import type { OpaqueIdFactory } from './opaque-id.ts';
 import { randomOpaqueId, sourceUrlFor } from './opaque-id.ts';
 import type { OwnDomains } from './own-sites.ts';
 import { ownDomainsFrom } from './own-sites.ts';
+import { ExtensionRegistrationCoordinator } from './registrations.ts';
 import type { CoreServices } from './services.ts';
 import type { SourcePageView } from './source-page.ts';
 import { renderSourcePage, renderUnavailableSourcePage, sourcePageEtag } from './source-page.ts';
@@ -212,6 +213,8 @@ export class Pipeline implements AuthorAvatarObserver {
   readonly #random: () => number;
   /** The shared author refresh service; the admin surface and service use this one. */
   readonly authorRefresh: AuthorRefreshService;
+  /** In-process scheduling and retry state for extension-owned registrations. */
+  readonly #registrations: ExtensionRegistrationCoordinator;
   /**
    * Delivery runs are queued behind one another. A poll and the service's
    * delivery loop can both ask for due targets; serializing here means the
@@ -242,6 +245,13 @@ export class Pipeline implements AuthorAvatarObserver {
       logger: this.#logger,
       supportsExtensionWideScope: (extensionId) =>
         this.#registry.get(extensionId)?.capabilities.supportsExtensionWideBlocklist === true,
+    });
+    this.#registrations = new ExtensionRegistrationCoordinator({
+      repo: options.repo,
+      registry: this.#registry,
+      logger: this.#logger,
+      decryptCredential: async (account) => this.#cipher.decrypt(account.credential),
+      context: () => this.#extensionContext(),
     });
     this.#delivery = new DeliveryService({
       repo: options.repo,
@@ -316,6 +326,7 @@ export class Pipeline implements AuthorAvatarObserver {
         previousNextPollAt: existing.nextPollAt?.toISOString() ?? null,
         nextPollAt: null,
       });
+      await this.#reconcileRegistrations(reconnected, input.credential);
       return reconnected;
     }
 
@@ -331,7 +342,23 @@ export class Pipeline implements AuthorAvatarObserver {
       identityDisplayName: created.identity.displayName,
       nextPollAt: null,
     });
+    await this.#reconcileRegistrations(created, input.credential);
     return created;
+  }
+
+  /**
+   * Reassert every connected account's extension-owned registrations. Called
+   * by the service at startup before it returns; registration failures are
+   * logged and never fail startup.
+   */
+  async reconcileExtensionRegistrations(): Promise<void> {
+    try {
+      await this.#registrations.reconcileAll();
+    } catch (error) {
+      this.#logger.warn('extension registration reconciliation failed at startup', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /**
@@ -370,6 +397,7 @@ export class Pipeline implements AuthorAvatarObserver {
       pollIntervalMs: undefined,
     };
     await this.#repo.updateSiloAccount(disconnected);
+    this.#registrations.forgetAccount(disconnected.id);
     this.#logger.info('silo account disconnected', {
       siloAccountId: disconnected.id,
       extensionId: disconnected.extensionId,
@@ -465,6 +493,10 @@ export class Pipeline implements AuthorAvatarObserver {
     const extension = this.#extension(account.extensionId);
     const now = this.#clock.now();
     const credential = await this.#credentialForExtensionCall(account);
+    // Retry only transiently failed registrations for this account. The
+    // coordinator catches and logs every failure, so a registration problem
+    // never blocks this poll, comments, blocklist state or delivery.
+    await this.#registrations.retryPending(account, credential);
 
     const fetched = await extension.fetchItems(
       { ...this.#extensionContext(), cursor: account.cursor },
@@ -742,6 +774,21 @@ export class Pipeline implements AuthorAvatarObserver {
         extensionId: account.extensionId,
         authorIdentity: request.authorIdentity,
         outcome,
+      });
+    }
+  }
+
+  async #reconcileRegistrations(
+    account: SiloAccountRecord,
+    credential: string,
+  ): Promise<void> {
+    try {
+      await this.#registrations.reconcileAccount(account, credential);
+    } catch (error) {
+      this.#logger.warn('extension registration reconciliation failed after connect', {
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        error: error instanceof Error ? error.message : String(error),
       });
     }
   }

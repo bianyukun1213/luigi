@@ -53,6 +53,15 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
             "webmentionEnabled": "Webmentions are now on for your comments.",
             "webmentionAlreadyEnabled": "Webmentions are already on for your comments."
           }
+        },
+        "zh": {
+          "menuDescription": "发送 /webmention off 或 /webmention on，控制你的评论是否发送 Webmention。",
+          "replies": {
+            "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
+            "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",
+            "webmentionEnabled": "现在开始，你的评论会恢复发送 Webmention。",
+            "webmentionAlreadyEnabled": "你的评论已经开启 Webmention。"
+          }
         }
       }
     }
@@ -61,10 +70,26 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
 ```
 
 The `extensions.telegram.commandMessages.default` block is required by every
-`luigi serve` configuration, even when no Telegram account is connected; it
-supplies the operator-approved confirmation text for Telegram's private
-blocklist commands. Missing, blank, wrongly typed, unknown or overlong fields
-fail startup naming the complete setting path.
+`luigi serve` configuration, even when no Telegram account is connected. Beside
+it, you can add optional dedicated blocks keyed by two-letter lowercase ISO
+639-1 language codes such as `zh` or `en`. Every configured block contains all
+five values: `menuDescription` and the four replies. A missing, partial, blank,
+wrongly typed, unknown or overlong value fails startup naming the complete
+setting path, including the language code and field. A sender's confirmation
+uses the block selected from Telegram's `from.language_code` (lowercased
+primary subtag, so `zh-hans` uses `zh`); missing, unconfigured or unrecognized
+tags use `default`. Commands stay `/webmention off` and `/webmention on` in
+every language.
+
+For every connected Telegram bot, luigi registers the private-chat
+`/webmention` menu for `default` and each configured language block through
+`setMyCommands`. This replaces operator-configured private-chat command lists
+in those managed scopes and languages; group menus, other scopes and operator
+lists for unmanaged languages stay untouched. Registration runs at service
+startup and after connect, reconnect or token replacement, and a transient
+failure is retried on later polls. Editing text or adding or removing a language
+takes effect after restart. Removing a language stops registering it; its old
+dedicated menu is not deleted yet.
 
 [`docs/deployment.md`](docs/deployment.md) is the operator reference for every
 setting, startup validation, the listener and proxy boundary, and the data
@@ -147,10 +172,11 @@ message to the bot to turn off Webmentions for their own future comments, and
 `telegram:*` entry; `/webmention on` removes that entry together with every
 per-channel Telegram entry for the same author identity, including entries an
 operator added through the Blocklist page, API or CLI. The bot replies with the
-configured `extensions.telegram.commandMessages.default` text for the outcome
-(now off, already off, now on, or already on). Other private text stays silent. See
+matching configured reply from the language block selected by the sender's
+Telegram language tag, falling back to `default` (now off, already off, now on,
+or already on). Other private text stays silent. See
 [Telegram private-chat commands](docs/deployment.md#telegram-private-chat-commands)
-for the exact grammar, ordering and failure behavior.
+for the exact grammar, localization, menu ownership and failure behavior.
 
 ## After connecting
 

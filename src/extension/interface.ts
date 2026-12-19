@@ -523,6 +523,33 @@ export interface SiloExtension<Item> {
     credential: string,
   ): Promise<void>;
 
+  /**
+   * Optional lifecycle capability: the opaque external registration keys this
+   * extension wants kept applied for a connected account under its current
+   * configuration (for example, one key per configured language). The core
+   * treats the keys as opaque and owns when to apply and retry them. The
+   * fallback key `'default'` is always reasserted and is never recorded for
+   * later removal. Extensions with no external registrations omit this.
+   */
+  desiredRegistrations?(identity: SiloIdentity): readonly string[];
+
+  /**
+   * Optional lifecycle capability paired with `desiredRegistrations`: apply
+   * one opaque key for a connected account. `desired` true registers or
+   * overwrites the key's external state; false removes it. The extension
+   * performs its own silo/API call and throws on failure; the core classifies
+   * the error with `classifyError` and owns retry state without disabling the
+   * account. The extension owns redaction of any diagnostics it throws or logs.
+   * Removing `'default'` is a no-op because the fallback is never removed.
+   */
+  applyRegistration?(
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    key: string,
+    desired: boolean,
+    credential: string,
+  ): Promise<void>;
+
   readonly classify: Classify<Item>;
   readonly normalize: Normalize<Item>;
 

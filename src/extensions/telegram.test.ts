@@ -1617,8 +1617,8 @@ test('a mixed Telegram poll records and delivers direct comments by any author w
   assert.equal(refusalLogs.length, 0);
   assert.deepEqual(
     [...new Set(fake.calls.map((call) => call.method))].sort(),
-    ['getMe', 'getUpdates'],
-    'without avatar storage the poll performs no photo lookup or file call, and never enumerates reactions or history',
+    ['getMe', 'getUpdates', 'setMyCommands'],
+    'connect registers the private menu; without avatar storage the poll performs no photo lookup or file call, and never enumerates reactions or history',
   );
   assert.equal(fake.downloads.length, 0);
   const requestsBeforeStoredRender = fake.calls.length;
@@ -1731,8 +1731,8 @@ test('Telegram admits direct bot-authored comments with text, caption or no cont
   );
   assert.deepEqual(
     [...new Set(fake.calls.map((call) => call.method))].sort(),
-    ['getMe', 'getUpdates'],
-    'without avatar storage no photo or file lookup happens for the bot comment',
+    ['getMe', 'getUpdates', 'setMyCommands'],
+    'connect registers the private menu; without avatar storage no photo or file lookup happens for the bot comment',
   );
 });
 
@@ -4480,8 +4480,8 @@ test('polling a Telegram photo-only comment records an in-reply-to interaction w
   );
   assert.deepEqual(
     [...new Set(fake.calls.map((call) => call.method))].sort(),
-    ['getMe', 'getUpdates'],
-    'the photo-only poll makes no attachment or avatar lookup',
+    ['getMe', 'getUpdates', 'setMyCommands'],
+    'connect registers the private menu; the photo-only poll makes no attachment or avatar lookup',
   );
   assert.equal(fake.downloads.length, 0, 'the Telegram photo is not downloaded');
 });
@@ -4545,8 +4545,8 @@ test('a captioned Telegram photo comment renders its caption as the source page 
   );
   assert.deepEqual(
     [...new Set(fake.calls.map((call) => call.method))].sort(),
-    ['getMe', 'getUpdates'],
-    'the photo-only poll makes no attachment or avatar lookup',
+    ['getMe', 'getUpdates', 'setMyCommands'],
+    'connect registers the private menu; the photo-only poll makes no attachment or avatar lookup',
   );
   assert.equal(fake.downloads.length, 0, 'the Telegram photo is not downloaded');
   assert.equal(transport.requests.length, 1);
