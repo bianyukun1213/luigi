@@ -1521,6 +1521,13 @@ test('Mastodon admits public self-reply, self-favourite and self-boost as ordina
   assert.equal(result.sourcePagesMinted.length, 6);
   assert.equal(result.targetsCreated.length, 6);
   assert.equal(transport.requests.length, 6);
+  assert.equal(
+    fake.server.requests.some((request) =>
+      new URL(request.path, fake.server.origin).pathname.startsWith('/avatars/'),
+    ),
+    false,
+    'no avatar lookup or download happens for self-authored items without avatar storage',
+  );
   assert.ok(
     transport.requests.every((request) => request.target === 'https://own.example/posts/1'),
   );
@@ -1990,6 +1997,94 @@ test('a Mastodon blocklist entry for the connected author suppresses new self-in
   assert.ok(paths.includes('/api/v1/statuses/100/context'));
   assert.ok(paths.includes('/api/v1/statuses/100/favourited_by'));
   assert.ok(paths.includes('/api/v1/statuses/100/reblogged_by'));
+  assert.deepEqual(
+    [...new Set(paths.filter((path) => path.startsWith('/avatars/')))].sort(),
+    ['/avatars/alice.png', '/avatars/bob.png'],
+    'the fetch phase resolves the connected and other author avatars alike before the core blocklist gate',
+  );
+});
+
+test('an admitted self-interaction author is refreshed like any other author with a live source page', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const owner = fake.state.owner;
+  const own = fake.state.ownStatuses[0]!;
+  const selfReply = reply({
+    id: '204',
+    in_reply_to_id: '100',
+    account: owner,
+    content: '<p>My own reply before the author refresh.</p>',
+  });
+  fake.state.catalog.set('204', selfReply);
+  fake.state.contexts.set('100', [selfReply]);
+  fake.state.ownStatuses = [{ ...own, replies_count: 1, favourites_count: 0, reblogs_count: 0 }];
+  fake.state.favourites.set('100', []);
+  fake.state.reblogs.set('100', []);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger: new CollectingLogger(),
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  const host = new URL(fake.server.origin).host;
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.created, 1);
+  const selfAuthor = await repo.findAuthorByNativeId('mastodon', `${host}:1`);
+  assert.ok(selfAuthor !== undefined);
+  assert.equal(selfAuthor.authorIdentity, account.identity.accountId);
+  assert.equal(selfAuthor.displayName, 'Alice');
+  const interaction = await repo.findInteractionBySiloItem(account.id, '204');
+  assert.ok(interaction !== undefined);
+  const page = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+
+  const renamedOwner: MastodonAccount = {
+    ...owner,
+    username: 'alice-refreshed',
+    acct: 'alice-refreshed',
+    display_name: 'Alice Refreshed',
+    url: `${fake.server.origin}/@alice-refreshed`,
+  };
+  fake.state.owner = renamedOwner;
+  const renamedReply = { ...selfReply, account: renamedOwner };
+  fake.state.catalog.set('204', renamedReply);
+  fake.state.contexts.set('100', [renamedReply]);
+  clock.advance(60_000);
+  const requestsBefore = fake.server.requests.length;
+  const summary = await pipeline.authorRefresh.refreshAuthor(selfAuthor.id, 'manual');
+  assert.equal(summary.ok, true);
+  assert.equal(summary.outcome, 'updated');
+  assert.equal(summary.authorNativeId, `${host}:1`);
+  assert.equal(summary.authorIdentity, account.identity.accountId);
+  assert.equal(summary.profileChanged, true);
+  assert.equal(summary.updatedPages, 1);
+  const refreshPaths = fake.server.requests
+    .slice(requestsBefore)
+    .map((request) => new URL(request.path, fake.server.origin).pathname);
+  assert.deepEqual(refreshPaths, ['/api/v1/accounts/1'], 'the connected author is looked up by native id');
+  const refreshedAuthor = await repo.getAuthor(selfAuthor.id);
+  assert.equal(refreshedAuthor?.displayName, 'Alice Refreshed');
+  const refreshedInteraction = await repo.getInteraction(interaction.id);
+  assert.equal(refreshedInteraction?.authorDisplayName, 'Alice Refreshed');
+  assert.equal(transport.requests.length, 1, 'author refresh never redelivers the Webmention');
+  const rendered = await pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(rendered.html.includes('Alice Refreshed'));
 });
 
 test('a Mastodon blocklist entry under the stable identity and account scope still blocks after a rename', async (t) => {
@@ -2901,6 +2996,65 @@ test('Mastodon fetchItem attaches the chosen avatar to a reply and to a reaction
   }
 });
 
+test('Mastodon fetchItem resolves the connected author avatar for a self reply and for self favourite and boost reactions', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const identity = await localIdentity(fake, ext);
+  const owner = fake.state.owner;
+  const selfReply = reply({
+    id: '204',
+    in_reply_to_id: '100',
+    account: owner,
+    content: '<p>My own reply fetched on its own.</p>',
+  });
+  fake.state.catalog.set('204', selfReply);
+  fake.state.favourites.set('100', [owner]);
+  fake.state.reblogs.set('100', [owner]);
+  const avatarPaths = (): string[] =>
+    fake.server.requests
+      .map((request) => new URL(request.path, fake.server.origin).pathname)
+      .filter((path) => path.startsWith('/avatars/'));
+
+  const statusItems = [siloItemId('204')];
+  const reactionItems = [
+    siloItemId(`favourite:100:${identity.accountId}`),
+    siloItemId(`reblog:100:${identity.accountId}`),
+  ];
+  for (const itemId of [...statusItems, ...reactionItems]) {
+    const fetched = await ext.fetchItem(context(), identity, itemId, fake.state.token);
+    assert.equal(fetched.kind, 'ok', `fetched ${itemId}`);
+    if (fetched.kind !== 'ok') continue;
+    const normalized = ext.normalize(fetched.item, identity);
+    assert.equal(normalized.authorIdentity, identity.accountId);
+    assert.equal(normalized.authorProfile?.displayName, 'Alice');
+    assert.equal(normalized.authorProfile?.avatar?.kind, 'bytes', `avatar for ${itemId}`);
+    if (normalized.authorProfile?.avatar?.kind === 'bytes') {
+      assert.deepEqual(
+        Buffer.from(normalized.authorProfile.avatar.bytes),
+        Buffer.from(pngBytes(1)),
+        `the connected author avatar for ${itemId} came from the fake API host`,
+      );
+    }
+  }
+  assert.deepEqual(
+    [...new Set(avatarPaths())],
+    ['/avatars/alice.png'],
+    'status and reaction refresh both use the ordinary connected author avatar candidate',
+  );
+
+  const beforeDisabled = avatarPaths().length;
+  const disabled = context(globalThis.fetch, false);
+  for (const itemId of [...statusItems, ...reactionItems]) {
+    const fetched = await ext.fetchItem(disabled, identity, itemId, fake.state.token);
+    assert.equal(fetched.kind, 'ok', `fetched ${itemId} without avatar storage`);
+    if (fetched.kind !== 'ok') continue;
+    const normalized = ext.normalize(fetched.item, identity);
+    assert.equal(normalized.authorProfile?.displayName, 'Alice');
+    assert.equal(normalized.authorProfile?.avatar, undefined);
+  }
+  assert.equal(avatarPaths().length, beforeDisabled, 'no avatar request is made without avatar storage');
+});
+
 test('Mastodon fetchAvatar uses the injected client without credentials, returning bytes, unavailable, or throwing for transient failures', async () => {
   const validBytes = jpegBytes(41);
   const successPath = '/avatars/ok.png';
@@ -3132,6 +3286,98 @@ test('an avatar-enabled Mastodon poll creates one avatar job per author, uploads
   );
 });
 
+test('a Mastodon poll resolves the connected author avatar for admitted self-reply, self-favourite and self-boost and renders it on each source page', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const owner = fake.state.owner;
+  const own = fake.state.ownStatuses[0]!;
+  const selfReply = reply({
+    id: '204',
+    in_reply_to_id: '100',
+    account: owner,
+    content: '<p>My own reply with an avatar.</p>',
+  });
+  fake.state.catalog.set('204', selfReply);
+  fake.state.contexts.set('100', [selfReply]);
+  fake.state.ownStatuses = [{ ...own, replies_count: 1, favourites_count: 1, reblogs_count: 1 }];
+  fake.state.favourites.set('100', [{ ...owner }]);
+  fake.state.reblogs.set('100', [{ ...owner }]);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const uploader = new FakeAvatarUploader();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: globalThis.fetch,
+    avatarStorage: uploader,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  const host = new URL(fake.server.origin).host;
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.created, 3, 'the self reply, self favourite and self boost are all admitted');
+  assert.equal(poll.dropped, 0);
+  assert.equal(poll.suppressed, 0);
+  const avatarPaths = fake.server.requests
+    .map((request) => new URL(request.path, fake.server.origin).pathname)
+    .filter((path) => path.startsWith('/avatars/'));
+  assert.deepEqual(
+    [...new Set(avatarPaths)],
+    ['/avatars/alice.png'],
+    'the connected author avatar is downloaded once during the poll through the ordinary candidate path',
+  );
+
+  const selfAuthor = await repo.findAuthorByNativeId('mastodon', `${host}:1`);
+  assert.ok(selfAuthor !== undefined);
+  assert.equal(selfAuthor.authorIdentity, account.identity.accountId);
+  const interactions = (await repo.listInteractions(account.id)).filter(
+    (entry) => entry.kind !== 'own-post',
+  );
+  assert.deepEqual(
+    interactions.map((entry) => entry.kind).sort(),
+    ['in-reply-to', 'like-of', 'repost-of'],
+  );
+  assert.ok(interactions.every((entry) => entry.authorId === selfAuthor.id));
+  const jobs = await repo.listDueAvatarJobs(clock.now());
+  assert.equal(jobs.length, 1, 'one avatar job for the connected author');
+  assert.equal(jobs[0]?.authorId, selfAuthor.id);
+  assert.equal(jobs[0]?.mode, 'upload');
+  assert.deepEqual(Buffer.from(jobs[0]?.bytes ?? []), Buffer.from(pngBytes(1)));
+
+  const upload = await pipeline.runAvatarJobs();
+  assert.equal(upload.succeeded, 1);
+  assert.equal(uploader.uploads.length, 1);
+  for (const interaction of interactions) {
+    const stored = await repo.getInteraction(interaction.id);
+    assert.ok(stored?.authorAvatarUrl !== undefined);
+    assert.equal(stored.authorAvatarUrl, uploader.publicUrl(uploader.uploads[0]!.key));
+    const page = await repo.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    const rendered = await pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    assert.ok(
+      rendered.html.includes(`<img class="u-photo" src="${stored.authorAvatarUrl}" alt="">`),
+      `the ${interaction.kind} source page renders the stored connected author avatar`,
+    );
+    assert.ok(rendered.html.includes('Alice'));
+  }
+  assert.equal(transport.requests.length, 3, 'avatar resolution and upload never redeliver the Webmentions');
+});
+
 test('a Mastodon static avatar falls back during the poll, uploads through the pipeline, renders as u-photo and changes the ETag without redelivery', async (t) => {
   const fake = await startFakeMastodon(t);
   installDaveReply(fake);
@@ -3345,6 +3591,114 @@ test('a transient Mastodon avatar failure records a retry descriptor; the durabl
   const allLogs = JSON.stringify(logger.entries);
   assert.equal(allLogs.includes(fake.state.token), false, 'the account credential never appears in logs');
   assert.equal(allLogs.includes('authorization'), false, 'no authorization header appears in logs');
+});
+
+test('a transient connected-author avatar failure keeps the admitted self-interaction delivered and recovers through the durable avatar job', async (t) => {
+  const fake = await startFakeMastodon(t);
+  const ext = localExtension(fake);
+  const owner = fake.state.owner;
+  const own = fake.state.ownStatuses[0]!;
+  const selfReply = reply({
+    id: '204',
+    in_reply_to_id: '100',
+    account: owner,
+    content: '<p>My own reply while the avatar is unavailable.</p>',
+  });
+  fake.state.catalog.set('204', selfReply);
+  fake.state.contexts.set('100', [selfReply]);
+  fake.state.ownStatuses = [{ ...own, replies_count: 1, favourites_count: 0, reblogs_count: 0 }];
+  fake.state.favourites.set('100', []);
+  fake.state.reblogs.set('100', []);
+  let mode: 'failing' | 'recovering' = 'failing';
+  const avatarBytes = jpegBytes(71);
+  const routed = routedFetch({
+    '/avatars/alice.png': () =>
+      mode === 'failing'
+        ? failedResponse(503)
+        : avatarResponse(avatarBytes, { headers: { 'content-type': 'image/jpeg' } }),
+  });
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const uploader = new FakeAvatarUploader();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: routed.fetch,
+    avatarStorage: uploader,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.created, 1);
+  assert.equal(transport.requests.length, 1, 'the self-reply is delivered while its avatar is pending');
+  const interaction = await repo.findInteractionBySiloItem(account.id, '204');
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.authorIdentity, account.identity.accountId);
+  assert.equal(interaction.authorDisplayName, 'Alice');
+  assert.equal(interaction.authorAvatarUrl, undefined);
+  const descriptorUrl = `${fake.server.origin}/avatars/alice.png`;
+  const pending = await repo.getAvatarJob(interaction.authorId!);
+  assert.ok(pending !== undefined, 'the failed avatar lookup leaves a durable job');
+  assert.equal(pending.mode, 'download');
+  assert.equal(pending.descriptor, descriptorUrl);
+  assert.equal(pending.attempts, 0);
+  assert.equal(pending.snapshotVersion, 1);
+  assert.equal(descriptorUrl.includes(fake.state.token), false);
+
+  const page = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  const before = await pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(before !== undefined);
+  assert.equal(before.html.includes('<img'), false);
+  assert.ok(before.html.includes('Alice'));
+
+  const failed = await pipeline.runAvatarJobs();
+  assert.equal(failed.attempted, 1);
+  assert.equal(failed.failed, 1);
+  assert.equal(uploader.uploads.length, 0);
+  const failedJob = await repo.getAvatarJob(interaction.authorId!);
+  assert.ok(failedJob !== undefined);
+  assert.equal(failedJob.mode, 'download');
+  assert.equal(failedJob.attempts, 1);
+  assert.equal(failedJob.nextAttemptAt.getTime(), clock.now().getTime() + 5_000);
+  assert.match(failedJob.lastError ?? '', /503/);
+  assert.equal(transport.requests.length, 1);
+
+  clock.advance(5_000);
+  mode = 'recovering';
+  const recovered = await pipeline.runAvatarJobs();
+  assert.equal(recovered.attempted, 2, 'download then upload in the same pass');
+  assert.equal(recovered.succeeded, 1);
+  assert.equal(recovered.failed, 0);
+  assert.equal(uploader.uploads.length, 1);
+  assert.deepEqual(Buffer.from(uploader.uploads[0]!.bytes), Buffer.from(avatarBytes));
+  const stored = await repo.getInteraction(interaction.id);
+  assert.ok(stored?.authorAvatarUrl !== undefined);
+  assert.equal(stored.authorAvatarUrl, uploader.publicUrl(uploader.uploads[0]!.key));
+  assert.equal(await repo.getAvatarJob(interaction.authorId!), undefined);
+
+  const after = await pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(after !== undefined);
+  assert.ok(after.html.includes(`<img class="u-photo" src="${stored.authorAvatarUrl}" alt="">`));
+  assert.equal(transport.requests.length, 1, 'download and upload recovery never redeliver the Webmention');
+  const messages = logger.messages();
+  for (const message of ['avatar job enqueued', 'avatar download failed', 'avatar download recovered', 'avatar upload recovered']) {
+    assert.ok(messages.includes(message), `logged ${message}`);
+  }
 });
 
 test('Mastodon performs no avatar network work when the context has no avatar storage signal, while keeping the text profile', async (t) => {

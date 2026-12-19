@@ -361,7 +361,6 @@ export function mastodonExtension(
           // download.
           if (!mastodonCanPropagate(item, identity)) continue;
           const account = item.kind === 'status' ? item.status.account : item.actor;
-          if (isOwnAccount(account, accountHost, identity)) continue;
           const avatar = await avatars.resolve(account);
           if (avatar !== undefined) {
             items.set(itemId, { itemId: entry.itemId, item: { ...item, avatar } });
@@ -407,11 +406,7 @@ export function mastodonExtension(
           return mastodonAuthorIdentity(entry, host) === parsedReaction.actorIdentity;
         });
         if (actor === undefined) return { kind: 'deleted' };
-        const accountHost = hostFromIdentity(identity, instanceHost);
-        const avatar =
-          avatars === undefined || isOwnAccount(actor, accountHost, identity)
-            ? undefined
-            : await avatars.resolve(actor);
+        const avatar = avatars === undefined ? undefined : await avatars.resolve(actor);
         return {
           kind: 'ok',
           item: {
@@ -450,9 +445,7 @@ export function mastodonExtension(
       // Optional avatar resolution applies only to items that can still
       // propagate under the direct-comment rule.
       const avatar =
-        avatars === undefined ||
-        isOwnAccount(status.account, accountHost, identity) ||
-        !mastodonCanPropagate(item, identity)
+        avatars === undefined || !mastodonCanPropagate(item, identity)
           ? undefined
           : await avatars.resolve(status.account);
       return {
@@ -608,7 +601,8 @@ export function mastodonClassify(
  * these items are eligible for optional avatar resolution.
  */
 function mastodonCanPropagate(item: MastodonItem, identity: SiloIdentity): boolean {
-  return mastodonClassify(item, identity) !== null;
+  const classification = mastodonClassify(item, identity);
+  return classification !== null && classification !== 'own-post';
 }
 
 /**
@@ -716,14 +710,6 @@ export function mastodonAvatarCandidates(account: MastodonAccount): string[] {
     if (url !== undefined && !candidates.includes(url)) candidates.push(url);
   }
   return candidates;
-}
-
-function isOwnAccount(
-  account: MastodonAccount,
-  accountHost: string,
-  identity: SiloIdentity,
-): boolean {
-  return mastodonAuthorIdentity(account, accountHost) === identity.accountId.toLowerCase();
 }
 
 type AvatarDownloadOutcome =

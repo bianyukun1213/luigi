@@ -1680,6 +1680,166 @@ test('Telegram admits direct bot-authored comments with text or caption and drop
   );
 });
 
+test('a bot-authored Telegram direct comment resolves the bot avatar through the ordinary lookup and renders it on its source page', async (t) => {
+  const botBytes = pngBytes(91);
+  const botDirectReply = directCommentMessage(503, { from: BOT });
+  const botDiscussion = discussionMessage(503, {
+    from: BOT,
+    text: botDirectReply.text,
+    entities: botDirectReply.entities,
+  });
+  const caption = 'A bot caption on a photo comment.';
+  const nested = replyToCommentMessage(505, botDiscussion, {
+    from: BOT,
+    text: 'A nested reply written by the bot itself.',
+  });
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      { update_id: 102, message: botDirectReply },
+      {
+        update_id: 103,
+        message: directCommentMessage(504, {
+          from: BOT,
+          text: undefined,
+          caption,
+          caption_entities: [],
+          entities: [],
+          photo: photoAttachment('bot-caption-photo'),
+        }),
+      },
+      { update_id: 104, message: nested },
+      {
+        update_id: 105,
+        message: {
+          message_id: 507,
+          date: 1_003,
+          chat: GROUP,
+          from: BOT,
+          text: 'A bot comment that only carries the thread identifier.',
+          message_thread_id: 10,
+        },
+      },
+      {
+        update_id: 106,
+        message: directCommentMessage(508, {
+          from: BOT,
+          text: undefined,
+          caption: undefined,
+          entities: [],
+          photo: photoAttachment('bot-contentless-photo'),
+        }),
+      },
+    ],
+  });
+  addUserPhoto(fake, BOT.id, [
+    {
+      fileId: 'bot-profile-photo',
+      filePath: 'photos/bot_avatar.png',
+      bytes: botBytes,
+      width: 640,
+      height: 640,
+    },
+  ]);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(localExtension(fake, () => clock.now()));
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const uploader = new FakeAvatarUploader();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: globalThis.fetch,
+    avatarStorage: uploader,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.created, 2, 'the bot text and bot caption comments become interactions');
+  assert.equal(poll.dropped, 3, 'nested, thread-only and contentless bot comments are dropped');
+  assert.equal(poll.suppressed, 0);
+  assert.equal(transport.requests.length, 2);
+
+  const botAuthor = await repo.findAuthorByNativeId('telegram', '900');
+  assert.ok(botAuthor !== undefined, 'the bot has an ordinary author record');
+  assert.equal(botAuthor.authorIdentity, 'telegram:900');
+  assert.equal(botAuthor.displayName, 'Luigi');
+  const interactions = (await repo.listInteractions(account.id)).filter(
+    (entry) => entry.kind !== 'own-post',
+  );
+  assert.deepEqual(
+    interactions.map((entry) => entry.siloItemId).sort(),
+    ['comment:-1002222:503', 'comment:-1002222:504'],
+  );
+  for (const interaction of interactions) {
+    assert.equal(interaction.kind, 'in-reply-to');
+    assert.equal(interaction.authorIdentity, 'telegram:900');
+    assert.equal(interaction.authorId, botAuthor.id);
+  }
+  for (const excluded of ['505', '507', '508']) {
+    assert.equal(
+      await repo.findInteractionBySiloItem(account.id, `comment:-1002222:${excluded}`),
+      undefined,
+      `excluded bot comment ${excluded} has no interaction or avatar work`,
+    );
+  }
+
+  assert.deepEqual(
+    fake.calls
+      .filter((call) => call.method === 'getUserProfilePhotos')
+      .map((call) => call.params.get('user_id')),
+    ['900'],
+    'the direct bot comment resolves the bot profile photo once through the ordinary lookup',
+  );
+  assert.deepEqual(
+    fake.calls.filter((call) => call.method === 'getFile').map((call) => call.params.get('file_id')),
+    ['bot-profile-photo'],
+  );
+  assert.deepEqual(
+    fake.downloads.map((call) => call.filePath),
+    ['photos/bot_avatar.png'],
+  );
+  const job = await repo.getAvatarJob(botAuthor.id);
+  assert.ok(job !== undefined, 'the bot author owns one ordinary avatar job');
+  assert.equal(job.mode, 'upload');
+  assert.equal(job.mediaType, 'image/png');
+  assert.deepEqual(Buffer.from(job.bytes ?? []), Buffer.from(botBytes));
+
+  const upload = await pipeline.runAvatarJobs();
+  assert.equal(upload.succeeded, 1);
+  assert.equal(upload.failed, 0);
+  assert.equal(uploader.uploads.length, 1, 'the bot avatar is uploaded once for both pages');
+  assert.deepEqual(Buffer.from(uploader.uploads[0]!.bytes), Buffer.from(botBytes));
+  assert.equal(await repo.getAvatarJob(botAuthor.id), undefined);
+  for (const interaction of interactions) {
+    const stored = await repo.getInteraction(interaction.id);
+    assert.ok(stored?.authorAvatarUrl !== undefined);
+    const page = await repo.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    const rendered = await pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    assert.ok(
+      rendered.html.includes(`<img class="u-photo" src="${stored.authorAvatarUrl}" alt="">`),
+      'the source page renders the stored bot avatar',
+    );
+    assert.ok(rendered.html.includes('Luigi</a>'));
+  }
+  assert.equal(transport.requests.length, 2, 'avatar lookup and upload never redeliver the Webmentions');
+  const allLogs = JSON.stringify(logger.entries);
+  assert.equal(allLogs.includes(TOKEN), false);
+  assert.equal(allLogs.includes('/file/bot'), false);
+});
+
 test('Telegram blocklist entries for the bot and personal identities suppress only new comments in their own channel scope', async (t) => {
   const fake = await startFakeTelegram(t, {
     updates: [
@@ -2828,8 +2988,8 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
     .map((call) => call.params.get('user_id'));
   assert.deepEqual(
     [...new Set(userLookups)].sort(),
-    ['502', '701', '703', '704'],
-    'each avatar-resolved direct commenter is listed once; excluded nested commenters are skipped',
+    ['502', '701', '703', '704', '900'],
+    'each avatar-resolved direct commenter is listed once, including the connected bot; excluded nested commenters are skipped',
   );
   const allLogs = JSON.stringify(logger.entries);
   assert.equal(allLogs.includes(TOKEN), false);
