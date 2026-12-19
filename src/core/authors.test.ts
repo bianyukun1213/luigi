@@ -226,7 +226,7 @@ test('an author survives all of its source pages becoming tombstones and is stil
   assert.deepEqual(await w.repo.findAuthorByNativeId('fake', NATIVE), author);
 });
 
-test('a later observation updates the author latest text profile and clears absent fields, without fan-out yet', async () => {
+test('a later observation updates the author latest text profile and fans it out to every live snapshot', async () => {
   const w = await walkthrough({
     items: [
       item({
@@ -261,8 +261,8 @@ test('a later observation updates the author latest text profile and clears abse
   assert.deepEqual(await w.repo.findAuthorByNativeId('fake', NATIVE), author);
 
   // Observe only the reply with a new display name: the author's latest profile
-  // and the observed interaction snapshot change; the other interaction keeps
-  // its own snapshot until fan-out exists.
+  // and every live interaction snapshot of that author change, without the
+  // other interaction being fetched.
   w.extension.setItems([
     item({
       id: 'reply-1',
@@ -284,8 +284,13 @@ test('a later observation updates the author latest text profile and clears abse
   assert.equal((await w.repo.getInteraction(reply.id))?.authorDisplayName, 'Bobby');
   assert.equal(
     (await w.repo.getInteraction(like.id))?.authorDisplayName,
-    'Bob B.',
-    'no cross-page fan-out in this ticket',
+    'Bobby',
+    'the shared profile is fanned out to the other live page of the author',
+  );
+  assert.equal((await w.repo.getInteraction(like.id))?.authorHandle, '@bob@instance.example');
+  assert.equal(
+    (await w.repo.getInteraction(like.id))?.authorProfileUrl,
+    'https://instance.example/@bob',
   );
 
   // An observation without text fields clears the author's latest text profile.
@@ -308,6 +313,12 @@ test('a later observation updates the author latest text profile and clears abse
   assert.equal(cleared.profileUrl, undefined);
   assert.equal(cleared.authorIdentity, IDENTITY, 'stable identity survives a handle change');
   assert.deepEqual(await w.repo.listAuthors(), [cleared]);
+  for (const id of [reply.id, like.id]) {
+    const snapshot = await w.repo.getInteraction(id);
+    assert.equal(snapshot?.authorDisplayName, undefined);
+    assert.equal(snapshot?.authorHandle, undefined);
+    assert.equal(snapshot?.authorProfileUrl, undefined);
+  }
 });
 
 test('a pipeline-recorded author and its interaction links survive closing and reopening SQLite', async (t: TestContext) => {

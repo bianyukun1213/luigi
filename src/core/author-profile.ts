@@ -78,6 +78,19 @@ export function authorProfileFromSnapshot(snapshot: AuthorProfileText): AuthorPr
   };
 }
 
+/**
+ * Map an author record's latest text values onto the names one interaction's
+ * rendered snapshot carries. Absent values stay absent so the page falls
+ * through display name, handle and author identity.
+ */
+export function authorProfileSnapshot(values: AuthorProfileValues): AuthorProfileText {
+  return {
+    ...(values.displayName === undefined ? {} : { authorDisplayName: values.displayName }),
+    ...(values.handle === undefined ? {} : { authorHandle: values.handle }),
+    ...(values.profileUrl === undefined ? {} : { authorProfileUrl: values.profileUrl }),
+  };
+}
+
 /** Whether an author record already carries exactly these latest profile values. */
 export function sameAuthorProfileValues(
   left: AuthorProfileValues,

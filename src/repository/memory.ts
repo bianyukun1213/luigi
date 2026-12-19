@@ -2,10 +2,20 @@ import { randomUUID } from 'node:crypto';
 
 import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
+import {
+  authorProfileFromSnapshot,
+  authorProfileSnapshot,
+  sameAuthorProfileText,
+  sameAuthorProfileValues,
+  withoutAuthorProfile,
+  withoutAuthorProfileValues,
+} from '../core/author-profile.ts';
+import type { AuthorProfileValues } from '../core/author-profile.ts';
 import { NoSuchRecordError, UniqueViolationError } from './errors.ts';
 import type {
   AccountBlocklistEntryRecord,
   AddBlocklistEntryResult,
+  AuthorProfileApplication,
   AuthorRecord,
   AvatarJobRecord,
   BlocklistEntryKey,
@@ -175,6 +185,47 @@ export class InMemoryRepository implements Repository {
       }
     }
     this.#authors.set(author.id, { ...copy(author), updatedAt: this.#clock.now() });
+  }
+
+  async applyAuthorProfile(
+    authorId: string,
+    profile: AuthorProfileValues,
+  ): Promise<AuthorProfileApplication> {
+    const existing = this.#authors.get(authorId);
+    if (existing === undefined) {
+      throw new NoSuchRecordError('author', authorId);
+    }
+    // Normalize to the exact shape both repositories read back: an explicitly
+    // undefined key is the same as an absent one.
+    const snapshot = authorProfileSnapshot(profile);
+    const values = authorProfileFromSnapshot(snapshot);
+    const now = this.#clock.now();
+    const authorChanged = !sameAuthorProfileValues(existing, values);
+    let author = existing;
+    if (authorChanged) {
+      author = { ...withoutAuthorProfileValues(existing), ...values, updatedAt: now };
+      this.#authors.set(author.id, author);
+    }
+    let interactionsUpdated = 0;
+    for (const [id, interaction] of this.#interactions) {
+      if (interaction.authorId !== authorId) continue;
+      if (sameAuthorProfileText(interaction, snapshot)) continue;
+      const pageId = this.#sourcePageByInteraction.get(id);
+      const page = pageId === undefined ? undefined : this.#sourcePages.get(pageId);
+      if (page === undefined || page.state !== 'live') continue;
+      const updated: InteractionRecord = {
+        ...withoutAuthorProfile(interaction),
+        ...snapshot,
+        updatedAt: now,
+      };
+      this.#interactions.set(id, updated);
+      interactionsUpdated += 1;
+    }
+    return {
+      author: copy(author),
+      changed: authorChanged || interactionsUpdated > 0,
+      interactionsUpdated,
+    };
   }
 
   // -- interactions ----------------------------------------------------------

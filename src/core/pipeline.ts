@@ -30,10 +30,8 @@ import type { AvatarUploader } from './avatar-storage.ts';
 import {
   authorProfileFromSnapshot,
   normalizedAuthorProfile,
-  sameAuthorProfileValues,
   sameAuthorProfileText,
   withoutAuthorProfile,
-  withoutAuthorProfileValues,
 } from './author-profile.ts';
 import type { AvatarJobRunSummary } from './avatar-worker.ts';
 import { runAvatarJobs } from './avatar-worker.ts';
@@ -165,6 +163,8 @@ interface RecordOutcome {
   /** The page, when this poll minted one. */
   readonly page?: SourcePageRecord;
   readonly targets: readonly TargetRecord[];
+  /** True when this observation staged existing targets for redelivery. */
+  readonly stagedForRedelivery: boolean;
 }
 
 /** Everything target computation needs beyond the interaction itself. */
@@ -764,7 +764,7 @@ export class Pipeline {
                   normalized,
                   targetContext,
                 );
-                if (recorded.outcome === 'updated' || recorded.targets.length > 0) {
+                if (recorded.stagedForRedelivery || recorded.targets.length > 0) {
                   await this.deliverPending();
                 }
               }
@@ -911,12 +911,18 @@ export class Pipeline {
 
     const existing = await this.#repo.findInteractionBySiloItem(account.id, siloItemId);
     const profileFields = normalizedAuthorProfile(normalized.authorProfile);
+    const values = authorProfileFromSnapshot(profileFields);
     // A recorded non-own-post interaction with an extension-supplied stable
     // author native id creates or attaches to its one shared author record on
     // this same observation. Own posts and refused observations never reach
     // this point with an author.
-    const author =
+    let author =
       kind === 'own-post' ? undefined : await this.#recordAuthor(account, normalized);
+    if (author === undefined && kind !== 'own-post' && existing?.authorId !== undefined) {
+      // An extension that no longer supplies a native id still observes the
+      // shared author its interaction already belongs to.
+      author = await this.#repo.getAuthor(existing.authorId);
+    }
     const authorId = author?.id ?? existing?.authorId;
     const linkChanged = existing !== undefined && existing.authorId !== authorId;
     // The re-send hash covers the semantic interaction only. A profile is a
@@ -934,7 +940,6 @@ export class Pipeline {
       kind,
       authorIdentity: normalized.authorIdentity,
       ...(authorId === undefined ? {} : { authorId }),
-      ...profileFields,
       body: normalized.body,
       siloUrl: normalized.siloUrl,
       publishedAt: normalized.publishedAt,
@@ -947,10 +952,21 @@ export class Pipeline {
     // process stops partway, the old hash still makes the next poll repeat the
     // whole edit instead of skipping the re-notification. The previous
     // profile keys are dropped from the base so an absent value clears them.
-    const interaction: InteractionRecord =
-      existing === undefined
-        ? await this.#repo.createInteraction(fields)
-        : { ...withoutAuthorProfile(existing), ...fields };
+    //
+    // For an interaction that belongs to a shared author, the snapshot text is
+    // owned by the serialized author-profile write below. The direct content
+    // write leaves the stored snapshot text alone; the fan-out then copies the
+    // one observed profile into every live snapshot of that author, including
+    // this one. Interactions without an author keep their per-interaction
+    // profile write here.
+    let interaction: InteractionRecord;
+    if (existing === undefined) {
+      interaction = await this.#repo.createInteraction({ ...fields, ...profileFields });
+    } else if (authorId === undefined) {
+      interaction = { ...withoutAuthorProfile(existing), ...fields, ...profileFields };
+    } else {
+      interaction = { ...existing, ...fields };
+    }
 
     if (kind === 'own-post') {
       if (existing !== undefined && !unchanged) {
@@ -959,6 +975,7 @@ export class Pipeline {
       return {
         outcome: existing === undefined ? 'created' : unchanged ? 'unchanged' : 'updated',
         targets: [],
+        stagedForRedelivery: false,
       };
     }
 
@@ -1019,8 +1036,14 @@ export class Pipeline {
         this.#delivery.markForRediscovery(target.id);
       }
     }
-    if (existing !== undefined && !unchanged) {
-      // A profile-only change reaches this write without staging any target.
+    if (
+      existing !== undefined &&
+      !unchanged &&
+      (authorId === undefined || contentChanged || linkChanged)
+    ) {
+      // A profile-only change reaches this write without staging any target,
+      // and an author-linked interaction gets its snapshot text from the
+      // shared author-profile write below.
       await this.#repo.updateInteraction(interaction);
     }
 
@@ -1028,6 +1051,25 @@ export class Pipeline {
     // recorded. It never blocks a poll's delivery path, and with no storage
     // configured every avatar input is ignored.
     await this.#applyAvatarWork(account, interaction, normalized.authorProfile?.avatar);
+
+    if (author !== undefined) {
+      // The one shared internal write path for a successful profile
+      // observation: replace the author's latest text profile and fan changed
+      // fields into every live interaction snapshot of that author, atomically.
+      // Later author refresh reuses this repository operation unchanged.
+      const applied = await this.#repo.applyAuthorProfile(author.id, values);
+      if (applied.changed) {
+        this.#logger.info('author profile observed', {
+          authorId: applied.author.id,
+          extensionId: applied.author.extensionId,
+          authorNativeId: applied.author.authorNativeId,
+          authorIdentity: applied.author.authorIdentity,
+          siloAccountId: account.id,
+          ...values,
+          interactionsUpdated: applied.interactionsUpdated,
+        });
+      }
+    }
 
     const outcome = existing === undefined ? 'created' : unchanged ? 'unchanged' : 'updated';
     if (outcome === 'created' || outcome === 'updated') {
@@ -1061,13 +1103,16 @@ export class Pipeline {
       outcome,
       page: minted,
       targets,
+      stagedForRedelivery: existing !== undefined && contentChanged,
     };
   }
 
   /**
-   * Create or attach the shared author record for one recorded non-own-post
-   * observation and keep its latest text profile current. Extensions without a
-   * native id (or a blank one) keep per-interaction behaviour and get no record.
+   * Find or create the shared author record for one recorded non-own-post
+   * observation. Updating its latest text profile and fanning the change out to
+   * live snapshots is the separate `applyAuthorProfile` write that ends the
+   * observation. Extensions without a native id (or a blank one) keep
+   * per-interaction behaviour and get no record.
    */
   async #recordAuthor(
     account: SiloAccountRecord,
@@ -1100,20 +1145,6 @@ export class Pipeline {
         author = await this.#repo.findAuthorByNativeId(account.extensionId, nativeId);
         if (author === undefined) throw error;
       }
-    }
-    if (!sameAuthorProfileValues(author, values)) {
-      const updated: AuthorRecord = {
-        ...withoutAuthorProfileValues(author),
-        ...values,
-      };
-      await this.#repo.updateAuthor(updated);
-      this.#logger.info('author profile observed', {
-        authorId: author.id,
-        extensionId: author.extensionId,
-        authorNativeId: author.authorNativeId,
-        siloAccountId: account.id,
-        ...values,
-      });
     }
     return author;
   }

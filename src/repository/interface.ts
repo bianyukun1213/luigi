@@ -1,5 +1,6 @@
 import type { LinkRef, LossWindow, SiloIdentity } from '../extension/interface.ts';
 import type { AvatarMediaType } from '../core/avatar.ts';
+import type { AuthorProfileValues } from '../core/author-profile.ts';
 import type { InteractionKind } from '../core/interaction-types.ts';
 
 /**
@@ -132,6 +133,19 @@ export type NewAuthor = Omit<AuthorRecord, 'id' | 'createdAt' | 'updatedAt'>;
 export interface ListAuthorsOptions {
   /** Return only authors recorded for this extension id. */
   readonly extensionId?: string;
+}
+
+/**
+ * What one application of an observed author profile did. `author` is the
+ * author record afterwards. `changed` is false when the author already held
+ * these values and every live snapshot matched: nothing was written and no
+ * timestamp advanced. `interactionsUpdated` counts the live interaction
+ * snapshots rewritten.
+ */
+export interface AuthorProfileApplication {
+  readonly author: AuthorRecord;
+  readonly changed: boolean;
+  readonly interactionsUpdated: number;
 }
 
 /**
@@ -397,6 +411,22 @@ export interface Repository {
   listAuthors(options?: ListAuthorsOptions): Promise<AuthorRecord[]>;
   /** Replace an author by id. Throws `NoSuchRecordError` when it is gone. */
   updateAuthor(author: AuthorRecord): Promise<void>;
+  /**
+   * Apply one observed author profile: replace the author's latest display
+   * name, handle and profile URL, and copy the values into every live
+   * interaction snapshot of that author. The read, the author write and the
+   * fan-out are one serialized step, so two observations cannot leave the
+   * author and its live pages on different versions. Absent values clear the
+   * field on the author and on every live snapshot; avatar URL and avatar
+   * version are untouched. Tombstoned interactions, other authors and
+   * interactions without a live source page are not written. An unchanged
+   * profile writes nothing and advances no timestamp. Throws
+   * `NoSuchRecordError` when the author is gone.
+   */
+  applyAuthorProfile(
+    authorId: string,
+    profile: AuthorProfileValues,
+  ): Promise<AuthorProfileApplication>;
 
   // Interactions.
   createInteraction(interaction: NewInteraction): Promise<InteractionRecord>;

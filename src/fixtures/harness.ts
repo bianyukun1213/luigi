@@ -57,6 +57,10 @@ export interface WalkthroughOptions {
   readonly credentialCipher?: CredentialCipher;
   readonly avatarStorage?: AvatarUploader;
   readonly onAvatarWork?: () => void;
+  /** Supply the storage (for example SQLite) instead of the default in-memory repository. */
+  readonly repo?: Repository;
+  /** Supply the clock the supplied repository also uses. */
+  readonly clock?: FakeClock;
 }
 
 export interface Walkthrough {
@@ -147,8 +151,8 @@ export function item(spec: ItemSpec = {}): FakeItem {
 }
 
 export async function walkthrough(options: WalkthroughOptions = {}): Promise<Walkthrough> {
-  const clock = new FakeClock(options.now ?? '2026-01-01T00:00:00.000Z');
-  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const clock = options.clock ?? new FakeClock(options.now ?? '2026-01-01T00:00:00.000Z');
+  const repo = options.repo ?? new InMemoryRepository({ clock, newId: countingIds('rec') });
   const registry = new ExtensionRegistry();
   const logger = new CollectingLogger();
   const transport = options.transport ?? new ScriptedTransport();
