@@ -536,6 +536,12 @@ export class InMemoryRepository implements Repository {
       .map((target) => copy(target));
   }
 
+  async listPendingDeliveryTargets(): Promise<TargetRecord[]> {
+    return [...this.#targets.values()]
+      .filter((target) => target.state === 'unsent' || target.state === 'error')
+      .map((target) => copy(target));
+  }
+
   // -- syndication mappings --------------------------------------------------
 
   async upsertSyndicationMapping(
