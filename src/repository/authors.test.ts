@@ -64,7 +64,7 @@ function authorFields(overrides: Record<string, unknown> = {}) {
   };
 }
 
-test('authors round-trip, update, clear and list deterministically in both repositories', async (t) => {
+test('authors round-trip, apply profile changes, advance avatar state and list deterministically in both repositories', async (t) => {
   for (const backend of backends(t)) {
     const { repo } = backend;
     const created = await repo.createAuthor(authorFields());
@@ -116,24 +116,35 @@ test('authors round-trip, update, clear and list deterministically in both repos
 
     const updatedAt = created.updatedAt;
     backend.clock.set('2026-01-02T00:00:00.000Z');
-    await repo.updateAuthor({
-      ...created,
+    const applied = await repo.applyAuthorProfile(created.id, {
       displayName: 'Bobby',
-      handle: undefined,
       profileUrl: 'https://instance.example/@bobby',
-      avatarUrl: 'https://avatars.example.com/avatars/bob.jpg',
-      avatarVersion: 2,
     });
+    assert.equal(applied.changed, true, backend.name);
+    assert.equal(applied.author.displayName, 'Bobby', backend.name);
+    assert.equal(applied.author.handle, undefined, `${backend.name}: absent clears`);
+    assert.equal(applied.author.profileUrl, 'https://instance.example/@bobby', backend.name);
+    assert.equal(applied.author.avatarUrl, undefined, backend.name);
+    assert.equal(applied.author.avatarVersion, 0, backend.name);
+    assert.equal(applied.author.authorNativeId, NATIVE, backend.name);
+    assert.equal(applied.author.authorIdentity, `social:${NATIVE}`, backend.name);
+    assert.ok(applied.author.updatedAt.getTime() > updatedAt.getTime(), backend.name);
+    assert.deepEqual(await repo.getAuthor(created.id), applied.author, backend.name);
+
+    backend.clock.advance(1_000);
+    const versioned = await repo.advanceAuthorAvatarVersion(created.id, 0);
+    assert.ok(versioned !== undefined, backend.name);
+    assert.equal(versioned.avatarVersion, 1, backend.name);
+    assert.equal(versioned.avatarUrl, undefined, backend.name);
+    const avatarUrl = 'https://avatars.example.com/avatars/bob.jpg';
+    assert.equal(await repo.completeAuthorAvatar(created.id, 1, avatarUrl), true, backend.name);
     const updated = await repo.getAuthor(created.id);
     assert.ok(updated !== undefined, backend.name);
+    assert.equal(updated.avatarUrl, avatarUrl, backend.name);
+    assert.equal(updated.avatarVersion, 1, backend.name);
     assert.equal(updated.displayName, 'Bobby', backend.name);
-    assert.equal(updated.avatarUrl, 'https://avatars.example.com/avatars/bob.jpg', backend.name);
-    assert.equal(updated.avatarVersion, 2, backend.name);
-    assert.equal(updated.handle, undefined, `${backend.name}: absent clears`);
     assert.equal(updated.profileUrl, 'https://instance.example/@bobby', backend.name);
-    assert.equal(updated.authorNativeId, NATIVE);
-    assert.equal(updated.authorIdentity, `social:${NATIVE}`);
-    assert.ok(updated.updatedAt.getTime() > updatedAt.getTime(), backend.name);
+    assert.equal(updated.authorIdentity, `social:${NATIVE}`, backend.name);
 
     await assert.rejects(
       () => repo.createAuthor(authorFields({ displayName: 'Someone else' })),
@@ -144,12 +155,6 @@ test('authors round-trip, update, clear and list deterministically in both repos
       `${backend.name}: uniqueness is extension plus native id`,
     );
     assert.equal((await repo.listAuthors({ extensionId: 'social' })).length, 3, backend.name);
-
-    await assert.rejects(
-      () => repo.updateAuthor({ ...created, id: 'no-such-author' }),
-      (error: unknown) => error instanceof NoSuchRecordError,
-      backend.name,
-    );
   }
 });
 
@@ -214,6 +219,69 @@ test('an interaction links to its author, and an unknown author link is refused 
     // A later observation can attach an author to an existing interaction.
     await repo.updateInteraction({ ...unlinked, authorId: author.id });
     assert.equal((await repo.getInteraction(unlinked.id))?.authorId, author.id, backend.name);
+  }
+});
+
+test('both repositories report whether an author has a live non-own source page', async (t) => {
+  for (const backend of backends(t)) {
+    const { repo } = backend;
+    const account = await repo.createSiloAccount({
+      extensionId: 'social',
+      identity: { accountId: `social:${NATIVE}`, displayName: 'Alice' },
+      credential: 'a-credential',
+    });
+    const author = await repo.createAuthor(authorFields());
+    const addInteraction = async (
+      siloItemId: string,
+      kind: 'in-reply-to' | 'own-post',
+      state?: 'live' | 'tombstone',
+    ) => {
+      const interaction = await repo.createInteraction({
+        siloAccountId: account.id,
+        siloItemId,
+        kind,
+        authorIdentity: author.authorIdentity,
+        authorId: author.id,
+        body: 'An interaction.',
+        publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+        links: [],
+        contentHash: `hash-${siloItemId}`,
+      });
+      const page =
+        state === undefined
+          ? undefined
+          : await repo.createSourcePage({
+              interactionId: interaction.id,
+              opaqueId: `opaque-${siloItemId}`,
+              state,
+            });
+      return { interaction, page };
+    };
+
+    assert.equal(await repo.authorHasLiveSourcePage(author.id), false, `${backend.name}: no interactions`);
+    assert.equal(await repo.authorHasLiveSourcePage('no-such-author'), false, backend.name);
+
+    // A live own post never makes an author refreshable.
+    const own = await addInteraction('own-1', 'own-post', 'live');
+    assert.equal(await repo.authorHasLiveSourcePage(author.id), false, `${backend.name}: own posts do not count`);
+
+    const tomb = await addInteraction('gone-1', 'in-reply-to', 'tombstone');
+    assert.equal(await repo.authorHasLiveSourcePage(author.id), false, `${backend.name}: tombstones do not count`);
+
+    const live = await addInteraction('reply-1', 'in-reply-to', 'live');
+    assert.equal(await repo.authorHasLiveSourcePage(author.id), true, `${backend.name}: a live source page counts`);
+
+    assert.ok(live.page !== undefined && tomb.page !== undefined && own.page !== undefined);
+    await repo.updateSourcePage({ ...live.page, state: 'tombstone' });
+    assert.equal(
+      await repo.authorHasLiveSourcePage(author.id),
+      false,
+      `${backend.name}: tombstoning the last live page removes eligibility`,
+    );
+
+    const liveAgain = await addInteraction('reply-2', 'in-reply-to', 'live');
+    assert.equal(await repo.authorHasLiveSourcePage(author.id), true, backend.name);
+    assert.ok(liveAgain.page !== undefined);
   }
 });
 

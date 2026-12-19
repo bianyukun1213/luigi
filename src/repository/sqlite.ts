@@ -317,47 +317,23 @@ export class SqliteRepository implements Repository {
     return rows.map(toAuthor).sort(compareAuthors);
   }
 
-  async updateAuthor(author: AuthorRecord): Promise<void> {
-    await this.#write(() => {
-      const refresh = normalizedAuthorRefreshState(author.refresh);
-      const result = this.#db
-        .prepare(
-          `UPDATE authors SET
-             extension_id = ?, author_native_id = ?, author_identity = ?,
-             display_name = ?, handle = ?, profile_url = ?, avatar_url = ?,
-             avatar_version = ?,
-             last_refresh_attempt_at = ?, last_refresh_success_at = ?, next_refresh_at = ?,
-             refresh_failures = ?, last_refresh_error = ?, unavailable_at = ?,
-             updated_at = ?
-           WHERE id = ?`,
-        )
-        .run(
-          author.extensionId,
-          author.authorNativeId,
-          author.authorIdentity,
-          bindText(author.displayName),
-          bindText(author.handle),
-          bindText(author.profileUrl),
-          bindText(author.avatarUrl),
-          author.avatarVersion,
-          bindInstant(refresh.lastAttemptAt),
-          bindInstant(refresh.lastSuccessAt),
-          bindInstant(refresh.nextDueAt),
-          refresh.consecutiveFailures,
-          bindText(refresh.lastError),
-          bindInstant(refresh.unavailableAt),
-          toEpoch(this.#clock.now()),
-          author.id,
-        );
-      requireChanged(result, 'author', author.id);
-    });
-  }
-
   async listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]> {
     return this.#all(
       'SELECT * FROM interactions WHERE author_id = ? ORDER BY rowid',
       authorId,
     ).map(toInteraction);
+  }
+
+  async authorHasLiveSourcePage(authorId: string): Promise<boolean> {
+    const row = this.#one(
+      `SELECT 1 AS present
+         FROM interactions i
+         JOIN source_pages p ON p.interaction_id = i.id
+        WHERE i.author_id = ? AND i.kind != 'own-post' AND p.state = 'live'
+        LIMIT 1`,
+      authorId,
+    );
+    return row !== undefined;
   }
 
   async advanceAuthorAvatarVersion(

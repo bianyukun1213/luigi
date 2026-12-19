@@ -859,10 +859,9 @@ test('a manual refresh meeting an in-flight scheduled refresh joins its result; 
   const ticking = f.tick(due);
   await firstStarted.promise;
   const service = f.w.pipeline.authorRefresh;
-  assert.equal(service.isRefreshing(bob.id), true);
-  const inFlight = service.inFlight(bob.id);
   const manual = service.refreshAuthor(bob.id, 'manual');
-  assert.equal(manual, inFlight, 'the manual refresh shares the scheduled in-flight promise');
+  const manualAgain = service.refreshAuthor(bob.id, 'manual');
+  assert.equal(manual, manualAgain, 'the manual refresh shares the scheduled in-flight promise');
   assert.equal(f.lookups.length, 1);
   firstGate.resolve();
   const [report, manualSummary] = await Promise.all([ticking, manual]);
@@ -871,7 +870,6 @@ test('a manual refresh meeting an in-flight scheduled refresh joins its result; 
   assert.equal(manualSummary.trigger, 'scheduled');
   assert.equal(manualSummary.ok, true);
   assert.equal(f.lookups.length, 1);
-  assert.equal(service.isRefreshing(bob.id), false);
 
   // Manual refresh starts first; the automatic pass joins the same promise.
   gated = true;

@@ -174,31 +174,18 @@ export class InMemoryRepository implements Repository {
       .map((author) => copy(author));
   }
 
-  async updateAuthor(author: AuthorRecord): Promise<void> {
-    this.#require(this.#authors, author.id, 'author');
-    for (const existing of this.#authors.values()) {
-      if (
-        existing.id !== author.id &&
-        existing.extensionId === author.extensionId &&
-        existing.authorNativeId === author.authorNativeId
-      ) {
-        throw new UniqueViolationError(
-          'author',
-          `${author.extensionId} ${author.authorNativeId}`,
-        );
-      }
-    }
-    this.#authors.set(author.id, {
-      ...copy(author),
-      refresh: normalizedAuthorRefreshState(author.refresh),
-      updatedAt: this.#clock.now(),
-    });
-  }
-
   async listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]> {
     return [...this.#interactions.values()]
       .filter((interaction) => interaction.authorId === authorId)
       .map((interaction) => copy(interaction));
+  }
+
+  async authorHasLiveSourcePage(authorId: string): Promise<boolean> {
+    for (const interaction of this.#interactions.values()) {
+      if (interaction.authorId !== authorId || interaction.kind === 'own-post') continue;
+      if (this.#isLiveInteraction(interaction.id)) return true;
+    }
+    return false;
   }
 
   async advanceAuthorAvatarVersion(

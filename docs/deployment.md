@@ -259,23 +259,124 @@ credential.
 One durable author record is kept per `(extensionId, author native id)` when a
 non-own interaction is recorded with an extension-supplied native id. Every silo
 account of the extension shares the record, and the record remains after all of
-its source pages are tombstoned. It holds only the latest display name, handle
-and profile URL (absent when the latest observation omitted them); no alias
+its source pages are tombstoned. It holds the latest display name, handle and
+profile URL (absent when the latest observation omitted them), the latest
+uploaded `avatarUrl` and `avatarVersion`, and refresh bookkeeping; no alias
 history is stored. Own posts, refused observations and extensions without a
 native id create no author record. Interactions keep rendering their own
-profile snapshot.
+profile snapshot. Polls, source-page refetches and author refreshes fan changed
+profile text out to every live interaction snapshot of that author; tombstoned
+pages keep their snapshots, and presentation changes never stage Webmention
+redelivery. An author with no live source page is skipped by automatic refresh,
+manual refresh and avatar work.
 
 All routes sit under the configured admin root and use the existing
-`adminToken` header or cookie authentication. No new admin web page exists.
+`adminToken` header or browser-cookie authentication; missing or invalid
+authentication answers `401` with `{"error":"unauthorized"}`. No new admin web
+page exists.
 
 - `GET <admin root>/api/authors[?extension=<id>]` lists recorded authors in
   deterministic `(extensionId, authorNativeId)` order, optionally filtered to
-  one extension. Each entry is
-  `{"id":"…","extensionId":"…","authorNativeId":"…","authorIdentity":"…","displayName":"…","handle":null,"profileUrl":null,"createdAt":"…","updatedAt":"…"}`;
-  the response is `{"count":1,"authors":[…]}`. Absent profile values are
-  `null`.
+  one extension. `?extensionId=<id>` is accepted as an equivalent filter name;
+  a blank filter answers `400` with `{"error":"…"}`. The response is
+  `{"count":N,"authors":[…]}`. Each entry has this shape:
 
-The CLI reads the same route as a client of the running service:
+  ```json
+  {
+    "id": "…",
+    "extensionId": "mastodon",
+    "authorNativeId": "instance.example:123",
+    "authorIdentity": "mastodon:instance.example:123",
+    "displayName": "Bob",
+    "handle": "@bob@instance.example",
+    "profileUrl": "https://instance.example/@bob",
+    "avatarUrl": "https://avatars.example/avatars/….jpg",
+    "avatarVersion": 1,
+    "refresh": {
+      "state": "scheduled",
+      "lastAttemptAt": "2026-01-01T00:00:00.000Z",
+      "lastSuccessAt": "2026-01-01T00:00:00.000Z",
+      "nextDueAt": "2026-01-02T00:00:00.000Z",
+      "consecutiveFailures": 0,
+      "lastError": null,
+      "unavailableAt": null
+    },
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  }
+  ```
+
+  Optional strings and timestamps are `null` when absent. `avatarUrl` is the
+  last successfully uploaded public URL and stays in place when a later
+  observation omits an avatar candidate; `avatarVersion` advances only for new
+  avatar work. `refresh.nextDueAt` is the persisted next automatic refresh
+  time, and the other refresh fields are the last attempt, last success,
+  consecutive temporary-failure count, scrubbed last error and permanent
+  unavailable mark. `refresh.state` is `unavailable` when `unavailableAt` is
+  set, otherwise `retrying` while `consecutiveFailures` is positive, `never`
+  when both `nextDueAt` and `lastSuccessAt` are absent, and `scheduled`
+  otherwise. An account-wide retry-after cooldown can make the effective wake
+  time later than `nextDueAt`. Only `GET` and `HEAD` are accepted on this route;
+  other methods answer `405`.
+
+- `POST <admin root>/api/authors/refresh` takes the JSON body
+  `{"extensionId":"…","author":"…"}`. Both fields must be non-empty strings;
+  malformed JSON, a missing or blank field and any other invalid body answer
+  `400` with `{"error":"…"}`. Only `POST` is accepted; other methods answer
+  `405`. An unregistered extension answers `404` with
+  `{"error":"no extension registered: <id>"}`.
+
+  `author` is resolved only among the authors of that extension. It is matched
+  against the current author native id first, then the canonical author
+  identity, then the handle stored on the current author record. Historical
+  handles are never consulted. An unmatched reference answers `404` with
+  `{"error":"no author matches …"}`. A handle shared by several authors
+  answers `409` with
+  `{"error":"author reference … is ambiguous: …","candidates":[…]}`
+  where each candidate has the full listing entry shape above. No silo lookup
+  runs for an unknown or ambiguous reference.
+
+  A resolved request always answers `200` with the refresh summary, including
+  domain failures. The summary has these fields:
+
+  ```json
+  {
+    "ok": true,
+    "outcome": "updated",
+    "trigger": "manual",
+    "extensionId": "mastodon",
+    "authorId": "…",
+    "authorNativeId": "instance.example:123",
+    "authorIdentity": "mastodon:instance.example:123",
+    "updatedPages": 2,
+    "profileChanged": true,
+    "avatar": {
+      "outcome": "enqueued",
+      "mode": "upload",
+      "jobId": "…",
+      "version": 1
+    },
+    "reason": null,
+    "author": {"id": "…", "…": "the full listing entry shape"}
+  }
+  ```
+
+  `updatedPages` is the number of live interaction snapshots rewritten by text
+  profile fan-out; `profileChanged` reports whether the author's stored text
+  profile or a live snapshot needed that write. `avatar` is the author-level
+  avatar observation with `outcome` one of `enqueued`, `kept`, `cancelled`,
+  `discarded`, `none` or `skipped`, plus optional `mode`, `jobId`, `version`
+  and `reason`. `reason` is a string or `null`. `outcome` is `updated` or
+  `unchanged` with `ok:true`. An unavailable author, a temporary failure and a
+  rejected request (for example, an author with no live source page, no usable
+  silo account or no `fetchAuthorProfile` capability) return `200` with
+  `ok:false`, `outcome` respectively `unavailable`, `failed` or `rejected`,
+  and a `reason`. The request returns after profile text is written and author
+  avatar work is durably enqueued; avatar download and upload continue in the
+  background. Successful refreshes do not stage Webmention redelivery.
+
+The CLI commands are clients of the running service. `authors list` reads the
+listing route:
 
 ```sh
 node src/cli.ts authors list --config ./luigi.config.json
@@ -286,6 +387,23 @@ It prints one line per author as `<extensionId> <authorNativeId>
 <authorIdentity>` followed by `displayName="…"`, `handle="…"` and
 `profileUrl="…"` for whichever current values exist, in service order. An empty
 list prints `no authors`, or `no authors for <extension>` when filtered.
+
+`authors refresh <extension> <author> [--config <path>]` posts the two
+arguments to the refresh route; the author reference accepts a native id, a
+canonical author identity or a current stored handle. It prints one line:
+
+```text
+refreshed <extensionId> <authorNativeId> (<authorIdentity>) outcome=<outcome> updatedPages=<N> profileChanged=<true|false> avatar=outcome=<avatar-outcome>[:mode=<mode>][:version=<N>][ reason="<reason>"]
+```
+
+The prefix is `refreshed` and the exit status is `0` when the summary's `ok` is
+true (`outcome` is `updated` or `unchanged`). It is `refresh failed` and the
+exit status is `1` when `ok` is false (`outcome` is `unavailable`, `failed` or
+`rejected`); the failure reason is printed as `reason="…"` on stdout. An
+unknown or ambiguous reference is an HTTP error rather than a summary: the
+CLI writes the error to stderr, prints no stdout summary and exits `1` without
+running a refresh. Invalid arguments, a rejected admin token and an
+unreachable service also exit `1` with the problem on stderr.
 
 ## Account blocklist
 
