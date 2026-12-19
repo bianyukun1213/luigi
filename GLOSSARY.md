@@ -65,7 +65,7 @@ _Avoid_: interactor
 **author identity**: The comparable key `luigi` uses for the author of one **interaction** in own-action detection, deduplication, matching and the **account blocklist**. It is derived from the author's **author native id**, so a handle change leaves it unchanged. It stays internal; it is never the preferred visible author name.
 _Avoid_: username, display name, author profile
 
-**account blocklist**: The set of canonical **author identity** values denied in one **channel scope**. It is empty by default, so every non-private, non-own interaction is allowed. Matching is exact and case-sensitive against the extension's canonical author identity; entries are literal data, never patterns. Entries are managed through the core service, the admin API and CLI, stored in SQLite with creation timestamps, and take effect for newly observed interactions without a restart. Existing interactions, source pages, targets and deliveries are untouched.
+**account blocklist**: The set of canonical **author identity** values denied in one **channel scope**. It is empty by default, so every non-private, non-own interaction is allowed. Matching is exact and case-sensitive against the extension's canonical author identity; entries are literal data, never patterns. Entries are managed through the core service, the admin web UI, the admin API and the CLI, stored in SQLite with creation timestamps, and take effect for newly observed interactions without a restart. Existing interactions, source pages, targets and deliveries are untouched.
 _Avoid_: ban list, denylist, mute list, filter
 
 **author profile**: The presentation data an extension supplies for an author: optional display name, handle, profile URL and avatar. An author record holds the latest observed profile; each **interaction** keeps the profile snapshot its source page renders. Missing values fall back in the source page from display name to handle to **author identity**.
@@ -97,6 +97,14 @@ _Avoid_: retweet, share, reblog
 
 **syndication mapping**: A persisted pair of a copied post URL on a silo and the URL of the user's own-site post it syndicates. Target computation consults active mappings so an interaction on the copy reaches the own-site post. A mapping is active while a manual import or a discovery reading claims it.
 _Avoid_: link map, alias, original link
+
+## Admin terms
+
+**scheduled task**: One of the service's five recurring background passes: account polling, Webmention delivery, own-site discovery, author refresh, or avatar work. The admin Tasks tab shows each task's next check, next due time and last pass.
+_Avoid_: cron job, timer, worker
+
+**force full run**: An operator-requested pass of a **scheduled task** that sets aside its normal time gates, backoff, remembered negative results and `unavailable` marks so that all work the task's ordinary eligibility rules allow is handled immediately. It is opt-in, and eligibility, terminal delivery states and silo rate limits still apply.
+_Avoid_: force sync, hard refresh
 
 ## Terms pinned against prior-art overload
 
