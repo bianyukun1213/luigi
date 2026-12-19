@@ -98,6 +98,39 @@ export interface TelegramChatPhoto {
   readonly big_file_id?: string;
 }
 
+/** A Telegram sticker attachment. This extension never archives it. */
+export interface TelegramSticker {
+  readonly file_id: string;
+  readonly file_unique_id?: string;
+  readonly type?: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly is_animated?: boolean;
+  readonly is_video?: boolean;
+  readonly file_size?: number;
+}
+
+/** A Telegram document attachment. This extension never archives it. */
+export interface TelegramDocument {
+  readonly file_id: string;
+  readonly file_unique_id?: string;
+  readonly file_name?: string;
+  readonly mime_type?: string;
+  readonly file_size?: number;
+}
+
+/** A Telegram video attachment. This extension never archives it. */
+export interface TelegramVideo {
+  readonly file_id: string;
+  readonly file_unique_id?: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly duration?: number;
+  readonly file_name?: string;
+  readonly mime_type?: string;
+  readonly file_size?: number;
+}
+
 export interface TelegramChat {
   readonly id: number;
   readonly type: string;
@@ -139,6 +172,10 @@ export interface TelegramMessage {
   readonly caption?: string;
   readonly entities?: readonly TelegramMessageEntity[];
   readonly caption_entities?: readonly TelegramMessageEntity[];
+  readonly photo?: readonly TelegramPhotoSize[];
+  readonly sticker?: TelegramSticker;
+  readonly document?: TelegramDocument;
+  readonly video?: TelegramVideo;
   readonly message_thread_id?: number;
   readonly is_topic_message?: boolean;
   readonly is_automatic_forward?: boolean;
@@ -517,7 +554,7 @@ export function telegramClassify(
 ): Classification {
   void identity;
   if (item.kind === 'channel-post') return 'own-post';
-  if (item.kind === 'comment' && item.direct && contentText(item.message).trim() !== '') {
+  if (item.kind === 'comment' && item.direct && commentText(item.message).trim() !== '') {
     return 'in-reply-to';
   }
   return null;
@@ -575,7 +612,7 @@ export function telegramNormalize(
           },
         }
       : {}),
-    body: contentText(message),
+    body: commentText(message),
     siloUrl: messageUrl(message),
     publishedAt: new Date(message.date * 1_000),
     links,
@@ -1018,11 +1055,16 @@ function keyOf(chatId: number, id: number): string {
 
 // -- pure normalization helpers ----------------------------------------------
 
-/**
- * The selected body text: the first of `text` and `caption` that contains a
- * non-whitespace character. The selected string is preserved as authored.
- */
+/** The previous channel-post and automatic-forward content rule. */
 function contentText(content: { readonly text?: string; readonly caption?: string }): string {
+  return content.text ?? content.caption ?? '';
+}
+
+/**
+ * Comment-only body selection: the first of `text` and `caption` that contains
+ * a non-whitespace character. The selected string is preserved as authored.
+ */
+function commentText(content: { readonly text?: string; readonly caption?: string }): string {
   if (content.text !== undefined && content.text.trim() !== '') return content.text;
   if (content.caption !== undefined && content.caption.trim() !== '') return content.caption;
   return '';
