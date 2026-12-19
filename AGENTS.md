@@ -4,7 +4,7 @@
 
 ### Issue tracker
 
-Active issues and specs live as markdown files under `.scratch/`; completed and superseded feature dossiers live under `archive/`. See `docs/agents/issue-tracker.md`.
+Issues live in this repo's GitHub Issues (`bianyukun1213/luigi`) and are managed with `gh`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

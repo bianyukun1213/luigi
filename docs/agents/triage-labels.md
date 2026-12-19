@@ -9,15 +9,7 @@ The skills speak in terms of five canonical triage roles. This file maps those r
 | `ready-for-agent`          | `ready-for-agent`    | Fully specified, ready for an AFK agent  |
 | `ready-for-human`          | `ready-for-human`    | Requires human implementation            |
 | `wontfix`                  | `wontfix`            | Will not be actioned                     |
-| (closed)                   | `done`               | Implemented, reviewed, and committed     |
 
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
 Edit the right-hand column to match whatever vocabulary you actually use.
-
-Because this repo's tracker is local markdown, a "label" is the value on the
-`Status:` line near the top of the issue file, not a GitHub label.
-
-Completed specs also use `done`. Archived records may use `superseded` when a
-later ADR or spec replaced their rule. Active frontier scans read only
-`.scratch/`; `archive/` holds history.

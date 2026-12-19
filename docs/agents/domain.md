@@ -2,17 +2,6 @@
 
 How the engineering skills should consume this repo's domain documentation when exploring the codebase.
 
-## Layout
-
-This repo is **single-context**: one glossary and one ADR directory at the root.
-
-```
-/
-├── GLOSSARY.md
-├── docs/adr/
-└── docs/agents/
-```
-
 `bridgy-main/` is vendored upstream Bridgy source and is untracked. The domain
 docs describe `luigi` itself; they say nothing about code inside `bridgy-main/`.
 
@@ -23,6 +12,34 @@ docs describe `luigi` itself; they say nothing about code inside `bridgy-main/`.
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
+
+## File structure
+
+Single-context repo (most repos):
+
+```
+/
+├── GLOSSARY.md
+├── docs/adr/
+│   ├── 0001-event-sourced-orders.md
+│   └── 0002-postgres-for-write-model.md
+└── src/
+```
+
+Multi-context repo (presence of `GLOSSARY-MAP.md` at the root):
+
+```
+/
+├── GLOSSARY-MAP.md
+├── docs/adr/                          ← system-wide decisions
+└── src/
+    ├── ordering/
+    │   ├── GLOSSARY.md
+    │   └── docs/adr/                  ← context-specific decisions
+    └── billing/
+        ├── GLOSSARY.md
+        └── docs/adr/                  ← context-specific decisions
+```
 
 ## Use the glossary's vocabulary
 
