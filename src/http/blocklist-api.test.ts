@@ -23,7 +23,7 @@ function runningBlocklistService(t: TestContext) {
     service: { deliveryIntervalMs: 60_000 },
     extensions: ({ items }) => ({
       extension: fakeExtension({ id: 'fake', items }),
-      chat: fakeExtension({ id: 'chat' }),
+      chat: fakeExtension({ id: 'chat', supportsExtensionWideBlocklist: true }),
       social: fakeExtension({ id: 'social' }),
       'social-work': fakeExtension({ id: 'social-work' }),
     }),
@@ -162,6 +162,129 @@ test('the admin blocklist API lists, adds, filters and removes entries through t
       (listed) => listed.scope === 'chat:channel:-1001111',
     ),
     false,
+  );
+});
+
+test('the admin blocklist API manages extension-wide entries for a supporting extension alongside per-channel rows and rejects other extensions wildcard scopes', async (t) => {
+  const logger = new CollectingLogger();
+  const { service, base } = await runningBlocklistService(t).start({ service: { logger } });
+  const author = 'chat:501';
+  const wildcardScope = 'chat:*';
+
+  const added = await post(base, { scope: wildcardScope, authorIdentity: author });
+  assert.equal(added.status, 200);
+  const wildcardEntry: EntryJson = {
+    scope: wildcardScope,
+    extensionId: 'chat',
+    channelKey: '*',
+    authorIdentity: author,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+  assert.deepEqual(added.body, { entry: wildcardEntry });
+  const addedLogs = logger.entries.filter((entry) => entry.message === 'account blocklist entry added');
+  assert.equal(addedLogs.length, 1);
+  assert.deepEqual(addedLogs[0]?.data, {
+    channelScope: wildcardScope,
+    extensionId: 'chat',
+    channelKey: '*',
+    authorIdentity: author,
+  });
+
+  // Repeating the add is idempotent and keeps the original creation time.
+  const duplicate = await post(base, { scope: wildcardScope, authorIdentity: author });
+  assert.equal(duplicate.status, 200);
+  assert.deepEqual(duplicate.body, { entry: wildcardEntry });
+  assert.equal(
+    logger.entries.filter((entry) => entry.message === 'account blocklist entry added').length,
+    1,
+  );
+
+  // The per-channel row for the same author stays a separate, independent row.
+  const exactScope = 'chat:channel:-1001111';
+  const exact = await post(base, { scope: exactScope, authorIdentity: author });
+  assert.equal(exact.status, 200);
+  assert.equal((exact.body as { entry: EntryJson }).entry.channelKey, 'channel:-1001111');
+  assert.deepEqual(
+    (exact.body as { entry: EntryJson }).entry.scope,
+    exactScope,
+  );
+
+  const all = await list(base);
+  assert.equal(all.status, 200);
+  assert.deepEqual(
+    all.body.entries.map((entry: EntryJson) => `${entry.scope} ${entry.authorIdentity}`),
+    [`chat:* ${author}`, `${exactScope} ${author}`],
+  );
+  const filtered = await list(
+    base,
+    `?${new URLSearchParams({ scope: wildcardScope }).toString()}`,
+  );
+  assert.equal(filtered.status, 200);
+  assert.equal(filtered.body.count, 1);
+  assert.deepEqual(filtered.body.entries, [wildcardEntry]);
+  const exactFiltered = await list(
+    base,
+    `?${new URLSearchParams({ scope: exactScope }).toString()}`,
+  );
+  assert.equal(exactFiltered.status, 200);
+  assert.deepEqual(
+    exactFiltered.body.entries.map((entry: EntryJson) => entry.scope),
+    [exactScope],
+  );
+
+  // Removing only the wildcard leaves the per-channel entry in place.
+  const removed = await remove(base, wildcardScope, author);
+  assert.equal(removed.status, 200);
+  assert.deepEqual(removed.body, { removed: true });
+  const removedAgain = await remove(base, wildcardScope, author);
+  assert.equal(removedAgain.status, 200);
+  assert.deepEqual(removedAgain.body, { removed: false });
+  const afterRemoval = await list(base);
+  assert.deepEqual(
+    afterRemoval.body.entries.map((entry: EntryJson) => entry.scope),
+    [exactScope],
+  );
+  const removedLogs = logger.entries.filter((entry) => entry.message === 'account blocklist entry removed');
+  assert.equal(removedLogs.length, 1);
+  assert.deepEqual(removedLogs[0]?.data, {
+    channelScope: wildcardScope,
+    extensionId: 'chat',
+    channelKey: '*',
+    authorIdentity: author,
+    removed: true,
+  });
+  assert.equal(JSON.stringify(logger.entries).includes(ADMIN_TOKEN), false);
+
+  // Wildcard input for every other registered extension is rejected with the
+  // ordinary validation error for add, filter and remove, and writes nothing.
+  const countBeforeRejections = (await list(base)).body.count;
+  for (const extensionId of ['social', 'social-work']) {
+    const scope = `${extensionId}:*`;
+    const rejectedAdd = await post(base, { scope, authorIdentity: 'user:1' });
+    assert.equal(rejectedAdd.status, 400, `add ${scope}`);
+    assert.match(String(rejectedAdd.body.error), /extension-wide/i);
+    assert.ok(String(rejectedAdd.body.error).includes(scope), `error names ${scope}`);
+    const rejectedFilter = await list(
+      base,
+      `?${new URLSearchParams({ scope }).toString()}`,
+    );
+    assert.equal(rejectedFilter.status, 400, `filter ${scope}`);
+    assert.match(String(rejectedFilter.body.error), /extension-wide/i);
+    const rejectedRemove = await remove(base, scope, 'user:1');
+    assert.equal(rejectedRemove.status, 400, `remove ${scope}`);
+    assert.match(String(rejectedRemove.body.error), /extension-wide/i);
+  }
+  assert.equal((await list(base)).body.count, countBeforeRejections);
+  assert.equal(
+    (await service.repository.listBlocklistEntries({ channelKey: '*' })).length,
+    0,
+    'no rejected wildcard input stored a wildcard row',
+  );
+  assert.deepEqual(
+    (await service.repository.listBlocklistEntries()).map(
+      (entry) => `${entry.scope.extensionId}:${entry.scope.channelKey} ${entry.authorIdentity}`,
+    ),
+    [`chat:channel:-1001111 ${author}`],
   );
 });
 

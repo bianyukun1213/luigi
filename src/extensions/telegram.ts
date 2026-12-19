@@ -62,6 +62,9 @@ export const TELEGRAM_CAPABILITIES: Capabilities = {
   // There is no per-message lookup on the Bot API, so the core keeps the
   // stored snapshot of a source-page interaction.
   supportsSingleItemFetch: false,
+  // Telegram accepts the extension-wide blocklist scope `telegram:*` in
+  // operator management; every broadcast channel shares that one entry.
+  supportsExtensionWideBlocklist: true,
 };
 
 export const DEFAULT_TELEGRAM_LONG_POLL_SECONDS = 10;

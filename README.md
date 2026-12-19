@@ -123,7 +123,10 @@ set `extensions.telegram.apiBaseUrl`.
 The link printed by `luigi link` opens the admin web UI on the configured
 listener. Its tabs show Accounts, Interactions, Mappings, Own sites, Blocklist,
 and Tasks; an interaction view explains its targets, delivery state, and resend
-controls. The operator reference describes
+controls. The Blocklist tab and the shared admin API and CLI manage per-channel
+entries and extension-wide entries such as `telegram:*`, which refuses an
+author's newly observed Telegram comments in every tracked channel. The operator
+reference describes
 [account blocklist management](docs/deployment.md#account-blocklist),
 [authors and refresh](docs/deployment.md#authors),
 [source pages and admin views](docs/deployment.md#source-pages-and-admin-views),

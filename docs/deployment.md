@@ -408,12 +408,15 @@ unreachable service also exit `1` with the problem on stderr.
 ## Account blocklist
 
 Each **channel scope** can carry an account blocklist of exact canonical
-**author identity** values. The account blocklist is the only author-level
-admission rule: every public interaction is allowed unless its author is listed
-in the interaction's channel scope. Own posts remain subjects and never become
-source pages; non-public refusal and Telegram direct-comment eligibility (a
-verified immediate parent) remain separate gates ahead of the blocklist. The
-blocklist is empty by default, and no entries are
+**author identity** values. An extension can also accept an **extension-wide
+blocklist entry**, stored in the same `account_blocklist` table under the
+reserved native channel key `*` and written `<extensionId>:*`. The account
+blocklist is the only author-level admission rule: every public interaction is
+allowed unless its author is listed in the interaction's channel scope or in an
+extension-wide entry for the interaction's extension. Own posts remain subjects
+and never become source pages; non-public refusal and Telegram direct-comment
+eligibility (a verified immediate parent) remain separate gates ahead of the
+blocklist. The blocklist is empty by default, and no entries are
 seeded on upgrade, so public interactions authored by the connected account
 propagate unless its author identity is listed. There are no JSON configuration
 keys for it. SQLite is the single source of truth, and the fresh schema
@@ -430,6 +433,38 @@ Only an omitted key falls back to the account identity; a supplied key must be
 a non-empty string, and a supplied blank key is rejected.
 Scopes are independent of the current bot connection; disconnecting,
 reconnecting or replacing the account preserves every entry.
+
+### Extension-wide entries
+
+Telegram accepts the canonical extension-wide scope `telegram:*` for add,
+remove, filter and list management. Its row has the ordinary blocklist shape:
+extension id `telegram`, native channel key `*`, the canonical author identity
+and a creation time. Adding it immediately refuses that author identity's newly
+observed direct comments in every Telegram broadcast channel tracked by the
+instance, including channels tracked later. The author identity match remains
+exact and case-sensitive: for example `telegram:520334623` matches only that
+numeric user id. A per-channel Telegram entry such as
+`telegram:channel:-1001111` remains supported and keeps covering only its own
+channel, independently of the extension-wide entry.
+
+Telegram is the only built-in extension that accepts wildcard management input.
+Wildcard scopes for Mastodon and every other extension (`mastodon:*`, a
+configured alias such as `mastodon-work:*`, or any other `<extensionId>:*`) are
+rejected with the ordinary validation error (`400` through the admin API and
+CLI, an HTML `400` on the Blocklist page) and store nothing. Mastodon's
+account-scoped entries continue to work unchanged. Admission consults an
+extension-wide entry only for the interaction's own extension: an entry under
+one extension never matches another extension's identically named author, and
+another author is never affected.
+
+Extension-wide blocking is prospective, exactly like a per-channel entry.
+Adding or removing `telegram:*` never modifies an already-recorded interaction,
+its source page, ETag, targets or delivery state and triggers no resend. Those
+records keep updating, retrying and delivering through their ordinary
+lifecycle. A refused new observation creates no interaction record, source
+page, target, author record, avatar job or Webmention. Removing the entry lets
+later observations propagate; it does not backfill comments refused while the
+entry existed.
 
 Entries match the extension's canonical author identity exactly and
 case-sensitively: for example `telegram:520334623` or
@@ -462,8 +497,12 @@ blocklist.
   `telegram:<personal user id>`; blocking one never blocks the other. The scope
   is per channel, `telegram:channel:<channelChatId>` (for example
   `telegram:channel:-1001111`), so add an entry in each channel where you want
-  bot-authored or personal-authored comments suppressed. A bot comment in one
-  channel stays unaffected by an entry under another channel's scope.
+  bot-authored or personal-authored comments suppressed, or add the
+  extension-wide scope `telegram:*` to cover every tracked Telegram channel at
+  once, including channels tracked later. A bot comment in one channel stays
+  unaffected by an entry under another channel's scope. The connected bot's
+  identity and your personal identity remain separate entries under either
+  scope.
 
 The blocklist is prospective. Add entries intended to suppress future
 self-interactions before the first poll under this policy: a later entry leaves
@@ -483,14 +522,19 @@ JSON clients and the CLI.
   deterministic `(extensionId, channelKey, authorIdentity)` order, optionally
   filtered to one channel scope:
   `{"count":1,"entries":[{"scope":"telegram:channel:-1001111","extensionId":"telegram","channelKey":"channel:-1001111","authorIdentity":"telegram:520334623","createdAt":"2026-01-01T00:00:00.000Z"}]}`.
+  Filtering by `scope=telegram:*` returns only the extension-wide entries.
 - `POST <admin root>/api/blocklist` with JSON `{"scope":"...","authorIdentity":"..."}`
   stores the entry idempotently and returns `{"entry":{...}}` in the same entry
   shape. The scope's extension id must be registered in the running service's
   configured registry. Adding an existing tuple returns the existing entry
-  with its original creation time.
+  with its original creation time. Posting `{"scope":"telegram:*","authorIdentity":"telegram:520334623"}`
+  stores the extension-wide entry. A wildcard scope for any other registered
+  extension is rejected with `400` and writes nothing.
 - `DELETE <admin root>/api/blocklist?scope=...&authorIdentity=...` removes the
   entry and answers `{"removed":true}`, or `{"removed":false}` when no such row
-  existed. Repeating an add or remove is harmless.
+  existed. Repeating an add or remove is harmless. Deleting `telegram:*` removes
+  only the extension-wide entry; per-channel entries for the same author stay
+  stored.
 
 Malformed JSON, missing or blank fields, malformed scopes and unknown extension
 ids answer `400` with an error message and perform no write. Unsupported
@@ -506,6 +550,9 @@ node src/cli.ts blocklist add 'telegram:channel:-1001111' 'telegram:520334623' -
 node src/cli.ts blocklist list 'telegram:channel:-1001111' --config ./luigi.config.json
 node src/cli.ts blocklist list --config ./luigi.config.json
 node src/cli.ts blocklist remove 'telegram:channel:-1001111' 'telegram:520334623' --config ./luigi.config.json
+node src/cli.ts blocklist add 'telegram:*' 'telegram:520334623' --config ./luigi.config.json
+node src/cli.ts blocklist list 'telegram:*' --config ./luigi.config.json
+node src/cli.ts blocklist remove 'telegram:*' 'telegram:520334623' --config ./luigi.config.json
 ```
 
 `blocklist list [<scope>]` prints one line per entry as
@@ -535,6 +582,14 @@ the blocklist reason, and logs `interaction produces no Webmention` with
 existing reason, precedence and log/examined fields and carry no
 `channelScope`; only blocklist refusals carry it. There is no separate
 own-action refusal reason.
+
+The same admin API, CLI and UI validation apply to `telegram:*`: add, list,
+filter and remove accept it for Telegram. A wildcard scope for any other
+extension exits the CLI non-zero with the service's validation message and
+stores nothing. Removing only `telegram:*` leaves per-channel rows in place; a
+refusal caused by either kind of entry carries the interaction's own
+`channelScope` (`telegram:channel:<channelChatId>`) in the examined explanation
+and log, with the unchanged reason `author is blocklisted for this channel`.
 
 Blocking is prospective. Adding an entry does not delete or alter existing
 interactions, source pages, targets or delivery states and triggers no resend;
@@ -705,7 +760,7 @@ by the existing `item classified as nothing` log entry; they create no
 interaction, source page, target, avatar job, or delivery. A direct comment
 authored by the bot itself is an ordinary `in-reply-to` candidate and
 propagates unless the bot's author identity is listed in that channel's
-blocklist; a nested reply authored by the bot is classified as nothing by the
+blocklist or in the extension-wide `telegram:*` entry; a nested reply authored by the bot is classified as nothing by the
 extension. Channel post URLs are recognized in both
 `t.me/<channel>/<id>` and private
 `t.me/c/<channel>/<id>` form, so a
@@ -768,7 +823,11 @@ any disabled or credential-re-entry state with its reason. The own-sites view
 at `<admin root>/own-sites` lists the configured `ownSites`. Accounts and own
 sites are read-only in the browser; connect and disconnect accounts from the
 CLI. The Blocklist tab at `<admin root>/blocklist` manages the account blocklist
-through server-rendered add, remove and filter forms.
+through server-rendered add, remove and filter forms. It lists and filters
+extension-wide entries such as `telegram:*` beside per-channel entries; the
+existing add and per-row remove forms carry the canonical wildcard scope like
+any other row. A submitted wildcard scope for another extension re-renders the
+page as an HTML `400` naming the problem and writes nothing.
 
 `<admin root>/interactions` lists what `luigi` examined and delivered, and each
 interaction's view shows every target with its delivery state, attempts, last
@@ -946,7 +1005,10 @@ The operational events are:
   `reason` (for example, `not public on the silo` or
   `author is blocklisted for this channel`), along with `kind`, `authorIdentity`,
   and silo URL. A blocklist refusal additionally carries `channelScope`; the
-  non-public refusal carries no `channelScope`.
+  non-public refusal carries no `channelScope`. A refusal caused by an
+  extension-wide entry still reports the interaction's own channel scope
+  (`telegram:channel:<channelChatId>`); the wildcard is the stored management
+  scope, not a separate refusal reason or examined scope.
   `interaction produced no targets` records a
   propagatable interaction whose links and active mappings reach no configured
   own site, with `siloAccountId`, `extensionId`, `siloItemId`, `siloUrl`, and
@@ -965,7 +1027,9 @@ The operational events are:
   Blocklist management logs `account blocklist entry added` only when a row is
   inserted, and `account blocklist entry removed` only when a row is deleted,
   with the canonical `channelScope`, `extensionId`, `channelKey`, and
-  `authorIdentity`; a removal carries `removed: true`. Duplicate adds and
+  `authorIdentity`; a removal carries `removed: true`. An extension-wide entry
+  logs `channelScope: "telegram:*"`, `extensionId: "telegram"` and
+  `channelKey: "*"`. Duplicate adds and
   missing removals are no-ops that emit no lifecycle event.
 - **Delivery attempts.** Every attempt ends with an `info` event named
   `delivery attempt`. It carries `targetId`, source-page id/opaque id/source

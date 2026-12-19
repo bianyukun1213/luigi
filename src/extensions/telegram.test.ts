@@ -778,6 +778,11 @@ test('the Telegram extension declares a paste-bot-token flow with admin instruct
   assert.equal(extension.capabilities.canEnumerateReactions, false);
   assert.equal(extension.capabilities.canBackfillHistory, false);
   assert.equal(extension.capabilities.supportsSingleItemFetch, false);
+  assert.equal(
+    extension.capabilities.supportsExtensionWideBlocklist,
+    true,
+    'Telegram accepts the extension-wide blocklist scope telegram:*',
+  );
   assert.deepEqual(extension.pollBounds, TELEGRAM_POLL_BOUNDS);
   assert.ok(TELEGRAM_POLL_BOUNDS.minMs < TELEGRAM_POLL_BOUNDS.maxMs);
 

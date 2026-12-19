@@ -722,6 +722,16 @@ export class InMemoryRepository implements Repository {
     return this.#blocklistEntries.has(this.#blocklistKey(key));
   }
 
+  async isBlocklistedIncludingExtensionWide(key: BlocklistEntryKey): Promise<boolean> {
+    if (this.#blocklistEntries.has(this.#blocklistKey(key))) return true;
+    return this.#blocklistEntries.has(
+      this.#blocklistKey({
+        scope: { extensionId: key.scope.extensionId, channelKey: '*' },
+        authorIdentity: key.authorIdentity,
+      }),
+    );
+  }
+
   #blocklistKey(key: BlocklistEntryKey): string {
     return [key.scope.extensionId, key.scope.channelKey, key.authorIdentity].join(SEP);
   }

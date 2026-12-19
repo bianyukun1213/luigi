@@ -35,10 +35,10 @@ _Avoid_: plugin, adapter, driver, connector
 **silo account**: One authenticated identity on one silo, such as a Mastodon account on one instance or a Telegram bot with access to one channel. A silo account is what `luigi` polls.
 _Avoid_: source, connection, profile
 
-**channel scope**: The extension id plus a stable native channel key, written `<extensionId>:<channelKey>`. It identifies the channel or account whose per-scope **account blocklist** entries are stored, independently of the current silo account connection. A Telegram broadcast channel has its own scope; its linked discussion group has none.
+**channel scope**: The extension id plus a stable native channel key, written `<extensionId>:<channelKey>`. It identifies the channel or account whose per-scope **account blocklist** entries are stored, independently of the current silo account connection. A Telegram broadcast channel has its own scope; its linked discussion group has none. The reserved native channel key `*` belongs to an **extension-wide blocklist entry** and has no channel scope of its own.
 _Avoid_: channel, chat scope, bot account
 
-**extension-wide blocklist entry**: An **account blocklist** entry for one author identity that applies in every **channel scope** of one extension. Telegram represents it with the scope `telegram:*` and lets an author add or remove it for themselves through a private-chat command.
+**extension-wide blocklist entry**: An **account blocklist** entry for one author identity that applies in every **channel scope** of one extension. It is stored in the same account blocklist under the reserved native channel key `*` with the ordinary entry shape and creation time. Telegram represents it with the scope `telegram:*`; operators manage it through the existing blocklist page, API and CLI, and Telegram authors can add or remove it for themselves through a private-chat command.
 _Avoid_: global blocklist, author preference
 
 **user**: The one person a `luigi` instance serves: the person who runs it and who connects its **silo accounts**. A user may have several silo accounts across several silos.

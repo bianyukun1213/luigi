@@ -35,7 +35,7 @@ function runningBlocklistCli(t: TestContext) {
     service: { deliveryIntervalMs: 60_000 },
     extensions: ({ items }) => ({
       extension: fakeExtension({ id: 'fake', items }),
-      chat: fakeExtension({ id: 'chat' }),
+      chat: fakeExtension({ id: 'chat', supportsExtensionWideBlocklist: true }),
       social: fakeExtension({ id: 'social' }),
       'social-work': fakeExtension({ id: 'social-work' }),
     }),
@@ -510,4 +510,105 @@ test('blocklist CLI commands follow the configured admin base path', async (t) =
   );
   assert.equal(empty.code, 0, empty.stderr);
   assert.equal(empty.stdout, 'no blocklist entries for chat:channel:-1001111\n');
+});
+
+test('blocklist add, list and remove accept a supporting extension wildcard while wildcard scopes for other extensions exit non-zero and write nothing', async (t) => {
+  const running = runningBlocklistCli(t);
+  const { configPath, service } = await running.start();
+  const author = 'chat:501';
+  const wildcardScope = 'chat:*';
+  const exactScope = 'chat:channel:-1001111';
+
+  const added = await cli(
+    ['blocklist', 'add', wildcardScope, author, '--config', configPath],
+    { cwd: running.directory },
+  );
+  assert.equal(added.code, 0, added.stderr);
+  assert.equal(added.stdout, `added blocklist entry ${wildcardScope} ${author}\n`);
+  assert.equal(added.stderr, '');
+
+  const duplicate = await cli(
+    ['blocklist', 'add', wildcardScope, `  ${author}  `, '--config', configPath],
+    { cwd: running.directory },
+  );
+  assert.equal(duplicate.code, 0, duplicate.stderr);
+  assert.equal(duplicate.stdout, `added blocklist entry ${wildcardScope} ${author}\n`);
+
+  const exact = await cli(
+    ['blocklist', 'add', exactScope, author, '--config', configPath],
+    { cwd: running.directory },
+  );
+  assert.equal(exact.code, 0, exact.stderr);
+  assert.equal(exact.stdout, `added blocklist entry ${exactScope} ${author}\n`);
+
+  const listedAll = await cli(['blocklist', 'list', '--config', configPath], {
+    cwd: running.directory,
+  });
+  assert.equal(listedAll.code, 0, listedAll.stderr);
+  assert.equal(listedAll.stdout, `${wildcardScope} ${author}\n${exactScope} ${author}\n`);
+
+  const listedWildcard = await cli(
+    ['blocklist', 'list', wildcardScope, '--config', configPath],
+    { cwd: running.directory },
+  );
+  assert.equal(listedWildcard.code, 0, listedWildcard.stderr);
+  assert.equal(listedWildcard.stdout, `${wildcardScope} ${author}\n`);
+
+  const removed = await cli(
+    ['blocklist', 'remove', wildcardScope, author, '--config', configPath],
+    { cwd: running.directory },
+  );
+  assert.equal(removed.code, 0, removed.stderr);
+  assert.equal(removed.stdout, `removed blocklist entry ${wildcardScope} ${author}\n`);
+  const removedAgain = await cli(
+    ['blocklist', 'remove', wildcardScope, author, '--config', configPath],
+    { cwd: running.directory },
+  );
+  assert.equal(removedAgain.code, 0, removedAgain.stderr);
+  assert.equal(
+    removedAgain.stdout,
+    `no blocklist entry for ${wildcardScope} ${author}\n`,
+  );
+
+  const listedExact = await cli(
+    ['blocklist', 'list', exactScope, '--config', configPath],
+    { cwd: running.directory },
+  );
+  assert.equal(listedExact.code, 0, listedExact.stderr);
+  assert.equal(
+    listedExact.stdout,
+    `${exactScope} ${author}\n`,
+    'removing only the extension-wide entry leaves the per-channel entry in place',
+  );
+  assert.deepEqual(
+    (await service.repository.listBlocklistEntries()).map(
+      (entry) => `${entry.scope.extensionId}:${entry.scope.channelKey} ${entry.authorIdentity}`,
+    ),
+    [`chat:channel:-1001111 ${author}`],
+  );
+
+  const rejectedCases: readonly { readonly argv: readonly string[]; readonly scope: string }[] = [
+    { argv: ['blocklist', 'add', 'social:*', '@bob@example.social'], scope: 'social:*' },
+    { argv: ['blocklist', 'list', 'social:*'], scope: 'social:*' },
+    {
+      argv: ['blocklist', 'remove', 'social:*', '@bob@example.social'],
+      scope: 'social:*',
+    },
+    { argv: ['blocklist', 'add', 'social-work:*', '@bob@example.social'], scope: 'social-work:*' },
+    { argv: ['blocklist', 'list', 'social-work:*'], scope: 'social-work:*' },
+  ];
+  for (const { argv, scope } of rejectedCases) {
+    const result = await cli([...argv, '--config', configPath], { cwd: running.directory });
+    assert.equal(result.code, 1, argv.join(' '));
+    assert.equal(result.stdout, '', `${argv.join(' ')} prints no success confirmation`);
+    assert.match(result.stderr, /extension-wide/i, `${argv.join(' ')}: ${result.stderr}`);
+    assert.ok(result.stderr.includes(scope), `${argv.join(' ')} names ${scope}: ${result.stderr}`);
+  }
+  assert.deepEqual(
+    (await service.repository.listBlocklistEntries()).map(
+      (entry) => `${entry.scope.extensionId}:${entry.scope.channelKey} ${entry.authorIdentity}`,
+    ),
+    [`chat:channel:-1001111 ${author}`],
+    'rejected CLI wildcard input stored nothing',
+  );
 });

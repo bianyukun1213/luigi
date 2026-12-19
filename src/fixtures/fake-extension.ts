@@ -47,6 +47,8 @@ export interface FakeExtensionOptions {
   readonly log?: RecordingLog;
   readonly credentialFlow?: CredentialFlow;
   readonly capabilities?: Capabilities;
+  /** Whether this fixture accepts extension-wide blocklist management input. */
+  readonly supportsExtensionWideBlocklist?: boolean;
   readonly pollBounds?: PollBounds;
   /** URLs `fetchItems` asks the injected client for. Requires an injected `fetch`. */
   readonly fetchedUrls?: readonly string[];
@@ -103,6 +105,9 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
       canEnumerateReactions: true,
       canBackfillHistory: true,
       supportsSingleItemFetch: true,
+      ...(options.supportsExtensionWideBlocklist === true
+        ? { supportsExtensionWideBlocklist: true }
+        : {}),
     },
     pollBounds: options.pollBounds ?? { minMs: 60_000, maxMs: 3_600_000 },
     log,
