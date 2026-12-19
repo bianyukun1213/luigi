@@ -30,6 +30,7 @@ import type {
   InteractionRecord,
   ListAccountBlocklistOptions,
   ListAuthorsOptions,
+  ListRegistrationLedgerOptions,
   ListSyndicationMappingsOptions,
   NewAuthor,
   NewAvatarJob,
@@ -39,12 +40,20 @@ import type {
   NewSyndicationMapping,
   NewTarget,
   Repository,
+  RegistrationLedgerEntryRecord,
+  RegistrationLedgerKey,
   SiloAccountRecord,
   SourcePageRecord,
   SyndicationMappingRecord,
   TargetRecord,
 } from './interface.ts';
-import { AVATAR_JOB_MODES, compareAccountBlocklistEntries, compareAuthors } from './interface.ts';
+import {
+  AVATAR_JOB_MODES,
+  assertRecordableRegistrationKey,
+  compareAccountBlocklistEntries,
+  compareAuthors,
+  compareRegistrationLedgerEntries,
+} from './interface.ts';
 import { SCHEMA_VERSION, initializeSchema } from './schema.ts';
 import type { Row } from './sqlite-values.ts';
 import {
@@ -1187,6 +1196,86 @@ export class SqliteRepository implements Repository {
     return row !== undefined;
   }
 
+  // -- extension registration ledger -----------------------------------------
+
+  async listRegistrationLedgerEntries(
+    options: ListRegistrationLedgerOptions = {},
+  ): Promise<RegistrationLedgerEntryRecord[]> {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (options.extensionId !== undefined) {
+      clauses.push('extension_id = ?');
+      params.push(options.extensionId);
+    }
+    if (options.identityAccount !== undefined) {
+      clauses.push('identity_account = ?');
+      params.push(options.identityAccount);
+    }
+    const where = clauses.length === 0 ? '' : ` WHERE ${clauses.join(' AND ')}`;
+    return this.#all(`SELECT * FROM extension_registration_ledger${where}`, ...params)
+      .map(toRegistrationLedgerEntry)
+      .sort(compareRegistrationLedgerEntries);
+  }
+
+  async getRegistrationLedgerEntry(
+    key: RegistrationLedgerKey,
+  ): Promise<RegistrationLedgerEntryRecord | undefined> {
+    const row = this.#one(
+      `SELECT * FROM extension_registration_ledger
+        WHERE extension_id = ? AND identity_account = ? AND registration_key = ?`,
+      key.extensionId,
+      key.identityAccount,
+      key.registrationKey,
+    );
+    return row === undefined ? undefined : toRegistrationLedgerEntry(row);
+  }
+
+  async addRegistrationLedgerEntry(
+    key: RegistrationLedgerKey,
+  ): Promise<RegistrationLedgerEntryRecord> {
+    assertRecordableRegistrationKey(key.registrationKey);
+    return this.#write(() => {
+      this.#db
+        .prepare(
+          `INSERT OR IGNORE INTO extension_registration_ledger
+             (extension_id, identity_account, registration_key, created_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .run(
+          key.extensionId,
+          key.identityAccount,
+          key.registrationKey,
+          toEpoch(this.#clock.now()),
+        );
+      const row = this.#one(
+        `SELECT * FROM extension_registration_ledger
+          WHERE extension_id = ? AND identity_account = ? AND registration_key = ?`,
+        key.extensionId,
+        key.identityAccount,
+        key.registrationKey,
+      );
+      return this.#must(
+        row === undefined ? undefined : toRegistrationLedgerEntry(row),
+        'registration ledger entry',
+        `${key.extensionId} ${key.identityAccount} ${key.registrationKey}`,
+      );
+    });
+  }
+
+  async removeRegistrationLedgerEntry(key: RegistrationLedgerKey): Promise<boolean> {
+    return this.#write(() => {
+      const result = this.#db
+        .prepare(
+          `DELETE FROM extension_registration_ledger
+            WHERE extension_id = ? AND identity_account = ? AND registration_key = ?`,
+        )
+        .run(key.extensionId, key.identityAccount, key.registrationKey);
+      return typeof result.changes === 'number'
+        ? result.changes > 0
+        : Number(result.changes) > 0;
+    });
+  }
+
   // -- internals -------------------------------------------------------------
 
   #configure(): void {
@@ -1451,6 +1540,15 @@ function toAccountBlocklistEntry(row: Row): AccountBlocklistEntryRecord {
       channelKey: textAt(row, 'channel_key'),
     },
     authorIdentity: textAt(row, 'author_identity'),
+    createdAt: instantAt(row, 'created_at'),
+  };
+}
+
+function toRegistrationLedgerEntry(row: Row): RegistrationLedgerEntryRecord {
+  return {
+    extensionId: textAt(row, 'extension_id'),
+    identityAccount: textAt(row, 'identity_account'),
+    registrationKey: textAt(row, 'registration_key'),
     createdAt: instantAt(row, 'created_at'),
   };
 }

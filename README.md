@@ -87,9 +87,21 @@ For every connected Telegram bot, luigi registers the private-chat
 in those managed scopes and languages; group menus, other scopes and operator
 lists for unmanaged languages stay untouched. Registration runs at service
 startup and after connect, reconnect or token replacement, and a transient
-failure is retried on later polls. Editing text or adding or removing a language
-takes effect after restart. Removing a language stops registering it; its old
-dedicated menu is not deleted yet.
+failure is retried on later polls.
+
+luigi durably records in the repository which dedicated two-letter languages it
+successfully registered for each bot, keyed by the bot's stable Telegram
+identity. Removing a configured language takes effect after restart: luigi calls
+`deleteMyCommands` for that bot, the `all_private_chats` scope and that language
+until the call succeeds, then removes the ledger record. Telegram falls back to
+luigi's current `default` menu, a further restart does not repeat the deletion,
+and adding the language back registers it again. The record survives disconnect
+and token replacement, so a disconnected bot is cleaned when it reconnects with
+its current credential. A crash between the Bot API call and the ledger write
+safely replays the idempotent set or delete. `default` is always reasserted and
+is never recorded or deleted; languages luigi never registered and group or
+other scopes stay untouched. Editing text, adding a language or removing one
+takes effect after restart.
 
 [`docs/deployment.md`](docs/deployment.md) is the operator reference for every
 setting, startup validation, the listener and proxy boundary, and the data

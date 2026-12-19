@@ -430,32 +430,99 @@ test('startup reasserts menus for an existing connected bot with changed text an
   assert.equal((await second.service.repository.listSiloAccounts()).length, 1);
 });
 
-test('removing a language from configuration stops registering it and makes no delete call in this ticket', async (t) => {
+test('removing a language deletes the persisted dedicated menu, prunes the ledger, falls back to default, does not repeat after restart, and adding it back registers it again', async (t) => {
   const api = await startFakeTelegramBotApi(t);
   let messages: TelegramCommandMessages = MULTILINGUAL;
   const running = runningTelegramService(t, api, { commandMessages: () => messages });
+  type Repository = Awaited<ReturnType<typeof running.start>>['service']['repository'];
+  const ledgerKeys = async (repo: Repository) =>
+    (
+      await repo.listRegistrationLedgerEntries({
+        extensionId: 'telegram',
+        identityAccount: 'telegram:900',
+      })
+    ).map((entry) => entry.registrationKey);
   const first = await running.start();
   await first.service.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   assert.equal(api.menuCalls.length, 3);
+  assert.deepEqual(await ledgerKeys(first.service.repository), ['en', 'zh']);
   await first.service.stop();
 
   messages = { default: DEFAULT_BLOCK };
   const callsBeforeRestart = api.menuCalls.length;
-  await running.start();
+  const second = await running.start();
   const startupCalls = api.menuCalls.slice(callsBeforeRestart);
   assert.deepEqual(
     startupCalls.map((call) => [call.method, call.languageCode ?? null]),
-    [['setMyCommands', null]],
+    [
+      ['setMyCommands', null],
+      ['deleteMyCommands', 'en'],
+      ['deleteMyCommands', 'zh'],
+    ],
   );
-  assert.equal(api.calls.some((call) => call.method === 'deleteMyCommands'), false);
+  assert.equal(
+    startupCalls
+      .filter((call) => call.method === 'deleteMyCommands')
+      .every((call) => call.token === TOKEN),
+    true,
+  );
+  assert.equal(
+    startupCalls
+      .filter((call) => call.method === 'deleteMyCommands')
+      .every(
+        (call) =>
+          JSON.stringify(call.scope) === JSON.stringify({ type: 'all_private_chats' }),
+      ),
+    true,
+    'cleanup targets only the private-chat scope',
+  );
+  assert.equal(api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'), undefined);
+  assert.equal(api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'en'), undefined);
+  assert.deepEqual(
+    api.menuState.get(TOKEN, { type: 'all_private_chats' }),
+    [{ command: 'webmention', description: DEFAULT_BLOCK.menuDescription }],
+    'the dedicated menus are gone and Telegram falls back to luigi current default',
+  );
+  assert.deepEqual(await ledgerKeys(second.service.repository), []);
+  await second.service.stop();
+
+  const callsBeforeSecondRestart = api.menuCalls.length;
+  const third = await running.start();
+  assert.deepEqual(
+    api.menuCalls
+      .slice(callsBeforeSecondRestart)
+      .map((call) => [call.method, call.languageCode ?? null]),
+    [['setMyCommands', null]],
+    'the pruned ledger makes another restart skip deletion',
+  );
+  assert.equal(
+    api.menuCalls.filter((call) => call.method === 'deleteMyCommands').length,
+    2,
+    'no further delete call is issued after the ledger was pruned',
+  );
+  await third.service.stop();
+
+  messages = { default: DEFAULT_BLOCK, zh: ZH_BLOCK };
+  const callsBeforeAddBack = api.menuCalls.length;
+  const fourth = await running.start();
+  assert.deepEqual(
+    api.menuCalls
+      .slice(callsBeforeAddBack)
+      .map((call) => [call.method, call.languageCode ?? null]),
+    [
+      ['setMyCommands', null],
+      ['setMyCommands', 'zh'],
+    ],
+    'adding the language back registers it again',
+  );
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'),
     [{ command: 'webmention', description: ZH_BLOCK.menuDescription }],
-    'the retained Telegram list is not deleted until durable cleanup exists',
   );
+  assert.deepEqual(await ledgerKeys(fourth.service.repository), ['zh']);
 });
 
 test('reconnect and token replacement reassert every configured language with the current credential, and later polls resend nothing', async (t) => {

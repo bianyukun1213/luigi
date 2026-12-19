@@ -11,7 +11,7 @@ import { INTERACTION_KINDS } from '../core/interaction-types.ts';
 import type { InteractionRecord, Repository } from './interface.ts';
 import { DELIVERY_STATES } from './interface.ts';
 import { InMemoryRepository } from './memory.ts';
-import { SCHEMA_VERSION } from './schema.ts';
+import { SCHEMA_BASELINE_VERSION, SCHEMA_VERSION } from './schema.ts';
 import type { SqliteRepositoryOptions } from './sqlite.ts';
 import { DEFAULT_DATABASE_FILE, SqliteRepository } from './sqlite.ts';
 
@@ -97,6 +97,7 @@ test('a fresh database holds only the single-user tables, with no user or owner 
     'avatar_jobs',
     'crawled_pages',
     'discovery_state',
+    'extension_registration_ledger',
     'interactions',
     'silo_accounts',
     'source_pages',
@@ -172,7 +173,7 @@ function schemaObjectNames(file: string, type: 'table' | 'index'): string[] {
   );
 }
 
-/** Leave a data directory with a schema marker from an unknown earlier build. */
+/** Leave a data directory with a schema marker from a pre-baseline build. */
 function writeUnrecognisedDatabase(dataDirectory: string): void {
   mkdirSync(dataDirectory, { recursive: true });
   withRawDatabase(join(dataDirectory, DEFAULT_DATABASE_FILE), (db) => {
@@ -180,7 +181,7 @@ function writeUnrecognisedDatabase(dataDirectory: string): void {
       CREATE TABLE old_data (
         id TEXT PRIMARY KEY
       ) STRICT;
-      PRAGMA user_version = ${SCHEMA_VERSION - 1};
+      PRAGMA user_version = ${SCHEMA_BASELINE_VERSION - 1};
     `);
   });
 }
