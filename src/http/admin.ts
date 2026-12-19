@@ -30,6 +30,7 @@ import type {
   SiloAccountRecord,
 } from '../repository/interface.ts';
 import { isActiveSyndicationMapping } from '../repository/interface.ts';
+import { TaskRegistry, taskJson, taskViews } from '../scheduling/task-registry.ts';
 import {
   interactionPath,
   renderAccountsPage,
@@ -38,6 +39,7 @@ import {
   renderInteractionsPage,
   renderMappingsPage,
   renderOwnSitesPage,
+  renderTasksPage,
 } from './admin-views.ts';
 import type {
   AdminAccountView,
@@ -133,6 +135,8 @@ export interface AdminSurfaceOptions {
   readonly logger?: Logger;
   /** Called after an account is connected or disconnected, to wake polling. */
   readonly onAccountsChanged?: () => void;
+  /** The scheduled task registry the service filled before constructing this surface. */
+  readonly tasks?: TaskRegistry;
 }
 
 type RedirectFlowStatus = 'pending' | 'completed' | 'failed';
@@ -181,6 +185,7 @@ export class AdminSurface {
   readonly #adminRoot: string;
   readonly #logger: Logger;
   readonly #onAccountsChanged: (() => void) | undefined;
+  readonly #tasks: TaskRegistry;
   readonly #flowsById = new Map<string, RedirectFlow>();
   readonly #flowsByState = new Map<string, RedirectFlow>();
 
@@ -194,6 +199,7 @@ export class AdminSurface {
     this.#adminRoot = adminRootPath(options.basePath);
     this.#logger = options.logger ?? silentLogger;
     this.#onAccountsChanged = options.onAccountsChanged;
+    this.#tasks = options.tasks ?? new TaskRegistry();
   }
 
   /** Handle an admin request. Returns true when the request was consumed. */
@@ -323,6 +329,15 @@ export class AdminSurface {
         200,
         renderMappingsPage(mappings, discovery.lastRunAt, this.#adminRoot),
       );
+      return;
+    }
+
+    if (pathname === '/admin/tasks') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        methodNotAllowed(response, method, 'GET, HEAD');
+        return;
+      }
+      sendHtml(response, method, 200, renderTasksPage(await taskViews(this.#tasks), this.#adminRoot));
       return;
     }
 
@@ -507,6 +522,16 @@ export class AdminSurface {
         lastDiscoveryAt: discovery.lastRunAt?.toISOString() ?? null,
         mappings,
       });
+      return;
+    }
+
+    if (pathname === '/admin/api/tasks') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        methodNotAllowed(response, method, 'GET, HEAD');
+        return;
+      }
+      const views = await taskViews(this.#tasks);
+      sendJson(response, method, 200, { tasks: views.map(taskJson) });
       return;
     }
 

@@ -196,7 +196,14 @@ test('the Blocklist tab lists stored entries in canonical order with creation ti
   const labels = [...(nav[1] ?? '').matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/g)].map((match) =>
     (match[1] ?? '').replace(/<[^>]*>/g, '').trim(),
   );
-  assert.deepEqual(labels, ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Own sites']);
+  assert.deepEqual(labels, [
+    'Accounts',
+    'Interactions',
+    'Blocklist',
+    'Mappings',
+    'Tasks',
+    'Own sites',
+  ]);
   assert.ok(
     result.html.includes('<a class="tab active" aria-current="page" href="/admin/blocklist">Blocklist</a>'),
     'Blocklist marks itself active',

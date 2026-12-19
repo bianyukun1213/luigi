@@ -16,7 +16,11 @@ import {
   nextRunAt,
   usableBounds,
 } from './cadence.ts';
-import type { WaitUntil } from './scheduled-loop.ts';
+import type {
+  ScheduledLoopStatus,
+  ScheduledLoopWakeOptions,
+  WaitUntil,
+} from './scheduled-loop.ts';
 import { ScheduledLoop } from './scheduled-loop.ts';
 
 /**
@@ -81,7 +85,8 @@ export interface PollSchedulerOptions extends CoreServices {
   readonly waitUntil?: WaitUntil;
 }
 
-const defaultIdleSleepMs = 30_000;
+/** The longest the poll loop waits between checks when nothing else is configured. */
+export const DEFAULT_POLL_IDLE_SLEEP_MS = 30_000;
 
 export class PollScheduler {
   readonly #repo: Repository;
@@ -105,10 +110,10 @@ export class PollScheduler {
     this.#logger = options.logger ?? silentLogger;
     this.#policy = options.policy ?? defaultCadencePolicy;
     this.#random = options.random ?? Math.random;
-    this.#idleSleepMs = options.idleSleepMs ?? defaultIdleSleepMs;
+    this.#idleSleepMs = options.idleSleepMs ?? DEFAULT_POLL_IDLE_SLEEP_MS;
     this.#loop = new ScheduledLoop({
       run: () => this.tick(),
-      nextDueAt: async () => earliestRun(await this.#repo.listSiloAccounts()),
+      nextDueAt: () => this.nextDueAt(),
       intervalMs: this.#idleSleepMs,
       failureMessage: 'the poll loop could not complete a pass',
       clock: this.#clock,
@@ -155,8 +160,21 @@ export class PollScheduler {
    * wait. Called after an account is connected or disconnected so a fresh
    * grant becomes due without waiting for the idle ceiling.
    */
-  wake(): void {
-    this.#loop.wake();
+  wake(options?: ScheduledLoopWakeOptions): void {
+    this.#loop.wake(options);
+  }
+
+  /** The loop's observable runtime state. */
+  status(): ScheduledLoopStatus {
+    return this.#loop.status();
+  }
+
+  /**
+   * The earliest `nextPollAt` among enabled, credential-valid accounts: the
+   * persisted business due time the Tasks tab reports.
+   */
+  async nextDueAt(): Promise<Date | undefined> {
+    return earliestRun(await this.#repo.listSiloAccounts());
   }
 
   /** Stop the loop and let any pass already under way finish. */

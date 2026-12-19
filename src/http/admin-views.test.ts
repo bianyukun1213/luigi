@@ -128,12 +128,19 @@ function assertTabHeader(html: string, activeLabel: string, root = '/admin'): vo
   const links = tabLinks(html);
   assert.deepEqual(
     links.map((link) => link.label),
-    ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Own sites'],
+    ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
     'the tabs render in the agreed order',
   );
   assert.deepEqual(
     links.map((link) => link.href),
-    [root, `${root}/interactions`, `${root}/blocklist`, `${root}/mappings`, `${root}/own-sites`],
+    [
+      root,
+      `${root}/interactions`,
+      `${root}/blocklist`,
+      `${root}/mappings`,
+      `${root}/tasks`,
+      `${root}/own-sites`,
+    ],
   );
   for (const link of links) {
     const active = link.label === activeLabel;
@@ -142,7 +149,7 @@ function assertTabHeader(html: string, activeLabel: string, root = '/admin'): vo
   }
 }
 
-test('the shared tab header renders Accounts, Interactions, Blocklist, Mappings, Own sites in order with Accounts active on the landing page', async (t) => {
+test('the shared tab header renders Accounts, Interactions, Blocklist, Mappings, Tasks, Own sites in order with Accounts active on the landing page', async (t) => {
   const { base } = await adminFixture(t);
   const cookie = await enterAdmin(base);
 
@@ -263,6 +270,7 @@ test('each view marks its own tab active and an interaction detail keeps Interac
   );
   assertTabHeader(await viewHtml(base, '/admin/blocklist', cookie), 'Blocklist');
   assertTabHeader(await viewHtml(base, '/admin/mappings', cookie), 'Mappings');
+  assertTabHeader(await viewHtml(base, '/admin/tasks', cookie), 'Tasks');
   assertTabHeader(await viewHtml(base, '/admin/own-sites', cookie), 'Own sites');
 });
 
@@ -300,6 +308,7 @@ test('the management link sets an HttpOnly SameSite=Strict cookie, redirects tok
     '/admin',
     '/admin/interactions',
     '/admin/mappings',
+    '/admin/tasks',
     '/admin/own-sites',
     detailPath,
   ];
@@ -330,7 +339,13 @@ test('rendered admin pages after the first visit contain the token in no link an
   const cookie = await enterAdmin(base);
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
   assert.ok(interaction !== undefined);
-  const readOnlyPages = ['/admin', '/admin/own-sites', '/admin/mappings', '/admin/interactions'];
+  const readOnlyPages = [
+    '/admin',
+    '/admin/own-sites',
+    '/admin/mappings',
+    '/admin/interactions',
+    '/admin/tasks',
+  ];
   const pages = [...readOnlyPages, `/admin/interactions/${encodeURIComponent(interaction.id)}`];
 
   for (const path of pages) {

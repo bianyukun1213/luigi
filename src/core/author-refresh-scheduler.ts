@@ -1,7 +1,11 @@
 import type { Clock } from './clock.ts';
 import type { Logger } from './logger.ts';
 import type { AuthorRefreshService, AuthorRefreshTickReport } from './author-refresh.ts';
-import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
+import type {
+  ScheduledLoopStatus,
+  ScheduledLoopWakeOptions,
+  WaitUntil,
+} from '../scheduling/scheduled-loop.ts';
 import { ScheduledLoop } from '../scheduling/scheduled-loop.ts';
 
 /**
@@ -50,8 +54,13 @@ export class AuthorRefreshScheduler {
   }
 
   /** Ask the loop to look at the due authors now instead of waiting out its wait. */
-  wake(): void {
-    this.#loop.wake();
+  wake(options?: ScheduledLoopWakeOptions): void {
+    this.#loop.wake(options);
+  }
+
+  /** The loop's observable runtime state. */
+  status(): ScheduledLoopStatus {
+    return this.#loop.status();
   }
 
   /** Stop the loop and let any pass already under way finish. */
