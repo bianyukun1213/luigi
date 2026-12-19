@@ -48,11 +48,14 @@ import {
 import type {
   TelegramChat,
   TelegramChatPhoto,
+  TelegramDocument,
   TelegramMessage,
   TelegramMessageEntity,
   TelegramPhotoSize,
+  TelegramSticker,
   TelegramUpdate,
   TelegramUser,
+  TelegramVideo,
 } from './telegram.ts';
 
 /**
@@ -425,6 +428,54 @@ function directCommentMessage(
     reply_to_message: autoForwardCopy(),
     message_thread_id: 500,
     ...overrides,
+  };
+}
+
+function photoAttachment(fileId: string): TelegramPhotoSize[] {
+  return [
+    {
+      file_id: fileId,
+      file_unique_id: `${fileId}-unique`,
+      width: 1280,
+      height: 720,
+      file_size: 123_456,
+    },
+  ];
+}
+
+function stickerAttachment(fileId: string): TelegramSticker {
+  return {
+    file_id: fileId,
+    file_unique_id: `${fileId}-unique`,
+    type: 'regular',
+    width: 512,
+    height: 512,
+    is_animated: false,
+    is_video: false,
+    file_size: 22_000,
+  };
+}
+
+function documentAttachment(fileId: string): TelegramDocument {
+  return {
+    file_id: fileId,
+    file_unique_id: `${fileId}-unique`,
+    file_name: 'notes.pdf',
+    mime_type: 'application/pdf',
+    file_size: 45_000,
+  };
+}
+
+function videoAttachment(fileId: string): TelegramVideo {
+  return {
+    file_id: fileId,
+    file_unique_id: `${fileId}-unique`,
+    width: 1280,
+    height: 720,
+    duration: 12,
+    file_name: 'clip.mp4',
+    mime_type: 'video/mp4',
+    file_size: 345_000,
   };
 }
 
@@ -3834,7 +3885,12 @@ test('Telegram comments classify as in-reply-to only with non-whitespace text or
       },
       {
         update_id: 103,
-        message: directCommentMessage(601, { text: undefined, caption: undefined, entities: [] }),
+        message: directCommentMessage(601, {
+          text: undefined,
+          caption: undefined,
+          entities: [],
+          photo: photoAttachment('comment-photo-601'),
+        }),
       },
       {
         update_id: 104,
@@ -3859,6 +3915,7 @@ test('Telegram comments classify as in-reply-to only with non-whitespace text or
           text: undefined,
           caption: '  A photo caption with words\n',
           entities: [],
+          photo: photoAttachment('comment-photo-606'),
         }),
       },
       {
@@ -3893,6 +3950,33 @@ test('Telegram comments classify as in-reply-to only with non-whitespace text or
           entities: entityFor(linkText, linkText),
         }),
       },
+      {
+        update_id: 113,
+        message: directCommentMessage(611, {
+          text: undefined,
+          caption: undefined,
+          entities: [],
+          sticker: stickerAttachment('comment-sticker-611'),
+        }),
+      },
+      {
+        update_id: 114,
+        message: directCommentMessage(612, {
+          text: undefined,
+          caption: undefined,
+          entities: [],
+          document: documentAttachment('comment-document-612'),
+        }),
+      },
+      {
+        update_id: 115,
+        message: directCommentMessage(613, {
+          text: undefined,
+          caption: undefined,
+          entities: [],
+          video: videoAttachment('comment-video-613'),
+        }),
+      },
     ],
   });
   const extension = localExtension(fake);
@@ -3902,7 +3986,7 @@ test('Telegram comments classify as in-reply-to only with non-whitespace text or
     fetched.items.map((entry) => [String(entry.itemId), entry.item] as const),
   );
 
-  for (const id of ['601', '602', '603', '604']) {
+  for (const id of ['601', '602', '603', '604', '611', '612', '613']) {
     const item = byId.get(`comment:-1002222:${id}`);
     assert.ok(item !== undefined, `blank or media-only comment ${id} still reaches classification`);
     assert.equal(extension.classify(item, identity), null, `comment ${id} carries no usable text`);
@@ -3956,7 +4040,95 @@ test('Telegram comments classify as in-reply-to only with non-whitespace text or
     'a channel post with no text stays an own post',
   );
   assert.equal(extension.normalize(noTextPost, identity).body, '');
-  assert.equal(JSON.parse(fetched.nextCursor ?? '{}').nextOffset, 113);
+  assert.equal(JSON.parse(fetched.nextCursor ?? '{}').nextOffset, 116);
+});
+
+test('a Telegram channel post keeps the previous text-first body when its text is whitespace-only and a caption is present', async (t) => {
+  const post = channelPostMessage(12, {
+    text: ' \n\t ',
+    caption: 'A channel post caption the own-post body does not select.',
+    entities: [],
+    caption_entities: [],
+  });
+  const fake = await startFakeTelegram(t, {
+    updates: [{ update_id: 101, channel_post: post }],
+  });
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  const item = fetched.items.find(
+    (entry) => String(entry.itemId) === 'channel-post:-1001111:12',
+  )?.item;
+  assert.ok(item !== undefined);
+  assert.equal(extension.classify(item, identity), 'own-post');
+  assert.equal(
+    extension.normalize(item, identity).body,
+    ' \n\t ',
+    'the own-post body keeps the old text-first contentText semantics',
+  );
+});
+
+test('automatic-forward recognition without forward_origin keeps the previous text-first content matching semantics', async (t) => {
+  const captionedPost = channelPostMessage(10, {
+    text: undefined,
+    caption: 'A captioned channel post',
+    entities: undefined,
+    caption_entities: [],
+  });
+  const whitespaceTextPost = channelPostMessage(12, {
+    text: '   ',
+    caption: 'Only the comment selector reads this caption.',
+    entities: [],
+    caption_entities: [],
+  });
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: captionedPost },
+      { update_id: 102, channel_post: whitespaceTextPost },
+      {
+        update_id: 103,
+        message: {
+          message_id: 520,
+          date: 1_001,
+          chat: GROUP,
+          sender_chat: CHANNEL,
+          is_automatic_forward: true,
+          text: ' \n\t ',
+          caption: 'A captioned channel post',
+          entities: [],
+          caption_entities: [],
+        },
+      },
+      {
+        update_id: 104,
+        message: {
+          message_id: 521,
+          date: 1_001,
+          chat: GROUP,
+          sender_chat: CHANNEL,
+          is_automatic_forward: true,
+          text: '   ',
+          entities: [],
+        },
+      },
+    ],
+  });
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  const cursor = JSON.parse(fetched.nextCursor ?? '{}') as {
+    links: Record<string, string>;
+  };
+  assert.equal(
+    cursor.links['-1002222:520'],
+    undefined,
+    'whitespace text stays different from a non-blank caption when matching automatic forwards',
+  );
+  assert.equal(
+    cursor.links['-1002222:521'],
+    '-1001111:12',
+    'identical whitespace text still recognizes an automatic forward without forward_origin',
+  );
 });
 
 test('a Telegram media comment edited to gain text becomes an in-reply-to interaction on the next fetch while an edit that clears it classifies as nothing', async (t) => {
@@ -3964,6 +4136,7 @@ test('a Telegram media comment edited to gain text becomes an in-reply-to intera
     text: undefined,
     caption: undefined,
     entities: [],
+    photo: photoAttachment('edited-photo-610'),
     date: 1_002,
   });
   const willBeCleared = directCommentMessage(611, {
@@ -4021,29 +4194,17 @@ test('a Telegram media comment edited to gain text becomes an in-reply-to intera
     gainedNormalized.links.some(
       (link) => link.url === 'https://t.me/own_channel/10' && link.role === 'reply-to',
     ),
-    'the edited comment still resolves to the original channel post',
+    "the edited comment still resolves to the channel's own post",
   );
   assert.equal(extension.classify(clearedText, identity), null);
   assert.equal(JSON.parse(second.nextCursor ?? '{}').nextOffset, 106);
 });
 
-test('polling a Telegram photo-only comment records nothing, counts it as dropped, logs its silo item id and sends no Webmention', async (t) => {
-  const photoOnly = directCommentMessage(601, {
-    text: undefined,
-    caption: undefined,
-    entities: [],
-  });
-  const fake = await startFakeTelegram(t, {
-    updates: [
-      {
-        update_id: 101,
-        channel_post: channelPostMessage(11, { text: undefined, entities: undefined }),
-      },
-      { update_id: 102, message: photoOnly },
-    ],
-  });
-  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
-  const extension = localExtension(fake, () => clock.now());
+async function telegramPipelineHarness(
+  fake: FakeTelegram,
+  clock: FakeClock,
+  extension = localExtension(fake, () => clock.now()),
+) {
   const registry = new ExtensionRegistry();
   registry.register(extension);
   const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
@@ -4058,6 +4219,97 @@ test('polling a Telegram photo-only comment records nothing, counts it as droppe
     mintOpaqueId: countingIds('opaque'),
   });
   const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+  return { extension, repo, transport, logger, pipeline, account };
+}
+
+test('a Telegram image-only comment ignored on the first poll becomes an in-reply-to interaction after an edited_message adds text', async (t) => {
+  const imageOnly = directCommentMessage(610, {
+    text: undefined,
+    caption: undefined,
+    entities: [],
+    photo: photoAttachment('edited-pipeline-photo-610'),
+  });
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      { update_id: 102, message: imageOnly },
+    ],
+  });
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const { repo, transport, pipeline, account } = await telegramPipelineHarness(fake, clock);
+
+  const first = await pipeline.recordPoll(account.id);
+  assert.equal(first.ownPosts, 1);
+  assert.equal(first.created, 0);
+  assert.equal(first.dropped, 1, 'the image-only comment is ignored on the first poll');
+  assert.equal(first.suppressed, 0);
+  assert.equal(first.delivery.attempted, 0);
+  assert.equal(transport.requests.length, 0);
+  assert.equal(
+    await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:610'),
+    undefined,
+  );
+
+  const editedText = 'Added words make the image comment propagatable.';
+  fake.state.updates.push({
+    update_id: 103,
+    edited_message: { ...imageOnly, text: editedText, entities: [], date: 1_010 },
+  });
+  const second = await pipeline.recordPoll(account.id);
+  assert.equal(second.ownPosts, 0);
+  assert.equal(second.created, 1);
+  assert.equal(second.updated, 0);
+  assert.equal(second.dropped, 0);
+  assert.equal(second.suppressed, 0);
+  assert.equal(second.sourcePagesMinted.length, 1);
+  assert.equal(second.targetsCreated.length, 1);
+  assert.equal(second.delivery.attempted, 1);
+
+  const interaction = await repo.findInteractionBySiloItem(
+    account.id,
+    'comment:-1002222:610',
+  );
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.kind, 'in-reply-to');
+  assert.equal(interaction.body, editedText);
+  assert.deepEqual(interaction.links, [
+    { url: 'https://t.me/own_channel/10', role: 'reply-to' },
+    { url: OWN_POST_URL, role: 'in-body' },
+  ]);
+  const page = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  const [target] = await repo.listTargets(page.id);
+  assert.equal(target?.targetUrl, OWN_POST_URL);
+  assert.equal(target?.state, 'sent');
+  assert.equal(transport.requests.length, 1);
+  assert.equal(transport.requests[0]?.target, OWN_POST_URL);
+  assert.ok(transport.requests[0]?.source.endsWith(`/i/${page.opaqueId}`));
+  const rendered = await pipeline.renderSourcePage(page.opaqueId);
+  assert.equal(rendered?.statusCode, 200);
+  assert.ok(rendered?.html.includes(`<div class="e-content">${editedText}</div>`));
+});
+
+test('polling a Telegram photo-only comment records nothing, counts it as dropped, logs its silo item id and sends no Webmention', async (t) => {
+  const photoOnly = directCommentMessage(601, {
+    text: undefined,
+    caption: undefined,
+    entities: [],
+    photo: photoAttachment('ignored-photo-601'),
+  });
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      {
+        update_id: 101,
+        channel_post: channelPostMessage(11, { text: undefined, entities: undefined }),
+      },
+      { update_id: 102, message: photoOnly },
+    ],
+  });
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const { repo, transport, logger, pipeline, account } = await telegramPipelineHarness(
+    fake,
+    clock,
+  );
   const poll = await pipeline.recordPoll(account.id);
 
   assert.equal(poll.ownPosts, 1, 'the no-text channel post stays an own post');
@@ -4098,11 +4350,13 @@ test('polling a Telegram photo-only comment records nothing, counts it as droppe
 
 test('a captioned Telegram photo comment renders its caption as the source page body and keeps its reply-to target and Webmention', async (t) => {
   const caption = 'Look at this photo: the caption is still the comment body.';
+  const photo = photoAttachment('captioned-comment-photo-601');
   const photoWithCaption = directCommentMessage(601, {
     text: undefined,
     caption,
     caption_entities: [],
     entities: [],
+    photo,
   });
   const fake = await startFakeTelegram(t, {
     updates: [
@@ -4111,21 +4365,7 @@ test('a captioned Telegram photo comment renders its caption as the source page 
     ],
   });
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
-  const extension = localExtension(fake, () => clock.now());
-  const registry = new ExtensionRegistry();
-  registry.register(extension);
-  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
-  const transport = new ScriptedTransport();
-  const logger = new CollectingLogger();
-  const pipeline = pipelineFor({
-    repo,
-    clock,
-    transport,
-    registry,
-    logger,
-    mintOpaqueId: countingIds('opaque'),
-  });
-  const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+  const { repo, transport, pipeline, account } = await telegramPipelineHarness(fake, clock);
   const poll = await pipeline.recordPoll(account.id);
 
   assert.equal(poll.ownPosts, 1);
@@ -4147,11 +4387,30 @@ test('a captioned Telegram photo comment renders its caption as the source page 
   assert.equal(target?.state, 'sent');
   const rendered = await pipeline.renderSourcePage(page.opaqueId);
   assert.equal(rendered?.statusCode, 200);
-  assert.ok(rendered?.html.includes(`<div class="e-content">${caption}</div>`));
-  assert.ok(rendered?.html.includes(`<a class="u-in-reply-to" href="${OWN_POST_URL}">`));
-  assert.equal(rendered?.html.includes('u-mention'), false);
-  assert.equal(rendered?.html.includes('<img'), false, 'the photo is not archived or rendered');
-  assert.equal(rendered?.html.includes('u-photo'), false);
+  const html = rendered?.html ?? '';
+  assert.ok(html.includes(`<div class="e-content">${caption}</div>`));
+  assert.ok(html.includes(`<a class="u-in-reply-to" href="${OWN_POST_URL}">`));
+  assert.equal(html.includes('u-mention'), false);
+  assert.equal(html.includes('<img'), false, 'the photo is not archived or rendered');
+  assert.equal(html.includes('u-photo'), false);
+  const photoFileId = photo[0]!.file_id;
+  assert.equal(interaction.body.includes(photoFileId), false);
+  assert.equal(JSON.stringify(interaction).includes(photoFileId), false);
+  assert.equal(html.includes(photoFileId), false, 'the attachment stays out of the source page');
+  assert.equal(fake.calls.some((call) => call.method === 'getFile'), false);
+  assert.equal(
+    fake.calls.some(
+      (call) => call.method === 'getUserProfilePhotos' || call.method === 'getChat',
+    ),
+    false,
+    'no avatar-like Bot API request runs for the comment or its photo',
+  );
+  assert.deepEqual(
+    [...new Set(fake.calls.map((call) => call.method))].sort(),
+    ['getMe', 'getUpdates'],
+    'the photo-only poll makes no attachment or avatar lookup',
+  );
+  assert.equal(fake.downloads.length, 0, 'the Telegram photo is not downloaded');
   assert.equal(transport.requests.length, 1);
   assert.equal(transport.requests[0]?.target, OWN_POST_URL);
   assert.ok(transport.requests[0]?.source.endsWith(`/i/${page.opaqueId}`));
@@ -4162,6 +4421,7 @@ test('an ignored Telegram image-only comment stays in the routing state so neste
     text: undefined,
     caption: undefined,
     entities: [],
+    photo: photoAttachment('routed-photo-601'),
   });
   const nestedTextReply = replyToCommentMessage(602, imageOnly, {
     text: 'A text reply nested under the ignored image-only comment.',
@@ -4199,7 +4459,7 @@ test('an ignored Telegram image-only comment stays in the routing state so neste
         .links.some(
           (link) => link.url === 'https://t.me/own_channel/10' && link.role === 'reply-to',
         ),
-      `comment ${id} still resolves to the original channel post`,
+      `comment ${id} still resolves to the channel's own post`,
     );
   }
   const fetchedCursor = JSON.parse(fetched.nextCursor ?? '{}') as {
@@ -4220,20 +4480,11 @@ test('an ignored Telegram image-only comment stays in the routing state so neste
   );
   assert.equal(fetchedCursor.nextOffset, 105);
 
-  const registry = new ExtensionRegistry();
-  registry.register(extension);
-  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
-  const transport = new ScriptedTransport();
-  const logger = new CollectingLogger();
-  const pipeline = pipelineFor({
-    repo,
+  const { repo, transport, logger, pipeline, account } = await telegramPipelineHarness(
+    fake,
     clock,
-    transport,
-    registry,
-    logger,
-    mintOpaqueId: countingIds('opaque'),
-  });
-  const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+    extension,
+  );
   const poll = await pipeline.recordPoll(account.id);
   assert.equal(poll.ownPosts, 1);
   assert.equal(poll.created, 0, 'the existing direct-comment rule keeps both text replies out of interactions');
@@ -4266,6 +4517,7 @@ test('an existing recorded Telegram interaction with an empty body stays intact 
     text: undefined,
     caption: undefined,
     entities: [],
+    photo: photoAttachment('legacy-photo-601'),
   });
   const fake = await startFakeTelegram(t, {
     updates: [
@@ -4274,21 +4526,7 @@ test('an existing recorded Telegram interaction with an empty body stays intact 
     ],
   });
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
-  const extension = localExtension(fake, () => clock.now());
-  const registry = new ExtensionRegistry();
-  registry.register(extension);
-  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
-  const transport = new ScriptedTransport();
-  const logger = new CollectingLogger();
-  const pipeline = pipelineFor({
-    repo,
-    clock,
-    transport,
-    registry,
-    logger,
-    mintOpaqueId: countingIds('opaque'),
-  });
-  const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+  const { repo, transport, pipeline, account } = await telegramPipelineHarness(fake, clock);
   const legacyInteraction = await repo.createInteraction({
     siloAccountId: account.id,
     siloItemId: 'comment:-1002222:601',

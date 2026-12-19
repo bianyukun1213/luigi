@@ -195,7 +195,7 @@ normal `in-reply-to` interaction whose body is the caption; the image or other
 attachment is not archived or displayed. Body selection uses the first
 non-blank of `text` and `caption`, preserving the selected field's content.
 An ignored comment still registers in the extension's routing state, so nested
-and thread-only replies under it continue to resolve to the original channel
+and thread-only replies under it continue to resolve to the channel's own
 post. Excluded comments count in the poll's `dropped` total and are recorded
 by the existing `item classified as nothing` log entry; they create no
 interaction, source page, target, avatar job, or delivery. A direct comment
