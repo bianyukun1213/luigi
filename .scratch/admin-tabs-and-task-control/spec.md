@@ -226,3 +226,16 @@ Prior art: existing admin view and delivery view tests that start the real servi
 - Tasks are the admin name for the five existing loops. No new scheduler is introduced; triggers ride the reusable loop's wake path so the single-writer process, single-flight rules, and overlap-free execution remain authoritative.
 - The older single-user and account-blocklist specs currently say the web UI offers only resend or no blocklist UI; the separate documentation pass should amend those statements. The implementation must not rely on the outdated wording.
 - The UI stays English and server-rendered. Existing URLs and authentication (token query login, HttpOnly/SameSite=Strict cookie, `Authorization` header for CLI) are unchanged; all new paths sit under the configured admin root.
+
+## Comments
+
+Code review fixes landed on `feat/admin-tabs-and-task-control` in merge commit
+`3654de2620658a684f5e5ce3dd661189c049dc58`: the Tasks page now shows both
+`running` and `queued` while a pending extra pass waits on an in-flight pass;
+a filtered Blocklist with no matching rows shows a filtered-empty message; the
+avatars task label is `Avatar work` per the glossary. Request body reading,
+blocklist scope formatting, task outcome summarizers, pending-wake handling,
+the service repository alias and author-refresh readiness calculations were
+deduplicated or clarified without behavior changes.
+
+Final verification on the merged integration branch after review fixes: `npm run typecheck` passed; `npm test` passed 802/802 tests with 0 failures, 0 cancelled, 0 skipped, 0 todo.
