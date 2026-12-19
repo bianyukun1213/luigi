@@ -24,7 +24,7 @@ import {
   AUTHOR_REFRESH_RETRY_MAX_MS,
   authorRefreshRetryDelayMs,
 } from './author-refresh.ts';
-import type { AuthorRefreshTickReport } from './author-refresh.ts';
+import type { AuthorRefreshTickOptions, AuthorRefreshTickReport } from './author-refresh.ts';
 import { AuthorRefreshScheduler } from './author-refresh-scheduler.ts';
 
 /**
@@ -103,7 +103,7 @@ interface Fixture {
   setItems(items: readonly FakeItem[]): void;
   author(nativeId?: string): Promise<Awaited<ReturnType<Repository['getAuthor']>>>;
   nextDue(): Promise<Date | undefined>;
-  tick(now?: Date): Promise<AuthorRefreshTickReport>;
+  tick(now?: Date, options?: AuthorRefreshTickOptions): Promise<AuthorRefreshTickReport>;
 }
 
 async function setup(options: {
@@ -168,10 +168,19 @@ async function setup(options: {
     nextDue() {
       return w.pipeline.authorRefresh.nextDueAt();
     },
-    tick(now?: Date) {
-      return w.pipeline.authorRefresh.tick(now ?? clock.now());
+    tick(now?: Date, options?: AuthorRefreshTickOptions) {
+      return w.pipeline.authorRefresh.tick(now ?? clock.now(), options);
     },
   };
+}
+
+async function waitFor(predicate: () => boolean, what: string, timeoutMs = 8_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (predicate()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
 }
 
 function ok(profile: Record<string, unknown>): AuthorProfileResult {
@@ -911,4 +920,397 @@ test('a manual refresh meeting an in-flight scheduled refresh joins its result; 
   assert.equal(later.ok, true);
   assert.equal(f.lookups.length, 3);
   assert.notEqual(later, secondSummary);
+});
+
+test('a forced pass refreshes not-due, unavailable, backing-off and beyond-batch authors, excludes ineligible authors and writes normal bookkeeping', async () => {
+  const f = await setup({
+    items: [
+      bobItem('bob-1'),
+      carolItem('carol-1'),
+      authorItem('dave-1', DAVE_NATIVE, DAVE_IDENTITY, DAVE_PROFILE),
+    ],
+    random: () => 0.5,
+    batchSize: 2,
+  });
+  const { w } = f;
+  await w.pipeline.recordPoll(w.account.id);
+  const bob = await f.author();
+  const carol = await f.author(CAROL_NATIVE);
+  const dave = await f.author(DAVE_NATIVE);
+  assert.ok(bob && carol && dave);
+
+  // An author on the lookup-capable extension with a usable account, but no live page.
+  const ghost = await w.repo.createAuthor({
+    extensionId: 'fake',
+    authorNativeId: 'ghost-native',
+    authorIdentity: 'fake:ghost',
+  });
+
+  // An extension with a usable account and a live page, but no profile lookup.
+  const plain = fakeExtension({
+    id: 'plain',
+    items: [
+      authorItem('plain-1', 'plain-native', 'plain:user', {
+        displayName: 'Plain P.',
+        handle: '@plain@plain.example',
+        profileUrl: 'https://plain.example/@plain',
+      }),
+    ],
+  });
+  w.registry.register(plain);
+  const plainAccount = await w.pipeline.connectAccount({
+    extensionId: 'plain',
+    credential: 'plain-credential',
+  });
+  await w.pipeline.recordPoll(plainAccount.id);
+  const plainAuthor = await w.repo.findAuthorByNativeId('plain', 'plain-native');
+  assert.ok(plainAuthor !== undefined);
+
+  // An extension with profile lookup and a live page, but its only account is disabled.
+  const otherLookups: string[] = [];
+  const other = fakeExtension({
+    id: 'other',
+    items: [
+      authorItem('other-1', 'other-native', 'other:user', {
+        displayName: 'Other O.',
+        handle: '@other@other.example',
+        profileUrl: 'https://other.example/@other',
+      }),
+    ],
+    fetchAuthorProfile: async (_ctx, _identity, nativeId) => {
+      otherLookups.push(nativeId);
+      return ok(BOB_PROFILE);
+    },
+  });
+  w.registry.register(other);
+  const otherAccount = await w.pipeline.connectAccount({
+    extensionId: 'other',
+    credential: 'other-credential',
+  });
+  await w.pipeline.recordPoll(otherAccount.id);
+  const otherAuthor = await w.repo.findAuthorByNativeId('other', 'other-native');
+  assert.ok(otherAuthor !== undefined);
+  const loadedOtherAccount = await w.repo.getSiloAccount(otherAccount.id);
+  assert.ok(loadedOtherAccount !== undefined);
+  await w.repo.updateSiloAccount({ ...loadedOtherAccount, disabledAt: w.clock.now() });
+
+  const far = new Date(w.clock.now().getTime() + 48 * 60 * 60 * 1_000);
+  // Bob has a live page and no persisted due time at all.
+  await w.repo.setAuthorRefreshState(bob.id, { consecutiveFailures: 0 });
+  // Carol carries the permanent unavailable mark and a far due time.
+  await w.repo.setAuthorRefreshState(carol.id, {
+    nextDueAt: far,
+    consecutiveFailures: 0,
+    unavailableAt: new Date(w.clock.now().getTime() - 1_000),
+  });
+  // Dave is backing off after repeated failures.
+  await w.repo.setAuthorRefreshState(dave.id, {
+    nextDueAt: far,
+    consecutiveFailures: 3,
+    lastError: 'temporary outage',
+  });
+  // The page-less author looks due.
+  await w.repo.setAuthorRefreshState(ghost.id, {
+    nextDueAt: w.clock.now(),
+    consecutiveFailures: 0,
+  });
+
+  const renamed = {
+    bob: { ...BOB_PROFILE, displayName: 'Bobby' },
+    carol: { ...CAROL_PROFILE, displayName: 'Carol C.' },
+    dave: { ...DAVE_PROFILE, displayName: 'Dave D.' },
+  };
+  f.setLookup((call) =>
+    ok(
+      call.nativeId === BOB_NATIVE
+        ? renamed.bob
+        : call.nativeId === CAROL_NATIVE
+          ? renamed.carol
+          : renamed.dave,
+    ),
+  );
+
+  const now = w.clock.now();
+  const ordinary = await f.tick(now);
+  assert.equal(
+    ordinary.attempted.length,
+    0,
+    'an ordinary tick leaves not-due, unavailable and backing-off authors alone',
+  );
+  assert.equal(f.lookups.length, 0);
+
+  const forced = await f.tick(now, { force: true });
+  assert.deepEqual(
+    f.lookups.map((call) => call.nativeId),
+    [BOB_NATIVE, CAROL_NATIVE, DAVE_NATIVE],
+    'only the eligible lookup-capable authors with a live page and a usable account are refreshed',
+  );
+  assert.equal(otherLookups.length, 0, 'an author with no usable account is excluded');
+  assert.equal(forced.attempted.length, 3, 'the forced pass ignores the batch cap of two');
+  assert.equal(
+    forced.attempted.every((summary) => summary.ok && summary.trigger === 'scheduled'),
+    true,
+  );
+  assert.equal(forced.deferred, 0);
+
+  const expectedDue = now.getTime() + AUTHOR_REFRESH_INTERVAL_MS;
+  const bobAfter = await f.author();
+  assert.equal(bobAfter?.displayName, 'Bobby');
+  assert.equal(bobAfter?.refresh.lastSuccessAt?.getTime(), now.getTime());
+  assert.equal(bobAfter?.refresh.nextDueAt?.getTime(), expectedDue);
+  assert.equal(bobAfter?.refresh.consecutiveFailures, 0);
+  assert.equal(bobAfter?.refresh.unavailableAt, undefined);
+  const bobInteraction = await w.repo.findInteractionBySiloItem(w.account.id, 'bob-1');
+  assert.equal(bobInteraction?.authorDisplayName, 'Bobby', 'live snapshots receive the refreshed profile text');
+
+  const carolAfter = await f.author(CAROL_NATIVE);
+  assert.equal(carolAfter?.refresh.unavailableAt, undefined, 'a forced success clears the unavailable mark');
+  assert.equal(carolAfter?.refresh.lastSuccessAt?.getTime(), now.getTime());
+  assert.equal(carolAfter?.refresh.nextDueAt?.getTime(), expectedDue);
+  const daveAfter = await f.author(DAVE_NATIVE);
+  assert.equal(daveAfter?.refresh.consecutiveFailures, 0);
+  assert.equal(daveAfter?.refresh.lastError, undefined);
+  assert.equal(daveAfter?.refresh.lastSuccessAt?.getTime(), now.getTime());
+  assert.equal(daveAfter?.refresh.nextDueAt?.getTime(), expectedDue);
+
+  assert.equal((await w.repo.getAuthor(ghost.id))?.refresh.lastSuccessAt, undefined);
+  assert.equal((await w.repo.getAuthor(ghost.id))?.refresh.nextDueAt?.getTime(), now.getTime());
+  assert.equal((await w.repo.getAuthor(plainAuthor.id))?.displayName, 'Plain P.');
+  assert.equal((await w.repo.getAuthor(plainAuthor.id))?.refresh.lastSuccessAt, undefined);
+  assert.equal((await w.repo.getAuthor(otherAuthor.id))?.displayName, 'Other O.');
+  assert.equal((await w.repo.getAuthor(otherAuthor.id))?.refresh.lastSuccessAt, undefined);
+
+  const after = await f.tick(now);
+  assert.equal(
+    after.attempted.length,
+    0,
+    'the ordinary schedule resumes after the forced pass wrote future due times',
+  );
+});
+
+test('a forced pass makes no request while all usable accounts are cooling and refreshes once an account is free or the hint passes', async () => {
+  const f = await setup({ items: [bobItem('bob-1')], random: () => 0.5 });
+  const { w } = f;
+  await w.pipeline.recordPoll(w.account.id);
+  const bob = await f.author();
+  assert.ok(bob?.refresh.nextDueAt !== undefined);
+  const dueBefore = bob.refresh.nextDueAt;
+  const at = w.clock.now();
+  const coolingUntil = new Date(at.getTime() + 90_000);
+  const firstAccount = await w.repo.getSiloAccount(w.account.id);
+  assert.ok(firstAccount !== undefined);
+  await w.repo.updateSiloAccount({ ...firstAccount, refreshRetryAfterAt: coolingUntil });
+
+  const cooling = await f.tick(at, { force: true });
+  assert.equal(f.lookups.length, 0, 'a cooling account produces no request');
+  assert.equal(cooling.attempted.length, 0);
+  assert.equal(cooling.deferred, 1, 'the cooling author is deferred until its account cooldown ends');
+  const paused = await f.author();
+  assert.equal(paused?.refresh.lastSuccessAt, undefined);
+  assert.equal(
+    paused?.refresh.nextDueAt?.getTime(),
+    dueBefore.getTime(),
+    'no bookkeeping is written while no account can be used',
+  );
+
+  // A second usable account that is not cooling lets the forced pass proceed.
+  const second = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: 'fake:second', displayName: 'Second' },
+    credential: w.credentialCipher.encrypt('second-credential'),
+  });
+  const throughSecond = await f.tick(at, { force: true });
+  assert.equal(throughSecond.attempted.length, 1);
+  assert.equal(f.lookups.length, 1);
+  assert.equal(f.lookups[0]?.identity.accountId, 'fake:second');
+  assert.equal((await f.author())?.refresh.lastSuccessAt?.getTime(), at.getTime());
+
+  // When every usable account is cooling again, a forced pass still sends nothing.
+  const loadedSecond = await w.repo.getSiloAccount(second.id);
+  assert.ok(loadedSecond !== undefined);
+  await w.repo.updateSiloAccount({ ...loadedSecond, refreshRetryAfterAt: coolingUntil });
+  const bothCooling = await f.tick(at, { force: true });
+  assert.equal(bothCooling.attempted.length, 0);
+  assert.equal(f.lookups.length, 1);
+
+  // At the cooldown end the forced pass refreshes through the first usable account.
+  w.clock.set(coolingUntil);
+  const resumed = await f.tick(coolingUntil, { force: true });
+  assert.equal(resumed.attempted.length, 1);
+  assert.equal(f.lookups.length, 2);
+  assert.equal(f.lookups[1]?.identity.accountId, w.account.identity.accountId);
+  assert.equal((await f.author())?.refresh.lastSuccessAt?.getTime(), coolingUntil.getTime());
+});
+
+test('overlapping forced passes keep per-author and per-account single-flight so each author is requested once', async () => {
+  const f = await setup({
+    items: [
+      bobItem('bob-1'),
+      carolItem('carol-1'),
+      authorItem('dave-1', DAVE_NATIVE, DAVE_IDENTITY, DAVE_PROFILE),
+    ],
+    random: () => 0.5,
+    concurrency: 4,
+  });
+  const { w } = f;
+  await w.pipeline.recordPoll(w.account.id);
+  const far = new Date(w.clock.now().getTime() + 48 * 60 * 60 * 1_000);
+  for (const native of [BOB_NATIVE, CAROL_NATIVE, DAVE_NATIVE]) {
+    const author = await f.author(native);
+    assert.ok(author !== undefined);
+    await w.repo.setAuthorRefreshState(author.id, { nextDueAt: far, consecutiveFailures: 0 });
+  }
+
+  const gates: (() => void)[] = [];
+  let active = 0;
+  let mostActive = 0;
+  f.setLookup(async (call) => {
+    active += 1;
+    mostActive = Math.max(mostActive, active);
+    await new Promise<void>((resolve) => {
+      gates.push(resolve);
+    });
+    active -= 1;
+    return ok(
+      call.nativeId === BOB_NATIVE
+        ? BOB_PROFILE
+        : call.nativeId === CAROL_NATIVE
+          ? CAROL_PROFILE
+          : DAVE_PROFILE,
+    );
+  });
+
+  const now = w.clock.now();
+  const first = f.tick(now, { force: true });
+  await waitFor(() => f.lookups.length === 1, 'the first forced lookup to start');
+  const second = f.tick(now, { force: true });
+  await settle();
+  assert.equal(f.lookups.length, 1, 'a second forced trigger sends no extra request while the first is in flight');
+
+  for (let index = 0; index < 3; index += 1) {
+    await waitFor(() => f.lookups.length === index + 1, `lookup ${index + 1} to start`);
+    const gate = gates[index];
+    assert.ok(gate !== undefined);
+    gate();
+    await settle();
+  }
+  const [firstReport, secondReport] = await Promise.all([first, second]);
+  assert.equal(firstReport.attempted.length, 3);
+  assert.equal(secondReport.attempted.length, 3);
+  assert.equal(f.lookups.length, 3, 'each eligible author is refreshed exactly once across overlapping triggers');
+  assert.equal(mostActive, 1, 'a single shared account never has two requests in flight');
+  assert.deepEqual(
+    f.lookups.map((call) => call.nativeId).sort(),
+    [BOB_NATIVE, CAROL_NATIVE, DAVE_NATIVE],
+  );
+});
+
+test('forced concurrency stays bounded by the configured limit even when each author has its own usable account', async () => {
+  const f = await setup({
+    items: [
+      bobItem('bob-1'),
+      carolItem('carol-1'),
+      authorItem('dave-1', DAVE_NATIVE, DAVE_IDENTITY, DAVE_PROFILE),
+    ],
+    random: () => 0.5,
+    concurrency: 2,
+  });
+  const { w } = f;
+  await w.pipeline.recordPoll(w.account.id);
+  for (const name of ['second', 'third']) {
+    await w.repo.createSiloAccount({
+      extensionId: 'fake',
+      identity: { accountId: `fake:${name}`, displayName: name },
+      credential: w.credentialCipher.encrypt(`${name}-credential`),
+    });
+  }
+  const far = new Date(w.clock.now().getTime() + 48 * 60 * 60 * 1_000);
+  for (const native of [BOB_NATIVE, CAROL_NATIVE, DAVE_NATIVE]) {
+    const author = await f.author(native);
+    assert.ok(author !== undefined);
+    await w.repo.setAuthorRefreshState(author.id, { nextDueAt: far, consecutiveFailures: 0 });
+  }
+
+  const gates: (() => void)[] = [];
+  let active = 0;
+  let mostActive = 0;
+  f.setLookup(async (call) => {
+    active += 1;
+    mostActive = Math.max(mostActive, active);
+    await new Promise<void>((resolve) => {
+      gates.push(resolve);
+    });
+    active -= 1;
+    return ok(
+      call.nativeId === BOB_NATIVE
+        ? BOB_PROFILE
+        : call.nativeId === CAROL_NATIVE
+          ? CAROL_PROFILE
+          : DAVE_PROFILE,
+    );
+  });
+
+  const ticking = f.tick(w.clock.now(), { force: true });
+  await waitFor(() => f.lookups.length === 2, 'two forced lookups to start together');
+  assert.equal(active, 2);
+  assert.equal(mostActive, 2);
+  assert.equal(gates.length, 2, 'only the configured concurrency of lookups starts together');
+  gates[0]?.();
+  await waitFor(() => f.lookups.length === 3, 'the third forced lookup to start when a slot frees');
+  assert.equal(mostActive, 2, 'the concurrency bound is never exceeded');
+  gates[1]?.();
+  await waitFor(() => gates.length === 3, 'the third lookup to be gated');
+  gates[2]?.();
+  const report = await ticking;
+  assert.equal(report.attempted.length, 3);
+  assert.equal(report.attempted.every((summary) => summary.ok), true);
+  assert.equal(mostActive, 2);
+});
+
+test('the author refresh loop forwards force from a forced wake to its tick, keeps the scheduled trigger, and leaves an ordinary wake ordinary', async () => {
+  const waits = new ControllableWait();
+  const clock = new FakeClock(START);
+  const f = await setup({
+    items: [bobItem('bob-1')],
+    clock,
+    waits,
+    idleSleepMs: 30_000,
+    random: () => 0.5,
+  });
+  const { w } = f;
+  await w.pipeline.recordPoll(w.account.id);
+  const bob = await f.author();
+  assert.ok(bob?.refresh.nextDueAt !== undefined);
+  assert.ok(bob.refresh.nextDueAt.getTime() > clock.now().getTime(), 'the author is not yet due');
+
+  const scheduler = new AuthorRefreshScheduler({
+    authorRefresh: w.pipeline.authorRefresh,
+    clock,
+    logger: w.logger,
+    waitUntil: waits.waitUntil,
+    idleSleepMs: 30_000,
+  });
+  scheduler.start();
+  await settle();
+  assert.equal(f.lookups.length, 0, 'the startup pass is ordinary and skips the not-due author');
+
+  scheduler.wake();
+  await settle();
+  assert.equal(f.lookups.length, 0, 'an ordinary wake passes force false and leaves the not-due author alone');
+
+  scheduler.wake({ force: true });
+  await waitFor(() => f.lookups.length === 1, 'the forced loop pass to refresh the not-due author');
+  const after = await f.author();
+  assert.equal(after?.refresh.lastSuccessAt?.getTime(), clock.now().getTime());
+  assert.equal(
+    after?.refresh.nextDueAt?.getTime(),
+    clock.now().getTime() + AUTHOR_REFRESH_INTERVAL_MS,
+  );
+  const succeeded = w.logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'author refresh succeeded',
+  );
+  assert.equal(succeeded.length, 1);
+  assert.equal((succeeded[0]?.data as { trigger?: string } | undefined)?.trigger, 'scheduled');
+  assert.equal(scheduler.status().pendingForce, false);
+  await scheduler.stop();
 });

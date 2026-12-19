@@ -146,6 +146,16 @@ export interface AuthorRefreshTickReport {
   readonly deferred: number;
 }
 
+/** Options for one automatic refresh tick. A bare tick is ordinary. */
+export interface AuthorRefreshTickOptions {
+  /**
+   * Choose every eligible author regardless of due time, the unavailable mark,
+   * failure backoff and the per-pass batch cap. Concurrency, single-flight and
+   * the account cooldown/retry-after rule still apply.
+   */
+  readonly force?: boolean;
+}
+
 interface UsableAuthorRefreshAccount {
   readonly account: SiloAccountRecord;
   readonly credential: string;
@@ -330,24 +340,31 @@ export class AuthorRefreshService {
   }
 
   /**
-   * One automatic pass: refresh the earliest due, eligible authors in bounded
-   * work. Only authors with a live source page, a usable account of their
-   * extension and a lookup-capable extension are eligible; unavailable authors
-   * and authors before their persisted due time are skipped. Account choice and
-   * per-account and per-author single-flight are the same ones manual refresh
-   * uses.
+   * One automatic pass. An ordinary pass refreshes the earliest due, eligible
+   * authors in bounded work: unavailable authors and authors before their
+   * persisted due time are skipped, and the per-pass batch cap applies. A
+   * forced pass considers every author with a live source page, a usable
+   * account of their extension and a lookup-capable extension, ignoring the
+   * due time, failure backoff, the unavailable mark and the batch cap. Both
+   * passes keep the concurrency bound, account choice, per-account and
+   * per-author single-flight and the account cooldown/retry-after rule manual
+   * refresh uses.
    */
-  async tick(now: Date = this.#clock.now()): Promise<AuthorRefreshTickReport> {
-    const eligible = await this.#automaticRefreshCandidates({ now });
+  async tick(
+    now: Date = this.#clock.now(),
+    options: AuthorRefreshTickOptions = {},
+  ): Promise<AuthorRefreshTickReport> {
+    const force = options.force === true;
+    const eligible = await this.#automaticRefreshCandidates({ now, force });
     if (eligible.length === 0) return { attempted: [], deferred: 0 };
 
     // A cooling account for every usable account delays the author until the
     // earliest cooldown ends. Busy accounts are handled by the refresh call
     // itself, which waits for one of its extension's accounts to become free.
-    const ready = eligible
+    const available = eligible
       .filter((candidate) => candidate.readyAt.getTime() <= now.getTime())
-      .slice(0, this.#batchSize)
       .map((candidate) => candidate.author);
+    const ready = force ? available : available.slice(0, this.#batchSize);
     const attempted: AuthorRefreshSummary[] = [];
     let next = 0;
     const workers = Array.from(
@@ -400,16 +417,19 @@ export class AuthorRefreshService {
   async #automaticRefreshCandidates(options: {
     readonly now?: Date;
     readonly stopAtEarliestReady?: boolean;
+    readonly force?: boolean;
   }): Promise<AutomaticAuthorRefreshCandidate[]> {
+    const force = options.force === true;
     const authors = (await this.#repo.listAuthors())
       .filter(
         (author) =>
-          author.refresh.unavailableAt === undefined &&
-          author.refresh.nextDueAt !== undefined &&
-          (options.now === undefined ||
-            author.refresh.nextDueAt.getTime() <= options.now.getTime()),
+          force ||
+          (author.refresh.unavailableAt === undefined &&
+            author.refresh.nextDueAt !== undefined &&
+            (options.now === undefined ||
+              author.refresh.nextDueAt.getTime() <= options.now.getTime())),
       )
-      .sort(compareDueAuthors);
+      .sort(force ? compareAuthors : compareDueAuthors);
     if (authors.length === 0) return [];
 
     const accounts = await this.#repo.listSiloAccounts();
@@ -418,12 +438,13 @@ export class AuthorRefreshService {
     let earliestReady: number | undefined;
     for (const author of authors) {
       const dueAt = author.refresh.nextDueAt;
-      if (dueAt === undefined) continue;
+      if (!force && dueAt === undefined) continue;
       // Beyond this due time no later candidate can produce an earlier wake.
       if (
+        !force &&
         options.stopAtEarliestReady === true &&
         earliestReady !== undefined &&
-        dueAt.getTime() >= earliestReady
+        (dueAt?.getTime() ?? 0) >= earliestReady
       ) {
         break;
       }
@@ -447,7 +468,14 @@ export class AuthorRefreshService {
             account.refreshRetryAfterAt?.getTime() ?? Number.NEGATIVE_INFINITY,
         ),
       );
-      const readyAt = new Date(Math.max(dueAt.getTime(), earliestAccountReady));
+      // A forced pass ignores the persisted due time (and a missing one): only
+      // the account cooldown/retry-after rule can delay it. A finite sentinel
+      // keeps a ready candidate at or before `now` without inventing a Date.
+      const dueMs = force || dueAt === undefined ? Number.NEGATIVE_INFINITY : dueAt.getTime();
+      const readyMs = Math.max(dueMs, earliestAccountReady);
+      const readyAt = new Date(
+        Number.isFinite(readyMs) ? readyMs : (options.now?.getTime() ?? 0),
+      );
       candidates.push({ author, readyAt });
       earliestReady =
         earliestReady === undefined
