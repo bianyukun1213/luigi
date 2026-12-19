@@ -652,6 +652,196 @@ the loopback form for a wildcard listener. For this deployment the unprefixed
 admin path `/admin` is `404`; source pages keep both their prefixed and internal
 routes.
 
+## Silo interaction rules
+
+### Mastodon
+
+The Mastodon extension turns only a direct comment into an `in-reply-to`
+interaction: the reply's immediate parent (`in_reply_to_id`) must be one of
+your tracked own posts. A reply to another comment stays in the poll but is
+classified as nothing, so it counts in the poll's `dropped` total and creates
+no interaction, source page, target, avatar job or delivery. This rule applies
+to polls and single-item page refreshes. Favourites and boosts remain `like-of`
+and `repost-of` interactions, and a direct comment that also quotes another
+status remains one `in-reply-to` interaction with its quote links. Nested-reply
+pages published before this rule keep their permanent URLs, stored profiles,
+avatars and pending work unchanged.
+
+Your own public replies, favourites and boosts under your tracked posts are
+considered like any other author's public interaction: they propagate and get
+source pages unless your stable Mastodon author identity is listed in the
+account blocklist. Own top-level posts remain `own-post` subjects and never get
+a source page.
+
+### Telegram
+
+The extension long-polls the Bot API and persists the update offset, so a
+restart resumes from the last confirmed offset. With avatar storage configured
+it calls `getUserProfilePhotos`, `getChat` (for a `sender_chat`'s ChatFullInfo
+photo), and `getFile`, then downloads the returned file path from the configured
+Bot API base; without avatar storage it makes only the `getMe` and `getUpdates`
+calls and performs no photo lookup or download. The Bot API has no history or back-fill call
+for a bot and no channel-post reaction list, so the extension declares both
+capabilities unsupported. Only comments whose immediate native reply target is
+the channel post itself, its automatic-forward copy in the linked discussion
+group, or an external reply whose channel origin is that post become
+`in-reply-to` Webmentions. Replies to other discussion-group messages at any
+depth are nested replies and become nothing; a supplied immediate parent that
+is unknown, non-channel, or another comment never qualifies. A message carrying
+only `message_thread_id` membership is also classified as nothing, even when
+that thread resolves to the channel post: thread membership locates the
+discussion for routing, and cannot establish directness. Content plays no part
+in classification: a direct comment carrying only an image, sticker, document
+or video and no text or caption is still an `in-reply-to` interaction, with an
+empty body, matching Mastodon's treatment of media-only direct replies. A
+captioned media comment keeps the caption as its body; the image or other
+attachment is not archived or displayed. Body selection uses `text` when the
+field is present, otherwise `caption`, otherwise an empty string, preserving
+the selected field's content. Every comment still registers in the extension's
+routing state, so nested and thread-only replies under a contentless direct
+comment continue to resolve to the channel's own post. Comments classified as
+nothing count in the poll's `dropped` total and are recorded
+by the existing `item classified as nothing` log entry; they create no
+interaction, source page, target, avatar job, or delivery. A direct comment
+authored by the bot itself is an ordinary `in-reply-to` candidate and
+propagates unless the bot's author identity is listed in that channel's
+blocklist; a nested reply authored by the bot is classified as nothing by the
+extension. Channel post URLs are recognized in both
+`t.me/<channel>/<id>` and private
+`t.me/c/<channel>/<id>` form, so a
+syndication mapping can point either at the post's own-site link or at the
+channel post itself.
+
+Comments carry the commenter's first and last name, `@username`, and
+`https://t.me/<username>` profile link when Telegram supplies them; a
+`sender_chat` attribution uses the chat title, username, and the chat photo from
+`getChat`'s ChatFullInfo. The bot token stays in the Bot API URL and configured credential only:
+it is redacted from errors and never appears in source pages, avatar
+descriptors, jobs, or logs. With avatar storage configured, the extension lists
+the commenter's current photo, tries its sizes from largest to smallest, and
+hands the first valid image of at most 1 MiB to the core. A transient photo lookup
+or download failure leaves the comment recorded and delivered while a durable
+job retries with the account's current credential; a missing or permanently
+invalid photo leaves only the avatar absent. To use a local Bot API server, set
+the optional base:
+
+```json
+{
+  "extensions": {
+    "telegram": { "apiBaseUrl": "http://127.0.0.1:8081" }
+  }
+}
+```
+
+The Bot API keeps undelivered updates for at most 24 hours and exposes no way
+to retrieve an expired update. When a successful poll sees an update-id
+discontinuity after a gap longer than that, the extension records a loss window
+from the previous successful poll to the retention cutoff of the recovery poll;
+updates Telegram still retained are delivered and lie outside that window. The
+account page says interactions may have been lost in that period, and the
+window survives restarts. A missing reply parent that expired before the bot
+started is not recoverable; there is no history or back-fill request to hide
+the gap.
+
+## Source pages and admin views
+
+Source pages are served from the configured listener at `/i/<opaqueId>` and, when
+`publicUrl` has a subdirectory, at `<subdirectory>/i/<opaqueId>` with no token.
+The URL rendered in each page is built from `publicUrl`. The URL is minted even
+when an interaction has no targets and never changes or redirects.
+A served page carries a strong `ETag`; a conditional request with a matching
+validator gets `304`. Editing an interaction updates the page and
+re-notifies every target row it ever had, including a target the edit stopped
+linking. Deleting the subject tombstones the page at the same URL (`410`) and
+re-notifies those rows with freshly discovered endpoints. A subject the silo
+reports temporarily unavailable renders a `503` error page and notifies nobody.
+
+The management link printed by `luigi link` opens the admin web UI on
+the configured listener. Call its management root `<admin root>`: that is
+`/admin` when `publicUrl` has no subdirectory and `/luigi/admin` when
+`publicUrl` is `https://example.com/luigi`. The first visit to
+`<admin root>?token=…` sets an `HttpOnly`, `SameSite=Strict` cookie whose path
+is `<admin root>` and redirects to `<admin root>` with the token removed from
+the address. The accounts view at `<admin root>` shows each silo account's
+extension, identity, last successful poll, last delivery, current interval, and
+any disabled or credential-re-entry state with its reason. The own-sites view
+at `<admin root>/own-sites` lists the configured `ownSites`. Accounts and own
+sites are read-only in the browser; connect and disconnect accounts from the
+CLI. The Blocklist tab at `<admin root>/blocklist` manages the account blocklist
+through server-rendered add, remove and filter forms.
+
+`<admin root>/interactions` lists what `luigi` examined and delivered, and each
+interaction's view shows every target with its delivery state, attempts, last
+reason or error, status code, and endpoint. The view distinguishes a missing
+Webmention endpoint, a rejection by the receiver, and temporary unreachability,
+and explains interactions that produced no Webmention. Interactions refused
+before a record is made are shown in a recent, process-local explanation window
+that is kept in memory and cleared on restart. A failed or errored target has a
+`Resend` form that posts to `<admin root>/targets/…/resend`, makes the target
+due immediately, and attempts it without an edit or a wait for its retry time.
+Resend authenticates with the same browser cookie; its form action carries no
+token.
+
+## Syndication mappings
+
+A syndication mapping pairs a copied post on a silo (`siloUrl`) with the
+own-site post it syndicates (`ownSiteUrl`). Target computation uses the active
+mappings, so a like or boost on a mapped copy becomes a Webmention to the
+mapped own-site post even when the interaction itself links nowhere on your own
+sites. A mapping whose `ownSiteUrl` is not on a configured own site is stored
+but never becomes a target.
+
+A manual import is a local JSON file, either an object with a `mappings` array
+or a bare array of `{ "siloUrl": "...", "ownSiteUrl": "..." }` entries; both
+URLs must be absolute `http(s)` URLs:
+
+```json
+{
+  "mappings": [
+    {
+      "siloUrl": "https://mastodon.example/@you/123",
+      "ownSiteUrl": "https://example.com/posts/hello/"
+    }
+  ]
+}
+```
+
+`luigi import-mappings <file>` is a client of the running service: it sends the
+batch over the authenticated local admin API, and the service writes the
+mappings (and retargets existing interactions) in its one process. A malformed
+file or entry is reported naming its position and field, and imports nothing.
+Duplicate pairs within a batch or across repeated imports collapse to one
+mapping per pair. A manually imported mapping and a discovered mapping for the
+same pair are one record; when discovery stops seeing its link the discovered
+claim is retracted and stops being used, while manual claims stay active and
+existing records are kept.
+
+## Discovery
+
+The running service also fills the mapping store from the user's own sites. It
+runs a discovery pass at startup and then every 15 minutes, in the same process.
+For each configured own-site domain it fetches the identity page at
+`https://<domain>/`, follows `rel="feed"` and feed-like `rel="alternate"` links
+(HTML h-feeds, Atom, and RSS), and follows `rel="next"` entries or an HTTP
+`Link` header to paginate a large feed. Each feed page is parsed on a worker
+thread and processed before the next page is fetched.
+
+Entries are ordered by update time, then publication time. A syndication link
+on the feed copy (`u-syndication` or `<link rel="syndication">`) is used without
+fetching the permalink; when the feed copy has none, the crawler fetches the
+permalink and reads both its `rel="syndication"` links and its h-entry
+`u-syndication` links. Examined permalinks and their readings are persisted: a
+page found to have no syndication link is not fetched again while its feed entry
+is unchanged, and a changed feed update stamp re-checks it. A removed link
+retracts its discovered claim, a post that disappears from the feed is
+re-checked, and existing mapping, interaction, source-page, and target rows
+survive.
+
+The admin home page reports the mapping count and the time of the last
+discovery run. `<admin root>/mappings` lists the mapping rows and their manual
+and discovered claims, and `GET <admin root>/api/mappings` exposes the same
+state to an authenticated client.
+
 ## Logs and diagnosis
 
 `serve` writes every operational log line to both standard error and a rotating

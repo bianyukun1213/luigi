@@ -1,20 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
-import { parseConfiguration } from '../config/configuration.ts';
-import type { Configuration } from '../config/configuration.ts';
 import { isLoopbackAddress } from '../core/address-guard.ts';
 import { inspectAvatarImage } from '../core/avatar.ts';
-import { ExtensionRegistry } from '../extension/registry.ts';
 import { pngBytes } from '../fixtures/avatar-images.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension } from '../fixtures/fake-extension.ts';
 import { startServer } from '../fixtures/local-server.ts';
-import { item, link, testCredentialCipher } from '../fixtures/harness.ts';
+import { item, link } from '../fixtures/harness.ts';
+import { ADMIN_TOKEN, authHeaders, runningService } from '../fixtures/running-service.ts';
 import {
   CollectingLogger,
   FakeClock,
@@ -26,9 +21,6 @@ import {
   stubFetch,
 } from '../fixtures/test-doubles.ts';
 import type { WaitCall } from '../fixtures/test-doubles.ts';
-import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
-import { startService } from '../service/service.ts';
-import type { ConfiguredService } from '../service/service.ts';
 import type { TaskJson } from '../scheduling/task-registry.ts';
 import type { TargetRecord } from '../repository/interface.ts';
 
@@ -38,7 +30,6 @@ import type { TargetRecord } from '../repository/interface.ts';
  * is recorded by hand, so runtime state and due times are deterministic.
  */
 
-const ADMIN_TOKEN = 'management-secret';
 const START = '2030-01-01T00:00:00.000Z';
 const COPY_1 = 'https://silo.example/copy/1';
 
@@ -68,107 +59,28 @@ const LABELS: Record<string, string> = {
   avatars: 'Avatar work',
 };
 
-function configuration(
-  directory: string,
-  avatarStorage: boolean,
-  publicUrl = 'https://public.example',
-  avatarEndpoint = 'http://127.0.0.1:1',
-): Configuration {
-  const config: Record<string, unknown> = {
-    ownSites: ['own.example'],
-    publicUrl,
-    dataDir: join(directory, 'data'),
-    listen: '127.0.0.1:0',
-    adminToken: ADMIN_TOKEN,
-  };
-  if (avatarStorage) {
-    config['avatarStorage'] = {
-      endpoint: avatarEndpoint,
-      bucket: 'bucket-name',
-      publicBaseUrl: 'https://cdn.example/avatars',
-    };
-  }
-  const env = avatarStorage
-    ? {
-        AWS_ACCESS_KEY_ID: 'AKIDTESTEXAMPLE',
-        AWS_SECRET_ACCESS_KEY: 'SECRETTESTEXAMPLE',
-      }
-    : {};
-  return parseConfiguration(JSON.stringify(config), { env });
+const AVATAR_PUBLIC_BASE = 'https://cdn.example/avatars';
+const AVATAR_ENV = {
+  AWS_ACCESS_KEY_ID: 'AKIDTESTEXAMPLE',
+  AWS_SECRET_ACCESS_KEY: 'SECRETTESTEXAMPLE',
+} as const;
+
+function avatarStorage(endpoint = 'http://127.0.0.1:1') {
+  return { endpoint, publicBaseUrl: AVATAR_PUBLIC_BASE, env: AVATAR_ENV };
 }
 
-interface StartOptions {
-  readonly directory: string;
-  readonly clock?: FakeClock;
-  readonly waitUntil?: WaitUntil;
-  readonly avatarStorage?: boolean;
-  readonly avatarEndpoint?: string;
-  readonly fetch?: typeof globalThis.fetch;
-  readonly extension?: FakeExtension;
-  readonly idleSleepMs?: number;
-  readonly deliveryIntervalMs?: number;
-  readonly discoveryIntervalMs?: number;
-  readonly avatarIdleSleepMs?: number;
-  readonly authorRefreshIdleSleepMs?: number;
-  readonly transport?: ScriptedTransport;
-  readonly logger?: CollectingLogger;
-  readonly publicUrl?: string;
-}
-
-function newDirectory(): string {
-  return mkdtempSync(join(tmpdir(), 'luigi-tasks-'));
-}
-
-/** Register after the service's stop hook so the store is closed before removal. */
-function removeDirectory(t: TestContext, directory: string): void {
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-}
-
-function dormantWait(): WaitUntil {
-  return (_at, signal) =>
-    new Promise<void>((resolve) => {
-      if (signal.aborted) {
-        resolve();
-        return;
-      }
-      signal.addEventListener('abort', () => resolve(), { once: true });
-    });
-}
-
-async function start(options: StartOptions): Promise<ConfiguredService> {
-  const registry = new ExtensionRegistry();
-  registry.register(options.extension ?? fakeExtension({ id: 'fake', items: [] }));
-  const service = await startService({
-    config: configuration(
-      options.directory,
-      options.avatarStorage === true,
-      options.publicUrl,
-      options.avatarEndpoint,
-    ),
-    credentialCipher: testCredentialCipher(),
-    registry,
-    transport: options.transport ?? new ScriptedTransport(),
-    fetch: options.fetch ?? stubFetch(),
-    clock: options.clock ?? new FakeClock(START),
-    logger: options.logger ?? new CollectingLogger(),
-    waitUntil: options.waitUntil ?? dormantWait(),
-    isAddressAllowed: isLoopbackAddress,
-    lookup: async () => ['127.0.0.1'],
-    ...(options.idleSleepMs === undefined ? {} : { idleSleepMs: options.idleSleepMs }),
-    ...(options.deliveryIntervalMs === undefined
-      ? {}
-      : { deliveryIntervalMs: options.deliveryIntervalMs }),
-    ...(options.discoveryIntervalMs === undefined
-      ? {}
-      : { discoveryIntervalMs: options.discoveryIntervalMs }),
-    ...(options.avatarIdleSleepMs === undefined
-      ? {}
-      : { avatarIdleSleepMs: options.avatarIdleSleepMs }),
-    ...(options.authorRefreshIdleSleepMs === undefined
-      ? {}
-      : { authorRefreshIdleSleepMs: options.authorRefreshIdleSleepMs }),
+/** The shared running service with the Tasks suite's deterministic defaults. */
+function runningTasks(t: TestContext) {
+  return runningService(t, {
+    prefix: 'luigi-tasks-',
+    now: START,
+    dormant: true,
+    service: {
+      fetch: stubFetch(),
+      isAddressAllowed: isLoopbackAddress,
+      lookup: async () => ['127.0.0.1'],
+    },
   });
-  return service;
 }
 
 async function waitFor(
@@ -182,10 +94,6 @@ async function waitFor(
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-}
-
-function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  return { authorization: `Bearer ${ADMIN_TOKEN}`, ...extra };
 }
 
 interface TasksBody {
@@ -205,10 +113,6 @@ async function taskOf(base: string, id: string): Promise<TaskJson> {
   const task = tasks.find((entry) => entry.id === id);
   assert.ok(task !== undefined, `task ${id} is listed`);
   return task;
-}
-
-function baseOf(service: ConfiguredService): string {
-  return `http://127.0.0.1:${service.address.port}`;
 }
 
 function taskRows(html: string): Map<string, string> {
@@ -261,13 +165,10 @@ async function enterAdmin(base: string): Promise<string> {
 }
 
 test('GET /admin/api/tasks returns the five-task contract with the existing auth and method rules', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const waits = recordingWait();
-  const service = await start({ directory, waitUntil: waits.waitUntil });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
+  const { service, base } = await running.start({ service: { waitUntil: waits.waitUntil } });
   await waitFor(() => waits.calls.length >= 4, 'all four loops (no avatar storage) to wait');
-  const base = baseOf(service);
 
   // A disabled avatars task reports no due time even when avatar job rows exist.
   const author = await service.repository.createAuthor({
@@ -410,13 +311,10 @@ test('GET /admin/api/tasks returns the five-task contract with the existing auth
 });
 
 test('the Tasks tab lists all five tasks, marks itself active between Mappings and Own sites, and shows placeholders and ISO time elements', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const waits = recordingWait();
-  const service = await start({ directory, waitUntil: waits.waitUntil });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
+  const { base } = await running.start({ service: { waitUntil: waits.waitUntil } });
   await waitFor(() => waits.calls.length >= 4, 'all startup passes to complete');
-  const base = baseOf(service);
 
   const response = await fetch(`${base}/admin/tasks`, { headers: authHeaders() });
   assert.equal(response.status, 200);
@@ -500,7 +398,7 @@ test('the Tasks tab lists all five tasks, marks itself active between Mappings a
 });
 
 test('running and pending-wake states show up in the API and page, and meta refresh exists only while work is in flight', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const siloUrl = 'https://silo.example/items';
@@ -516,18 +414,16 @@ test('running and pending-wake states show up in the API and page, and meta refr
     return new Response('', { status: 200 });
   };
   const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
-  const service = await start({
-    directory,
-    clock,
-    waitUntil: waits.waitUntil,
-    fetch: fetchImpl,
+  const { base } = await running.start({
     extension,
-    idleSleepMs: 45_000,
+    service: {
+      clock,
+      waitUntil: waits.waitUntil,
+      fetch: fetchImpl,
+      idleSleepMs: 45_000,
+    },
   });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
   assert.equal((await taskOf(base, 'poll')).nextCheckAt, '2030-01-01T00:00:45.000Z');
 
   // Connect an account through the real admin API; this wakes poll, whose pass blocks on the silo.
@@ -622,14 +518,13 @@ test('running and pending-wake states show up in the API and page, and meta refr
 });
 
 test('poll nextDueAt is the earliest nextPollAt among enabled credential-valid accounts and nextCheckAt caps it at the idle ceiling', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
-  const service = await start({ directory, clock, waitUntil: waits.waitUntil });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
+  const { service, base } = await running.start({
+    service: { clock, waitUntil: waits.waitUntil },
+  });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
 
   const account = async (
     suffix: string,
@@ -676,7 +571,7 @@ test('poll nextDueAt is the earliest nextPollAt among enabled credential-valid a
 });
 
 test('author-refresh nextDueAt uses the scheduler earliest persisted due time and nextCheckAt follows the due when earlier than the ceiling', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const profile = {
@@ -698,11 +593,11 @@ test('author-refresh nextDueAt uses the scheduler earliest persisted due time an
     ],
     fetchAuthorProfile: async () => ({ kind: 'ok', profile }),
   });
-  const service = await start({ directory, clock, waitUntil: waits.waitUntil, extension });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
+  const { service, base } = await running.start({
+    extension,
+    service: { clock, waitUntil: waits.waitUntil },
+  });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
 
   const account = await service.pipeline.connectAccount({
     extensionId: 'fake',
@@ -730,19 +625,14 @@ test('author-refresh nextDueAt uses the scheduler earliest persisted due time an
 });
 
 test('avatars with storage enabled reports the earliest avatar job next attempt and can be woken, while delivery and discovery stay due-less', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
-  const service = await start({
-    directory,
-    clock,
-    waitUntil: waits.waitUntil,
-    avatarStorage: true,
+  const { service, base } = await running.start({
+    avatarStorage: avatarStorage(),
+    service: { clock, waitUntil: waits.waitUntil },
   });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
   await waitFor(() => waits.calls.length >= 5, 'all five loops to wait');
-  const base = baseOf(service);
 
   const tasks = await getTasks(base);
   const avatars = tasks.find((task) => task.id === 'avatars');
@@ -794,7 +684,7 @@ test('avatars with storage enabled reports the earliest avatar job next attempt 
 });
 
 test('after a real SQLite service stop and restart the runtime state is freshly process-local while poll, author and avatar due times persist', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const profile = {
     displayName: 'Bob B.',
     handle: '@bob@fake.example',
@@ -823,19 +713,11 @@ test('after a real SQLite service stop and restart the runtime state is freshly 
 
   const firstClock = new FakeClock(T0);
   const firstWaits = recordingWait();
-  const first = await start({
-    directory,
-    clock: firstClock,
-    waitUntil: firstWaits.waitUntil,
-    avatarStorage: true,
+  const { service: first, base: firstBase } = await running.start({
+    service: { clock: firstClock, waitUntil: firstWaits.waitUntil },
+    avatarStorage: avatarStorage(),
     extension: startExtension(),
   });
-  let second: ConfiguredService | undefined;
-  t.after(async () => {
-    await second?.stop();
-    await first.stop();
-  });
-  removeDirectory(t, directory);
   await waitFor(() => firstWaits.calls.length >= 5, 'first process startup passes');
 
   const account = await first.pipeline.connectAccount({
@@ -861,7 +743,6 @@ test('after a real SQLite service stop and restart the runtime state is freshly 
     nextAttemptAt: new Date(DUE_AVATAR),
   });
 
-  const firstBase = baseOf(first);
   const before = await getTasks(firstBase);
   const beforeById = new Map(before.map((task) => [task.id, task]));
   assert.equal(beforeById.get('poll')?.nextDueAt, DUE_POLL);
@@ -876,15 +757,13 @@ test('after a real SQLite service stop and restart the runtime state is freshly 
 
   const secondClock = new FakeClock(T1);
   const secondWaits = recordingWait();
-  second = await start({
-    directory,
-    clock: secondClock,
-    waitUntil: secondWaits.waitUntil,
-    avatarStorage: true,
+  const { base: secondBase } = await running.start({
+    service: { clock: secondClock, waitUntil: secondWaits.waitUntil },
+    avatarStorage: avatarStorage(),
     extension: startExtension(),
   });
   await waitFor(() => secondWaits.calls.length >= 5, 'second process startup passes');
-  const restarted = await getTasks(baseOf(second));
+  const restarted = await getTasks(secondBase);
   const afterById = new Map(restarted.map((task) => [task.id, task]));
 
   assert.equal(afterById.get('poll')?.nextDueAt, DUE_POLL, 'poll due time survives the restart');
@@ -951,7 +830,7 @@ async function runTaskWithBody(
 }
 
 test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, shows running then queued, and coalesces queued wakes into one extra ordinary pass', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
@@ -976,18 +855,11 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
     return new Response('', { status: 200 });
   };
   const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
-  const service = await start({
-    directory,
-    clock,
-    waitUntil: waits.waitUntil,
-    fetch: fetchImpl,
+  const { service, base } = await running.start({
     extension,
-    logger,
+    service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger },
   });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
 
   // Connect through the real admin API: this wakes poll once, which polls the new unscheduled account.
   const connected = await fetch(`${base}/admin/api/accounts`, {
@@ -1136,14 +1008,13 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
 });
 
 test('POST /admin/api/tasks/:id/run answers 404 for unknown ids, 409 for a disabled task, 405 with Allow for other methods, 400 for malformed encoding, and 401 without authentication', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const service = await start({ directory, waitUntil: waits.waitUntil, logger });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
+  const { base } = await running.start({
+    service: { waitUntil: waits.waitUntil, logger },
+  });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
 
   // Missing and invalid authentication keep the existing JSON 401 guard.
   for (const headers of [{}, { authorization: 'Bearer wrong' }]) {
@@ -1208,7 +1079,7 @@ test('POST /admin/api/tasks/:id/run answers 404 for unknown ids, 409 for a disab
 });
 
 test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks tab, show a slow pass running, and answer the same error statuses', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
@@ -1232,11 +1103,10 @@ test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks
     }
     return new Response('', { status: 200 });
   };
-  const service = await start({ directory, clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
+  const { base } = await running.start({
+    service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger },
+  });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
 
   const pageResponse = await fetch(`${base}/admin/tasks`, { headers: authHeaders() });
   assert.equal(pageResponse.status, 200);
@@ -1363,17 +1233,13 @@ test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks
 });
 
 test('a subdirectory deployment renders task run forms and redirects under the configured admin root', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const waits = recordingWait();
-  const service = await start({
-    directory,
-    waitUntil: waits.waitUntil,
+  const { base } = await running.start({
     publicUrl: 'https://public.example/luigi/',
+    service: { waitUntil: waits.waitUntil },
   });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
   const root = '/luigi/admin';
 
   const page = await fetch(`${base}${root}/tasks`, { headers: authHeaders() });
@@ -1410,7 +1276,7 @@ test('a subdirectory deployment renders task run forms and redirects under the c
 });
 
 test('Run now on poll wakes an ordinary pass: the due account is polled and the not-due account is left alone', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const siloUrl = 'https://silo.example/items';
@@ -1421,17 +1287,11 @@ test('Run now on poll wakes an ordinary pass: the due account is polled and the 
     return new Response('', { status: 200 });
   };
   const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
-  const service = await start({
-    directory,
-    clock,
-    waitUntil: waits.waitUntil,
-    fetch: fetchImpl,
+  const { service, base } = await running.start({
     extension,
+    service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl },
   });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
 
   const connected = await fetch(`${base}/admin/api/accounts`, {
     method: 'POST',
@@ -1482,7 +1342,7 @@ test('Run now on poll wakes an ordinary pass: the due account is polled and the 
 });
 
 test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now are attempted, a future retry stays untouched', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const transport = new ScriptedTransport();
@@ -1491,11 +1351,11 @@ test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now 
     id: 'fake',
     items: [item({ id: 'like-1', classified: 'like-of', links: [link(ownPost)] })],
   });
-  const service = await start({ directory, clock, waitUntil: waits.waitUntil, transport, extension });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
+  const { service, base } = await running.start({
+    extension,
+    service: { clock, waitUntil: waits.waitUntil, transport },
+  });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
 
   const connected = await fetch(`${base}/admin/api/accounts`, {
     method: 'POST',
@@ -1562,7 +1422,7 @@ test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now 
 });
 
 test('POST /admin/api/tasks/delivery/run with force true attempts a future retry and an unsent target, leaves terminal states untouched, and writes normal bookkeeping and back-off', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
@@ -1586,18 +1446,11 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
       }),
     ),
   });
-  const service = await start({
-    directory,
-    clock,
-    waitUntil: waits.waitUntil,
-    transport,
+  const { service, base } = await running.start({
     extension,
-    logger,
+    service: { clock, waitUntil: waits.waitUntil, transport, logger },
   });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
 
   const connected = await fetch(`${base}/admin/api/accounts`, {
     method: 'POST',
@@ -1865,7 +1718,7 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
 });
 
 test('Run now on discovery wakes an ordinary crawl that keeps the persisted negative-result cache', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const permalink = 'https://own.example/posts/negative';
@@ -1895,11 +1748,10 @@ test('Run now on discovery wakes an ordinary crawl that keeps the persisted nega
     }
     return new Response('', { status: 200 });
   };
-  const service = await start({ directory, clock, waitUntil: waits.waitUntil, fetch: fetchImpl });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
+  const { service, base } = await running.start({
+    service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl },
+  });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
   assert.equal(requests.filter((url) => url === permalink).length, 1, 'the startup crawl fetched the permalink once');
   const startup = await taskOf(base, 'discovery');
   assert.equal(startup.lastSummary, '2 documents fetched, 1 entries examined, 0 mappings seen');
@@ -1990,22 +1842,15 @@ function permalinkWithCopy(copy: string): string {
 }
 
 test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-cached permalink and records the run time', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
   const site = discoveryForceFixture();
-  const service = await start({
-    directory,
-    clock,
-    waitUntil: waits.waitUntil,
-    fetch: site.fetch,
-    logger,
+  const { service, base } = await running.start({
+    service: { clock, waitUntil: waits.waitUntil, fetch: site.fetch, logger },
   });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
   const permalinkRequests = (): number =>
     site.requests.filter((url) => url === site.permalink).length;
 
@@ -2120,22 +1965,15 @@ test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-
 });
 
 test('the discovery row force checkbox posts a forced pass through the HTML form and is unchecked again on every render', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
   const site = discoveryForceFixture();
-  const service = await start({
-    directory,
-    clock,
-    waitUntil: waits.waitUntil,
-    fetch: site.fetch,
-    logger,
+  const { service, base } = await running.start({
+    service: { clock, waitUntil: waits.waitUntil, fetch: site.fetch, logger },
   });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
   const permalinkRequests = (): number =>
     site.requests.filter((url) => url === site.permalink).length;
   const pageHtml = async (): Promise<string> =>
@@ -2219,7 +2057,7 @@ test('the discovery row force checkbox posts a forced pass through the HTML form
 });
 
 test('Run now on author-refresh wakes an ordinary pass: a due eligible author is refreshed and a not-due author is skipped', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   let profile = {
@@ -2245,11 +2083,11 @@ test('Run now on author-refresh wakes an ordinary pass: a due eligible author is
       return { kind: 'ok', profile };
     },
   });
-  const service = await start({ directory, clock, waitUntil: waits.waitUntil, extension });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
+  const { service, base } = await running.start({
+    extension,
+    service: { clock, waitUntil: waits.waitUntil },
+  });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
 
   const connected = await fetch(`${base}/admin/api/accounts`, {
     method: 'POST',
@@ -2349,7 +2187,7 @@ test('Run now on author-refresh wakes an ordinary pass: a due eligible author is
 });
 
 test('Run now on avatars wakes an ordinary pass: a future job is skipped and a due job is processed', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   let avatarCalls = 0;
@@ -2361,17 +2199,12 @@ test('Run now on avatars wakes an ordinary pass: a future job is skipped and a d
       return { kind: 'unavailable' };
     },
   });
-  const service = await start({
-    directory,
-    clock,
-    waitUntil: waits.waitUntil,
+  const { service, base } = await running.start({
     extension,
-    avatarStorage: true,
+    avatarStorage: avatarStorage(),
+    service: { clock, waitUntil: waits.waitUntil },
   });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
   await waitFor(() => waits.calls.length >= 5, 'all five loops to wait');
-  const base = baseOf(service);
 
   const connected = await fetch(`${base}/admin/api/accounts`, {
     method: 'POST',
@@ -2440,7 +2273,7 @@ test('Run now on avatars wakes an ordinary pass: a future job is skipped and a d
 });
 
 test('avatars force true processes a future job through the Tasks trigger with normal upload, version, summary, and failure-backoff bookkeeping', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
@@ -2469,19 +2302,12 @@ test('avatars force true processes a future job through the Tasks trigger with n
       return { kind: 'bytes', bytes, mediaType: 'image/png' };
     },
   });
-  const service = await start({
-    directory,
-    clock,
-    waitUntil: waits.waitUntil,
+  const { service, base } = await running.start({
     extension,
-    avatarStorage: true,
-    avatarEndpoint: s3.origin,
-    logger,
+    avatarStorage: avatarStorage(s3.origin),
+    service: { clock, waitUntil: waits.waitUntil, logger },
   });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
   await waitFor(() => waits.calls.length >= 5, 'all five loops to wait');
-  const base = baseOf(service);
 
   const connected = await fetch(`${base}/admin/api/accounts`, {
     method: 'POST',
@@ -2635,14 +2461,13 @@ test('avatars force true processes a future job through the Tasks trigger with n
 });
 
 test('POST /admin/api/tasks/:id/run validates the optional force field and its task, method and auth rules', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const service = await start({ directory, waitUntil: waits.waitUntil, logger });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
+  const { base } = await running.start({
+    service: { waitUntil: waits.waitUntil, logger },
+  });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
   const before = new Map((await getTasks(base)).map((task) => [task.id, task]));
 
   const expectNoTrigger = async (label: string): Promise<void> => {
@@ -2761,7 +2586,7 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and its t
 });
 
 test('POST /admin/api/tasks/poll/run with force true polls a not-due account through the loop and writes normal cadence', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
@@ -2773,18 +2598,11 @@ test('POST /admin/api/tasks/poll/run with force true polls a not-due account thr
     return new Response('', { status: 200 });
   };
   const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
-  const service = await start({
-    directory,
-    clock,
-    waitUntil: waits.waitUntil,
-    fetch: fetchImpl,
+  const { service, base } = await running.start({
     extension,
-    logger,
+    service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger },
   });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
 
   const connected = await fetch(`${base}/admin/api/accounts`, {
     method: 'POST',
@@ -2868,7 +2686,7 @@ test('POST /admin/api/tasks/poll/run with force true polls a not-due account thr
 });
 
 test('the poll row force checkbox posts a forced pass through the HTML form and is unchecked again on every render', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
@@ -2880,18 +2698,11 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
     return new Response('', { status: 200 });
   };
   const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
-  const service = await start({
-    directory,
-    clock,
-    waitUntil: waits.waitUntil,
-    fetch: fetchImpl,
+  const { base } = await running.start({
     extension,
-    logger,
+    service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger },
   });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
 
   const connected = await fetch(`${base}/admin/api/accounts`, {
     method: 'POST',
@@ -3011,14 +2822,13 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
 });
 
 test('admin JSON and form bodies share the 1,000,000-byte limit and oversize bodies answer 413 without a trigger', async (t) => {
-  const directory = newDirectory();
+  const running = runningTasks(t);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const service = await start({ directory, waitUntil: waits.waitUntil, logger });
-  t.after(() => service.stop());
-  removeDirectory(t, directory);
+  const { base } = await running.start({
+    service: { waitUntil: waits.waitUntil, logger },
+  });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const base = baseOf(service);
 
   const json = '{"force":false}';
   const jsonAtLimit = ' '.repeat(1_000_000 - Buffer.byteLength(json)) + json;

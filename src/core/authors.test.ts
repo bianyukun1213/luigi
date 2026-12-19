@@ -1,35 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
-import { ExtensionRegistry } from '../extension/registry.ts';
-import { fakeExtension } from '../fixtures/fake-extension.ts';
 import {
-  BASE_URL,
-  DEFAULT_OWN_DOMAINS,
-  countingIds,
   item,
   link,
-  testCredentialCipher,
   walkthrough,
 } from '../fixtures/harness.ts';
-import {
-  CollectingLogger,
-  FakeClock,
-  ScriptedTransport,
-  stubFetch,
-} from '../fixtures/test-doubles.ts';
-import { SqliteRepository } from '../repository/sqlite.ts';
-import { Pipeline } from './pipeline.ts';
 
 /**
  * Ticket 02 at the pipeline seam: recording a non-own-post interaction with an
  * extension-supplied author native id creates or attaches to one shared author
- * record on the same observation. Profile fan-out, avatar work and refresh do
- * not exist yet.
+ * record on the same observation, while own posts and refused observations
+ * create none. The author-profile fan-out storage invariants live in
+ * `src/repository/author-profile.test.ts`; core consumer wiring tests live in
+ * `src/core/author-profile-fan-out.test.ts` and `src/core/author-refresh.test.ts`.
  */
 
 const OWN = 'https://own.example';
@@ -234,165 +218,4 @@ test('an author survives all of its source pages becoming tombstones and is stil
 
   assert.deepEqual(await w.repo.listAuthors(), [author]);
   assert.deepEqual(await w.repo.findAuthorByNativeId('fake', NATIVE), author);
-});
-
-test('a later observation updates the author latest text profile and fans it out to every live snapshot', async () => {
-  const w = await walkthrough({
-    items: [
-      item({
-        id: 'reply-1',
-        classified: 'in-reply-to',
-        nativeId: NATIVE,
-        author: IDENTITY,
-        links: [link(`${OWN}/post/1`)],
-        profile: PROFILE,
-      }),
-      item({
-        id: 'like-2',
-        classified: 'like-of',
-        nativeId: NATIVE,
-        author: IDENTITY,
-        links: [link(`${OWN}/post/2`)],
-        profile: PROFILE,
-      }),
-    ],
-  });
-  const first = await w.pipeline.recordPoll(w.account.id);
-  assert.equal(first.updated, 0);
-  const author = await w.repo.findAuthorByNativeId('fake', NATIVE);
-  const reply = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1');
-  const like = await w.repo.findInteractionBySiloItem(w.account.id, 'like-2');
-  assert.ok(author !== undefined && reply !== undefined && like !== undefined);
-
-  // An unchanged re-observation writes nothing, even after the clock moved.
-  w.clock.advance(60_000);
-  const repeat = await w.pipeline.recordPoll(w.account.id);
-  assert.equal(repeat.unchanged, 2);
-  assert.deepEqual(await w.repo.findAuthorByNativeId('fake', NATIVE), author);
-
-  // Observe only the reply with a new display name: the author's latest profile
-  // and every live interaction snapshot of that author change, without the
-  // other interaction being fetched.
-  w.extension.setItems([
-    item({
-      id: 'reply-1',
-      classified: 'in-reply-to',
-      nativeId: NATIVE,
-      author: IDENTITY,
-      links: [link(`${OWN}/post/1`)],
-      profile: { ...PROFILE, displayName: 'Bobby' },
-    }),
-  ]);
-  const second = await w.pipeline.recordPoll(w.account.id);
-  assert.equal(second.updated, 1);
-  assert.equal(second.created, 0);
-  const updatedAuthor = await w.repo.findAuthorByNativeId('fake', NATIVE);
-  assert.equal(updatedAuthor?.displayName, 'Bobby');
-  assert.equal(updatedAuthor?.handle, '@bob@instance.example');
-  assert.equal(updatedAuthor?.profileUrl, 'https://instance.example/@bob');
-  assert.ok(updatedAuthor !== undefined && updatedAuthor.updatedAt.getTime() > author.updatedAt.getTime());
-  assert.equal((await w.repo.getInteraction(reply.id))?.authorDisplayName, 'Bobby');
-  assert.equal(
-    (await w.repo.getInteraction(like.id))?.authorDisplayName,
-    'Bobby',
-    'the shared profile is fanned out to the other live page of the author',
-  );
-  assert.equal((await w.repo.getInteraction(like.id))?.authorHandle, '@bob@instance.example');
-  assert.equal(
-    (await w.repo.getInteraction(like.id))?.authorProfileUrl,
-    'https://instance.example/@bob',
-  );
-
-  // An observation without text fields clears the author's latest text profile.
-  w.clock.advance(60_000);
-  w.extension.setItems([
-    item({
-      id: 'reply-1',
-      classified: 'in-reply-to',
-      nativeId: NATIVE,
-      author: IDENTITY,
-      links: [link(`${OWN}/post/1`)],
-    }),
-  ]);
-  const third = await w.pipeline.recordPoll(w.account.id);
-  assert.equal(third.updated, 1);
-  const cleared = await w.repo.findAuthorByNativeId('fake', NATIVE);
-  assert.ok(cleared !== undefined);
-  assert.equal(cleared.displayName, undefined);
-  assert.equal(cleared.handle, undefined);
-  assert.equal(cleared.profileUrl, undefined);
-  assert.equal(cleared.authorIdentity, IDENTITY, 'stable identity survives a handle change');
-  assert.deepEqual(await w.repo.listAuthors(), [cleared]);
-  for (const id of [reply.id, like.id]) {
-    const snapshot = await w.repo.getInteraction(id);
-    assert.equal(snapshot?.authorDisplayName, undefined);
-    assert.equal(snapshot?.authorHandle, undefined);
-    assert.equal(snapshot?.authorProfileUrl, undefined);
-  }
-});
-
-test('a pipeline-recorded author and its interaction links survive closing and reopening SQLite', async (t: TestContext) => {
-  const directory = mkdtempSync(join(tmpdir(), 'luigi-authors-pipeline-'));
-  const opened: SqliteRepository[] = [];
-  t.after(async () => {
-    for (const repo of opened) await repo.close();
-    rmSync(directory, { recursive: true, force: true });
-  });
-  const clock = new FakeClock('2026-01-01T00:00:00.000Z');
-  const registry = new ExtensionRegistry();
-  const extension = fakeExtension({
-    id: 'fake',
-    items: [
-      item({
-        id: 'reply-1',
-        classified: 'in-reply-to',
-        nativeId: NATIVE,
-        author: IDENTITY,
-        links: [link(`${OWN}/post/1`)],
-        profile: PROFILE,
-      }),
-    ],
-  });
-  registry.register(extension);
-  const open = (): SqliteRepository => {
-    const repo = new SqliteRepository({
-      dataDirectory: directory,
-      clock,
-      newId: countingIds('rec'),
-    });
-    opened.push(repo);
-    return repo;
-  };
-  const pipelineOver = (repo: SqliteRepository): Pipeline =>
-    new Pipeline({
-      repo,
-      registry,
-      transport: new ScriptedTransport(),
-      baseUrl: BASE_URL,
-      ownSites: DEFAULT_OWN_DOMAINS,
-      clock,
-      logger: new CollectingLogger(),
-      mintOpaqueId: countingIds('opaque'),
-      fetch: stubFetch(),
-      credentialCipher: testCredentialCipher(),
-    });
-
-  const firstRepo = open();
-  const firstPipeline = pipelineOver(firstRepo);
-  const account = await firstPipeline.connectAccount({
-    extensionId: 'fake',
-    credential: 'a-credential',
-  });
-  await firstPipeline.recordPoll(account.id);
-  const author = (await firstRepo.listAuthors())[0];
-  const reply = await firstRepo.findInteractionBySiloItem(account.id, 'reply-1');
-  assert.ok(author !== undefined && reply !== undefined);
-  assert.equal(reply.authorId, author.id);
-  await firstRepo.close();
-
-  const secondRepo = open();
-  assert.deepEqual(await secondRepo.listAuthors(), [author]);
-  assert.deepEqual(await secondRepo.findAuthorByNativeId('fake', NATIVE), author);
-  assert.equal((await secondRepo.getInteraction(reply.id))?.authorId, author.id);
-  await secondRepo.close();
 });

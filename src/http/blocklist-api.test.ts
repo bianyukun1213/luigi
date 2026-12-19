@@ -1,25 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
-import { parseConfiguration } from '../config/configuration.ts';
-import type { Configuration } from '../config/configuration.ts';
-import { ExtensionRegistry } from '../extension/registry.ts';
-import type { FakeExtension } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { item, link, testCredentialCipher } from '../fixtures/harness.ts';
-import type { FakeItem } from '../fixtures/fake-extension.ts';
-import {
-  CollectingLogger,
-  FakeClock,
-  ScriptedTransport,
-} from '../fixtures/test-doubles.ts';
-import { startService } from '../service/service.ts';
-import type { ConfiguredService } from '../service/service.ts';
-import { ADMIN_COOKIE_NAME } from './admin.ts';
+import { item, link } from '../fixtures/harness.ts';
+import { ADMIN_TOKEN, authHeaders, runningService } from '../fixtures/running-service.ts';
+import { CollectingLogger } from '../fixtures/test-doubles.ts';
 
 /**
  * Ticket 01's management seam: the authenticated admin JSON API for the
@@ -28,76 +14,20 @@ import { ADMIN_COOKIE_NAME } from './admin.ts';
  * API changes the very next poll with no restart, and survives a restart.
  */
 
-const ADMIN_TOKEN = 'management-secret';
-const OWN_SITES = ['own.example'];
 const BOB = '@bob@fake.example';
 const ALICE = '@alice@fake.example';
 
-function configuration(dataDirectory: string): Configuration {
-  return parseConfiguration(
-    JSON.stringify({
-      ownSites: OWN_SITES,
-      publicUrl: 'https://public.example',
-      dataDir: dataDirectory,
-      listen: '127.0.0.1:0',
-      adminToken: ADMIN_TOKEN,
+function runningBlocklistService(t: TestContext) {
+  return runningService(t, {
+    prefix: 'luigi-blocklist-api-',
+    service: { deliveryIntervalMs: 60_000 },
+    extensions: ({ items }) => ({
+      extension: fakeExtension({ id: 'fake', items }),
+      chat: fakeExtension({ id: 'chat' }),
+      social: fakeExtension({ id: 'social' }),
+      'social-work': fakeExtension({ id: 'social-work' }),
     }),
-  );
-}
-
-interface Started {
-  readonly service: ConfiguredService;
-  readonly extension: FakeExtension;
-  readonly transport: ScriptedTransport;
-  readonly logger: CollectingLogger;
-  readonly clock: FakeClock;
-  readonly base: string;
-}
-
-interface RunningService {
-  /** Start another process over the same data directory. */
-  start(options?: { items?: readonly FakeItem[]; logger?: CollectingLogger }): Promise<Started>;
-}
-
-async function runningService(t: TestContext): Promise<RunningService> {
-  const directory = mkdtempSync(join(tmpdir(), 'luigi-blocklist-api-'));
-  const dataDirectory = join(directory, 'data');
-  const services: ConfiguredService[] = [];
-  t.after(async () => {
-    for (const service of services) await service.stop();
-    rmSync(directory, { recursive: true, force: true });
   });
-  return {
-    async start(options = {}): Promise<Started> {
-      const clock = new FakeClock('2026-01-01T00:00:00.000Z');
-      const logger = options.logger ?? new CollectingLogger();
-      const transport = new ScriptedTransport();
-      const extension = fakeExtension({ id: 'fake', items: options.items ?? [] });
-      const registry = new ExtensionRegistry();
-      registry.register(extension);
-      registry.register(fakeExtension({ id: 'chat' }));
-      registry.register(fakeExtension({ id: 'social' }));
-      registry.register(fakeExtension({ id: 'social-work' }));
-      const service = await startService({
-        config: configuration(dataDirectory),
-        credentialCipher: testCredentialCipher(),
-        registry,
-        transport,
-        clock,
-        logger,
-        deliveryIntervalMs: 60_000,
-      });
-      services.push(service);
-      return {
-        service,
-        extension,
-        transport,
-        logger,
-        clock,
-        base: `http://127.0.0.1:${service.address.port}`,
-      };
-    },
-  };
 }
 
 interface EntryJson {
@@ -106,10 +36,6 @@ interface EntryJson {
   readonly channelKey: string;
   readonly authorIdentity: string;
   readonly createdAt: string;
-}
-
-function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  return { authorization: `Bearer ${ADMIN_TOKEN}`, ...extra };
 }
 
 async function list(base: string, query = ''): Promise<{ status: number; body: any }> {
@@ -155,7 +81,7 @@ async function waitFor(
 }
 
 test('the admin blocklist API lists, adds, filters and removes entries through the shared service', async (t) => {
-  const { service, base } = await (await runningService(t)).start();
+  const { service, base } = await runningBlocklistService(t).start();
 
   const empty = await list(base);
   assert.equal(empty.status, 200);
@@ -240,7 +166,7 @@ test('the admin blocklist API lists, adds, filters and removes entries through t
 });
 
 test('the blocklist API is guarded by the existing admin authentication', async (t) => {
-  const { service, base } = await (await runningService(t)).start();
+  const { service, base, cookie } = await runningBlocklistService(t).start();
   const valid = JSON.stringify({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:520334623' });
 
   const unauthenticatedList = await fetch(`${base}/admin/api/blocklist`);
@@ -272,7 +198,6 @@ test('the blocklist API is guarded by the existing admin authentication', async 
     redirect: 'manual',
   });
   assert.equal(entry.status, 302);
-  const cookie = `${ADMIN_COOKIE_NAME}=${encodeURIComponent(ADMIN_TOKEN)}`;
   const cookieList = await fetch(`${base}/admin/api/blocklist`, { headers: { cookie } });
   assert.equal(cookieList.status, 200);
   assert.deepEqual(await cookieList.json(), { count: 0, entries: [] });
@@ -286,7 +211,7 @@ test('the blocklist API is guarded by the existing admin authentication', async 
 });
 
 test('invalid blocklist input is rejected with a 400 naming the problem and stores nothing', async (t) => {
-  const { service, base } = await (await runningService(t)).start();
+  const { service, base } = await runningBlocklistService(t).start();
 
   const malformedJson = await post(base, '{ nope');
   assert.equal(malformedJson.status, 400);
@@ -371,7 +296,7 @@ test('invalid blocklist input is rejected with a 400 naming the problem and stor
 
 test('add and remove emit sanitized lifecycle logs and only the Blocklist tab carries management controls', async (t) => {
   const logger = new CollectingLogger();
-  const { base } = await (await runningService(t)).start({ logger });
+  const { base } = await runningBlocklistService(t).start({ service: { logger } });
 
   await post(base, { scope: 'chat:channel:-1001111', authorIdentity: 'chat:520334623' });
   const added = logger.entries.filter((entry) => entry.message === 'account blocklist entry added');
@@ -438,7 +363,7 @@ test('add and remove emit sanitized lifecycle logs and only the Blocklist tab ca
 });
 
 test('a block written through the API suppresses the very next poll without restart, and the state survives a service restart', async (t) => {
-  const running = await runningService(t);
+  const running = runningBlocklistService(t);
   const first = await running.start();
   const account = await first.service.pipeline.connectAccount({
     extensionId: 'fake',

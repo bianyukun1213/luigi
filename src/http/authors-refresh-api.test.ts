@@ -1,49 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
-import { parseConfiguration } from '../config/configuration.ts';
-import type { Configuration } from '../config/configuration.ts';
 import type {
   AuthorProfileResult,
   ExtensionContext,
   SiloIdentity,
 } from '../extension/interface.ts';
-import { ExtensionRegistry } from '../extension/registry.ts';
-import type { FakeExtension } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { item, link, testCredentialCipher } from '../fixtures/harness.ts';
-import {
-  CollectingLogger,
-  FakeClock,
-  ScriptedTransport,
-  settle,
-} from '../fixtures/test-doubles.ts';
-import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
-import { startService } from '../service/service.ts';
-import type { ConfiguredService } from '../service/service.ts';
+import { item, link } from '../fixtures/harness.ts';
+import { ADMIN_TOKEN, authHeaders, runningService } from '../fixtures/running-service.ts';
 
 /**
  * Ticket 05's authenticated `POST /api/authors/refresh` and the refresh state
  * on `GET /api/authors`, through the running service with a fake extension.
  */
-
-const ADMIN_TOKEN = 'management-secret';
-
-function configuration(dataDirectory: string): Configuration {
-  return parseConfiguration(
-    JSON.stringify({
-      ownSites: ['own.example'],
-      publicUrl: 'https://public.example',
-      dataDir: dataDirectory,
-      listen: '127.0.0.1:0',
-      adminToken: ADMIN_TOKEN,
-    }),
-  );
-}
 
 const BOB_PROFILE = {
   displayName: 'Bob B.',
@@ -70,75 +41,39 @@ interface LookupCall {
 
 type Lookup = (call: LookupCall) => AuthorProfileResult | Promise<AuthorProfileResult>;
 
-interface Started {
-  readonly service: ConfiguredService;
-  readonly fake: FakeExtension;
-  readonly clock: FakeClock;
-  readonly lookups: LookupCall[];
-  readonly base: string;
-  setLookup(next: Lookup): void;
-}
-
-async function startedService(t: TestContext): Promise<Started> {
-  const directory = mkdtempSync(join(tmpdir(), 'luigi-authors-refresh-api-'));
-  const dataDirectory = join(directory, 'data');
-  const services: ConfiguredService[] = [];
-  t.after(async () => {
-    for (const service of services) await service.stop();
-    rmSync(directory, { recursive: true, force: true });
-  });
+async function startedService(t: TestContext) {
   const lookups: LookupCall[] = [];
   let lookup: Lookup = () => ({ kind: 'ok', profile: BOB_PROFILE });
-  const fake = fakeExtension({
-    id: 'fake',
-    fetchAuthorProfile: async (ctx, identity, authorNativeId, credential) => {
-      const call = { ctx, identity, nativeId: authorNativeId, credential };
-      lookups.push(call);
-      return lookup(call);
-    },
+  const running = runningService(t, {
+    prefix: 'luigi-authors-refresh-api-',
+    dormant: true,
+    settle: true,
+    // Keep the background loops dormant for the test: the fake clock is in the
+    // past relative to real time, so a real timer could otherwise fire at once
+    // and race the explicit refresh calls below.
+    service: { deliveryIntervalMs: 60_000, random: () => 0.5 },
+    extensions: () => ({
+      fake: fakeExtension({
+        id: 'fake',
+        fetchAuthorProfile: async (ctx, identity, authorNativeId, credential) => {
+          const call = { ctx, identity, nativeId: authorNativeId, credential };
+          lookups.push(call);
+          return lookup(call);
+        },
+      }),
+    }),
   });
-  const registry = new ExtensionRegistry();
-  registry.register(fake);
-  const clock = new FakeClock('2026-01-01T00:00:00.000Z');
-  // Keep the background loops dormant for the test: the fake clock is in the
-  // past relative to real time, so a real timer would otherwise fire at once
-  // and a poll could race the explicit refresh calls below.
-  const dormantWait: WaitUntil = (_at, signal) =>
-    new Promise<void>((resolve) => {
-      if (signal.aborted) {
-        resolve();
-        return;
-      }
-      signal.addEventListener('abort', () => resolve(), { once: true });
-    });
-  const service = await startService({
-    config: configuration(dataDirectory),
-    credentialCipher: testCredentialCipher(),
-    registry,
-    transport: new ScriptedTransport(),
-    clock,
-    logger: new CollectingLogger(),
-    deliveryIntervalMs: 60_000,
-    random: () => 0.5,
-    waitUntil: dormantWait,
-  });
-  services.push(service);
-  await settle();
+  const started = await running.start();
   return {
-    service,
-    fake,
-    clock,
+    ...started,
     lookups,
-    base: `http://127.0.0.1:${service.address.port}`,
-    setLookup(next) {
+    setLookup(next: Lookup) {
       lookup = next;
     },
   };
 }
 
-function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  return { authorization: `Bearer ${ADMIN_TOKEN}`, ...extra };
-}
+type Started = Awaited<ReturnType<typeof startedService>>;
 
 function bobItem(
   id: string,

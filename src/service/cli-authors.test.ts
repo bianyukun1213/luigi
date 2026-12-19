@@ -1,24 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
-import { parseConfiguration } from '../config/configuration.ts';
-import type { Configuration } from '../config/configuration.ts';
 import { runCli } from '../cli.ts';
-import { ExtensionRegistry } from '../extension/registry.ts';
-import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { TEST_ENCRYPTION_KEY, item, link, testCredentialCipher } from '../fixtures/harness.ts';
+import { item, link } from '../fixtures/harness.ts';
 import {
-  CollectingLogger,
-  FakeClock,
-  ScriptedTransport,
-} from '../fixtures/test-doubles.ts';
-import { startService } from './service.ts';
-import type { ConfiguredService } from './service.ts';
+  closedLoopbackPort,
+  rewriteClientConfig,
+  runCliResult as cli,
+  runningService,
+} from '../fixtures/running-service.ts';
 
 /**
  * Ticket 02: `luigi authors list` as an operator's client of the running
@@ -26,101 +18,18 @@ import type { ConfiguredService } from './service.ts';
  * lines and never opens SQLite itself.
  */
 
-const ADMIN_TOKEN = 'management-secret';
-
-function configuration(
-  dataDirectory: string,
-  overrides: Record<string, unknown> = {},
-): Configuration {
-  return parseConfiguration(
-    JSON.stringify({
-      ownSites: ['own.example'],
-      publicUrl: 'https://public.example',
-      dataDir: dataDirectory,
-      listen: '127.0.0.1:0',
-      adminToken: ADMIN_TOKEN,
-      ...overrides,
+function runningAuthorsCli(t: TestContext) {
+  return runningService(t, {
+    prefix: 'luigi-cli-authors-',
+    service: { deliveryIntervalMs: 60_000 },
+    extensions: ({ items }) => ({
+      fake: fakeExtension({ id: 'fake', items }),
+      chat: fakeExtension({ id: 'chat' }),
     }),
-  );
-}
-
-interface Started {
-  readonly service: ConfiguredService;
-  readonly fake: FakeExtension;
-  readonly chat: FakeExtension;
-  readonly configPath: string;
-}
-
-interface RunningService {
-  readonly directory: string;
-  start(options?: { readonly items?: readonly FakeItem[] }): Promise<Started>;
-}
-
-async function runningService(t: TestContext): Promise<RunningService> {
-  const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-authors-'));
-  const dataDirectory = join(directory, 'data');
-  const services: ConfiguredService[] = [];
-  t.after(async () => {
-    for (const service of services) await service.stop();
-    rmSync(directory, { recursive: true, force: true });
   });
-  return {
-    directory,
-    async start(options = {}): Promise<Started> {
-      const clock = new FakeClock('2026-01-01T00:00:00.000Z');
-      const fake = fakeExtension({ id: 'fake', items: options.items ?? [] });
-      const chat = fakeExtension({ id: 'chat' });
-      const registry = new ExtensionRegistry();
-      registry.register(fake);
-      registry.register(chat);
-      const service = await startService({
-        config: configuration(dataDirectory),
-        credentialCipher: testCredentialCipher(),
-        registry,
-        transport: new ScriptedTransport(),
-        clock,
-        logger: new CollectingLogger(),
-        deliveryIntervalMs: 60_000,
-      });
-      services.push(service);
-      const configPath = join(directory, `client-${services.length}.json`);
-      writeFileSync(
-        configPath,
-        JSON.stringify({
-          ownSites: ['own.example'],
-          publicUrl: 'https://public.example',
-          dataDir: dataDirectory,
-          listen: `127.0.0.1:${service.address.port}`,
-          adminToken: ADMIN_TOKEN,
-        }),
-        'utf8',
-      );
-      return { service, fake, chat, configPath };
-    },
-  };
 }
 
-interface CliResult {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-async function cli(argv: readonly string[], cwd: string): Promise<CliResult> {
-  let stdout = '';
-  let stderr = '';
-  const code = await runCli(argv, {
-    cwd,
-    env: { LUIGI_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY },
-    stdout: (text) => {
-      stdout += text;
-    },
-    stderr: (text) => {
-      stderr += text;
-    },
-  });
-  return { code, stdout, stderr };
-}
+type Started = Awaited<ReturnType<ReturnType<typeof runningAuthorsCli>['start']>>;
 
 const BOB_LINE =
   'fake bob-native fake:bob displayName="Bob B." handle="@bob@fake.example" profileUrl="https://fake.example/@bob"\n';
@@ -175,7 +84,7 @@ async function seedAuthors(started: Started): Promise<void> {
 }
 
 test('authors list on an empty database says so and help lists the authors command', async (t) => {
-  const running = await runningService(t);
+  const running = runningAuthorsCli(t);
   const { configPath } = await running.start();
 
   const empty = await cli(['authors', 'list', '--config', configPath], running.directory);
@@ -206,7 +115,7 @@ test('authors list on an empty database says so and help lists the authors comma
 });
 
 test('authors list filters through the running service and prints deterministic readable lines', async (t) => {
-  const running = await runningService(t);
+  const running = runningAuthorsCli(t);
   const started = await running.start();
   await seedAuthors(started);
 
@@ -245,7 +154,7 @@ test('authors list filters through the running service and prints deterministic 
 });
 
 test('authors list reports usage errors, a wrong token and an unreachable service like other client commands', async (t) => {
-  const running = await runningService(t);
+  const running = runningAuthorsCli(t);
   const started = await running.start();
 
   for (const { argv, pattern } of [
@@ -259,13 +168,9 @@ test('authors list reports usage errors, a wrong token and an unreachable servic
     assert.match(result.stderr, pattern, argv.join(' '));
   }
 
-  const config = JSON.parse(readFileSync(started.configPath, 'utf8')) as Record<string, unknown>;
-  const wrongTokenConfig = join(running.directory, 'wrong-token.json');
-  writeFileSync(
-    wrongTokenConfig,
-    JSON.stringify({ ...config, adminToken: 'not-the-token' }),
-    'utf8',
-  );
+  const wrongTokenConfig = rewriteClientConfig(started.configPath, 'wrong-token.json', {
+    adminToken: 'not-the-token',
+  });
   const wrongToken = await cli(
     ['authors', 'list', '--config', wrongTokenConfig],
     running.directory,
@@ -274,22 +179,10 @@ test('authors list reports usage errors, a wrong token and an unreachable servic
   assert.match(wrongToken.stderr, /rejected the request \(401/i);
   assert.match(wrongToken.stderr, /adminToken/);
 
-  const { createServer } = await import('node:net');
-  const port = await new Promise<number>((resolvePort, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const chosen = typeof address === 'object' && address !== null ? address.port : 0;
-      probe.close(() => resolvePort(chosen));
-    });
+  const port = await closedLoopbackPort();
+  const stoppedConfig = rewriteClientConfig(started.configPath, 'stopped.json', {
+    listen: `127.0.0.1:${port}`,
   });
-  const stoppedConfig = join(running.directory, 'stopped.json');
-  writeFileSync(
-    stoppedConfig,
-    JSON.stringify({ ...config, listen: `127.0.0.1:${port}` }),
-    'utf8',
-  );
   const unreachable = await cli(['authors', 'list', '--config', stoppedConfig], running.directory);
   assert.equal(unreachable.code, 1);
   assert.equal(unreachable.stdout, '');

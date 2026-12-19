@@ -1,24 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
-import { parseConfiguration } from '../config/configuration.ts';
-import type { Configuration } from '../config/configuration.ts';
-import { ExtensionRegistry } from '../extension/registry.ts';
-import type { FakeExtension } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { item, link, testCredentialCipher } from '../fixtures/harness.ts';
-import {
-  CollectingLogger,
-  FakeClock,
-  ScriptedTransport,
-} from '../fixtures/test-doubles.ts';
-import { startService } from '../service/service.ts';
-import type { ConfiguredService } from '../service/service.ts';
-import { ADMIN_COOKIE_NAME } from './admin.ts';
+import { item, link } from '../fixtures/harness.ts';
+import { ADMIN_TOKEN, authHeaders, runningService } from '../fixtures/running-service.ts';
 
 /**
  * Ticket 02's authors listing on the existing authenticated local admin API:
@@ -26,57 +12,15 @@ import { ADMIN_COOKIE_NAME } from './admin.ts';
  * survives all of its source pages becoming tombstones.
  */
 
-const ADMIN_TOKEN = 'management-secret';
-
-function configuration(dataDirectory: string): Configuration {
-  return parseConfiguration(
-    JSON.stringify({
-      ownSites: ['own.example'],
-      publicUrl: 'https://public.example',
-      dataDir: dataDirectory,
-      listen: '127.0.0.1:0',
-      adminToken: ADMIN_TOKEN,
+function startedService(t: TestContext) {
+  return runningService(t, {
+    prefix: 'luigi-authors-api-',
+    service: { deliveryIntervalMs: 60_000, random: () => 0.5 },
+    extensions: () => ({
+      fake: fakeExtension({ id: 'fake' }),
+      chat: fakeExtension({ id: 'chat' }),
     }),
-  );
-}
-
-interface Started {
-  readonly service: ConfiguredService;
-  readonly fake: FakeExtension;
-  readonly chat: FakeExtension;
-  readonly base: string;
-}
-
-async function startedService(t: TestContext): Promise<Started> {
-  const directory = mkdtempSync(join(tmpdir(), 'luigi-authors-api-'));
-  const dataDirectory = join(directory, 'data');
-  const services: ConfiguredService[] = [];
-  t.after(async () => {
-    for (const service of services) await service.stop();
-    rmSync(directory, { recursive: true, force: true });
-  });
-  const fake = fakeExtension({ id: 'fake' });
-  const chat = fakeExtension({ id: 'chat' });
-  const registry = new ExtensionRegistry();
-  registry.register(fake);
-  registry.register(chat);
-  const clock = new FakeClock('2026-01-01T00:00:00.000Z');
-  const service = await startService({
-    config: configuration(dataDirectory),
-    credentialCipher: testCredentialCipher(),
-    registry,
-    transport: new ScriptedTransport(),
-    clock,
-    logger: new CollectingLogger(),
-    deliveryIntervalMs: 60_000,
-    random: () => 0.5,
-  });
-  services.push(service);
-  return { service, fake, chat, base: `http://127.0.0.1:${service.address.port}` };
-}
-
-function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  return { authorization: `Bearer ${ADMIN_TOKEN}`, ...extra };
+  }).start();
 }
 
 interface AuthorJson {
@@ -111,7 +55,7 @@ async function listAuthors(
 }
 
 test('the authors API is guarded by the existing admin authentication', async (t) => {
-  const { base } = await startedService(t);
+  const { base, cookie } = await startedService(t);
 
   const unauthenticated = await fetch(`${base}/admin/api/authors`);
   assert.equal(unauthenticated.status, 401);
@@ -127,7 +71,6 @@ test('the authors API is guarded by the existing admin authentication', async (t
     redirect: 'manual',
   });
   assert.equal(entry.status, 302);
-  const cookie = `${ADMIN_COOKIE_NAME}=${encodeURIComponent(ADMIN_TOKEN)}`;
   const withCookie = await fetch(`${base}/admin/api/authors`, { headers: { cookie } });
   assert.equal(withCookie.status, 200);
   assert.deepEqual(await withCookie.json(), { count: 0, authors: [] });

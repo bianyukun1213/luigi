@@ -4,7 +4,7 @@
 
 ### Issue tracker
 
-Issues and specs live as markdown files under `.scratch/`. See `docs/agents/issue-tracker.md`.
+Active issues and specs live as markdown files under `.scratch/`; completed and superseded feature dossiers live under `archive/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

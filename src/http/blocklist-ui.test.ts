@@ -1,30 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
-import { parseConfiguration } from '../config/configuration.ts';
-import type { Configuration } from '../config/configuration.ts';
-import { ExtensionRegistry } from '../extension/registry.ts';
 import {
   BLOCKLIST_AUTHOR_EXAMPLE,
   BLOCKLIST_SCOPE_EXAMPLE,
 } from '../extensions/blocklist-examples.ts';
-import type { FakeExtension } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { item, link, testCredentialCipher } from '../fixtures/harness.ts';
-import type { FakeItem } from '../fixtures/fake-extension.ts';
+import { item, link } from '../fixtures/harness.ts';
+import { ADMIN_TOKEN, authHeaders, runningService } from '../fixtures/running-service.ts';
 import {
   CollectingLogger,
-  FakeClock,
-  ScriptedTransport,
   fields,
   one,
 } from '../fixtures/test-doubles.ts';
-import { startService } from '../service/service.ts';
-import type { ConfiguredService } from '../service/service.ts';
 import { ADMIN_COOKIE_NAME } from './admin.ts';
 
 /**
@@ -32,82 +21,27 @@ import { ADMIN_COOKIE_NAME } from './admin.ts';
  * add form, per-row remove form, all through the shared core blocklist service.
  */
 
-const ADMIN_TOKEN = 'management-secret';
-const OWN_SITES = ['own.example'];
 const BOB = '@bob@fake.example';
 const ALICE = '@alice@fake.example';
 
-function configuration(dataDirectory: string, publicUrl = 'https://public.example'): Configuration {
-  return parseConfiguration(
-    JSON.stringify({
-      ownSites: OWN_SITES,
-      publicUrl,
-      dataDir: dataDirectory,
-      listen: '127.0.0.1:0',
-      adminToken: ADMIN_TOKEN,
-    }),
-  );
-}
-
-interface Started {
-  readonly service: ConfiguredService;
-  readonly extension: FakeExtension;
-  readonly transport: ScriptedTransport;
-  readonly logger: CollectingLogger;
-  readonly clock: FakeClock;
-  readonly base: string;
-  readonly adminRoot: string;
-  readonly cookie: string;
-}
-
-interface RunningService {
-  /** Start another process over the same data directory. */
-  start(options?: { items?: readonly FakeItem[]; logger?: CollectingLogger }): Promise<Started>;
-}
-
-async function runningService(
+function runningBlocklistUiService(
   t: TestContext,
   options: { readonly publicUrl?: string } = {},
-): Promise<RunningService> {
-  const directory = mkdtempSync(join(tmpdir(), 'luigi-blocklist-ui-'));
-  const dataDirectory = join(directory, 'data');
-  const services: ConfiguredService[] = [];
-  t.after(async () => {
-    for (const service of services) await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+) {
+  return runningService(t, {
+    prefix: 'luigi-blocklist-ui-',
+    ...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
+    service: { deliveryIntervalMs: 60_000 },
+    extensions: ({ items }) => ({
+      extension: fakeExtension({ id: 'fake', items }),
+      chat: fakeExtension({ id: 'chat' }),
+      social: fakeExtension({ id: 'social' }),
+      'social-work': fakeExtension({ id: 'social-work' }),
+    }),
   });
-  return {
-    async start(startOptions = {}): Promise<Started> {
-      const clock = new FakeClock('2026-01-01T00:00:00.000Z');
-      const logger = startOptions.logger ?? new CollectingLogger();
-      const transport = new ScriptedTransport();
-      const extension = fakeExtension({ id: 'fake', items: startOptions.items ?? [] });
-      const registry = new ExtensionRegistry();
-      registry.register(extension);
-      registry.register(fakeExtension({ id: 'chat' }));
-      registry.register(fakeExtension({ id: 'social' }));
-      registry.register(fakeExtension({ id: 'social-work' }));
-      const service = await startService({
-        config: configuration(dataDirectory, options.publicUrl),
-        credentialCipher: testCredentialCipher(),
-        registry,
-        transport,
-        clock,
-        logger,
-        deliveryIntervalMs: 60_000,
-      });
-      services.push(service);
-      const base = `http://127.0.0.1:${service.address.port}`;
-      const adminRoot = options.publicUrl === undefined ? '/admin' : '/luigi/admin';
-      const cookie = `${ADMIN_COOKIE_NAME}=${encodeURIComponent(ADMIN_TOKEN)}`;
-      return { service, extension, transport, logger, clock, base, adminRoot, cookie };
-    },
-  };
 }
 
-function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  return { authorization: `Bearer ${ADMIN_TOKEN}`, ...extra };
-}
+type Started = Awaited<ReturnType<ReturnType<typeof runningBlocklistUiService>['start']>>;
 
 async function page(
   started: Started,
@@ -175,7 +109,7 @@ async function addEntry(
 }
 
 test('the Blocklist tab lists stored entries in canonical order with creation times and marks itself active', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   const { clock } = started;
   await addEntry(started, 'social-work:@alice@instance', '@bob@example.social');
   clock.set('2026-01-01T00:01:00.000Z');
@@ -259,7 +193,7 @@ test('the Blocklist tab lists stored entries in canonical order with creation ti
 });
 
 test('the Blocklist tab describes public allow-all and the connected account own identity as an ordinary entry in its empty and non-empty states', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   const result = await page(started, '/admin/blocklist');
   assert.equal(result.status, 200);
   assert.match(result.contentType, /^text\/html/);
@@ -336,7 +270,7 @@ function filterLinks(html: string): ParsedFilterLink[] {
 }
 
 test('scope filter links offer All and every stored scope, and ?scope= narrows the visible rows', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334624');
   await addEntry(started, 'chat:channel:-1002222', 'chat:520334623');
@@ -415,7 +349,7 @@ test('scope filter links offer All and every stored scope, and ?scope= narrows t
 });
 
 test('an invalid scope filter answers an HTML 400 naming the problem instead of throwing', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
 
   const cases: { scope: string; pattern: RegExp }[] = [
@@ -459,7 +393,7 @@ function errorText(html: string): string {
 }
 
 test('the add form offers labelled Channel scope and Author identity fields, a datalist of stored scopes, and examples', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
   await addEntry(started, 'social:@alice@instance', '@bob@example.social');
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334624');
@@ -491,7 +425,7 @@ test('the add form offers labelled Channel scope and Author identity fields, a d
 });
 
 test('invalid add input answers 400, re-renders the Blocklist page with the reason, and retains the submitted values', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   const cases: { fields: Record<string, string>; pattern: RegExp }[] = [
     { fields: {}, pattern: /scope is required/i },
     {
@@ -575,7 +509,7 @@ function escapeAttribute(value: string): string {
 }
 
 test('an invalid add from a filtered page keeps the active scope filter and the submitted values', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
   await addEntry(started, 'social:@alice@instance', '@bob@example.social');
   const scope = 'chat:channel:-1001111';
@@ -611,7 +545,7 @@ test('an invalid add from a filtered page keeps the active scope filter and the 
 });
 
 test('a valid add persists immediately, redirects 303 with a fixed added notice, and the entry appears in the list', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   const result = await postForm(started, '/admin/blocklist', {
     scope: 'chat:channel:-1001111',
     authorIdentity: '  chat:520334623  ',
@@ -650,7 +584,7 @@ test('a valid add persists immediately, redirects 303 with a fixed added notice,
 });
 
 test('adding an already-present entry is idempotent, shows the already-exists notice, and preserves the creation time', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   const first = await postForm(started, '/admin/blocklist', {
     scope: 'chat:channel:-1001111',
     authorIdentity: 'chat:520334623',
@@ -684,7 +618,7 @@ test('adding an already-present entry is idempotent, shows the already-exists no
 });
 
 test('an entry added through the browser form applies to the next pipeline observation without a restart', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   const account = await started.service.pipeline.connectAccount({
     extensionId: 'fake',
     credential: 'a-credential',
@@ -726,7 +660,7 @@ test('an entry added through the browser form applies to the next pipeline obser
 });
 
 test('the existing add and remove forms block the connected account own author identity and later re-admit a new self-authored observation', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   const account = await started.service.pipeline.connectAccount({
     extensionId: 'fake',
     credential: 'a-credential',
@@ -819,7 +753,7 @@ test('the existing add and remove forms block the connected account own author i
 });
 
 test('a row Remove form deletes exactly that entry and redirects 303 with a fixed removed notice', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334624');
   await addEntry(started, 'social:@alice@instance', '@bob@example.social');
@@ -861,7 +795,7 @@ test('a row Remove form deletes exactly that entry and redirects 303 with a fixe
 });
 
 test('removing an entry that is not present is harmless and answers 303 with an absent notice', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
 
   const absent = await postForm(started, '/admin/blocklist/remove', {
@@ -885,7 +819,7 @@ test('removing an entry that is not present is harmless and answers 303 with an 
 });
 
 test('an invalid Remove form post re-renders the Blocklist page with an HTML 400 instead of throwing', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
   const missing = await postForm(started, '/admin/blocklist/remove', {});
   assert.equal(missing.status, 400);
@@ -896,7 +830,7 @@ test('an invalid Remove form post re-renders the Blocklist page with an HTML 400
 });
 
 test('the Blocklist page offers no bulk clear or confirmation step and carries only the shared time-formatting script', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
   await addEntry(started, 'social:@alice@instance', '@bob@example.social');
   const { html } = await page(started, '/admin/blocklist');
@@ -924,7 +858,7 @@ test('the Blocklist page offers no bulk clear or confirmation step and carries o
 });
 
 test('the Blocklist page and both form routes are guarded by the existing admin authentication', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
   const fields = { scope: 'chat:channel:-1002222', authorIdentity: 'chat:520334623' };
 
@@ -1007,7 +941,7 @@ test('the Blocklist page and both form routes are guarded by the existing admin 
 });
 
 test('unsupported methods on the form routes answer 405 with the allowed methods', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   const put = await fetch(`${started.base}/admin/blocklist`, {
     method: 'PUT',
     headers: { cookie: started.cookie },
@@ -1028,7 +962,7 @@ test('unsupported methods on the form routes answer 405 with the allowed methods
 
 test('HTML add and remove emit the existing structured lifecycle logs and no-op writes emit none', async (t) => {
   const logger = new CollectingLogger();
-  const started = await (await runningService(t)).start({ logger });
+  const started = await runningBlocklistUiService(t).start({ service: { logger } });
   const fields = { scope: 'chat:channel:-1001111', authorIdentity: 'chat:520334623' };
 
   const added = await postForm(started, '/admin/blocklist', fields);
@@ -1096,7 +1030,7 @@ function assertTokenFree(html: string, context: string): void {
 }
 
 test('rendered Blocklist pages in every state carry no token in text, links, form actions, or script and only the shared time-formatting script', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   await addEntry(started, 'chat:channel:-1001111', 'chat:520334623');
   const pages: { context: string; html: string }[] = [];
   pages.push({ context: 'plain list', html: (await page(started, '/admin/blocklist')).html });
@@ -1140,7 +1074,7 @@ test('rendered Blocklist pages in every state carry no token in text, links, for
 
 test('a publicUrl subdirectory prefixes Blocklist links, form actions, and redirects', async (t) => {
   const started = await (
-    await runningService(t, { publicUrl: 'https://public.example/luigi/' })
+    runningBlocklistUiService(t, { publicUrl: 'https://public.example/luigi/' })
   ).start();
 
   const entry = await fetch(`${started.base}/luigi/admin?token=${encodeURIComponent(ADMIN_TOKEN)}`, {
@@ -1202,7 +1136,7 @@ test('a publicUrl subdirectory prefixes Blocklist links, form actions, and redir
 });
 
 test('the JSON blocklist API keeps its response shape for entries the HTML form wrote', async (t) => {
-  const started = await (await runningService(t)).start();
+  const started = await runningBlocklistUiService(t).start();
   await postForm(started, '/admin/blocklist', {
     scope: 'chat:channel:-1001111',
     authorIdentity: 'chat:520334623',

@@ -302,8 +302,8 @@ class TargetUnreadableError extends Error {
  * The cache key: the receiver, not the page.
  *
  * A receiver advertises one endpoint for its site, so every target on its domain
- * shares the entry — which is what `core-state-machine.md` settles and what makes
- * a hundred posts cost one discovery. A site's home page is its own key, because
+ * shares the entry, which makes a hundred posts cost one discovery. A site's
+ * home page is its own key, because
  * a site may advertise differently at `/` than under it.
  */
 export function endpointCacheKey(target: string): string | undefined {

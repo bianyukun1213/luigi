@@ -1,35 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
-import { parseConfiguration } from '../config/configuration.ts';
 import { runCli } from '../cli.ts';
 import { isLoopbackAddress } from '../core/address-guard.ts';
 import type { AuthorProfileResult, ExtensionContext, SiloIdentity } from '../extension/interface.ts';
-import { ExtensionRegistry } from '../extension/registry.ts';
-import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
+import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { jpegBytes } from '../fixtures/avatar-images.ts';
-import {
-  TEST_ENCRYPTION_KEY,
-  item,
-  link,
-  testCredentialCipher,
-} from '../fixtures/harness.ts';
+import { item, link } from '../fixtures/harness.ts';
 import { startServer } from '../fixtures/local-server.ts';
 import type { LocalServer, RecordedRequest } from '../fixtures/local-server.ts';
 import {
-  CollectingLogger,
-  FakeClock,
-  ScriptedTransport,
-  settle,
-} from '../fixtures/test-doubles.ts';
-import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
-import { startService } from './service.ts';
-import type { ConfiguredService } from './service.ts';
+  closedLoopbackPort,
+  rewriteClientConfig,
+  runCliResult as cli,
+  runningService,
+} from '../fixtures/running-service.ts';
 
 /**
  * Ticket 05: `luigi authors refresh` as an operator's client of the running
@@ -39,7 +26,6 @@ import type { ConfiguredService } from './service.ts';
  * returned.
  */
 
-const ADMIN_TOKEN = 'management-secret';
 const AWS_ENV = {
   AWS_ACCESS_KEY_ID: 'AKIATESTEXAMPLE',
   AWS_SECRET_ACCESS_KEY: 'SECRETTESTEXAMPLE',
@@ -77,122 +63,62 @@ interface LookupCall {
 
 type Lookup = (call: LookupCall) => AuthorProfileResult | Promise<AuthorProfileResult>;
 
-interface Started {
-  readonly service: ConfiguredService;
-  readonly fake: FakeExtension;
-  readonly clock: FakeClock;
-  readonly lookups: LookupCall[];
-  readonly transport: ScriptedTransport;
-  readonly configPath: string;
-  setLookup(next: Lookup): void;
-}
+type RefreshStartOptions = {
+  readonly items?: readonly FakeItem[];
+  readonly avatarStorage?: { readonly endpoint: string; readonly publicBaseUrl: string };
+};
 
-interface RunningService {
-  readonly directory: string;
-  start(options?: {
-    readonly items?: readonly FakeItem[];
-    readonly avatarStorage?: { readonly endpoint: string; readonly publicBaseUrl: string };
-  }): Promise<Started>;
-}
-
-function dormantWait(): WaitUntil {
-  return (_at, signal) =>
-    new Promise<void>((resolve) => {
-      if (signal.aborted) {
-        resolve();
-        return;
-      }
-      signal.addEventListener('abort', () => resolve(), { once: true });
-    });
-}
-
-function runningService(t: TestContext): RunningService {
-  const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-authors-refresh-'));
-  const dataDirectory = join(directory, 'data');
-  const services: ConfiguredService[] = [];
-  t.after(async () => {
-    for (const service of services) await service.stop();
-    rmSync(directory, { recursive: true, force: true });
-  });
-  return {
-    directory,
-    async start(options = {}): Promise<Started> {
-      const clock = new FakeClock('2026-01-01T00:00:00.000Z');
-      const lookups: LookupCall[] = [];
-      let lookup: Lookup = () => ({ kind: 'ok', profile: BOB_PROFILE });
-      const fake = fakeExtension({
+function runningAuthorsRefreshCli(t: TestContext) {
+  const lookups: LookupCall[] = [];
+  let lookup: Lookup = () => ({ kind: 'ok', profile: BOB_PROFILE });
+  const running = runningService(t, {
+    prefix: 'luigi-cli-authors-refresh-',
+    dormant: true,
+    settle: true,
+    // The fake clock is in the past relative to real time; dormant waits keep
+    // polling and delivery from spinning and racing the explicit refresh.
+    service: { deliveryIntervalMs: 60_000, random: () => 0.5 },
+    extensions: ({ items }) => ({
+      fake: fakeExtension({
         id: 'fake',
-        items: options.items ?? [],
+        items,
         fetchAuthorProfile: async (ctx, identity, authorNativeId, credential) => {
           const call = { ctx, identity, nativeId: authorNativeId, credential };
           lookups.push(call);
           return lookup(call);
         },
-      });
-      const registry = new ExtensionRegistry();
-      registry.register(fake);
-      const raw: Record<string, unknown> = {
-        ownSites: ['own.example'],
-        publicUrl: 'https://public.example',
-        dataDir: dataDirectory,
-        listen: '127.0.0.1:0',
-        adminToken: ADMIN_TOKEN,
-      };
-      const env: Record<string, string | undefined> = {};
-      if (options.avatarStorage !== undefined) {
-        raw['avatarStorage'] = {
-          endpoint: options.avatarStorage.endpoint,
-          bucket: 'bucket-name',
-          publicBaseUrl: `${options.avatarStorage.publicBaseUrl}/`,
-          forcePathStyle: true,
-        };
-        Object.assign(env, AWS_ENV);
-      }
-      const config = parseConfiguration(JSON.stringify(raw), { env });
-      const transport = new ScriptedTransport();
-      // The fake clock is in the past relative to real time; dormant waits keep
-      // polling and delivery from spinning and racing the explicit refresh.
-      const service = await startService({
-        config,
-        credentialCipher: testCredentialCipher(),
-        registry,
-        transport,
-        clock,
-        logger: new CollectingLogger(),
-        deliveryIntervalMs: 60_000,
-        random: () => 0.5,
-        waitUntil: dormantWait(),
-        ...(options.avatarStorage === undefined
+      }),
+    }),
+  });
+  return {
+    ...running,
+    async start(options: RefreshStartOptions = {}) {
+      lookups.length = 0;
+      lookup = () => ({ kind: 'ok', profile: BOB_PROFILE });
+      const avatarStorage = options.avatarStorage;
+      const started = await running.start({
+        items: options.items,
+        ...(avatarStorage === undefined
           ? {}
           : {
-              isAddressAllowed: isLoopbackAddress,
-              lookup: async () => ['127.0.0.1'],
-              requestTimeoutMs: 2_000,
-              avatarIdleSleepMs: 50,
+              avatarStorage: {
+                endpoint: avatarStorage.endpoint,
+                publicBaseUrl: `${avatarStorage.publicBaseUrl}/`,
+                forcePathStyle: true,
+                env: AWS_ENV,
+              },
+              service: {
+                isAddressAllowed: isLoopbackAddress,
+                lookup: async () => ['127.0.0.1'],
+                requestTimeoutMs: 2_000,
+                avatarIdleSleepMs: 50,
+              },
             }),
       });
-      services.push(service);
-      await settle();
-      const configPath = join(directory, `client-${services.length}.json`);
-      writeFileSync(
-        configPath,
-        JSON.stringify({
-          ownSites: ['own.example'],
-          publicUrl: 'https://public.example',
-          dataDir: dataDirectory,
-          listen: `127.0.0.1:${service.address.port}`,
-          adminToken: ADMIN_TOKEN,
-        }),
-        'utf8',
-      );
       return {
-        service,
-        fake,
-        clock,
+        ...started,
         lookups,
-        transport,
-        configPath,
-        setLookup(next) {
+        setLookup(next: Lookup) {
           lookup = next;
         },
       };
@@ -200,27 +126,7 @@ function runningService(t: TestContext): RunningService {
   };
 }
 
-interface CliResult {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-async function cli(argv: readonly string[], cwd: string): Promise<CliResult> {
-  let stdout = '';
-  let stderr = '';
-  const code = await runCli(argv, {
-    cwd,
-    env: { LUIGI_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY },
-    stdout: (text) => {
-      stdout += text;
-    },
-    stderr: (text) => {
-      stderr += text;
-    },
-  });
-  return { code, stdout, stderr };
-}
+type Started = Awaited<ReturnType<ReturnType<typeof runningAuthorsRefreshCli>['start']>>;
 
 function bobItem(id: string, profile: Record<string, unknown> = BOB_PROFILE): FakeItem {
   return item({
@@ -280,7 +186,7 @@ function waitFor(predicate: () => Promise<boolean> | boolean, what: string): Wai
 }
 
 test('authors refresh round-trips through the running service by native id, identity and current handle, prints the summary and exits 0 for an unchanged refresh', async (t) => {
-  const running = runningService(t);
+  const running = runningAuthorsRefreshCli(t);
   const started = await running.start({
     items: [bobItem('reply-1'), bobItem('like-2'), carolItem()],
   });
@@ -386,7 +292,7 @@ test('authors refresh round-trips through the running service by native id, iden
 });
 
 test('authors refresh prints unavailable, transient and rejected results and exits non-zero; resolution errors go to stderr', async (t) => {
-  const running = runningService(t);
+  const running = runningAuthorsRefreshCli(t);
   const started = await running.start({ items: [bobItem('reply-1')] });
   const { service, clock } = started;
   await seed(started);
@@ -510,7 +416,7 @@ test('authors refresh prints unavailable, transient and rejected results and exi
 });
 
 test('authors refresh reports usage errors, a wrong token and an unreachable service like other client commands', async (t) => {
-  const running = runningService(t);
+  const running = runningAuthorsRefreshCli(t);
   const started = await running.start({ items: [bobItem('reply-1')] });
 
   for (const { argv, pattern } of [
@@ -539,13 +445,9 @@ test('authors refresh reports usage errors, a wrong token and an unreachable ser
   assert.ok(helpOut.includes('authors refresh <extension> <author> [--config <path>]'));
   assert.ok(helpOut.includes('authors list [--extension <id>] [--config <path>]'));
 
-  const config = JSON.parse(readFileSync(started.configPath, 'utf8')) as Record<string, unknown>;
-  const wrongTokenConfig = join(running.directory, 'wrong-token.json');
-  writeFileSync(
-    wrongTokenConfig,
-    JSON.stringify({ ...config, adminToken: 'not-the-token' }),
-    'utf8',
-  );
+  const wrongTokenConfig = rewriteClientConfig(started.configPath, 'wrong-token.json', {
+    adminToken: 'not-the-token',
+  });
   const wrongToken = await cli(
     ['authors', 'refresh', 'fake', 'bob-native', '--config', wrongTokenConfig],
     running.directory,
@@ -555,22 +457,10 @@ test('authors refresh reports usage errors, a wrong token and an unreachable ser
   assert.match(wrongToken.stderr, /rejected the request \(401/i);
   assert.match(wrongToken.stderr, /adminToken/);
 
-  const { createServer } = await import('node:net');
-  const port = await new Promise<number>((resolvePort, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const chosen = typeof address === 'object' && address !== null ? address.port : 0;
-      probe.close(() => resolvePort(chosen));
-    });
+  const port = await closedLoopbackPort();
+  const stoppedConfig = rewriteClientConfig(started.configPath, 'stopped.json', {
+    listen: `127.0.0.1:${port}`,
   });
-  const stoppedConfig = join(running.directory, 'stopped.json');
-  writeFileSync(
-    stoppedConfig,
-    JSON.stringify({ ...config, listen: `127.0.0.1:${port}` }),
-    'utf8',
-  );
   const unreachable = await cli(
     ['authors', 'refresh', 'fake', 'bob-native', '--config', stoppedConfig],
     running.directory,
@@ -601,7 +491,7 @@ async function startHeldS3(): Promise<{ readonly server: LocalServer; readonly h
 }
 
 test('a manual refresh through the CLI writes text and enqueues author avatar work before returning, and the later background upload updates every live page without redelivery', async (t) => {
-  const running = runningService(t);
+  const running = runningAuthorsRefreshCli(t);
   const s3 = await startHeldS3();
   t.after(() => s3.server.close());
   const bytes = jpegBytes(21);

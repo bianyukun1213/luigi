@@ -1,9 +1,12 @@
 # Issue tracker: Local Markdown
 
-Issues and specs for this repo live as markdown files in `.scratch/`.
+Active issues and specs for this repo live as markdown files in `.scratch/`.
+Completed and superseded feature dossiers live under `archive/<feature-slug>/`.
+The archive is a historical record: never scan it for ready, unblocked, or
+unclaimed work.
 
-This repo has no git remote, so GitHub and GitLab operations do not apply. All
-issue, spec, and wayfinding state lives in files under `.scratch/`.
+GitHub hosts the source remote; issue, spec, and wayfinding state stays in local
+Markdown files under `.scratch/`.
 
 ## Conventions
 
@@ -12,6 +15,8 @@ issue, spec, and wayfinding state lives in files under `.scratch/`.
 - Implementation issues are one file per ticket at `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
 - Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
+- When a feature completes, set its spec and every open ticket to `done`, add a supersession pointer where a later ADR or spec reversed a rule, and move the whole feature directory to `archive/<feature-slug>/` with its internal layout preserved
+- Superseded records keep their original body and use `Status: superseded`; current behaviour lives in the accepted ADRs, `GLOSSARY.md`, README, and the deployment guide
 
 ## When a skill says "publish to the issue tracker"
 
@@ -19,7 +24,7 @@ Create a new file under `.scratch/<feature-slug>/` (creating the directory if ne
 
 ## When a skill says "fetch the relevant ticket"
 
-Read the file at the referenced path. The user will normally pass the path or the issue number directly.
+Read the file at the referenced path. The user will normally pass the path or the issue number directly. A path under `archive/` is historical context; it is never a work item.
 
 ## Wayfinding operations
 

@@ -1,24 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { parseConfiguration } from '../config/configuration.ts';
-import type { Configuration } from '../config/configuration.ts';
 import { runCli } from '../cli.ts';
-import { ExtensionRegistry } from '../extension/registry.ts';
-import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { TEST_ENCRYPTION_KEY, item, link, testCredentialCipher } from '../fixtures/harness.ts';
+import { item, link } from '../fixtures/harness.ts';
 import {
-  CollectingLogger,
-  FakeClock,
-  ScriptedTransport,
-} from '../fixtures/test-doubles.ts';
-import { startService } from './service.ts';
-import type { ConfiguredService } from './service.ts';
+  ADMIN_TOKEN,
+  authHeaders,
+  closedLoopbackPort,
+  rewriteClientConfig,
+  runCliResult as cli,
+  runningService,
+} from '../fixtures/running-service.ts';
+import { CollectingLogger } from '../fixtures/test-doubles.ts';
 
 /**
  * Ticket 02: the blocklist CLI as an operator's client of the running service.
@@ -29,133 +26,20 @@ import type { ConfiguredService } from './service.ts';
  * lifecycle logs). The CLI never opens SQLite itself.
  */
 
-const ADMIN_TOKEN = 'management-secret';
 const BOB = '@bob@fake.example';
 const ALICE = '@alice@fake.example';
 
-function configuration(
-  dataDirectory: string,
-  overrides: Record<string, unknown> = {},
-): Configuration {
-  return parseConfiguration(
-    JSON.stringify({
-      ownSites: ['own.example'],
-      publicUrl: 'https://public.example',
-      dataDir: dataDirectory,
-      listen: '127.0.0.1:0',
-      adminToken: ADMIN_TOKEN,
-      ...overrides,
+function runningBlocklistCli(t: TestContext) {
+  return runningService(t, {
+    prefix: 'luigi-cli-blocklist-',
+    service: { deliveryIntervalMs: 60_000 },
+    extensions: ({ items }) => ({
+      extension: fakeExtension({ id: 'fake', items }),
+      chat: fakeExtension({ id: 'chat' }),
+      social: fakeExtension({ id: 'social' }),
+      'social-work': fakeExtension({ id: 'social-work' }),
     }),
-  );
-}
-
-interface Started {
-  readonly service: ConfiguredService;
-  readonly extension: FakeExtension;
-  readonly transport: ScriptedTransport;
-  readonly logger: CollectingLogger;
-  readonly clock: FakeClock;
-  readonly configPath: string;
-  readonly base: string;
-  readonly publicUrl: string;
-}
-
-interface RunningService {
-  readonly directory: string;
-  readonly dataDirectory: string;
-  /** Start another process over the same real SQLite data directory. */
-  start(options?: {
-    readonly items?: readonly FakeItem[];
-    readonly logger?: CollectingLogger;
-    readonly publicUrl?: string;
-    readonly adminToken?: string;
-  }): Promise<Started>;
-}
-
-async function runningService(t: TestContext): Promise<RunningService> {
-  const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-blocklist-'));
-  const dataDirectory = join(directory, 'data');
-  const services: ConfiguredService[] = [];
-  t.after(async () => {
-    for (const service of services) await service.stop();
-    rmSync(directory, { recursive: true, force: true });
   });
-  return {
-    directory,
-    dataDirectory,
-    async start(options = {}): Promise<Started> {
-      const clock = new FakeClock('2026-01-01T00:00:00.000Z');
-      const logger = options.logger ?? new CollectingLogger();
-      const transport = new ScriptedTransport();
-      const extension = fakeExtension({ id: 'fake', items: options.items ?? [] });
-      const registry = new ExtensionRegistry();
-      registry.register(extension);
-      registry.register(fakeExtension({ id: 'chat' }));
-      registry.register(fakeExtension({ id: 'social' }));
-      registry.register(fakeExtension({ id: 'social-work' }));
-      const publicUrl = options.publicUrl ?? 'https://public.example';
-      const service = await startService({
-        config: configuration(dataDirectory, { publicUrl }),
-        credentialCipher: testCredentialCipher(),
-        registry,
-        transport,
-        clock,
-        logger,
-        deliveryIntervalMs: 60_000,
-      });
-      services.push(service);
-      // The service bound an ephemeral port; the CLI finds it through the same
-      // configuration shape a real installation uses, at the actual address.
-      const configPath = join(directory, `client-${services.length}.json`);
-      writeFileSync(
-        configPath,
-        JSON.stringify({
-          ownSites: ['own.example'],
-          publicUrl,
-          dataDir: dataDirectory,
-          listen: `127.0.0.1:${service.address.port}`,
-          adminToken: options.adminToken ?? ADMIN_TOKEN,
-        }),
-        'utf8',
-      );
-      return {
-        service,
-        extension,
-        transport,
-        logger,
-        clock,
-        configPath,
-        base: `http://127.0.0.1:${service.address.port}`,
-        publicUrl,
-      };
-    },
-  };
-}
-
-interface CliResult {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-async function cli(
-  argv: readonly string[],
-  options: { readonly cwd: string; readonly stdin?: string },
-): Promise<CliResult> {
-  let stdout = '';
-  let stderr = '';
-  const code = await runCli(argv, {
-    cwd: options.cwd,
-    env: { LUIGI_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY },
-    stdout: (text) => {
-      stdout += text;
-    },
-    stderr: (text) => {
-      stderr += text;
-    },
-    stdin: options.stdin,
-  });
-  return { code, stdout, stderr };
 }
 
 async function waitFor(
@@ -172,7 +56,7 @@ async function waitFor(
 }
 
 test('blocklist list on an empty blocklist says so and help lists the blocklist commands', async (t) => {
-  const running = await runningService(t);
+  const running = runningBlocklistCli(t);
   const { configPath } = await running.start();
 
   const empty = await cli(['blocklist', 'list', '--config', configPath], {
@@ -210,7 +94,7 @@ test('blocklist list on an empty blocklist says so and help lists the blocklist 
 });
 
 test('blocklist add, list and remove round-trip through the running service with deterministic, filterable output', async (t) => {
-  const running = await runningService(t);
+  const running = runningBlocklistCli(t);
   const { configPath, service } = await running.start();
 
   // Added out of order to prove output follows repository order:
@@ -324,7 +208,7 @@ test('blocklist add, list and remove round-trip through the running service with
 });
 
 test('invalid scope, identity, usage and API errors exit non-zero with the problem named and store nothing', async (t) => {
-  const running = await runningService(t);
+  const running = runningBlocklistCli(t);
   const { configPath, service } = await running.start();
 
   const apiErrorCases: { readonly argv: readonly string[]; readonly pattern: RegExp }[] = [
@@ -383,13 +267,9 @@ test('invalid scope, identity, usage and API errors exit non-zero with the probl
 
   // A wrong management token fails through the existing admin-client check
   // before any blocklist route is reached.
-  const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>;
-  const wrongTokenConfig = join(running.directory, 'wrong-token.json');
-  writeFileSync(
-    wrongTokenConfig,
-    JSON.stringify({ ...config, adminToken: 'not-the-token' }),
-    'utf8',
-  );
+  const wrongTokenConfig = rewriteClientConfig(configPath, 'wrong-token.json', {
+    adminToken: 'not-the-token',
+  });
   const wrongToken = await cli(['blocklist', 'list', '--config', wrongTokenConfig], {
     cwd: running.directory,
   });
@@ -399,25 +279,16 @@ test('invalid scope, identity, usage and API errors exit non-zero with the probl
 });
 
 test('every blocklist subcommand with the service not running exits non-zero like existing client commands', async (t) => {
-  const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-blocklist-stopped-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const { createServer } = await import('node:net');
-  const port = await new Promise<number>((resolvePort, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const chosen = typeof address === 'object' && address !== null ? address.port : 0;
-      probe.close(() => resolvePort(chosen));
-    });
-  });
+  const scratch = runningService(t, { prefix: 'luigi-cli-blocklist-stopped-' });
+  const directory = scratch.directory;
+  const port = await closedLoopbackPort();
   const configPath = join(directory, 'luigi.config.json');
   writeFileSync(
     configPath,
     JSON.stringify({
       ownSites: ['own.example'],
       publicUrl: 'https://public.example',
-      dataDir: join(directory, 'data'),
+      dataDir: scratch.dataDirectory,
       listen: `127.0.0.1:${port}`,
       adminToken: ADMIN_TOKEN,
     }),
@@ -439,7 +310,7 @@ test('every blocklist subcommand with the service not running exits non-zero lik
 });
 
 test('a CLI add suppresses the next poll without restart, a CLI remove allows it, and entries persist across a real SQLite restart', async (t) => {
-  const running = await runningService(t);
+  const running = runningBlocklistCli(t);
   const first = await running.start();
   const account = await first.service.pipeline.connectAccount({
     extensionId: 'fake',
@@ -521,9 +392,9 @@ test('a CLI add suppresses the next poll without restart, a CLI remove allows it
 });
 
 test('CLI add and remove write structured lifecycle logs naming the scope and author identity without the admin token', async (t) => {
-  const running = await runningService(t);
+  const running = runningBlocklistCli(t);
   const logger = new CollectingLogger();
-  const { configPath } = await running.start({ logger });
+  const { configPath } = await running.start({ service: { logger } });
 
   const added = await cli(
     ['blocklist', 'add', 'chat:channel:-1001111', '  chat:520334623  ', '--config', configPath],
@@ -591,7 +462,7 @@ test('CLI add and remove write structured lifecycle logs naming the scope and au
 });
 
 test('blocklist CLI commands follow the configured admin base path', async (t) => {
-  const running = await runningService(t);
+  const running = runningBlocklistCli(t);
   const { configPath, base } = await running.start({
     publicUrl: 'https://public.example/luigi',
   });
@@ -611,7 +482,7 @@ test('blocklist CLI commands follow the configured admin base path', async (t) =
 
   // The entry lives behind the prefixed admin root; the unprefixed path has no alias.
   const prefixed = await fetch(`${base}/luigi/admin/api/blocklist`, {
-    headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+    headers: authHeaders(),
   });
   assert.equal(prefixed.status, 200);
   const body = (await prefixed.json()) as {
@@ -622,7 +493,7 @@ test('blocklist CLI commands follow the configured admin base path', async (t) =
   assert.equal(body.entries[0]?.scope, 'chat:channel:-1001111');
   assert.equal(body.entries[0]?.authorIdentity, 'chat:520334623');
   const unprefixed = await fetch(`${base}/admin/api/blocklist`, {
-    headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+    headers: authHeaders(),
   });
   assert.equal(unprefixed.status, 404);
 

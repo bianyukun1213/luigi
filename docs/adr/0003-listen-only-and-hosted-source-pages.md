@@ -25,7 +25,7 @@ A redirect to the application's original page was considered for browser visitor
 
 Limiting targets to the user's own verified sites is what makes the interaction-type split tractable, and it removes the abuse surface of an arbitrary-URL sender.
 
-The source page becomes a first-class record with its own lifecycle, because the specification requires re-sending every previously sent mention when the source is updated, and a 410 plus re-send when it is deleted. See the core state machine.
+The source page becomes a first-class record with its own lifecycle, because the specification requires re-sending every previously sent mention when the source is updated, and a 410 plus re-send when it is deleted. See ADR-0004 and `src/repository/interface.ts` for the durable lifecycle.
 
 ## Alternatives considered
 

@@ -17,3 +17,7 @@ Edit the right-hand column to match whatever vocabulary you actually use.
 
 Because this repo's tracker is local markdown, a "label" is the value on the
 `Status:` line near the top of the issue file, not a GitHub label.
+
+Completed specs also use `done`. Archived records may use `superseded` when a
+later ADR or spec replaced their rule. Active frontier scans read only
+`.scratch/`; `archive/` holds history.

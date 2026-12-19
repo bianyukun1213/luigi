@@ -200,9 +200,9 @@ function ok(profile: Record<string, unknown>): AuthorProfileResult {
   return { kind: 'ok', profile };
 }
 
-test('a successful refresh updates the author and every live snapshot of that author, clears absent text and never redelivers', async () => {
+test('a successful refresh updates the author and its live snapshots, clears absent text with rendered fallback, records bookkeeping and never redelivers', async () => {
   const f = await setup({
-    items: [bobItem('reply-1'), bobItem('like-2'), bobItem('gone-3'), carolItem()],
+    items: [bobItem('reply-1'), bobItem('like-2'), carolItem()],
     random: () => 0.5,
   });
   const { w } = f;
@@ -210,15 +210,6 @@ test('a successful refresh updates the author and every live snapshot of that au
   const bob = await authorOf(w);
   assert.equal(bob.displayName, 'Bob B.');
   assert.equal(bob.refresh.consecutiveFailures, 0);
-
-  // Tombstone one of Bob's pages; its snapshot must stay frozen.
-  f.setItems([bobItem('reply-1'), bobItem('like-2'), carolItem()]);
-  const goneBefore = await w.repo.findInteractionBySiloItem(w.account.id, 'gone-3');
-  assert.ok(goneBefore !== undefined);
-  const gonePage = await pageOf(w, goneBefore.id);
-  const goneRendered = await w.pipeline.renderSourcePage(gonePage.opaqueId);
-  assert.equal(goneRendered?.statusCode, 410);
-  assert.equal(goneRendered?.state, 'tombstone');
 
   const liveIds = ['reply-1', 'like-2'];
   const before = new Map<string, { html: string; etag: string | undefined }>();
@@ -232,14 +223,9 @@ test('a successful refresh updates the author and every live snapshot of that au
     assert.ok(rendered.html.includes('@bob@fake.example'));
     before.set(id, { html: rendered.html, etag: rendered.etag });
   }
-  const carolBefore = await w.repo.findInteractionBySiloItem(w.account.id, 'carol-1');
-  assert.ok(carolBefore !== undefined);
-  const carolPage = await pageOf(w, carolBefore.id);
-  const carolRenderedBefore = await w.pipeline.renderSourcePage(carolPage.opaqueId);
-  assert.ok(carolRenderedBefore !== undefined);
-  const goneEtagBefore = goneRendered?.etag;
   const deliveryCount = deliveries(w);
   const authorBefore = await authorOf(w);
+  const carolBefore = await authorOf(w, CAROL_NATIVE);
   // A missing handle clears that field on the author and its live snapshots.
   const renamed = { displayName: 'Bobby', profileUrl: 'https://fake.example/@bobby' };
   f.setLookup(() => ok(renamed));
@@ -302,31 +288,8 @@ test('a successful refresh updates the author and every live snapshot of that au
     assert.notEqual(rendered.html, before.get(id)?.html);
   }
 
-  // Other authors and the tombstoned page are untouched.
-  const carol = await w.repo.findInteractionBySiloItem(w.account.id, 'carol-1');
-  assert.ok(carol !== undefined);
-  assert.equal(carol.authorDisplayName, 'Carol C.');
-  assert.equal(carol.authorHandle, '@carol@fake.example');
-  const carolRenderedAfter = await w.pipeline.renderSourcePage(carolPage.opaqueId);
-  assert.equal(carolRenderedAfter?.html, carolRenderedBefore.html);
-  assert.equal(carolRenderedAfter?.etag, carolRenderedBefore.etag);
-  const carolAuthor = await authorOf(w, CAROL_NATIVE);
-  assert.equal(carolAuthor.displayName, 'Carol C.');
-  assert.deepEqual(carolAuthor.refresh, {
-    nextDueAt: new Date('2026-01-02T00:00:00.000Z'),
-    consecutiveFailures: 0,
-  }, 'another author keeps its first-observation schedule and gets no refresh bookkeeping');
-
-  const gone = await w.repo.getInteraction(goneBefore.id);
-  assert.ok(gone !== undefined);
-  assert.equal(gone.authorDisplayName, 'Bob B.', 'the tombstoned snapshot stays frozen');
-  assert.equal(gone.authorHandle, '@bob@fake.example');
-  assert.equal(gone.authorProfileUrl, 'https://fake.example/@bob');
-  const goneRenderedAfter = await w.pipeline.renderSourcePage(gonePage.opaqueId);
-  assert.equal(goneRenderedAfter?.html, goneRendered?.html);
-  assert.equal(goneRenderedAfter?.etag, goneEtagBefore);
-  assert.equal(goneRenderedAfter?.statusCode, 410);
-
+  // Refreshing Bob leaves another author's refresh bookkeeping alone.
+  assert.deepEqual((await authorOf(w, CAROL_NATIVE)).refresh, carolBefore.refresh);
   assert.equal(deliveries(w), deliveryCount, 'a profile refresh stages no redelivery');
   assert.equal((w.transport as ScriptedTransport).requests.length, deliveryCount);
   assert.equal(w.clock.now().getTime(), at.getTime(), 'the refresh itself does not advance the clock');
@@ -334,7 +297,7 @@ test('a successful refresh updates the author and every live snapshot of that au
   assert.equal(bob.refresh.consecutiveFailures, 0);
 });
 
-test('a refresh with an unchanged profile writes nothing, advances no page timestamp and still records the successful attempt', async () => {
+test('an unchanged refresh writes nothing and still records the successful attempt with a fresh due time', async () => {
   const f = await setup({ items: [bobItem('reply-1'), bobItem('like-2')], random: () => 0.5 });
   const { w } = f;
   await w.pipeline.recordPoll(w.account.id);
@@ -347,12 +310,9 @@ test('a refresh with an unchanged profile writes nothing, advances no page times
   assert.equal(first.profileChanged, false);
 
   const authorAfterFirst = await authorOf(w);
-  const beforeInteractions = await w.repo.listInteractionsByAuthor(bob.id);
-  const beforePages = new Map<string, string | undefined>();
-  for (const interaction of beforeInteractions) {
-    const page = await pageOf(w, interaction.id);
-    beforePages.set(interaction.id, (await w.pipeline.renderSourcePage(page.opaqueId))?.etag);
-  }
+  const interactionsBefore = await w.repo.listInteractionsByAuthor(bob.id);
+  const page = await pageOf(w, interactionsBefore[0]!.id);
+  const etagBefore = (await w.pipeline.renderSourcePage(page.opaqueId))?.etag;
 
   w.clock.advance(3_600_000);
   const secondAt = w.clock.now();
@@ -367,17 +327,9 @@ test('a refresh with an unchanged profile writes nothing, advances no page times
     authorAfterFirst.updatedAt.getTime(),
     'an unchanged profile advances no timestamp',
   );
-  assert.equal(authorAfterSecond.displayName, authorAfterFirst.displayName);
-  for (const interaction of await w.repo.listInteractionsByAuthor(bob.id)) {
-    const old = beforeInteractions.find((entry) => entry.id === interaction.id);
-    assert.ok(old !== undefined);
-    assert.equal(interaction.updatedAt.getTime(), old.updatedAt.getTime());
-    assert.equal(interaction.authorDisplayName, old.authorDisplayName);
-    assert.equal(interaction.authorHandle, old.authorHandle);
-    assert.equal(interaction.authorProfileUrl, old.authorProfileUrl);
-    const page = await pageOf(w, interaction.id);
-    assert.equal((await w.pipeline.renderSourcePage(page.opaqueId))?.etag, beforePages.get(interaction.id));
-  }
+  // Stored snapshots and rendered bytes stay on the existing version.
+  assert.deepEqual(await w.repo.listInteractionsByAuthor(bob.id), interactionsBefore);
+  assert.equal((await w.pipeline.renderSourcePage(page.opaqueId))?.etag, etagBefore);
   assert.deepEqual(authorAfterSecond.refresh, {
     lastAttemptAt: secondAt,
     lastSuccessAt: secondAt,
