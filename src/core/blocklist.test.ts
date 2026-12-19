@@ -477,7 +477,7 @@ test('wildcard add, remove and list management rejects an extension that does no
   );
 });
 
-test('enableAccount removes the wildcard and every per-channel row of one exact author, reports what it removed, and rejects unsupported or malformed input without writing', async () => {
+test('enableAccount removes the wildcard and every per-channel row of one exact author, reports what it removed, and rejects malformed input without writing', async () => {
   const { service, logger } = extensionWideBlocklistService();
   await service.add({ scope: 'chat:*', authorIdentity: 'chat:501' });
   await service.add({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:501' });
@@ -528,14 +528,6 @@ test('enableAccount removes the wildcard and every per-channel row of one exact 
     'an already-enabled author has nothing removed or rewritten',
   );
 
-  await assert.rejects(
-    () => service.enableAccount('social', 'chat:501'),
-    (error: unknown) => {
-      assert.ok(error instanceof BlocklistValidationError);
-      assert.match(error.message, /extension-wide/i);
-      return true;
-    },
-  );
   await assert.rejects(() => service.enableAccount('bad id', 'chat:501'), BlocklistValidationError);
   await assert.rejects(() => service.enableAccount('chat', '   '), BlocklistValidationError);
   assert.equal(
@@ -543,4 +535,75 @@ test('enableAccount removes the wildcard and every per-channel row of one exact 
     3,
     'rejected enable input deletes nothing',
   );
+});
+
+test('account-control transitions apply for a generic extension without the wildcard management capability while its wildcard management input stays rejected', async () => {
+  const clock = new FakeClock('2026-01-01T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock });
+  const service = new BlocklistService({
+    repo,
+    supportsExtensionWideScope: (extensionId) => extensionId === 'chat',
+  });
+  const author = 'social:user:501';
+
+  // `social` does not declare extension-wide management support, yet the core
+  // applies its generic account-control transitions.
+  const disabled = await service.disableAccount('social', author);
+  assert.equal(disabled.outcome, 'newlyDisabled');
+  assert.deepEqual(disabled.entry.scope, { extensionId: 'social', channelKey: '*' });
+  assert.equal(disabled.entry.authorIdentity, author);
+  assert.equal(await service.isBlocked(key('social', 'channel:-1001111', author)), true);
+
+  const againDisabled = await service.disableAccount('social', `  ${author}  `);
+  assert.equal(againDisabled.outcome, 'alreadyDisabled');
+  assert.deepEqual(againDisabled.entry, disabled.entry);
+
+  // A per-channel row of the same author is an ordinary row enable removes too.
+  await service.add({ scope: 'social:@alice@instance', authorIdentity: author });
+
+  // Management wildcard input for that same extension stays rejected.
+  for (const call of [
+    () => service.add({ scope: 'social:*', authorIdentity: author }),
+    () => service.remove({ scope: 'social:*', authorIdentity: author }),
+    () => service.list('social:*'),
+  ]) {
+    await assert.rejects(call, (error: unknown) => {
+      assert.ok(error instanceof BlocklistValidationError);
+      assert.match(error.message, /extension-wide/i);
+      assert.ok(error.message.includes('social:*'));
+      return true;
+    });
+  }
+
+  const enabled = await service.enableAccount('social', author);
+  assert.equal(enabled.outcome, 'newlyEnabled');
+  assert.deepEqual(
+    enabled.removed
+      .map((entry) => `${formatChannelScope(entry.scope)}#${entry.authorIdentity}`)
+      .sort(),
+    ['social:*#social:user:501', 'social:@alice@instance#social:user:501'],
+  );
+  assert.equal(await service.isBlocked(key('social', 'channel:-1001111', author)), false);
+  const againEnabled = await service.enableAccount('social', author);
+  assert.equal(againEnabled.outcome, 'alreadyEnabled');
+  assert.deepEqual(againEnabled.removed, []);
+
+  await assert.rejects(() => service.disableAccount('bad id', author), BlocklistValidationError);
+  await assert.rejects(() => service.disableAccount('social', '   '), BlocklistValidationError);
+
+  // A service with no extension-wide management support at all applies the
+  // same generic transitions while its own wildcard management stays rejected.
+  const plain = new BlocklistService({ repo });
+  const plainAuthor = 'social:user:502';
+  const plainDisabled = await plain.disableAccount('social', plainAuthor);
+  assert.equal(plainDisabled.outcome, 'newlyDisabled');
+  assert.equal(await plain.isBlocked(key('social', 'channel:-1001111', plainAuthor)), true);
+  await assert.rejects(
+    () => plain.add({ scope: 'social:*', authorIdentity: plainAuthor }),
+    BlocklistValidationError,
+  );
+  await assert.rejects(() => plain.list('social:*'), BlocklistValidationError);
+  const plainEnabled = await plain.enableAccount('social', plainAuthor);
+  assert.equal(plainEnabled.outcome, 'newlyEnabled');
+  assert.equal(await plain.isBlocked(key('social', 'channel:-1001111', plainAuthor)), false);
 });

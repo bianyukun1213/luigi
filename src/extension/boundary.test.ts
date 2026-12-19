@@ -89,12 +89,19 @@ test('the fixtures depend only on the extension seam, and no production module i
     );
   }
 
+  const importsFixture = (specifier: string): boolean =>
+    specifier.includes('fixtures/') || /-?fixtures\.ts$/.test(specifier);
   for (const file of sourceFiles(SRC)) {
     const path = relativeToSrc(file);
-    if (path.startsWith('fixtures/') || path.startsWith('extensions/') || path.endsWith('.test.ts')) {
-      continue;
-    }
+    if (path.startsWith('fixtures/') || path.endsWith('.test.ts')) continue;
     const text = readFileSync(file, 'utf8');
-    assert.doesNotMatch(text, /from\s+['"][^'"]*fixtures\//, `${path} depends on a fixture`);
+    for (const match of text.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
+      const specifier = match[1] ?? '';
+      assert.equal(
+        importsFixture(specifier),
+        false,
+        `${path} depends on a fixture: ${specifier}`,
+      );
+    }
   }
 });

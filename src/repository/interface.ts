@@ -655,20 +655,14 @@ export interface Repository {
    */
   listBlocklistEntries(options?: ListAccountBlocklistOptions): Promise<AccountBlocklistEntryRecord[]>;
   /**
-   * Insert the entry, or return the existing row (with its original
-   * createdAt) when the `(extensionId, channelKey, authorIdentity)` tuple is
-   * already present. Adding is idempotent; `created` reports whether this
-   * call inserted a new row.
+   * Atomically insert the entry, or return the existing row (with its
+   * original createdAt) when the `(extensionId, channelKey, authorIdentity)`
+   * tuple is already present. Adding is idempotent; `created` reports whether
+   * this call inserted a new row. Account-control transitions use this
+   * check-and-insert to report newly applied versus already-in-state from one
+   * repository operation, with no separate read/write that could interleave.
    */
   addBlocklistEntry(key: BlocklistEntryKey): Promise<AddBlocklistEntryResult>;
-  /**
-   * Atomically insert the entry only when the exact tuple is absent, returning
-   * the stored row (an existing row keeps its original `createdAt`) and whether
-   * this call inserted. Account-control transitions use this check-and-insert
-   * to report newly applied versus already-in-state from one repository
-   * operation, with no separate read/write that could interleave.
-   */
-  addBlocklistEntryIfAbsent(key: BlocklistEntryKey): Promise<AddBlocklistEntryResult>;
   /** Remove the entry; the result is whether a row existed. */
   removeBlocklistEntry(key: BlocklistEntryKey): Promise<boolean>;
   /**

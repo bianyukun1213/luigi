@@ -1100,10 +1100,6 @@ export class SqliteRepository implements Repository {
   }
 
   async addBlocklistEntry(key: BlocklistEntryKey): Promise<AddBlocklistEntryResult> {
-    return this.addBlocklistEntryIfAbsent(key);
-  }
-
-  async addBlocklistEntryIfAbsent(key: BlocklistEntryKey): Promise<AddBlocklistEntryResult> {
     const { extensionId, channelKey } = key.scope;
     return this.#write(() => {
       const result = this.#db

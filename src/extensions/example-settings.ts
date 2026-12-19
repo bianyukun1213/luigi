@@ -1,0 +1,25 @@
+import type { TelegramCommandMessages } from './command-messages.ts';
+
+/**
+ * Shipped operator example settings for the required Telegram command message
+ * block. This is production sample configuration: the same `default` text as
+ * `luigi.config.example.json`, used by the local demo so a shipped entry point
+ * carries its own settings. Test data stays in `command-message-fixtures.ts`.
+ */
+export const EXAMPLE_COMMAND_MESSAGES: TelegramCommandMessages = {
+  default: {
+    menuDescription:
+      'Use /webmention off or /webmention on to control Webmentions for your comments.',
+    replies: {
+      webmentionDisabled: 'Webmentions are now off for your comments.',
+      webmentionAlreadyDisabled: 'Webmentions are already off for your comments.',
+      webmentionEnabled: 'Webmentions are now on for your comments.',
+      webmentionAlreadyEnabled: 'Webmentions are already on for your comments.',
+    },
+  },
+};
+
+/** The minimal production `extensions` object a parsed configuration needs. */
+export const EXAMPLE_EXTENSION_SETTINGS: Readonly<Record<string, unknown>> = {
+  telegram: { commandMessages: EXAMPLE_COMMAND_MESSAGES },
+};

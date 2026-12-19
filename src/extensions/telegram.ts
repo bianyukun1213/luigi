@@ -255,9 +255,10 @@ export interface TelegramExtensionOptions {
   /** The Bot API origin. Overridable for tests or a local Bot API server. */
   readonly apiBaseUrl?: string;
   /**
-   * Required operator-configured command text: the default language block and,
-   * in a later ticket, optional two-letter language overrides. No wording is
-   * built into this extension.
+   * Required operator-configured command text: the `default` language block
+   * and any optional two-letter language blocks. Each block supplies its menu
+   * description and all four confirmation replies. No wording is built into
+   * this extension.
    */
   readonly commandMessages: TelegramCommandMessages;
   /**
@@ -409,22 +410,17 @@ export function telegramExtension(
         }
       }
 
+      // `items` is the deduped latest observation per item id for callers that
+      // read the item list. `stream` keeps every ordinary observation at its
+      // own ascending update position: a repeated itemId (for example an
+      // original comment and its later edit in one batch) is evaluated once
+      // before and once after any command that falls between the two updates.
       const items = new Map<string, Fetched<TelegramItem>>();
       const stream: FetchStreamEntry<TelegramItem>[] = [];
-      const itemStreamIndex = new Map<string, number>();
       const addItem = (entry: Fetched<TelegramItem> | undefined): void => {
         if (entry === undefined) return;
-        const key = String(entry.itemId);
-        items.set(key, entry);
-        const placed = itemStreamIndex.get(key);
-        if (placed !== undefined) {
-          // A repeated update of the same item keeps its first stream position
-          // and carries the latest observation, matching the item map.
-          stream[placed] = { kind: 'item', item: entry };
-        } else {
-          itemStreamIndex.set(key, stream.length);
-          stream.push({ kind: 'item', item: entry });
-        }
+        items.set(String(entry.itemId), entry);
+        stream.push({ kind: 'item', item: entry });
       };
       let botUsernamePromise: Promise<string | undefined> | undefined;
       const botUsername = (): Promise<string | undefined> => {
@@ -446,11 +442,15 @@ export function telegramExtension(
         if (update.message !== undefined) {
           const message = update.message;
           if (isRecord(message.chat) && message.chat.type === 'private') {
-            // A private-chat message is command input or ignored text; it is
-            // never a channel comment.
+            // An eligible private command becomes a control request and never
+            // an item. Every other private message (ignored text, invalid
+            // command text, forwarded copies and so on) stays silent as control
+            // input and keeps whatever ordinary comment path it had before.
             const request = await telegramCommandRequest(message, botUsername);
             if (request !== undefined) {
               stream.push({ kind: 'account-control', request });
+            } else {
+              addItem(recordMessage(state, message));
             }
           } else {
             addItem(recordMessage(state, message));
@@ -467,23 +467,26 @@ export function telegramExtension(
       // and never fails the poll. Text profiles are independent of this flag.
       if (ctx.avatarsEnabled === true) {
         const avatars = createTelegramAvatarResolver(ctx, apiBase, credential);
-        for (const [key, entry] of [...items.entries()]) {
-          if (entry.item.kind !== 'comment' || !entry.item.direct) continue;
-          const avatar = await avatars.resolve(entry.item.message);
-          if (avatar !== undefined) {
-            items.set(key, {
-              itemId: entry.itemId,
-              item: { ...entry.item, avatar },
+        for (let index = 0; index < stream.length; index += 1) {
+          const entry = stream[index];
+          if (entry?.kind !== 'item') continue;
+          const item = entry.item.item;
+          if (item.kind !== 'comment' || !item.direct) continue;
+          // The resolver caches each author, so repeated occurrences of one
+          // author's comments reuse a single Bot API lookup and download.
+          const avatar = await avatars.resolve(item.message);
+          if (avatar === undefined) continue;
+          stream[index] = {
+            kind: 'item',
+            item: { itemId: entry.item.itemId, item: { ...item, avatar } },
+          };
+          const latest = items.get(String(entry.item.itemId));
+          if (latest !== undefined && latest.item.kind === 'comment') {
+            items.set(String(entry.item.itemId), {
+              itemId: latest.itemId,
+              item: { ...latest.item, avatar },
             });
           }
-        }
-      }
-      for (let index = 0; index < stream.length; index += 1) {
-        const entry = stream[index];
-        if (entry?.kind !== 'item') continue;
-        const latestItem = items.get(String(entry.item.itemId));
-        if (latestItem !== undefined) {
-          stream[index] = { kind: 'item', item: latestItem };
         }
       }
 

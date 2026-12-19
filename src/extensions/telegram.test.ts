@@ -976,6 +976,49 @@ test('Telegram classifies only comments whose immediate native parent is the cha
   assert.equal(extension.classify(channelPost, identity), 'own-post');
 });
 
+test('a private non-command message that resolves a stored channel post through its native reply still becomes an ordinary comment', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      {
+        update_id: 102,
+        message: {
+          message_id: 520,
+          date: 1_002,
+          chat: { id: 501, type: 'private' },
+          from: BOB,
+          text: 'A private note that is not a command, replying to the tracked post.',
+          reply_to_message: channelPostMessage(),
+        },
+      },
+    ],
+  });
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  const comment = fetched.items.find(
+    (entry) => String(entry.itemId) === 'comment:501:520',
+  );
+  assert.ok(
+    comment !== undefined,
+    'the private non-command message stays on the ordinary comment path',
+  );
+  assert.equal(extension.classify(comment.item, identity), 'in-reply-to');
+  const normalized = extension.normalize(comment.item, identity);
+  assert.equal(
+    normalized.body,
+    'A private note that is not a command, replying to the tracked post.',
+  );
+  assert.equal(normalized.authorIdentity, 'telegram:501');
+  assert.ok(
+    normalized.links.some(
+      (link) => link.url === 'https://t.me/own_channel/10' && link.role === 'reply-to',
+    ),
+    'the private comment keeps the resolved channel post as its reply-to link',
+  );
+  assert.equal(JSON.parse(fetched.nextCursor ?? '{}').nextOffset, 103);
+});
+
 test('Telegram classifies replies to the channel post itself, its automatic-forward copy, and a channel-origin external reply as direct comments', async (t) => {
   const fake = await startFakeTelegram(t, {
     updates: [
@@ -3941,6 +3984,56 @@ test('with avatars enabled, excluded Telegram comments cause no profile or chat 
     logger.entries.filter((entry) => entry.message === 'item classified as nothing').length,
     5,
   );
+});
+
+test('repeated observations of one comment in a batch keep a resolved avatar on each stream occurrence with one avatar lookup', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      { update_id: 102, message: directCommentMessage(710, { text: 'Original body' }) },
+      { update_id: 103, edited_message: directCommentMessage(710, { text: 'Edited body' }) },
+    ],
+  });
+  addUserPhoto(fake, BOB.id, [
+    {
+      fileId: 'bob-batch-photo',
+      filePath: 'photos/bob_batch.png',
+      bytes: pngBytes(191),
+      contentType: 'image/png',
+    },
+  ]);
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  const streamItems = (fetched.stream ?? []).flatMap((entry) =>
+    entry.kind === 'item' ? [entry.item] : [],
+  );
+  assert.deepEqual(
+    streamItems.map((entry) => entry.item.kind),
+    ['channel-post', 'comment', 'comment'],
+    'each ordinary observation keeps its own ascending update position',
+  );
+  const commentItems = streamItems.filter((entry) => entry.item.kind === 'comment');
+  assert.deepEqual(
+    commentItems.map((entry) => extension.normalize(entry.item, identity).body),
+    ['Original body', 'Edited body'],
+  );
+  for (const entry of commentItems) {
+    const avatar = extension.normalize(entry.item, identity).authorProfile?.avatar;
+    assert.equal(avatar?.kind, 'bytes', 'each occurrence carries the resolved avatar');
+  }
+  assert.deepEqual(
+    fake.calls
+      .filter((call) => call.method === 'getUserProfilePhotos')
+      .map((call) => call.params.get('user_id')),
+    ['501'],
+    'the per-user resolver makes one Bot API lookup for repeated occurrences',
+  );
+  const latest = fetched.items.find(
+    (entry) => String(entry.itemId) === 'comment:-1002222:710',
+  );
+  assert.ok(latest !== undefined, 'the deduped item list keeps the latest observation');
+  assert.equal(extension.normalize(latest.item, identity).body, 'Edited body');
 });
 
 test('Telegram comments classify as in-reply-to by directness alone and choose the body with the single text-then-caption content rule', async (t) => {

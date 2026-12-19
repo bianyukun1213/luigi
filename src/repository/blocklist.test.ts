@@ -110,7 +110,7 @@ test('adding the same tuple twice is idempotent and returns the existing row wit
   }
 });
 
-test('the atomic insert-if-absent primitive reports a fresh extension-wide insert, then preserves the existing row without rewriting it', async (t) => {
+test('addBlocklistEntry atomically reports a fresh extension-wide insert, then preserves the existing row without rewriting it', async (t) => {
   for (const backend of backends(t)) {
     const { repo, clock, name } = backend;
     const wildcard = keyFor('social', '*', 'social:501');
@@ -118,13 +118,13 @@ test('the atomic insert-if-absent primitive reports a fresh extension-wide inser
     clock.set('2026-01-01T00:00:00.000Z');
     const addedExact = await repo.addBlocklistEntry(exact);
     assert.equal(addedExact.created, true, name);
-    const first = await repo.addBlocklistEntryIfAbsent(wildcard);
+    const first = await repo.addBlocklistEntry(wildcard);
     assert.equal(first.created, true, `${name}: a per-channel row does not count as globally disabled`);
     assert.equal(first.entry.scope.channelKey, '*', name);
     assert.equal(first.entry.createdAt.toISOString(), '2026-01-01T00:00:00.000Z', name);
 
     clock.set('2026-01-02T00:00:00.000Z');
-    const second = await repo.addBlocklistEntryIfAbsent(wildcard);
+    const second = await repo.addBlocklistEntry(wildcard);
     assert.equal(second.created, false, `${name}: an existing wildcard row is already present`);
     assert.deepEqual(second.entry, first.entry, `${name}: the creation time is preserved`);
     assert.equal(
