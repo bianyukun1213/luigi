@@ -424,21 +424,44 @@ test('the core decides that a non-public interaction produces no Webmention', as
   assert.equal(transport.requests.length, 0);
 });
 
-test('the user own action is not something to notify the user about', async () => {
+test('a public interaction by the connected identity is recorded and delivered like any other author', async () => {
+  const transport = new ScriptedTransport();
   const w = await walkthrough({
     items: [
       item({
         id: 'like-1',
         classified: 'like-of',
         author: '@alice@fake.example',
+        nativeId: 'fake-alice',
         links: [link(`${OWN}/post/1`)],
+        body: 'Liked it myself.',
+        profile: { displayName: 'Alice', handle: '@alice@fake.example' },
       }),
     ],
+    transport,
   });
   const poll = await w.pipeline.recordPoll(w.account.id);
 
-  assert.equal(poll.suppressed, 1);
-  assert.deepEqual(await w.repo.listInteractions(w.account.id), []);
+  assert.equal(poll.created, 1);
+  assert.equal(poll.suppressed, 0);
+  assert.equal(poll.sourcePagesMinted.length, 1);
+  assert.equal(poll.targetsCreated.length, 1);
+  const stored = await w.repo.findInteractionBySiloItem(w.account.id, 'like-1');
+  assert.ok(stored !== undefined);
+  assert.equal(stored.kind, 'like-of');
+  assert.equal(stored.authorIdentity, '@alice@fake.example');
+  const author = await w.repo.findAuthorByNativeId('fake', 'fake-alice');
+  assert.ok(author !== undefined);
+  assert.equal(author.authorIdentity, '@alice@fake.example');
+  assert.equal(stored.authorId, author.id);
+  const page = await w.repo.findSourcePageByInteraction(stored.id);
+  assert.ok(page !== undefined);
+  const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.equal(rendered?.statusCode, 200);
+  assert.ok(rendered?.html.includes('Liked it myself.'));
+  assert.equal(transport.requests.length, 1);
+  assert.equal(transport.requests[0]?.target, `${OWN}/post/1`);
+  assert.deepEqual(w.pipeline.examinedWithoutWebmention(), []);
 });
 
 test('the cursor is persisted verbatim and handed back unread', async () => {
