@@ -143,6 +143,11 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   const accountsHtml = await accountsPage.text();
   assert.ok(accountsHtml.includes('href="/luigi/admin/own-sites"'));
   assert.ok(accountsHtml.includes('href="/luigi/admin/interactions"'));
+  assert.ok(accountsHtml.includes('href="/luigi/admin/mappings"'));
+  assert.equal(accountsHtml.includes('href="/admin'), false, 'tab links keep the subdirectory prefix');
+  const landingRoot = /<a\b([^>]*aria-current="page"[^>]*)>([^<]*)<\/a>/.exec(accountsHtml);
+  assert.equal(landingRoot?.[2], 'Accounts', 'the landing page marks Accounts active');
+  assert.match(landingRoot?.[1] ?? '', /href="\/luigi\/admin"/);
 
   const target = (await service.repository.listTargets(page.id))[0];
   assert.ok(target !== undefined);
@@ -156,7 +161,12 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   assert.ok(detailHtml.includes(sourceUrl), 'the admin view shows the public subdirectory URL');
   assert.ok(detailHtml.includes(`href="/i/${page.opaqueId}"`));
   assert.ok(detailHtml.includes('href="/luigi/admin/interactions"'));
+  assert.ok(detailHtml.includes('href="/luigi/admin/mappings"'));
+  assert.ok(detailHtml.includes('href="/luigi/admin/own-sites"'));
   assert.equal(detailHtml.includes('href="/admin'), false, 'admin links keep the prefix');
+  const detailRoot = /<a\b([^>]*aria-current="page"[^>]*)>([^<]*)<\/a>/.exec(detailHtml);
+  assert.equal(detailRoot?.[2], 'Interactions', 'the detail page keeps Interactions active');
+  assert.match(detailRoot?.[1] ?? '', /href="\/luigi\/admin\/interactions"/);
   assert.ok(
     detailHtml.includes(
       `action="/luigi/admin/targets/${encodeURIComponent(target.id)}/resend"`,

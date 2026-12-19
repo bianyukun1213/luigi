@@ -159,15 +159,20 @@ test('the running service runs discovery on its own schedule and reports mapping
   const landing = await fetch(`${base}/admin`, { headers: auth });
   assert.equal(landing.status, 200);
   const landingHtml = await landing.text();
-  assert.match(landingHtml, /Syndication mappings/i);
-  assert.match(landingHtml, /class="mapping-count">1</);
+  assert.equal(
+    landingHtml.includes('mapping-count'),
+    false,
+    'the Accounts landing page carries no mappings summary',
+  );
+  assert.equal(landingHtml.includes('Last discovery run'), false);
   const latest = await service.repository.getDiscoveryState();
   assert.ok(latest.lastRunAt !== undefined);
-  assert.ok(landingHtml.includes(latest.lastRunAt.toISOString()));
 
   const mappingsPage = await fetch(`${base}/admin/mappings`, { headers: auth });
   assert.equal(mappingsPage.status, 200);
   const mappingsHtml = await mappingsPage.text();
+  assert.match(mappingsHtml, /Syndication mappings/i);
+  assert.match(mappingsHtml, /class="mapping-count">1</);
   assert.ok(mappingsHtml.includes(OWN_POST));
   assert.ok(mappingsHtml.includes(COPY));
   assert.ok(mappingsHtml.includes(latest.lastRunAt.toISOString()));

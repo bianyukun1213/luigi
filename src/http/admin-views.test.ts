@@ -36,10 +36,13 @@ interface AdminFixture {
   readonly page: { readonly opaqueId: string };
 }
 
-async function adminFixture(t: TestContext): Promise<AdminFixture> {
+async function adminFixture(
+  t: TestContext,
+  options: { readonly items?: readonly ReturnType<typeof item>[] } = {},
+): Promise<AdminFixture> {
   const w = await walkthrough({
     ownSites: OWN_SITES,
-    items: [
+    items: options.items ?? [
       item({
         id: 'like-1',
         classified: 'like-of',
@@ -96,8 +99,177 @@ function listedOwnSites(html: string): string[] {
   return [...body.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((entry) => entry[1] ?? '');
 }
 
+interface TabLink {
+  readonly label: string;
+  readonly href: string;
+  readonly current: boolean;
+  readonly visuallyActive: boolean;
+}
+
+function tabLinks(html: string): TabLink[] {
+  const nav = /<nav\b[^>]*aria-label="Admin views"[^>]*>([\s\S]*?)<\/nav>/.exec(html);
+  assert.ok(nav !== null, 'the shared admin tab header is present');
+  const links: TabLink[] = [];
+  for (const match of (nav[1] ?? '').matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)) {
+    const attrs = match[1] ?? '';
+    const classes = (/\bclass="([^"]*)"/.exec(attrs)?.[1] ?? '').split(/\s+/);
+    links.push({
+      label: (match[2] ?? '').replace(/<[^>]*>/g, '').trim(),
+      href: /\bhref="([^"]*)"/.exec(attrs)?.[1] ?? '',
+      current: /\baria-current="page"/.test(attrs),
+      visuallyActive: classes.includes('active'),
+    });
+  }
+  return links;
+}
+
+/** Assert the shared tab header's order, links, and the one active tab. */
+function assertTabHeader(html: string, activeLabel: string, root = '/admin'): void {
+  const links = tabLinks(html);
+  assert.deepEqual(
+    links.map((link) => link.label),
+    ['Accounts', 'Interactions', 'Mappings', 'Own sites'],
+    'the tabs render in the agreed order',
+  );
+  assert.deepEqual(
+    links.map((link) => link.href),
+    [root, `${root}/interactions`, `${root}/mappings`, `${root}/own-sites`],
+  );
+  for (const link of links) {
+    const active = link.label === activeLabel;
+    assert.equal(link.current, active, `${link.label}: aria-current="page" only on the active tab`);
+    assert.equal(link.visuallyActive, active, `${link.label}: visual active state on the active tab`);
+  }
+}
+
+test('the shared tab header renders Accounts, Interactions, Mappings, Own sites in order with Accounts active on the landing page', async (t) => {
+  const { base } = await adminFixture(t);
+  const cookie = await enterAdmin(base);
+
+  const html = await viewHtml(base, '/admin', cookie);
+  assertTabHeader(html, 'Accounts');
+});
+
+test('the landing page is the Accounts tab and carries no interaction, examined, or mapping content', async (t) => {
+  const { w, base } = await adminFixture(t, {
+    items: [
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        links: [link('https://own.example/post/1')],
+      }),
+      item({
+        id: 'private-1',
+        classified: 'like-of',
+        isPublic: false,
+        links: [link('https://own.example/post/secret')],
+      }),
+    ],
+  });
+  const cookie = await enterAdmin(base);
+  const interaction = (await w.repo.listInteractions(w.account.id))[0];
+  assert.ok(interaction !== undefined);
+  await w.repo.upsertSyndicationMapping({
+    siloUrl: 'https://fake.example/@bob/1',
+    ownSiteUrl: 'https://own.example/post/1',
+    manual: true,
+  });
+  const discoveryAt = new Date('2026-02-03T04:05:06.000Z');
+  await w.repo.recordDiscoveryRun(discoveryAt);
+
+  const landing = await viewHtml(base, '/admin', cookie);
+  assert.match(landing, /<h1>Silo accounts<\/h1>/);
+  assert.ok(landing.includes('data-account-id'), 'the silo accounts table is rendered');
+  assert.ok(landing.includes('@alice@fake.example'), 'the account identity is rendered');
+  assert.equal(landing.includes('data-interaction-id'), false, 'no interaction rows on the landing page');
+  assert.equal(
+    landing.includes(`/admin/interactions/${interaction.id}`),
+    false,
+    'the landing page links to no interaction detail',
+  );
+  assert.equal(landing.includes('like-1'), false, 'no interaction silo item id on the landing page');
+  assert.equal(landing.includes('Examined without a Webmention'), false, 'no examined window');
+  assert.equal(landing.includes('private-1'), false, 'no examined item on the landing page');
+  assert.equal(landing.includes('mappings-summary'), false, 'no mappings summary');
+  assert.equal(landing.includes('Last discovery run'), false, 'no discovery time on the landing page');
+  assert.equal(landing.includes(discoveryAt.toISOString()), false, 'no discovery timestamp');
+  assert.equal(landing.includes('class="mappings"'), false, 'no mapping rows');
+});
+
+test('Interactions keeps the interaction list and examined window, Mappings keeps its rows, count, and last discovery', async (t) => {
+  const { w, base } = await adminFixture(t, {
+    items: [
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        links: [link('https://own.example/post/1')],
+      }),
+      item({
+        id: 'private-1',
+        classified: 'like-of',
+        isPublic: false,
+        links: [link('https://own.example/post/secret')],
+      }),
+    ],
+  });
+  const cookie = await enterAdmin(base);
+  const interaction = (await w.repo.listInteractions(w.account.id))[0];
+  assert.ok(interaction !== undefined);
+  await w.repo.upsertSyndicationMapping({
+    siloUrl: 'https://fake.example/@bob/1',
+    ownSiteUrl: 'https://own.example/post/1',
+    manual: true,
+  });
+  const discoveryAt = new Date('2026-02-03T04:05:06.000Z');
+  await w.repo.recordDiscoveryRun(discoveryAt);
+
+  const interactions = await viewHtml(base, '/admin/interactions', cookie);
+  assert.ok(interactions.includes('data-interaction-id'), 'the interaction list is rendered');
+  assert.ok(
+    interactions.includes(`href="/admin/interactions/${interaction.id}"`),
+    'the interaction list links to the detail view',
+  );
+  assert.match(interactions, /<h2>Examined without a Webmention<\/h2>/);
+  assert.ok(interactions.includes('private-1'), 'the examined window is rendered');
+  assert.equal(interactions.includes('mappings-summary'), false, 'no mappings summary on Interactions');
+  assert.equal(interactions.includes('Last discovery run'), false);
+
+  const detail = await viewHtml(base, `/admin/interactions/${interaction.id}`, cookie);
+  assert.match(detail, /<h1>Interaction /);
+  assert.ok(detail.includes('like-1'));
+
+  const mappings = await viewHtml(base, '/admin/mappings', cookie);
+  assert.ok(mappings.includes('data-mapping-id'), 'the mapping rows are rendered');
+  assert.ok(mappings.includes('https://own.example/post/1'));
+  assert.ok(mappings.includes('https://fake.example/@bob/1'));
+  assert.match(mappings, /class="mapping-count">1</);
+  assert.match(mappings, /class="active-mapping-count">1</);
+  assert.match(mappings, /Last discovery run:/);
+  assert.ok(mappings.includes(discoveryAt.toISOString()), 'the last discovery time');
+  assert.equal(mappings.includes('data-interaction-id'), false, 'no interaction rows on Mappings');
+  assert.equal(mappings.includes('Examined without a Webmention'), false, 'no examined window on Mappings');
+});
+
+test('each view marks its own tab active and an interaction detail keeps Interactions active', async (t) => {
+  const { base, w } = await adminFixture(t);
+  const cookie = await enterAdmin(base);
+  const interaction = (await w.repo.listInteractions(w.account.id))[0];
+  assert.ok(interaction !== undefined);
+
+  assertTabHeader(await viewHtml(base, '/admin/interactions', cookie), 'Interactions');
+  assertTabHeader(
+    await viewHtml(base, `/admin/interactions/${encodeURIComponent(interaction.id)}`, cookie),
+    'Interactions',
+  );
+  assertTabHeader(await viewHtml(base, '/admin/mappings', cookie), 'Mappings');
+  assertTabHeader(await viewHtml(base, '/admin/own-sites', cookie), 'Own sites');
+});
+
 test('the management link sets an HttpOnly SameSite=Strict cookie, redirects token-free, and the cookie alone opens the views', async (t) => {
-  const { base, page } = await adminFixture(t);
+  const { base, page, w } = await adminFixture(t);
+  const interaction = (await w.repo.listInteractions(w.account.id))[0];
+  assert.ok(interaction !== undefined);
+  const detailPath = `/admin/interactions/${encodeURIComponent(interaction.id)}`;
 
   const entry = await fetch(`${base}/admin?token=${encodeURIComponent(ADMIN_TOKEN)}`, {
     redirect: 'manual',
@@ -123,30 +295,28 @@ test('the management link sets an HttpOnly SameSite=Strict cookie, redirects tok
   });
   assert.equal(ownSitesWithCookie.status, 200);
 
-  // No credentials at all: both admin views are 401.
-  assert.equal((await fetch(`${base}/admin`)).status, 401);
-  assert.equal((await fetch(`${base}/admin/own-sites`)).status, 401);
-  // A missing token with a wrong cookie, and a wrong token with no cookie.
-  assert.equal(
-    (await fetch(`${base}/admin`, { headers: { cookie: `${ADMIN_COOKIE_NAME}=wrong` } })).status,
-    401,
-  );
-  assert.equal(
-    (
-      await fetch(`${base}/admin/own-sites`, {
-        headers: { cookie: `${ADMIN_COOKIE_NAME}=wrong` },
-      })
-    ).status,
-    401,
-  );
-  assert.equal(
-    (await fetch(`${base}/admin?token=wrong`, { redirect: 'manual' })).status,
-    401,
-  );
-  assert.equal(
-    (await fetch(`${base}/admin/own-sites?token=wrong`, { redirect: 'manual' })).status,
-    401,
-  );
+  const guarded = [
+    '/admin',
+    '/admin/interactions',
+    '/admin/mappings',
+    '/admin/own-sites',
+    detailPath,
+  ];
+  for (const route of guarded) {
+    const withCookie = await fetch(`${base}${route}`, { headers: { cookie: cookiePair } });
+    assert.equal(withCookie.status, 200, `${route} is served with the cookie`);
+    assert.equal((await fetch(`${base}${route}`)).status, 401, `${route} needs a credential`);
+    assert.equal(
+      (await fetch(`${base}${route}`, { headers: { cookie: `${ADMIN_COOKIE_NAME}=wrong` } })).status,
+      401,
+      `${route} refuses a wrong cookie`,
+    );
+    assert.equal(
+      (await fetch(`${base}${route}?token=wrong`, { redirect: 'manual' })).status,
+      401,
+      `${route} refuses a wrong token`,
+    );
+  }
 
   // The public source page stays reachable with no token and no cookie.
   const source = await fetch(`${base}/i/${page.opaqueId}`);
@@ -154,18 +324,26 @@ test('the management link sets an HttpOnly SameSite=Strict cookie, redirects tok
   assert.equal(source.headers.get('set-cookie'), null);
 });
 
-test('rendered admin pages after the first visit contain the token in no link and no form action', async (t) => {
-  const { base } = await adminFixture(t);
+test('rendered admin pages after the first visit contain the token in no link and no form action and stay script-free', async (t) => {
+  const { base, w } = await adminFixture(t);
   const cookie = await enterAdmin(base);
+  const interaction = (await w.repo.listInteractions(w.account.id))[0];
+  assert.ok(interaction !== undefined);
+  const readOnlyPages = ['/admin', '/admin/own-sites', '/admin/mappings', '/admin/interactions'];
+  const pages = [...readOnlyPages, `/admin/interactions/${encodeURIComponent(interaction.id)}`];
 
-  for (const path of ['/admin', '/admin/own-sites', '/admin/mappings']) {
+  for (const path of pages) {
     const html = await viewHtml(base, path, cookie);
+    assert.match(html, /^<!doctype html><html lang="en">/i, `${path} is English HTML`);
+    assert.equal(/<script\b/i.test(html), false, `${path} carries no script`);
     assert.equal(html.includes(ADMIN_TOKEN), false, `${path} does not embed the token`);
-    assert.equal(
-      /<form\b|<input\b|<button\b|<textarea\b|<select\b/i.test(html),
-      false,
-      `${path} offers no edit control or mutating form`,
-    );
+    if (readOnlyPages.includes(path)) {
+      assert.equal(
+        /<form\b|<input\b|<button\b|<textarea\b|<select\b/i.test(html),
+        false,
+        `${path} offers no edit control or mutating form`,
+      );
+    }
     for (const attribute of html.matchAll(/\b(?:href|action)\s*=\s*"([^"]*)"/gi)) {
       const value = attribute[1] ?? '';
       assert.equal(value.includes(ADMIN_TOKEN), false, `${path}: ${value}`);
