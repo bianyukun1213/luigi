@@ -33,6 +33,7 @@ import type { TaskJson } from '../scheduling/task-registry.ts';
 
 const ADMIN_TOKEN = 'management-secret';
 const START = '2030-01-01T00:00:00.000Z';
+const COPY_1 = 'https://silo.example/copy/1';
 
 const TASK_IDS = ['poll', 'delivery', 'discovery', 'author-refresh', 'avatars'] as const;
 const TASK_KEYS = [
@@ -1218,7 +1219,7 @@ test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks
   assert.equal(pageResponse.status, 200);
   const html = await pageResponse.text();
   assert.equal(html.includes(ADMIN_TOKEN), false);
-  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+  for (const id of ['delivery', 'author-refresh']) {
     const rowHtml = taskRows(html).get(id) ?? '';
     assert.match(
       cell(rowHtml, 'task-actions'),
@@ -1227,19 +1228,29 @@ test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks
     );
     assert.equal((taskRows(html).get(id) ?? '').includes('Force full run'), false);
   }
-  const pollRowHtml = taskRows(html).get('poll') ?? '';
-  const pollActions = cell(pollRowHtml, 'task-actions');
-  assert.match(
-    pollActions,
-    /^<form class="task-run" method="post" action="\/admin\/tasks\/poll\/run"><button type="submit">Run now<\/button><label class="task-force"><input type="checkbox" name="force" value="on"> Force full run<\/label><\/form>$/,
-    'the poll row renders Run now plus an unchecked Force full run checkbox inside the form',
+  for (const id of ['poll', 'discovery']) {
+    const rowHtml = taskRows(html).get(id) ?? '';
+    const actions = cell(rowHtml, 'task-actions');
+    assert.match(
+      actions,
+      new RegExp(`^<form class="task-run" method="post" action="/admin/tasks/${id}/run"><button type="submit">Run now</button><label class="task-force"><input type="checkbox" name="force" value="on"> Force full run</label></form>$`),
+      `${id} row renders Run now plus an unchecked Force full run checkbox inside the form`,
+    );
+    assert.equal(/\bchecked\b/.test(actions), false, 'the force checkbox is unchecked by default');
+  }
+  assert.equal(
+    (html.match(/name="force"/g) ?? []).length,
+    2,
+    'the poll and discovery rows have force checkboxes',
   );
-  assert.equal(/\bchecked\b/.test(pollActions), false, 'the force checkbox is unchecked by default');
-  assert.equal((html.match(/name="force"/g) ?? []).length, 1, 'only the poll row has a force checkbox');
   const avatarsRow = taskRows(html).get('avatars') ?? '';
   assert.equal(/<form\b|<button\b|<input\b/i.test(avatarsRow), false, 'disabled avatars has no trigger control');
   assert.equal(/<script\b/i.test(html), false);
-  assert.equal((html.match(/<input\b/g) ?? []).length, 1, 'the poll checkbox is the only input on the page');
+  assert.equal(
+    (html.match(/<input\b/g) ?? []).length,
+    2,
+    'the poll and discovery checkboxes are the only inputs on the page',
+  );
 
   // A trigger while the discovery fetch is blocked redirects before the pass finishes.
   holdDiscovery = true;
@@ -1606,6 +1617,294 @@ test('Run now on discovery wakes an ordinary crawl that keeps the persisted nega
   assert.equal((await service.repository.listSyndicationMappings()).length, 0);
 });
 
+/** An own site with one feed entry whose fallback permalink starts with no syndication link. */
+function discoveryForceFixture(): {
+  readonly permalink: string;
+  readonly requests: readonly string[];
+  readonly fetch: typeof globalThis.fetch;
+  setPage(html: string): void;
+} {
+  const permalink = 'https://own.example/posts/negative';
+  const requests: string[] = [];
+  let permalinkBody = '<!doctype html><html><body>nothing yet</body></html>';
+  const feed =
+    '<!doctype html><html><body><div class="h-feed">' +
+    `<article class="h-entry"><a class="u-url" href="${permalink}">post</a></article>` +
+    '</div></body></html>';
+  const fetchImpl: typeof globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const parsed = new URL(url);
+    requests.push(`${parsed.origin}${parsed.pathname}`);
+    if (parsed.hostname === 'own.example') {
+      if (parsed.pathname === '/feed') {
+        return new Response(feed, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (parsed.pathname === '/posts/negative') {
+        return new Response(permalinkBody, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response(
+        '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+      );
+    }
+    return new Response('', { status: 200 });
+  };
+  return {
+    permalink,
+    requests,
+    fetch: fetchImpl,
+    setPage(html: string) {
+      permalinkBody = html;
+    },
+  };
+}
+
+function permalinkWithCopy(copy: string): string {
+  return (
+    '<!doctype html><html><body><article class="h-entry">' +
+    `<a class="u-syndication" href="${copy}">copy</a>` +
+    '</article></body></html>'
+  );
+}
+
+test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-cached permalink and records the run time', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const site = discoveryForceFixture();
+  const service = await start({
+    directory,
+    clock,
+    waitUntil: waits.waitUntil,
+    fetch: site.fetch,
+    logger,
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+  const permalinkRequests = (): number =>
+    site.requests.filter((url) => url === site.permalink).length;
+
+  assert.equal(permalinkRequests(), 1, 'the startup crawl fetched the permalink once');
+  assert.equal((await service.repository.getCrawledPage(site.permalink))?.hasSyndication, false);
+  assert.equal(
+    (await taskOf(base, 'discovery')).lastSummary,
+    '2 documents fetched, 1 entries examined, 0 mappings seen',
+  );
+
+  // The permalink now carries a syndication link; the feed entry and its
+  // version are unchanged. An ordinary Run now keeps the cached negative
+  // result, while a forced one re-fetches the page.
+  clock.advance(1_000);
+  const ordinaryBefore = clock.now();
+  site.setPage(permalinkWithCopy(COPY_1));
+  const ordinary = await runTask(base, 'discovery');
+  assert.equal(ordinary.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'discovery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastStartedAt === ordinaryBefore.toISOString()
+    );
+  }, 'the ordinary discovery pass to finish');
+  assert.equal(permalinkRequests(), 1, 'the ordinary Run now skipped the negative-cached permalink');
+  assert.equal((await service.repository.listSyndicationMappings({ activeOnly: true })).length, 0);
+
+  clock.advance(1_000);
+  const forcedAt = clock.now();
+  const response = await runTaskWithBody(base, 'discovery', '{"force":true}');
+  const text = await response.text();
+  assert.equal(response.status, 202, text);
+  const body = JSON.parse(text) as { task: TaskJson };
+  assert.equal(body.task.id, 'discovery');
+  await waitFor(async () => {
+    const task = await taskOf(base, 'discovery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastStartedAt === forcedAt.toISOString()
+    );
+  }, 'the forced discovery pass to finish');
+  const after = await taskOf(base, 'discovery');
+  assert.equal(after.lastError, null);
+  assert.equal(after.lastSummary, '2 documents fetched, 1 entries examined, 1 mappings seen');
+  assert.equal(permalinkRequests(), 2, 'the forced pass re-fetched the negative-cached permalink');
+  assert.deepEqual(
+    (await service.repository.listSyndicationMappings({ activeOnly: true })).map((mapping) => [
+      mapping.ownSiteUrl,
+      mapping.siloUrl,
+    ]),
+    [[site.permalink, COPY_1]],
+  );
+  assert.equal((await service.repository.getCrawledPage(site.permalink))?.hasSyndication, true);
+  assert.deepEqual((await service.repository.getDiscoveryState()).lastRunAt, forcedAt);
+  assert.equal(after.nextCheckAt, new Date(forcedAt.getTime() + 15 * 60_000).toISOString());
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(
+    triggers.map((entry) => entry.data),
+    [
+      { taskId: 'discovery', force: false },
+      { taskId: 'discovery', force: true },
+    ],
+  );
+
+  // A forced pass whose re-examination finds no link records the new negative
+  // reading; the next ordinary Run now skips the unchanged permalink again.
+  clock.advance(1_000);
+  const secondForcedAt = clock.now();
+  site.setPage('<!doctype html><html><body>nothing yet</body></html>');
+  const negative = await runTaskWithBody(base, 'discovery', '{"force":true}');
+  assert.equal(negative.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'discovery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastStartedAt === secondForcedAt.toISOString()
+    );
+  }, 'the second forced discovery pass to finish');
+  assert.equal(permalinkRequests(), 3);
+  assert.equal((await service.repository.listSyndicationMappings({ activeOnly: true })).length, 0);
+  const negativeReading = await service.repository.getCrawledPage(site.permalink);
+  assert.equal(negativeReading?.hasSyndication, false);
+  assert.equal(negativeReading?.lastExaminedAt.getTime(), secondForcedAt.getTime());
+  assert.deepEqual((await service.repository.getDiscoveryState()).lastRunAt, secondForcedAt);
+
+  clock.advance(1_000);
+  const ordinaryAt = clock.now();
+  const ordinaryAfter = await runTask(base, 'discovery');
+  assert.equal(ordinaryAfter.status, 202);
+  await waitFor(async () => {
+    const task = await taskOf(base, 'discovery');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.nextCheckAt !== null &&
+      task.lastStartedAt === ordinaryAt.toISOString()
+    );
+  }, 'the following ordinary discovery pass to finish');
+  assert.equal(permalinkRequests(), 3, 'the ordinary pass kept the new negative reading');
+  assert.deepEqual((await service.repository.getDiscoveryState()).lastRunAt, ordinaryAt);
+  const serialized = JSON.stringify(triggers.map((entry) => entry.data));
+  assert.equal(serialized.includes(ADMIN_TOKEN), false);
+});
+
+test('the discovery row force checkbox posts a forced pass through the HTML form and is unchecked again on every render', async (t) => {
+  const directory = newDirectory();
+  const clock = new FakeClock(START);
+  const waits = recordingWait();
+  const logger = new CollectingLogger();
+  const site = discoveryForceFixture();
+  const service = await start({
+    directory,
+    clock,
+    waitUntil: waits.waitUntil,
+    fetch: site.fetch,
+    logger,
+  });
+  t.after(() => service.stop());
+  removeDirectory(t, directory);
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+  const base = baseOf(service);
+  const permalinkRequests = (): number =>
+    site.requests.filter((url) => url === site.permalink).length;
+  const pageHtml = async (): Promise<string> =>
+    (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
+
+  const initial = await pageHtml();
+  const initialDiscovery = cell(taskRows(initial).get('discovery') ?? '', 'task-actions');
+  assert.match(
+    initialDiscovery,
+    /^<form class="task-run" method="post" action="\/admin\/tasks\/discovery\/run"><button type="submit">Run now<\/button><label class="task-force"><input type="checkbox" name="force" value="on"> Force full run<\/label><\/form>$/,
+    'the discovery row renders Run now plus an unchecked Force full run checkbox inside the form',
+  );
+  assert.equal(/\bchecked\b/.test(initialDiscovery), false, 'the discovery checkbox starts unchecked');
+  for (const id of ['delivery', 'author-refresh']) {
+    assert.equal((taskRows(initial).get(id) ?? '').includes('name="force"'), false, `${id} has no force checkbox`);
+  }
+
+  const postForm = async (body: string): Promise<Response> =>
+    fetch(`${base}/admin/tasks/discovery/run`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(3_000),
+    });
+  const settled = async (startedAt: string): Promise<void> => {
+    await waitFor(async () => {
+      const task = await taskOf(base, 'discovery');
+      return (
+        !task.running &&
+        !task.pendingWake &&
+        task.nextCheckAt !== null &&
+        task.lastStartedAt === startedAt
+      );
+    }, 'the triggered discovery pass to finish');
+  };
+
+  // An unchecked form (an empty body) stays ordinary and keeps the negative-result cache.
+  clock.advance(1_000);
+  const ordinary = await postForm('');
+  assert.equal(ordinary.status, 303);
+  assert.equal(ordinary.headers.get('location'), '/admin/tasks');
+  assert.equal(await ordinary.text(), '');
+  await settled(clock.now().toISOString());
+  assert.equal(permalinkRequests(), 1, 'the ordinary form post kept the negative-result cache');
+  assert.equal(
+    (await taskOf(base, 'discovery')).lastSummary,
+    '2 documents fetched, 1 entries examined, 0 mappings seen',
+  );
+
+  // A checked force checkbox posts a forced pass that re-fetches the negative-cached permalink.
+  clock.advance(1_000);
+  site.setPage(permalinkWithCopy(COPY_1));
+  const forcedAt = clock.now();
+  const forced = await postForm('force=on');
+  assert.equal(forced.status, 303);
+  assert.equal(forced.headers.get('location'), '/admin/tasks');
+  assert.equal(await forced.text(), '');
+  await settled(forcedAt.toISOString());
+  const after = await taskOf(base, 'discovery');
+  assert.equal(after.lastError, null);
+  assert.equal(after.lastSummary, '2 documents fetched, 1 entries examined, 1 mappings seen');
+  assert.equal(permalinkRequests(), 2);
+  assert.equal((await service.repository.listSyndicationMappings({ activeOnly: true })).length, 1);
+  const rendered = await pageHtml();
+  const discoveryActions = cell(taskRows(rendered).get('discovery') ?? '', 'task-actions');
+  assert.match(discoveryActions, /name="force"/, 'the checkbox is rendered again after the redirect');
+  assert.equal(
+    /\bchecked\b/.test(discoveryActions),
+    false,
+    'every render resets the discovery checkbox to unchecked',
+  );
+
+  const triggers = logger.entries.filter(
+    (entry) => entry.level === 'info' && entry.message === 'task run requested',
+  );
+  assert.deepEqual(
+    triggers.map((entry) => entry.data),
+    [
+      { taskId: 'discovery', force: false },
+      { taskId: 'discovery', force: true },
+    ],
+  );
+});
+
 test('Run now on author-refresh wakes an ordinary pass: a due eligible author is refreshed and a not-due author is skipped', async (t) => {
   const directory = newDirectory();
   const clock = new FakeClock(START);
@@ -1847,7 +2146,7 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and refus
   await expectNoTrigger('non-boolean force');
 
   // These enabled tasks have no force semantics yet: a forced request is refused, never treated as ordinary.
-  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+  for (const id of ['delivery', 'author-refresh']) {
     const response = await runTaskWithBody(base, id, '{"force":true}');
     assert.equal(response.status, 400, `${id} refuses force`);
     assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
@@ -1867,6 +2166,14 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and refus
     (entry) => entry.level === 'info' && entry.message === 'task run requested',
   );
   assert.deepEqual(rejected, [], 'a rejected request never logs an accepted trigger');
+
+  // Discovery understands force: a forced request is accepted and wakes its loop.
+  const forcedDiscovery = await runTaskWithBody(base, 'discovery', '{"force":true}');
+  assert.equal(forcedDiscovery.status, 202, 'discovery accepts force true');
+  await waitFor(async () => {
+    const task = await taskOf(base, 'discovery');
+    return !task.running && !task.pendingWake && task.nextCheckAt !== null;
+  }, 'the forced discovery pass to finish');
 
   // Every accepted body shape answers 202 with the current task state, and
   // omitted, empty, {} and false all remain ordinary while true is forced.
@@ -1900,7 +2207,10 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and refus
   );
   assert.deepEqual(
     triggers.map((entry) => entry.data),
-    accepted.map((variant) => ({ taskId: 'poll', force: variant.force })),
+    [
+      { taskId: 'discovery', force: true },
+      ...accepted.map((variant) => ({ taskId: 'poll', force: variant.force })),
+    ],
     'the lifecycle log records the force flag of each accepted request',
   );
 });
@@ -2057,14 +2367,20 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
   const pageHtml = async (): Promise<string> =>
     (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
   const initial = await pageHtml();
-  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+  for (const id of ['delivery', 'author-refresh']) {
     const rowHtml = taskRows(initial).get(id) ?? '';
     assert.equal(rowHtml.includes('name="force"'), false, `${id} has no force checkbox`);
     assert.equal(rowHtml.includes('Force full run'), false, `${id} has no force label`);
   }
-  const initialPoll = cell(taskRows(initial).get('poll') ?? '', 'task-actions');
-  assert.match(initialPoll, /<form\b[^>]*action="\/admin\/tasks\/poll\/run"[^>]*>[\s\S]*<input\b[^>]*type="checkbox"[^>]*name="force"[^>]*>[\s\S]*Force full run[\s\S]*<\/form>/);
-  assert.equal(/\bchecked\b/.test(initialPoll), false, 'the checkbox starts unchecked');
+  for (const id of ['poll', 'discovery']) {
+    const initialActions = cell(taskRows(initial).get(id) ?? '', 'task-actions');
+    assert.match(
+      initialActions,
+      new RegExp(`<form\\b[^>]*action="/admin/tasks/${id}/run"[^>]*>[\\s\\S]*<input\\b[^>]*type="checkbox"[^>]*name="force"[^>]*>[\\s\\S]*Force full run[\\s\\S]*</form>`),
+      `${id} row renders the force checkbox inside its Run now form`,
+    );
+    assert.equal(/\bchecked\b/.test(initialActions), false, 'the checkbox starts unchecked');
+  }
 
   const postForm = async (id: string, body: string): Promise<Response> =>
     fetch(`${base}/admin/tasks/${id}/run`, {

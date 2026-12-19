@@ -414,8 +414,8 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       options.discoveryIntervalMs ?? DEFAULT_DISCOVERY_INTERVAL_MS,
     );
     const discovery = new ScheduledLoop({
-      run: async () => {
-        const result = await crawler.run();
+      run: async ({ force }) => {
+        const result = await crawler.run({ force });
         logger.info('discovery run complete', { ...result });
         return result;
       },
@@ -431,7 +431,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       id: 'discovery',
       label: 'Own-site discovery',
       enabled: true,
-      forceSupported: false,
+      forceSupported: true,
       kind: 'fixed',
       intervalMs: discoveryIntervalMs,
       loop: discovery,

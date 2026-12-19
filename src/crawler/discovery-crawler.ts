@@ -61,6 +61,16 @@ export interface DiscoveryResult {
   readonly mappingsSeen: number;
 }
 
+/** Options for one discovery pass. A bare `run()` is an ordinary pass. */
+export interface DiscoveryRunOptions {
+  /**
+   * Set aside the persisted no-syndication negative result so every own-site
+   * fallback permalink is fetched and parsed again. Feed discovery, paging,
+   * mapping updates and retractions, and run-time recording stay the same.
+   */
+  readonly force?: boolean;
+}
+
 const ACCEPT_HEADER =
   'text/html, application/xhtml+xml, application/atom+xml, application/rss+xml, ' +
   'application/xml;q=0.9, */*;q=0.1';
@@ -108,21 +118,22 @@ export class DiscoveryCrawler {
     this.#parser = options.parser;
   }
 
-  async run(): Promise<DiscoveryResult> {
+  async run(options: DiscoveryRunOptions = {}): Promise<DiscoveryResult> {
+    const force = options.force === true;
     const parser = this.#parser ?? new WorkerFeedParser();
     const onAbort = (): void => {
       void parser.close();
     };
     this.#signal.addEventListener('abort', onAbort, { once: true });
     try {
-      return await this.#run(parser);
+      return await this.#run(parser, force);
     } finally {
       this.#signal.removeEventListener('abort', onAbort);
       await parser.close();
     }
   }
 
-  async #run(parser: FeedDocumentParser): Promise<DiscoveryResult> {
+  async #run(parser: FeedDocumentParser, force: boolean): Promise<DiscoveryResult> {
     this.#throwIfAborted();
     const examinedAt = this.#clock.now();
     const priorMappingUrls = new Set(
@@ -306,6 +317,7 @@ export class DiscoveryCrawler {
 
         const prior = await this.#repository.getCrawledPage(permalink);
         if (
+          !force &&
           prior !== undefined &&
           !prior.hasSyndication &&
           (feedVersion === undefined || prior.feedVersion === feedVersion)
@@ -384,7 +396,7 @@ export class DiscoveryCrawler {
         reconciled.add(ownSiteUrl);
 
         const prior = await this.#repository.getCrawledPage(ownSiteUrl);
-        if (prior !== undefined && !prior.hasSyndication) {
+        if (!force && prior !== undefined && !prior.hasSyndication) {
           setUpdate(ownSiteUrl, []);
           continue;
         }
