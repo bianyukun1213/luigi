@@ -187,15 +187,24 @@ depth are nested replies and become nothing; a supplied immediate parent that
 is unknown, non-channel, or another comment never qualifies. A message carrying
 only `message_thread_id` membership is also classified as nothing, even when
 that thread resolves to the channel post: thread membership locates the
-discussion for routing, and cannot establish directness. Excluded comments
-count in the poll's `dropped` total and are recorded by the existing
-`item classified as nothing` log entry; they create no interaction, source
-page, target, avatar job, or delivery. A direct comment authored by the bot
-itself is refused by the core own-action policy and produces no stored
-interaction; a nested reply authored by the bot is classified as nothing by
-the extension. Existing nested-reply interactions and source pages stay in
-place without migration. Channel post URLs are recognized in both
-`t.me/<channel>/<id>` and private `t.me/c/<channel>/<id>` form, so a
+discussion for routing, and cannot establish directness. A comment is also
+classified as nothing when both its `text` and `caption` are missing or contain
+only whitespace, so image-only, sticker-only, document-only, video-only, and
+other contentless media comments are ignored. A captioned media comment stays a
+normal `in-reply-to` interaction whose body is the caption; the image or other
+attachment is not archived or displayed. Body selection uses the first
+non-blank of `text` and `caption`, preserving the selected field's content.
+An ignored comment still registers in the extension's routing state, so nested
+and thread-only replies under it continue to resolve to the original channel
+post. Excluded comments count in the poll's `dropped` total and are recorded
+by the existing `item classified as nothing` log entry; they create no
+interaction, source page, target, avatar job, or delivery. A direct comment
+authored by the bot itself is refused by the core own-action policy and
+produces no stored interaction; a nested reply authored by the bot is
+classified as nothing by the extension. Existing nested-reply interactions,
+empty-body interactions, and source pages stay in place without migration.
+Channel post URLs are recognized in both `t.me/<channel>/<id>` and private
+`t.me/c/<channel>/<id>` form, so a
 syndication mapping can point either at the post's own-site link or at the
 channel post itself.
 
