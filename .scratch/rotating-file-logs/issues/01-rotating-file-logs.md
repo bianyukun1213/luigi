@@ -36,3 +36,22 @@ settings and behavior.
 Verification on the merged checkout: `npm run typecheck` passed (exit 0);
 `npm test` passed 573/573 tests with 0 failures, 0 cancelled, 0 skipped, and
 0 todo (exit 0).
+
+Code-review fixes landed on ticket commit
+`685bd254f03c2f0562f7095ad143b0a2479f52de` and were merged in
+`047763a8dfd1dd97bb64b6e7417aec187f17086d` (no conflicts). Unknown keys inside
+`logging` are now rejected naming `logging.<key>`, and the README plus
+deployment guide document the settings and behavior. With `zippedArchive`
+enabled, the transport's own compression is disabled and a dedicated
+`RotatedLogArchiver` waits for burst-rotated files to settle, writes a complete
+temporary gzip archive, renames it to `.gz`, and then removes the plain
+original; the transport still owns rotation and audit-driven live retention,
+with `.gz` siblings following their plain identity's removal. Reconciliation
+for pre-existing files now runs only at startup in `src/service/log-retention.ts`,
+counts a `.gz` sibling with its plain file as one identity, and protects the
+active file. One logger-level formatter now runs once per event for both
+transports, and naming/test cleanups landed with the fixes.
+
+Verification after the review-fix merge: `npm run typecheck` passed (exit 0);
+`npm test` passed 580/580 tests with 0 failures, 0 cancelled, 0 skipped, and
+0 todo (exit 0).
