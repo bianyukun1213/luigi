@@ -12,6 +12,24 @@ import { LuigiHttpServer } from './http-server.ts';
  * The full process test lives with the service.
  */
 
+/** The inline reading stylesheet a public source page response carries. */
+function inlineStyleOf(html: string): string {
+  const match = /<style>\n([\s\S]*?)\n<\/style>/.exec(html);
+  assert.ok(match !== null, 'the response carries its inline stylesheet');
+  return match[1] ?? '';
+}
+
+/** Every public state declares the responsive viewport and carries the shared style. */
+function assertReadingShell(html: string): string {
+  assert.ok(
+    html.includes('<meta name="viewport" content="width=device-width, initial-scale=1">'),
+    'the response declares a responsive viewport',
+  );
+  const style = inlineStyleOf(html);
+  assert.ok(style.includes('@media (prefers-color-scheme: dark)'), 'dark mode follows the system');
+  return style;
+}
+
 test('GET /i/<opaqueId> serves the microformats2 page without a token, and its URL uses publicUrl', async (t) => {
   const w = await walkthrough({
     items: [
@@ -42,6 +60,8 @@ test('GET /i/<opaqueId> serves the microformats2 page without a token, and its U
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
   const html = await response.text();
+  assertReadingShell(html);
+  assert.equal(response.headers.get('etag'), sourcePageEtag(html), 'the validator covers the styled bytes');
   assert.match(html, /class="u-like-of"/);
   assert.match(html, /href="https:\/\/own\.example\/post\/1"/);
   assert.ok(
@@ -127,6 +147,8 @@ test('a tombstoned source page reports gone with 410', async (t) => {
   assert.equal(response.status, 410);
   assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
   const html = await response.text();
+  assertReadingShell(html);
+  assert.equal(response.headers.get('etag'), sourcePageEtag(html));
   assert.equal(html.includes('http-equiv="refresh"'), false, 'a tombstone never refreshes');
   assert.ok(
     html.includes(`<link rel="canonical" href="https://luigi.example/i/${page.opaqueId}">`),
@@ -251,6 +273,7 @@ test('a live page with a usable stored silo permalink serves its refresh and fin
   assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
   assert.equal(response.headers.get('location'), null);
   const html = await response.text();
+  assertReadingShell(html);
   const etag = response.headers.get('etag') ?? '';
   assert.equal(etag, sourcePageEtag(html), 'the validator covers the exact served bytes');
   assert.ok(html.includes(`<link rel="canonical" href="${escapedSilo}">`));
@@ -445,6 +468,7 @@ test('a source page whose subject is temporarily unavailable returns an error, n
   assert.notEqual(response.status, 410);
   assert.equal(response.headers.get('location'), null);
   const body = await response.text();
+  assertReadingShell(body);
   assert.doesNotMatch(body, /deleted on the application/);
   assert.match(body, /temporarily unavailable/i);
   assert.equal(body.includes('http-equiv="refresh"'), false, 'availability errors never refresh');
@@ -461,4 +485,61 @@ test('a source page whose subject is temporarily unavailable returns an error, n
   const healed = await fetch(url);
   assert.equal(healed.status, 200);
   assert.equal(transport.requests.length, requestsBefore);
+});
+
+test('a live page, its tombstone, and a temporarily unavailable response share the inline style and validator over their final bytes', async (t) => {
+  const original = item({
+    id: 'like-1',
+    classified: 'like-of',
+    body: 'stored body',
+    siloUrl: '',
+    links: [link('https://own.example/post/1')],
+  });
+  let unavailable = false;
+  const extension = fakeExtension({
+    items: [original],
+    availability: () =>
+      unavailable ? { kind: 'unavailable' } : { kind: 'ok', item: original },
+  });
+  const w = await walkthrough({ extension });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+
+  const server = new LuigiHttpServer({ pipeline: w.pipeline, host: '127.0.0.1', port: 0 });
+  t.after(() => server.close());
+  const bound = await server.start();
+  const url = `http://127.0.0.1:${bound.port}/i/${page.opaqueId}`;
+
+  const live = await fetch(url, { redirect: 'manual' });
+  assert.equal(live.status, 200);
+  assert.match(live.headers.get('content-type') ?? '', /^text\/html/);
+  assert.equal(live.headers.get('location'), null);
+  const liveHtml = await live.text();
+  const style = assertReadingShell(liveHtml);
+  assert.equal(live.headers.get('etag'), sourcePageEtag(liveHtml));
+
+  await w.repo.updateSourcePage({ ...page, state: 'tombstone' });
+  const tombstone = await fetch(url, { redirect: 'manual' });
+  assert.equal(tombstone.status, 410);
+  assert.equal(tombstone.headers.get('location'), null);
+  const tombstoneHtml = await tombstone.text();
+  assert.equal(assertReadingShell(tombstoneHtml), style, 'the tombstone reuses the same style');
+  assert.equal(tombstone.headers.get('etag'), sourcePageEtag(tombstoneHtml));
+  const tombstoneConditional = await fetch(url, {
+    headers: { 'if-none-match': sourcePageEtag(tombstoneHtml) },
+  });
+  assert.equal(tombstoneConditional.status, 304);
+  assert.equal(await tombstoneConditional.text(), '');
+
+  await w.repo.updateSourcePage({ ...page, state: 'live' });
+  unavailable = true;
+  const error = await fetch(url, { redirect: 'manual' });
+  assert.equal(error.status, 503);
+  assert.equal(error.headers.get('location'), null);
+  const errorHtml = await error.text();
+  assert.equal(assertReadingShell(errorHtml), style, 'the unavailable page reuses the same style');
+  assert.equal(errorHtml.includes('h-entry'), false);
+  assert.equal(errorHtml.includes('http-equiv="refresh"'), false);
+  assert.equal((await w.repo.getSourcePage(page.id))?.state, 'live');
 });

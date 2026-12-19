@@ -20,6 +20,7 @@ import { SiloError, siloItemId } from '../extension/interface.ts';
 import type { ExtensionContext, SiloIdentity } from '../extension/interface.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { jpegBytes, pngBytes } from '../fixtures/avatar-images.ts';
+import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import { CollectingLogger, FakeClock, ScriptedTransport } from '../fixtures/test-doubles.ts';
 import {
   countingIds,
@@ -2920,12 +2921,12 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
     ),
     'a username-only author falls back to the handle as visible name',
   );
-  assert.equal(handleOnlyPage.rendered.html.includes('p-nickname'), false);
+  assert.equal(hasElementWithClass(handleOnlyPage.rendered.html, 'p-nickname'), false);
 
   const namelessPage = await page(nameless.id);
   assert.ok(namelessPage.rendered.html.includes('<span class="p-name">telegram:704</span>'));
   assert.ok(namelessPage.rendered.html.includes('<title>Interaction from telegram:704</title>'));
-  assert.equal(namelessPage.rendered.html.includes('p-nickname'), false);
+  assert.equal(hasElementWithClass(namelessPage.rendered.html, 'p-nickname'), false);
 
   const chatPageBefore = await page(senderChat.id);
   assert.ok(chatPageBefore.rendered.html.includes('Announcements'));
@@ -4171,7 +4172,7 @@ test('startService without avatarStorage makes no Telegram avatar requests and r
   assert.ok(rendered.html.includes('<a class="u-url p-name" href="https://t.me/bob">Bob</a>'));
   assert.ok(rendered.html.includes('<span class="p-nickname">@bob</span>'));
   assert.equal(rendered.html.includes('<img'), false);
-  assert.equal(rendered.html.includes('u-photo'), false);
+  assert.equal(hasElementWithClass(rendered.html, 'u-photo'), false);
   assert.equal(rendered.html.includes(TOKEN), false);
 });
 
@@ -4985,7 +4986,7 @@ test('a captioned Telegram photo comment renders its caption as the source page 
   assert.ok(html.includes(`<a class="u-in-reply-to" href="${OWN_POST_URL}">`));
   assert.equal(html.includes('u-mention'), false);
   assert.equal(html.includes('<img'), false, 'the photo is not archived or rendered');
-  assert.equal(html.includes('u-photo'), false);
+  assert.equal(hasElementWithClass(html, 'u-photo'), false);
   const photoFileId = photo[0]!.file_id;
   assert.equal(interaction.body.includes(photoFileId), false);
   assert.equal(JSON.stringify(interaction).includes(photoFileId), false);

@@ -15,6 +15,7 @@ import { item, link, walkthrough, type Walkthrough } from '../fixtures/harness.t
 import { pngBytes, pngOfLength } from '../fixtures/avatar-images.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
+import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 
 class FakeUploader implements AvatarUploader {
@@ -173,7 +174,7 @@ test('a descriptor observation records a download job, retries through the exten
   const before = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(before !== undefined);
   assert.equal(before.html.includes('<img'), false);
-  assert.equal(before.html.includes('u-photo'), false);
+  assert.equal(hasElementWithClass(before.html, 'u-photo'), false);
   assert.ok(before.html.includes('Bob B.'));
 
   const summary = await w.pipeline.runAvatarJobs();
