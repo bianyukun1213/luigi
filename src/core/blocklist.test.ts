@@ -271,3 +271,40 @@ test('add and remove write structured lifecycle logs with the channel scope and 
     2,
   );
 });
+
+test('addWithResult reports whether the call created the row while add keeps returning just the entry', async () => {
+  const { service, logger, clock } = blocklistService();
+  const first = await service.addWithResult({
+    scope: 'chat:channel:-1001111',
+    authorIdentity: '  chat:520334623  ',
+  });
+  assert.equal(first.created, true);
+  assert.deepEqual(first.entry, {
+    scope: { extensionId: 'chat', channelKey: 'channel:-1001111' },
+    authorIdentity: 'chat:520334623',
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  });
+
+  clock.set('2026-02-01T00:00:00.000Z');
+  const duplicate = await service.addWithResult({
+    scope: 'chat:channel:-1001111',
+    authorIdentity: 'chat:520334623',
+  });
+  assert.equal(duplicate.created, false, 'a duplicate add reports that this call created nothing');
+  assert.deepEqual(duplicate.entry, first.entry, 'the existing row and creation time come back');
+  assert.equal(
+    logger.entries.filter((entry) => entry.message === 'account blocklist entry added').length,
+    1,
+    'only the creating call logs',
+  );
+
+  const throughAdd = await service.add({
+    scope: 'social:@alice@instance',
+    authorIdentity: '@bob@example.social',
+  });
+  assert.deepEqual(throughAdd, {
+    scope: { extensionId: 'social', channelKey: '@alice@instance' },
+    authorIdentity: '@bob@example.social',
+    createdAt: new Date('2026-02-01T00:00:00.000Z'),
+  });
+});

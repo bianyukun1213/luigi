@@ -2,6 +2,7 @@ import type { Logger } from './logger.ts';
 import { silentLogger } from './logger.ts';
 import type {
   AccountBlocklistEntryRecord,
+  AddBlocklistEntryResult,
   BlocklistEntryKey,
   ChannelScope,
   ListAccountBlocklistOptions,
@@ -148,6 +149,18 @@ export class BlocklistService {
     input: BlocklistEntryInput,
     options: AddBlocklistEntryOptions = {},
   ): Promise<BlocklistEntry> {
+    return (await this.addWithResult(input, options)).entry;
+  }
+
+  /**
+   * The same add as {@link add}, also reporting whether this call created the
+   * row. Management edges use the flag to tell a new entry from an existing
+   * one; a duplicate keeps the original row and its creation time.
+   */
+  async addWithResult(
+    input: BlocklistEntryInput,
+    options: AddBlocklistEntryOptions = {},
+  ): Promise<AddBlocklistEntryResult> {
     const key = validateEntryInput(input);
     options.validateScope?.(key.scope);
     const { entry, created } = await this.#repo.addBlocklistEntry(key);
@@ -159,7 +172,7 @@ export class BlocklistService {
         authorIdentity: key.authorIdentity,
       });
     }
-    return entry;
+    return { entry, created };
   }
 
   /** Remove one entry; the result is whether a row was actually removed. */
