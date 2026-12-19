@@ -80,6 +80,12 @@ const CAROL: TelegramUser = {
   first_name: 'Carol',
   username: 'carol',
 };
+const NINA: TelegramUser = {
+  id: 707,
+  is_bot: false,
+  first_name: 'Nina',
+  username: 'nina',
+};
 const CHANNEL: TelegramChat = {
   id: -1001111,
   type: 'channel',
@@ -422,6 +428,20 @@ function directCommentMessage(
   };
 }
 
+function discussionMessage(
+  id = 501,
+  overrides: Partial<TelegramMessage> = {},
+): TelegramMessage {
+  return {
+    message_id: id,
+    date: 1_002,
+    chat: GROUP,
+    from: BOB,
+    text: 'Thanks!',
+    ...overrides,
+  };
+}
+
 function nestedReplyMessage(id = 502): TelegramMessage {
   return {
     message_id: id,
@@ -429,18 +449,30 @@ function nestedReplyMessage(id = 502): TelegramMessage {
     chat: GROUP,
     from: CAROL,
     text: 'A reply nested under the first comment.',
-    reply_to_message: {
-      message_id: 501,
-      date: 1_002,
-      chat: GROUP,
-      from: BOB,
-      text: 'Thanks!',
-    },
+    reply_to_message: discussionMessage(501),
     message_thread_id: 500,
   };
 }
 
+function replyToCommentMessage(
+  id: number,
+  parent: TelegramMessage,
+  overrides: Partial<TelegramMessage> = {},
+): TelegramMessage {
+  return {
+    message_id: id,
+    date: 1_003,
+    chat: GROUP,
+    from: CAROL,
+    text: 'A reply nested under another comment.',
+    reply_to_message: parent,
+    message_thread_id: 500,
+    ...overrides,
+  };
+}
+
 function standardUpdates(): TelegramUpdate[] {
+  const nestedWithOwnLink = `A nested reply mentioning ${OWN_POST_URL}`;
   return [
     { update_id: 101, channel_post: channelPostMessage() },
     { update_id: 102, message: directCommentMessage() },
@@ -452,14 +484,8 @@ function standardUpdates(): TelegramUpdate[] {
         date: 1_004,
         chat: GROUP,
         from: BOT,
-        text: 'A reply written by the bot itself.',
-        reply_to_message: {
-          message_id: 501,
-          date: 1_002,
-          chat: GROUP,
-          from: BOB,
-          text: 'Thanks!',
-        },
+        text: 'A direct reply written by the bot itself.',
+        reply_to_message: autoForwardCopy(),
         message_thread_id: 500,
       },
     },
@@ -484,6 +510,21 @@ function standardUpdates(): TelegramUpdate[] {
         text: 'Ordinary chatter unrelated to a channel post.',
       },
     },
+    {
+      update_id: 107,
+      message: {
+        ...nestedReplyMessage(505),
+        text: nestedWithOwnLink,
+        entities: entityFor(nestedWithOwnLink, OWN_POST_URL),
+      },
+    },
+    {
+      update_id: 108,
+      message: replyToCommentMessage(506, discussionMessage(501), {
+        from: BOT,
+        text: 'A nested reply written by the bot itself.',
+      }),
+    },
   ];
 }
 
@@ -494,6 +535,7 @@ function pipelineFor(
     readonly transport: ScriptedTransport;
     readonly registry: ExtensionRegistry;
     readonly mintOpaqueId?: () => string;
+    readonly logger?: CollectingLogger;
   },
 ): Pipeline {
   return new Pipeline({
@@ -504,7 +546,7 @@ function pipelineFor(
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock: options.clock,
-    logger: new CollectingLogger(),
+    logger: options.logger ?? new CollectingLogger(),
     fetch: globalThis.fetch,
     mintOpaqueId: options.mintOpaqueId ?? countingIds('opaque'),
   });
@@ -579,7 +621,7 @@ test('the bot token derives the bot identity, is used only through the injected 
   );
 });
 
-test('a direct reply, a nested reply, and a thread-only reply all normalize as replies to the channel post links', async (t) => {
+test('a direct comment normalizes as a reply to the channel post links while nested and thread-only comments classify as nothing', async (t) => {
   const fake = await startFakeTelegram(t, { updates: standardUpdates() });
   const extension = localExtension(fake);
   const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
@@ -592,6 +634,8 @@ test('a direct reply, a nested reply, and a thread-only reply all normalize as r
       'comment:-1002222:502',
       'comment:-1002222:503',
       'comment:-1002222:504',
+      'comment:-1002222:505',
+      'comment:-1002222:506',
     ],
   );
   assert.equal(
@@ -604,37 +648,29 @@ test('a direct reply, a nested reply, and a thread-only reply all normalize as r
     1,
     'one message reachable by both reply_to_message and message_thread_id is still one item',
   );
-  for (const entry of comments) {
-    assert.equal(extension.classify(entry.item, identity), 'in-reply-to');
-    const normalized = extension.normalize(entry.item, identity);
-    assert.equal(normalized.isPublic, true);
-    assert.ok(
-      normalized.links.some(
-        (link) => link.url === 'https://t.me/own_channel/10' && link.role === 'reply-to',
-      ),
-      'the channel post URL is the reply-to link used by syndication mappings',
-    );
-    assert.ok(
-      normalized.links.some((link) => link.url === OWN_POST_URL),
-      'a link in the subject channel post reaches every comment at every depth',
+  const byId = new Map(comments.map((entry) => [String(entry.itemId), entry] as const));
+  assert.equal(extension.classify(byId.get('comment:-1002222:501')!.item, identity), 'in-reply-to');
+  assert.equal(extension.classify(byId.get('comment:-1002222:503')!.item, identity), 'in-reply-to');
+  for (const excluded of ['502', '504', '505', '506']) {
+    assert.equal(
+      extension.classify(byId.get(`comment:-1002222:${excluded}`)!.item, identity),
+      null,
+      `comment ${excluded} is not a direct comment`,
     );
   }
 
-  const direct = comments.find((entry) => String(entry.itemId) === 'comment:-1002222:501');
-  const nested = comments.find((entry) => String(entry.itemId) === 'comment:-1002222:502');
-  const bot = comments.find((entry) => String(entry.itemId) === 'comment:-1002222:503');
-  assert.ok(direct !== undefined && nested !== undefined && bot !== undefined);
+  const direct = byId.get('comment:-1002222:501');
+  assert.ok(direct !== undefined);
   const directNormalized = extension.normalize(direct.item, identity);
+  assert.equal(directNormalized.isPublic, true);
+  assert.deepEqual(directNormalized.links, [
+    { url: 'https://t.me/own_channel/10', role: 'reply-to' },
+    { url: OWN_POST_URL, role: 'in-body' },
+    { url: 'https://example.org/notes/1', role: 'in-body' },
+  ]);
   assert.equal(directNormalized.authorIdentity, 'telegram:501');
   assert.equal(directNormalized.body, 'Thanks! My notes are at https://example.org/notes/1');
   assert.equal(directNormalized.publishedAt.toISOString(), new Date(1_002_000).toISOString());
-  assert.equal(extension.normalize(nested.item, identity).authorIdentity, 'telegram:502');
-  assert.equal(extension.normalize(bot.item, identity).authorIdentity, 'telegram:900');
-  assert.ok(
-    directNormalized.links.some(
-      (link) => link.url === 'https://example.org/notes/1' && link.role === 'in-body',
-    ),
-  );
 
   const channelPost = fetched.items.find((entry) => entry.item.kind === 'channel-post');
   assert.ok(channelPost !== undefined);
@@ -645,7 +681,7 @@ test('a direct reply, a nested reply, and a thread-only reply all normalize as r
   );
 
   const cursor = fetched.nextCursor ?? '';
-  assert.equal(JSON.parse(cursor).nextOffset, 107);
+  assert.equal(JSON.parse(cursor).nextOffset, 109);
   const callsBeforeSecond = fake.calls.filter((call) => call.method === 'getUpdates').length;
   const second = await extension.fetchItems(
     { ...context(), cursor },
@@ -655,8 +691,408 @@ test('a direct reply, a nested reply, and a thread-only reply all normalize as r
   assert.deepEqual(second.items, []);
   const updateCalls = fake.calls.filter((call) => call.method === 'getUpdates');
   assert.equal(updateCalls.length, callsBeforeSecond + 1);
-  assert.equal(updateCalls.at(-1)?.params.get('offset'), '107');
+  assert.equal(updateCalls.at(-1)?.params.get('offset'), '109');
   assert.equal(updateCalls.at(-1)?.params.get('timeout'), '0');
+});
+
+test('Telegram classifies only comments whose immediate native parent is the channel post as in-reply-to', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      { update_id: 102, message: directCommentMessage(501) },
+      { update_id: 103, message: nestedReplyMessage(502) },
+      {
+        update_id: 104,
+        message: {
+          message_id: 504,
+          date: 1_005,
+          chat: GROUP,
+          from: BOB,
+          text: 'A comment that only carries the thread identifier.',
+          message_thread_id: 10,
+        },
+      },
+    ],
+  });
+  const extension = localExtension(fake);
+  const identity = await extension.deriveIdentity(context(), TOKEN);
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  const byId = new Map(
+    fetched.items.map((entry) => [String(entry.itemId), entry.item] as const),
+  );
+  const direct = byId.get('comment:-1002222:501');
+  const nested = byId.get('comment:-1002222:502');
+  const threadOnly = byId.get('comment:-1002222:504');
+  assert.ok(direct !== undefined && nested !== undefined && threadOnly !== undefined);
+  assert.equal(extension.classify(direct, identity), 'in-reply-to');
+  assert.equal(extension.classify(nested, identity), null);
+  assert.equal(extension.classify(threadOnly, identity), null);
+  const channelPost = byId.get('channel-post:-1001111:10');
+  assert.ok(channelPost !== undefined);
+  assert.equal(extension.classify(channelPost, identity), 'own-post');
+});
+
+test('Telegram classifies replies to the channel post itself, its automatic-forward copy, and a channel-origin external reply as direct comments', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      {
+        update_id: 102,
+        message: {
+          message_id: 520,
+          date: 1_010,
+          chat: GROUP,
+          from: BOB,
+          text: 'A reply to the channel post itself.',
+          reply_to_message: channelPostMessage(),
+          message_thread_id: 10,
+        },
+      },
+      { update_id: 103, message: directCommentMessage(501) },
+      {
+        update_id: 104,
+        message: {
+          message_id: 521,
+          date: 1_011,
+          chat: GROUP,
+          from: CAROL,
+          text: 'An external reply to the channel origin.',
+          external_reply: {
+            origin: { type: 'channel', date: 1_000, chat: CHANNEL, message_id: 10 },
+            chat: CHANNEL,
+            message_id: 10,
+          },
+          message_thread_id: 500,
+        },
+      },
+      {
+        update_id: 105,
+        message: {
+          message_id: 522,
+          date: 1_012,
+          chat: GROUP,
+          from: BOB,
+          text: 'Both native parent fields identify the channel post.',
+          reply_to_message: autoForwardCopy(),
+          external_reply: {
+            origin: { type: 'channel', date: 1_000, chat: CHANNEL, message_id: 10 },
+          },
+          message_thread_id: 500,
+        },
+      },
+      {
+        update_id: 106,
+        message: {
+          message_id: 523,
+          date: 1_013,
+          chat: GROUP,
+          from: CAROL,
+          text: 'An external reply without an origin names the channel chat and post.',
+          external_reply: { chat: CHANNEL, message_id: 10 },
+          message_thread_id: 500,
+        },
+      },
+    ],
+  });
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  const comments = fetched.items.filter((entry) => entry.item.kind === 'comment');
+  const byId = new Map(comments.map((entry) => [String(entry.itemId), entry.item] as const));
+  assert.deepEqual(
+    comments.map((entry) => String(entry.itemId)).sort(),
+    [
+      'comment:-1002222:501',
+      'comment:-1002222:520',
+      'comment:-1002222:521',
+      'comment:-1002222:522',
+      'comment:-1002222:523',
+    ],
+  );
+  assert.equal(
+    fetched.items.filter((entry) => String(entry.itemId) === 'comment:-1002222:520').length,
+    1,
+    'a reply and thread identifier naming the same comment still yield one item',
+  );
+  for (const id of ['501', '520', '521', '522', '523']) {
+    const item = byId.get(`comment:-1002222:${id}`);
+    assert.ok(item !== undefined, `the poll produced comment ${id}`);
+    assert.equal(extension.classify(item, identity), 'in-reply-to', `comment ${id}`);
+    const normalized = extension.normalize(item, identity);
+    assert.equal(normalized.isPublic, true);
+    assert.ok(
+      normalized.links.some(
+        (link) => link.url === 'https://t.me/own_channel/10' && link.role === 'reply-to',
+      ),
+      `comment ${id} carries the channel post URL as its reply-to link`,
+    );
+  }
+  const channelPost = fetched.items.find((entry) => entry.item.kind === 'channel-post');
+  assert.ok(channelPost !== undefined);
+  assert.equal(extension.classify(channelPost.item, identity), 'own-post');
+  assert.equal(JSON.parse(fetched.nextCursor ?? '{}').nextOffset, 107);
+});
+
+test('Telegram classifies nested replies at every depth, thread-only comments, and conflicting or unknown immediate parents as nothing while still resolving the channel post', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      { update_id: 102, message: directCommentMessage(501) },
+      { update_id: 103, message: nestedReplyMessage(502) },
+    ],
+  });
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+  const first = await extension.fetchItems(context(), identity, TOKEN);
+  assert.equal(
+    extension.classify(
+      first.items.find((entry) => String(entry.itemId) === 'comment:-1002222:501')!.item,
+      identity,
+    ),
+    'in-reply-to',
+  );
+  assert.equal(
+    extension.classify(
+      first.items.find((entry) => String(entry.itemId) === 'comment:-1002222:502')!.item,
+      identity,
+    ),
+    null,
+  );
+  const firstCursor = first.nextCursor ?? '';
+  const parsedFirst = JSON.parse(firstCursor) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(parsedFirst).sort(), [
+    'links',
+    'nextOffset',
+    'pendingOutages',
+    'polledAt',
+    'posts',
+    'threads',
+    'version',
+  ]);
+  assert.equal(parsedFirst.version, 1);
+  assert.equal(parsedFirst.nextOffset, 104);
+  const firstLinks = parsedFirst.links as Record<string, string>;
+  const firstThreads = parsedFirst.threads as Record<string, string>;
+  assert.equal(
+    firstLinks['-1002222:502'],
+    '-1001111:10',
+    'an excluded nested reply is still recorded in the routing links',
+  );
+  assert.equal(
+    firstThreads['-1002222:500'],
+    '-1001111:10',
+    'the excluded nested reply still registers its discussion thread',
+  );
+
+  fake.state.updates.push(
+    {
+      update_id: 104,
+      message: replyToCommentMessage(503, discussionMessage(502, { from: CAROL })),
+    },
+    {
+      update_id: 105,
+      message: replyToCommentMessage(504, discussionMessage(503, { from: CAROL })),
+    },
+    {
+      update_id: 106,
+      message: {
+        message_id: 505,
+        date: 1_006,
+        chat: GROUP,
+        from: BOB,
+        text: 'An external reply to another discussion message.',
+        external_reply: {
+          origin: { type: 'user', date: 1_002, sender_user: BOB },
+          chat: GROUP,
+          message_id: 501,
+        },
+        message_thread_id: 500,
+      },
+    },
+    {
+      update_id: 107,
+      message: replyToCommentMessage(506, {
+        message_id: 999,
+        date: 1_002,
+        chat: GROUP,
+        from: BOB,
+        text: 'A parent the routing state never saw.',
+      }),
+    },
+    {
+      update_id: 108,
+      message: {
+        message_id: 507,
+        date: 1_007,
+        chat: GROUP,
+        from: BOB,
+        text: 'A comment that only carries a mapped thread identifier.',
+        message_thread_id: 500,
+      },
+    },
+    {
+      update_id: 109,
+      message: {
+        message_id: 508,
+        date: 1_008,
+        chat: GROUP,
+        from: BOB,
+        text: 'A direct reply field conflicts with a discussion-message external reply.',
+        reply_to_message: autoForwardCopy(),
+        external_reply: {
+          origin: { type: 'user', date: 1_002, sender_user: BOB },
+          chat: GROUP,
+          message_id: 501,
+        },
+        message_thread_id: 500,
+      },
+    },
+    {
+      update_id: 110,
+      message: {
+        message_id: 509,
+        date: 1_009,
+        chat: GROUP,
+        from: BOB,
+        text: 'A nested reply field conflicts with a channel-origin external reply.',
+        reply_to_message: discussionMessage(501),
+        external_reply: {
+          origin: { type: 'channel', date: 1_000, chat: CHANNEL, message_id: 10 },
+        },
+        message_thread_id: 500,
+      },
+    },
+    {
+      update_id: 111,
+      message: {
+        message_id: 510,
+        date: 1_011,
+        chat: GROUP,
+        from: BOB,
+        text: 'A direct reply field conflicts with a different channel post.',
+        reply_to_message: autoForwardCopy(),
+        external_reply: {
+          origin: {
+            type: 'channel',
+            date: 1_000,
+            chat: { id: -1009999, type: 'channel', title: 'Other Channel' },
+            message_id: 10,
+          },
+        },
+        message_thread_id: 500,
+      },
+    },
+    {
+      update_id: 112,
+      edited_message: {
+        ...nestedReplyMessage(502),
+        text: 'An edited nested reply is judged from its new observation.',
+        date: 1_012,
+      },
+    },
+  );
+  const later = await extension.fetchItems(
+    { ...context(), cursor: firstCursor },
+    identity,
+    TOKEN,
+  );
+  const laterById = new Map(
+    later.items
+      .filter((entry) => entry.item.kind === 'comment')
+      .map((entry) => [String(entry.itemId), entry.item] as const),
+  );
+  const expectedLater = ['502', '503', '504', '505', '506', '507', '508', '509', '510'];
+  assert.deepEqual(
+    [...laterById.keys()].map((id) => id.split(':')[2]).sort(),
+    expectedLater,
+    'every nested, thread-only, conflicting, and edited comment still reaches classification',
+  );
+  for (const id of expectedLater) {
+    const item = laterById.get(`comment:-1002222:${id}`);
+    assert.ok(item !== undefined);
+    assert.equal(extension.classify(item, identity), null, `comment ${id}`);
+    const normalized = extension.normalize(item, identity);
+    assert.ok(
+      normalized.links.some(
+        (link) => link.url === 'https://t.me/own_channel/10' && link.role === 'reply-to',
+      ),
+      `comment ${id} still resolves to the channel post`,
+    );
+  }
+  const parsedLater = JSON.parse(later.nextCursor ?? '') as Record<string, unknown>;
+  assert.deepEqual(Object.keys(parsedLater).sort(), Object.keys(parsedFirst).sort());
+  assert.equal(parsedLater.version, 1);
+  assert.equal(parsedLater.nextOffset, 113);
+  const laterLinks = parsedLater.links as Record<string, string>;
+  assert.equal(
+    laterLinks['-1002222:504'],
+    '-1001111:10',
+    'the excluded grandchild is recorded so its own descendants still resolve',
+  );
+});
+
+test('a direct Telegram comment that links to the own site delivers that target while a nested reply with the same link is dropped', async (t) => {
+  const directLink = 'https://own.example/posts/direct-link';
+  const plainPost = channelPostMessage(10, {
+    text: 'A channel post with no link in it.',
+    entities: [],
+  });
+  const plainForward = {
+    ...autoForwardCopy(500, 10),
+    text: plainPost.text ?? '',
+    entities: [],
+  };
+  const directText = `Our own post is ${directLink}`;
+  const directMessage = directCommentMessage(501, {
+    text: directText,
+    entities: entityFor(directText, directLink),
+    reply_to_message: plainForward,
+  });
+  const nestedText = `A nested reply also linking ${directLink}`;
+  const nestedMessage = replyToCommentMessage(
+    502,
+    discussionMessage(501, { from: BOB, text: directText, entities: entityFor(directText, directLink) }),
+    { text: nestedText, entities: entityFor(nestedText, directLink) },
+  );
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: plainPost },
+      { update_id: 102, message: directMessage },
+      { update_id: 103, message: nestedMessage },
+    ],
+  });
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const extension = localExtension(fake, () => clock.now());
+  const registry = new ExtensionRegistry();
+  registry.register(extension);
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const pipeline = pipelineFor({ repo, clock, transport, registry, logger });
+  const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.created, 1);
+  assert.equal(poll.dropped, 1);
+  assert.equal(poll.suppressed, 0);
+  assert.equal(transport.requests.length, 1);
+  assert.equal(transport.requests[0]?.target, directLink);
+  const interaction = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:501');
+  assert.ok(interaction !== undefined);
+  assert.ok(
+    interaction.links.some((link) => link.url === directLink && link.role === 'in-body'),
+    'the direct comment keeps its own-site body link',
+  );
+  const page = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  const [target] = await repo.listTargets(page.id);
+  assert.equal(target?.targetUrl, directLink);
+  assert.equal(target?.state, 'sent');
+  assert.equal(await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:502'), undefined);
+  assert.equal(
+    logger.entries.filter((entry) => entry.message === 'item classified as nothing').length,
+    1,
+  );
 });
 
 test('Telegram comments and channel posts carry the subject channel chat id as the native channel key', async (t) => {
@@ -694,8 +1130,8 @@ test('Telegram comments and channel posts carry the subject channel chat id as t
   const fake = await startFakeTelegram(t, {
     updates: [
       ...standardUpdates(),
-      { update_id: 107, channel_post: secondPost },
-      { update_id: 108, message: secondChannelComment },
+      { update_id: 109, channel_post: secondPost },
+      { update_id: 110, message: secondChannelComment },
     ],
   });
   const extension = localExtension(fake);
@@ -710,9 +1146,15 @@ test('Telegram comments and channel posts carry the subject channel chat id as t
   // The comments live in the linked discussion group, but their channel scope
   // comes from the subject channel post: its channel chat id, not the group's.
   assert.equal(normalizedFor('comment:-1002222:501').channelKey, 'channel:-1001111');
-  assert.equal(normalizedFor('comment:-1002222:502').channelKey, 'channel:-1001111');
-  assert.equal(normalizedFor('comment:-1002222:504').channelKey, 'channel:-1001111');
+  assert.equal(normalizedFor('comment:-1002222:503').channelKey, 'channel:-1001111');
   assert.equal(normalizedFor('channel-post:-1001111:10').channelKey, 'channel:-1001111');
+  for (const excluded of ['502', '504', '505', '506']) {
+    const entry = fetched.items.find(
+      (candidate) => String(candidate.itemId) === `comment:-1002222:${excluded}`,
+    );
+    assert.ok(entry !== undefined, `the poll produced comment ${excluded}`);
+    assert.equal(extension.classify(entry.item, identity), null);
+  }
 
   // Two channels served by the same bot get independent native keys.
   assert.equal(normalizedFor('channel-post:-1003333:20').channelKey, 'channel:-1003333');
@@ -731,7 +1173,7 @@ test('Telegram comments and channel posts carry the subject channel chat id as t
   );
   assert.equal(
     formatChannelScope(
-      resolveChannelScope('telegram', identity.accountId, normalizedFor('comment:-1002222:502').channelKey),
+      resolveChannelScope('telegram', identity.accountId, normalizedFor('comment:-1002222:503').channelKey),
     ),
     'telegram:channel:-1001111',
   );
@@ -814,7 +1256,7 @@ test('the routing snapshots carried in the cursor stay bounded and keep the newe
   assert.equal(state.nextOffset, 350);
 });
 
-test('comments reach the own site through the pipeline as replies; the bot comment is dropped and no reaction or history method is called', async (t) => {
+test('a mixed Telegram poll records and delivers only direct comments while excluded comments are dropped and logged', async (t) => {
   const fake = await startFakeTelegram(t, { updates: standardUpdates() });
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
   const extension = localExtension(fake, () => clock.now());
@@ -822,7 +1264,15 @@ test('comments reach the own site through the pipeline as replies; the bot comme
   registry.register(extension);
   const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
   const transport = new ScriptedTransport();
-  const pipeline = pipelineFor({ repo, clock, transport, registry });
+  const logger = new CollectingLogger();
+  const pipeline = pipelineFor({
+    repo,
+    clock,
+    transport,
+    registry,
+    logger,
+    mintOpaqueId: countingIds('opaque'),
+  });
 
   const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
   assert.equal(account.identity.accountId, 'telegram:900');
@@ -830,35 +1280,81 @@ test('comments reach the own site through the pipeline as replies; the bot comme
 
   const first = await pipeline.recordPoll(account.id);
   assert.equal(first.ownPosts, 1);
-  assert.equal(first.created, 3, 'the direct, nested, and thread-only comments become replies');
-  assert.equal(first.suppressed, 1, 'the bot-authored comment is refused by the core own-action policy');
+  assert.equal(first.updated, 0);
+  assert.equal(first.created, 1, 'only the direct human comment becomes an interaction');
+  assert.equal(first.dropped, 4, 'the nested, deeper, thread-only, and bot-nested comments are discarded');
+  assert.equal(first.suppressed, 1, 'the direct bot-authored comment is refused by the core own-action policy');
   const recorded = await repo.listInteractions(account.id);
+  const ownPosts = recorded.filter((interaction) => interaction.kind === 'own-post');
+  assert.equal(ownPosts.length, 1);
+  const ownPost = ownPosts[0]!;
+  assert.equal(ownPost.siloItemId, 'channel-post:-1001111:10');
+  assert.equal(
+    await repo.findSourcePageByInteraction(ownPost.id),
+    undefined,
+    'a channel post remains an own-post and creates no source page',
+  );
   const interactions = recorded.filter((interaction) => interaction.kind !== 'own-post');
-  assert.equal(interactions.length, 3);
-  assert.ok(interactions.every((interaction) => interaction.kind === 'in-reply-to'));
+  assert.equal(interactions.length, 1);
+  const interaction = interactions[0]!;
+  assert.equal(interaction.kind, 'in-reply-to');
+  assert.equal(interaction.siloItemId, 'comment:-1002222:501');
+  assert.equal(interaction.authorIdentity, 'telegram:501');
   assert.equal(
     interactions.some((interaction) => interaction.authorIdentity === 'telegram:900'),
     false,
-    'the bot comment produced no stored interaction',
+    'the direct bot comment produced no stored interaction',
   );
-  assert.equal(transport.requests.length, 3);
-  assert.ok(transport.requests.every((request) => request.target === OWN_POST_URL));
-  for (const interaction of interactions) {
-    const page = await repo.findSourcePageByInteraction(interaction.id);
-    assert.ok(page !== undefined);
-    const rendered = await pipeline.renderSourcePage(page.opaqueId);
-    assert.equal(rendered?.statusCode, 200);
-    assert.match(rendered?.html ?? '', /u-in-reply-to/);
-    assert.ok((rendered?.html ?? '').includes(OWN_POST_URL));
+  assert.equal(transport.requests.length, 1);
+  assert.equal(transport.requests[0]?.target, OWN_POST_URL);
+  const page = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  assert.equal(page.opaqueId, 'opaque-1', 'excluded comments consume no opaque source-page identifier');
+  const rendered = await pipeline.renderSourcePage(page.opaqueId);
+  assert.equal(rendered?.statusCode, 200);
+  assert.match(rendered?.html ?? '', /u-in-reply-to/);
+  assert.ok((rendered?.html ?? '').includes(OWN_POST_URL));
+
+  const excluded = ['502', '504', '505', '506'];
+  for (const id of excluded) {
+    assert.equal(
+      await repo.findInteractionBySiloItem(account.id, `comment:-1002222:${id}`),
+      undefined,
+      `excluded comment ${id} has no durable interaction`,
+    );
   }
-  assert.ok(
-    pipeline
-      .examinedWithoutWebmention()
-      .some(
-        (entry) =>
-          entry.siloItemId === 'comment:-1002222:503' &&
-          entry.reason === "the user's own action",
-      ),
+  assert.equal(first.sourcePagesMinted.length, 1);
+  assert.equal(first.sourcePagesMinted[0]?.opaqueId, 'opaque-1');
+  assert.equal(first.targetsCreated.length, 1);
+  assert.equal(first.targetsCreated[0]?.targetUrl, OWN_POST_URL);
+  assert.deepEqual(await repo.listDueAvatarJobs(clock.now()), [], 'no avatar job is created');
+
+  const droppedLogs = logger.entries.filter(
+    (entry) => entry.message === 'item classified as nothing',
+  );
+  assert.deepEqual(
+    droppedLogs.map((entry) => (entry.data as { siloItemId: string }).siloItemId).sort(),
+    excluded.map((id) => `comment:-1002222:${id}`).sort(),
+  );
+  for (const entry of droppedLogs) {
+    const data = entry.data as Record<string, unknown>;
+    assert.equal(entry.level, 'info');
+    assert.equal(data.siloAccountId, account.id);
+    assert.equal(data.extensionId, 'telegram');
+    assert.equal(data.reason, 'the extension classified the item as nothing to propagate');
+  }
+
+  const examined = pipeline.examinedWithoutWebmention();
+  assert.equal(examined.length, 1);
+  assert.equal(examined[0]?.siloItemId, 'comment:-1002222:503');
+  assert.equal(examined[0]?.reason, "the user's own action");
+  const refusalLogs = logger.entries.filter(
+    (entry) => entry.message === 'interaction produces no Webmention',
+  );
+  assert.equal(refusalLogs.length, 1);
+  assert.equal(
+    (refusalLogs[0]?.data as Record<string, unknown>).siloItemId,
+    'comment:-1002222:503',
   );
   assert.deepEqual(
     [...new Set(fake.calls.map((call) => call.method))].sort(),
@@ -877,7 +1373,7 @@ test('comments reach the own site through the pipeline as replies; the bot comme
     'unavailable',
   );
   assert.equal(fake.calls.length, requestsBeforeStoredRender);
-  const firstPage = await repo.findSourcePageByInteraction(interactions[0]!.id);
+  const firstPage = await repo.findSourcePageByInteraction(interaction.id);
   assert.ok(firstPage !== undefined);
   const renderedAgain = await pipeline.renderSourcePage(firstPage.opaqueId);
   assert.equal(renderedAgain?.statusCode, 200);
@@ -1004,7 +1500,7 @@ test('a restart resumes from the persisted update offset and processes only upda
   assert.equal(fake.calls.at(-1)?.method, 'getUpdates');
   assert.equal(fake.calls.at(-1)?.params.get('offset'), '103');
 
-  fake.state.updates.push({ update_id: 103, message: nestedReplyMessage(505) });
+  fake.state.updates.push({ update_id: 103, message: directCommentMessage(505) });
   const resumed = await pipeline.recordPoll(account.id);
   assert.equal(resumed.created, 1);
   assert.equal(transport.requests.length, 2);
@@ -1042,7 +1538,7 @@ test('an outage longer than retention records a loss window that survives restar
   clock.advance(TELEGRAM_UPDATE_RETENTION_MS + 60 * 60 * 1_000);
   const recoveredAt = clock.now();
   // The server discarded the old queue; the next surviving update has a jumped id.
-  fake.state.updates = [{ update_id: 200, message: nestedReplyMessage(506) }];
+  fake.state.updates = [{ update_id: 200, message: directCommentMessage(506) }];
   const recovered = await pipeline.recordPoll(account.id);
   assert.equal(recovered.created, 1);
   const afterRecovery = await repo.getSiloAccount(account.id);
@@ -1475,7 +1971,7 @@ test('Telegram comment authors map display name, @username handle and t.me profi
 
   for (const scenario of cases) {
     const normalized = telegramNormalize(
-      { kind: 'comment', message: scenario.message, subject },
+      { kind: 'comment', message: scenario.message, subject, direct: true },
       identity,
     );
     assert.equal(normalized.authorIdentity, scenario.authorIdentity, scenario.name);
@@ -1497,6 +1993,7 @@ test('Telegram comment authors map display name, @username handle and t.me profi
         sender_chat: { id: -1009999, type: 'channel', title: 'Chat' },
       },
       subject,
+      direct: true,
     },
     identity,
   );
@@ -1510,6 +2007,7 @@ test('Telegram comment authors map display name, @username handle and t.me profi
       kind: 'comment',
       message: { ...base, from: { id: 611, first_name: 'Photo Person' } },
       subject,
+      direct: true,
       avatar: { kind: 'bytes', bytes: avatarBytes, mediaType: 'image/png' },
     },
     identity,
@@ -1538,42 +2036,32 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
     updates: [
       { update_id: 101, channel_post: channelPostMessage() },
       { update_id: 102, message: directCommentMessage(501, { from: { id: 701, first_name: 'Dana', last_name: 'Dee', username: 'dana_dee' } }) },
-      { update_id: 103, message: nestedReplyMessage(502) },
+      { update_id: 103, message: directCommentMessage(502, { from: CAROL }) },
+      { update_id: 104, message: directCommentMessage(504, { from: { id: 703, username: 'justhandle' } }) },
+      { update_id: 105, message: senderChatCommentMessage(601) },
+      { update_id: 106, message: directCommentMessage(505, { from: { id: 704 } }) },
+      { update_id: 107, message: directCommentMessage(506, { from: BOT }) },
       {
-        update_id: 104,
+        update_id: 108,
+        message: replyToCommentMessage(507, discussionMessage(501), { from: NINA }),
+      },
+      {
+        update_id: 109,
         message: {
-          message_id: 504,
-          date: 1_004,
+          message_id: 508,
+          date: 1_005,
           chat: GROUP,
-          from: { id: 703, username: 'justhandle' },
+          from: { id: 708, username: 'threadonly' },
           text: 'A comment that only carries the thread identifier.',
           message_thread_id: 10,
         },
       },
-      { update_id: 105, message: senderChatCommentMessage(601) },
       {
-        update_id: 106,
-        message: {
-          message_id: 505,
-          date: 1_005,
-          chat: GROUP,
-          from: { id: 704 },
-          text: 'A commenter with no name fields at all.',
-          reply_to_message: autoForwardCopy(),
-          message_thread_id: 500,
-        },
-      },
-      {
-        update_id: 107,
-        message: {
-          message_id: 506,
-          date: 1_006,
-          chat: GROUP,
+        update_id: 110,
+        message: replyToCommentMessage(509, discussionMessage(501), {
           from: BOT,
-          text: 'A reply written by the bot itself.',
-          reply_to_message: autoForwardCopy(),
-          message_thread_id: 500,
-        },
+          text: 'A nested reply written by the bot itself.',
+        }),
       },
     ],
   });
@@ -1593,7 +2081,7 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
     big_file_id: 'chat-big',
     small_file_id: 'chat-small',
   };
-  // CAROL has no photos; 701, 703 and 704 have no photo entries either.
+  // CAROL, 701, 703, 704, 707 and 708 have no photos.
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
   const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
   const registry = new ExtensionRegistry();
@@ -1618,41 +2106,49 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
   const poll = await pipeline.recordPoll(account.id);
   assert.equal(poll.ownPosts, 1);
-  assert.equal(poll.created, 5, 'direct, nested, thread-only, sender_chat, and nameless comments');
-  assert.equal(poll.suppressed, 1, 'the bot-authored comment stays a refused own action');
-  assert.equal(transport.requests.length, 5, 'every comment is delivered immediately');
+  assert.equal(poll.created, 5, 'the direct comments, including sender_chat, become interactions');
+  assert.equal(poll.dropped, 3, 'the nested, thread-only, and bot-nested comments are discarded');
+  assert.equal(poll.suppressed, 1, 'the direct bot-authored comment stays a refused own action');
+  assert.equal(transport.requests.length, 5, 'every direct comment is delivered immediately');
 
   const interactions = (await repo.listInteractions(account.id)).filter(
     (entry) => entry.kind !== 'own-post',
   );
   const byItem = new Map(interactions.map((entry) => [entry.siloItemId, entry]));
   const direct = byItem.get('comment:-1002222:501');
-  const nested = byItem.get('comment:-1002222:502');
-  const threadOnly = byItem.get('comment:-1002222:504');
+  const carol = byItem.get('comment:-1002222:502');
+  const handleOnly = byItem.get('comment:-1002222:504');
   const senderChat = byItem.get('comment:-1002222:601');
   const nameless = byItem.get('comment:-1002222:505');
   assert.ok(
     direct !== undefined &&
-      nested !== undefined &&
-      threadOnly !== undefined &&
+      carol !== undefined &&
+      handleOnly !== undefined &&
       senderChat !== undefined &&
       nameless !== undefined,
   );
+  for (const excluded of ['507', '508', '509', '506']) {
+    assert.equal(
+      byItem.get(`comment:-1002222:${excluded}`),
+      undefined,
+      `excluded comment ${excluded} has no stored interaction, page, or profile`,
+    );
+  }
 
   assert.equal(direct.authorIdentity, 'telegram:701');
   assert.equal(direct.authorDisplayName, 'Dana Dee');
   assert.equal(direct.authorHandle, '@dana_dee');
   assert.equal(direct.authorProfileUrl, 'https://t.me/dana_dee');
 
-  assert.equal(nested.authorIdentity, 'telegram:502');
-  assert.equal(nested.authorDisplayName, 'Carol');
-  assert.equal(nested.authorHandle, '@carol');
-  assert.equal(nested.authorProfileUrl, 'https://t.me/carol');
+  assert.equal(carol.authorIdentity, 'telegram:502');
+  assert.equal(carol.authorDisplayName, 'Carol');
+  assert.equal(carol.authorHandle, '@carol');
+  assert.equal(carol.authorProfileUrl, 'https://t.me/carol');
 
-  assert.equal(threadOnly.authorIdentity, 'telegram:703');
-  assert.equal(threadOnly.authorDisplayName, undefined);
-  assert.equal(threadOnly.authorHandle, '@justhandle');
-  assert.equal(threadOnly.authorProfileUrl, 'https://t.me/justhandle');
+  assert.equal(handleOnly.authorIdentity, 'telegram:703');
+  assert.equal(handleOnly.authorDisplayName, undefined);
+  assert.equal(handleOnly.authorHandle, '@justhandle');
+  assert.equal(handleOnly.authorProfileUrl, 'https://t.me/justhandle');
 
   assert.equal(senderChat.authorIdentity, 'telegram:channel:-1003333');
   assert.equal(senderChat.authorDisplayName, 'Announcements');
@@ -1690,8 +2186,11 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   assert.equal(nameless.authorProfileUrl, undefined);
   assert.equal(await repo.getAvatarJob(nameless.id), undefined);
   assert.equal(await repo.getAvatarJob(direct.id), undefined);
-  assert.equal(await repo.getAvatarJob(nested.id), undefined);
-  assert.equal(await repo.getAvatarJob(threadOnly.id), undefined);
+  assert.equal(await repo.getAvatarJob(carol.id), undefined);
+  assert.equal(await repo.getAvatarJob(handleOnly.id), undefined);
+  const dueJobs = await repo.listDueAvatarJobs(clock.now());
+  assert.equal(dueJobs.length, 1);
+  assert.equal(dueJobs[0]?.interactionId, senderChat.id);
 
   const page = async (interactionId: string) => {
     const stored = await repo.findSourcePageByInteraction(interactionId);
@@ -1710,22 +2209,22 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   assert.ok(directPage.rendered.html.includes('<title>Interaction from Dana Dee</title>'));
   assert.equal(directPage.rendered.html.includes('<img'), false, 'no avatar yet, no broken image');
 
-  const nestedPage = await page(nested.id);
+  const carolPage = await page(carol.id);
   assert.ok(
-    nestedPage.rendered.html.includes(
+    carolPage.rendered.html.includes(
       '<a class="u-url p-name" href="https://t.me/carol">Carol</a> <span class="p-nickname">@carol</span>',
     ),
   );
-  assert.ok(nestedPage.rendered.html.includes('<span class="p-nickname">@carol</span>'));
+  assert.ok(carolPage.rendered.html.includes('<span class="p-nickname">@carol</span>'));
 
-  const threadOnlyPage = await page(threadOnly.id);
+  const handleOnlyPage = await page(handleOnly.id);
   assert.ok(
-    threadOnlyPage.rendered.html.includes(
+    handleOnlyPage.rendered.html.includes(
       '<a class="u-url p-name" href="https://t.me/justhandle">@justhandle</a>',
     ),
     'a username-only author falls back to the handle as visible name',
   );
-  assert.equal(threadOnlyPage.rendered.html.includes('p-nickname'), false);
+  assert.equal(handleOnlyPage.rendered.html.includes('p-nickname'), false);
 
   const namelessPage = await page(nameless.id);
   assert.ok(namelessPage.rendered.html.includes('<span class="p-name">telegram:704</span>'));
@@ -1759,7 +2258,7 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   assert.deepEqual(
     [...new Set(userLookups)].sort(),
     ['502', '701', '703', '704'],
-    'each commenter is listed once and the bot own action is skipped',
+    'each direct commenter is listed once; excluded commenters and the bot own action are skipped',
   );
   const allLogs = JSON.stringify(logger.entries);
   assert.equal(allLogs.includes(TOKEN), false);
@@ -2512,7 +3011,22 @@ test('a permanently failing or missing Telegram photo leaves the avatar absent w
     updates: [
       { update_id: 101, channel_post: channelPostMessage() },
       { update_id: 102, message: directCommentMessage() },
-      { update_id: 103, message: nestedReplyMessage() },
+      { update_id: 103, message: directCommentMessage(502, { from: CAROL }) },
+      {
+        update_id: 104,
+        message: replyToCommentMessage(503, discussionMessage(501), { from: NINA }),
+      },
+      {
+        update_id: 105,
+        message: {
+          message_id: 504,
+          date: 1_005,
+          chat: GROUP,
+          from: { id: 708, username: 'threadonly' },
+          text: 'A comment that only carries the thread identifier.',
+          message_thread_id: 10,
+        },
+      },
     ],
   });
   // BOB's only candidate is rejected permanently by getFile (400).
@@ -2544,7 +3058,8 @@ test('a permanently failing or missing Telegram photo leaves the avatar absent w
   const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
   const poll = await pipeline.recordPoll(account.id);
   assert.equal(poll.created, 2);
-  assert.equal(transport.requests.length, 2, 'both comments are delivered immediately');
+  assert.equal(poll.dropped, 2);
+  assert.equal(transport.requests.length, 2, 'both direct comments are delivered immediately');
 
   const interactions = (await repo.listInteractions(account.id)).filter(
     (entry) => entry.kind !== 'own-post',
@@ -2558,6 +3073,14 @@ test('a permanently failing or missing Telegram photo leaves the avatar absent w
   assert.equal(bob.authorAvatarUrl, undefined);
   assert.equal(carol.authorDisplayName, 'Carol');
   assert.equal(carol.authorAvatarUrl, undefined);
+  const excludedLookups = fake.calls.filter(
+    (call) => call.method === 'getUserProfilePhotos',
+  );
+  assert.deepEqual(
+    [...new Set(excludedLookups.map((call) => call.params.get('user_id')))].sort(),
+    ['501', '502'],
+    'excluded commenters cause no profile-photo lookup',
+  );
   assert.equal(await repo.getAvatarJob(bob.id), undefined, 'no retry job for a permanent failure');
   assert.equal(await repo.getAvatarJob(carol.id), undefined, 'no retry job when no photo exists');
   assert.deepEqual(await repo.listDueAvatarJobs(clock.now()), []);
@@ -2954,4 +3477,348 @@ test('startService without avatarStorage makes no Telegram avatar requests and r
   assert.equal(rendered.html.includes('<img'), false);
   assert.equal(rendered.html.includes('u-photo'), false);
   assert.equal(rendered.html.includes(TOKEN), false);
+});
+
+test('with avatars enabled, excluded Telegram comments cause no profile or chat photo lookup and no avatar job while a direct comment keeps its profile and avatar', async (t) => {
+  const directBytes = pngBytes(121);
+  const OTHER_CHAT: TelegramChat = {
+    id: -1004444,
+    type: 'channel',
+    title: 'Other Chat',
+    username: 'other_chat',
+  };
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      {
+        update_id: 102,
+        message: directCommentMessage(501, {
+          from: { id: 811, is_bot: false, first_name: 'Dana', username: 'dana' },
+        }),
+      },
+      {
+        update_id: 103,
+        message: replyToCommentMessage(502, discussionMessage(501), {
+          from: { id: 812, is_bot: false, first_name: 'Nora', username: 'nora' },
+        }),
+      },
+      {
+        update_id: 104,
+        message: {
+          message_id: 503,
+          date: 1_004,
+          chat: GROUP,
+          from: { id: 813, is_bot: false, username: 'thread_user' },
+          text: 'A comment that only carries the thread identifier.',
+          message_thread_id: 500,
+        },
+      },
+      {
+        update_id: 105,
+        message: replyToCommentMessage(
+          504,
+          {
+            message_id: 999,
+            date: 1_002,
+            chat: GROUP,
+            from: BOB,
+            text: 'A parent the routing state never saw.',
+          },
+          { from: { id: 814, is_bot: false, first_name: 'Uma', username: 'uma' } },
+        ),
+      },
+      {
+        update_id: 106,
+        message: {
+          message_id: 505,
+          date: 1_005,
+          chat: GROUP,
+          from: { id: 815, is_bot: false, first_name: 'Victor', username: 'victor' },
+          text: 'An external reply to another discussion message.',
+          external_reply: {
+            origin: { type: 'user', date: 1_002, sender_user: BOB },
+            chat: GROUP,
+            message_id: 501,
+          },
+          message_thread_id: 500,
+        },
+      },
+      {
+        update_id: 107,
+        message: {
+          message_id: 506,
+          date: 1_006,
+          chat: GROUP,
+          sender_chat: OTHER_CHAT,
+          text: 'A nested comment attributed to another chat.',
+          reply_to_message: discussionMessage(501),
+          message_thread_id: 500,
+        },
+      },
+    ],
+  });
+  addUserPhoto(fake, 811, [
+    {
+      fileId: 'direct-photo',
+      filePath: 'photos/direct_avatar.png',
+      bytes: directBytes,
+      width: 640,
+      height: 640,
+      fileSize: directBytes.byteLength,
+      contentType: 'image/png',
+    },
+  ]);
+  for (const userId of [812, 813, 814, 815]) {
+    addUserPhoto(fake, userId, [
+      {
+        fileId: `excluded-${userId}`,
+        filePath: `photos/excluded_${userId}.png`,
+        bytes: pngBytes(140 + userId),
+        width: 640,
+        height: 640,
+      },
+    ]);
+  }
+  fake.state.chatPhotos[String(OTHER_CHAT.id)] = {
+    big_file_id: 'other-chat-big',
+    small_file_id: 'other-chat-small',
+  };
+  fake.state.files['other-chat-big'] = {
+    filePath: 'photos/other_chat_big.png',
+    bytes: pngBytes(171),
+    contentType: 'image/png',
+  };
+  fake.state.files['other-chat-small'] = {
+    filePath: 'photos/other_chat_small.png',
+    bytes: pngBytes(172),
+    contentType: 'image/png',
+  };
+
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const extension = localExtension(fake, () => clock.now());
+  const registry = new ExtensionRegistry();
+  registry.register(extension);
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const uploader = new FakeAvatarUploader();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: globalThis.fetch,
+    avatarStorage: uploader,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.created, 1);
+  assert.equal(poll.dropped, 5);
+  assert.equal(poll.suppressed, 0);
+  assert.equal(transport.requests.length, 1);
+  assert.equal(transport.requests[0]?.target, OWN_POST_URL);
+
+  const interactions = (await repo.listInteractions(account.id)).filter(
+    (entry) => entry.kind !== 'own-post',
+  );
+  assert.equal(interactions.length, 1);
+  const direct = interactions[0]!;
+  assert.equal(direct.siloItemId, 'comment:-1002222:501');
+  assert.equal(direct.authorIdentity, 'telegram:811');
+  assert.equal(direct.authorDisplayName, 'Dana');
+  assert.equal(direct.authorHandle, '@dana');
+  assert.equal(direct.authorProfileUrl, 'https://t.me/dana');
+  const job = await repo.getAvatarJob(direct.id);
+  assert.ok(job !== undefined);
+  assert.equal(job.mode, 'upload');
+  assert.equal(job.mediaType, 'image/png');
+  assert.deepEqual(Buffer.from(job.bytes ?? []), Buffer.from(directBytes));
+  const dueJobs = await repo.listDueAvatarJobs(new Date(clock.now().getTime() + 60_000));
+  assert.deepEqual(
+    dueJobs.map((entry) => entry.interactionId),
+    [direct.id],
+    'the direct comment is the only interaction with an avatar job',
+  );
+  for (const excluded of ['502', '503', '504', '505', '506']) {
+    assert.equal(
+      await repo.findInteractionBySiloItem(account.id, `comment:-1002222:${excluded}`),
+      undefined,
+      `excluded comment ${excluded} has no interaction or avatar job`,
+    );
+  }
+  assert.deepEqual(
+    [
+      ...new Set(
+        fake.calls
+          .filter((call) => call.method === 'getUserProfilePhotos')
+          .map((call) => call.params.get('user_id')),
+      ),
+    ].sort(),
+    ['811'],
+    'only the direct commenter is listed for a profile photo',
+  );
+  assert.deepEqual(
+    fake.calls.filter((call) => call.method === 'getChat').map((call) => call.params.get('chat_id')),
+    [],
+    'an excluded sender_chat comment causes no getChat lookup',
+  );
+  assert.deepEqual(
+    fake.calls.filter((call) => call.method === 'getFile').map((call) => call.params.get('file_id')),
+    ['direct-photo'],
+    'only the direct commenter photo file is looked up',
+  );
+  assert.deepEqual(
+    fake.downloads.map((call) => call.filePath),
+    ['photos/direct_avatar.png'],
+    'only the direct commenter photo is downloaded',
+  );
+
+  const upload = await pipeline.runAvatarJobs();
+  assert.equal(upload.succeeded, 1);
+  assert.equal(upload.failed, 0);
+  assert.equal(uploader.uploads.length, 1);
+  assert.deepEqual(Buffer.from(uploader.uploads[0]!.bytes), Buffer.from(directBytes));
+  assert.equal(await repo.getAvatarJob(direct.id), undefined);
+  const stored = await repo.getInteraction(direct.id);
+  assert.ok(stored?.authorAvatarUrl !== undefined);
+  const page = await repo.findSourcePageByInteraction(direct.id);
+  assert.ok(page !== undefined);
+  const rendered = await pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(rendered.html.includes('class="u-url p-name" href="https://t.me/dana"'));
+  assert.ok(rendered.html.includes('Dana</a>'));
+  assert.ok(rendered.html.includes('<span class="p-nickname">@dana</span>'));
+  assert.ok(rendered.html.includes(`<img class="u-photo" src="${stored.authorAvatarUrl}" alt="">`));
+  assert.equal(transport.requests.length, 1, 'avatar upload never redelivers the Webmention');
+  assert.equal(
+    logger.entries.filter((entry) => entry.message === 'item classified as nothing').length,
+    5,
+  );
+});
+
+test('existing Telegram nested-reply interactions, pages, targets, profiles, avatars, and pending jobs stay intact after a new poll', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      { update_id: 102, message: directCommentMessage(501) },
+      { update_id: 103, message: nestedReplyMessage(502) },
+      { update_id: 104, message: directCommentMessage(510) },
+    ],
+  });
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const extension = localExtension(fake, () => clock.now());
+  const registry = new ExtensionRegistry();
+  registry.register(extension);
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const pipeline = pipelineFor({
+    repo,
+    clock,
+    transport,
+    registry,
+    logger,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+
+  const legacyInteraction = await repo.createInteraction({
+    siloAccountId: account.id,
+    siloItemId: 'comment:-1002222:502',
+    kind: 'in-reply-to',
+    authorIdentity: 'telegram:502',
+    authorDisplayName: 'Carol',
+    authorHandle: '@carol',
+    authorProfileUrl: 'https://t.me/carol',
+    authorAvatarUrl: 'https://bucket.example/avatars/legacy-carol.png',
+    avatarVersion: 1,
+    body: 'A reply nested under the first comment.',
+    siloUrl: 'https://t.me/c/2222/502',
+    publishedAt: new Date(1_003_000),
+    links: [
+      { url: 'https://t.me/own_channel/10', role: 'reply-to' },
+      { url: OWN_POST_URL, role: 'in-body' },
+    ],
+    contentHash: 'legacy-nested-content-hash',
+  });
+  const legacyPage = await repo.createSourcePage({
+    interactionId: legacyInteraction.id,
+    opaqueId: 'legacy-opaque',
+    state: 'live',
+  });
+  const legacyTarget = await repo.createTarget({
+    sourcePageId: legacyPage.id,
+    targetUrl: OWN_POST_URL,
+    state: 'sent',
+    attempts: 1,
+    statusCode: 200,
+    lastAttemptAt: new Date(1_003_000),
+  });
+  const legacyJob = await repo.replaceAvatarJob({
+    interactionId: legacyInteraction.id,
+    mode: 'download',
+    descriptor: JSON.stringify({ kind: 'user', userId: 502 }),
+    snapshotVersion: 1,
+    nextAttemptAt: new Date(clock.now().getTime() + 60_000),
+  });
+  const beforeRender = await pipeline.renderSourcePage('legacy-opaque');
+  assert.ok(beforeRender !== undefined);
+  assert.equal(beforeRender.statusCode, 200);
+  assert.match(beforeRender.html, /u-in-reply-to/);
+  assert.ok(beforeRender.html.includes(OWN_POST_URL));
+  assert.ok(beforeRender.html.includes('Carol'));
+  assert.equal(beforeRender.html.includes('legacy-carol.png'), true);
+
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.created, 2, 'the two newly arrived direct comments still propagate');
+  assert.equal(poll.updated, 0);
+  assert.equal(poll.dropped, 1, 'the previously recorded reply is now a nested observation');
+  assert.equal(poll.suppressed, 0);
+  assert.equal(transport.requests.length, 2);
+  assert.ok(transport.requests.every((request) => request.target === OWN_POST_URL));
+  assert.equal(
+    transport.requests.some((request) => request.source.endsWith('/i/legacy-opaque')),
+    false,
+    'the legacy page is not re-notified solely because of the new rule',
+  );
+  const newInteractions = (await repo.listInteractions(account.id)).filter(
+    (entry) => entry.kind !== 'own-post' && entry.id !== legacyInteraction.id,
+  );
+  assert.deepEqual(newInteractions.map((entry) => entry.siloItemId).sort(), [
+    'comment:-1002222:501',
+    'comment:-1002222:510',
+  ]);
+
+  assert.deepEqual(
+    await repo.getInteraction(legacyInteraction.id),
+    legacyInteraction,
+    'the legacy interaction row is neither edited nor tombstoned',
+  );
+  assert.equal(
+    (await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:502'))?.id,
+    legacyInteraction.id,
+  );
+  assert.deepEqual(await repo.getSourcePage(legacyPage.id), legacyPage);
+  const afterRender = await pipeline.renderSourcePage('legacy-opaque');
+  assert.ok(afterRender !== undefined);
+  assert.equal(afterRender.statusCode, 200);
+  assert.equal(afterRender.etag, beforeRender.etag);
+  assert.equal(afterRender.html, beforeRender.html);
+  assert.deepEqual(await repo.listTargets(legacyPage.id), [legacyTarget]);
+  assert.deepEqual(await repo.getAvatarJob(legacyInteraction.id), legacyJob);
+  assert.deepEqual(await repo.listDueAvatarJobs(clock.now()), []);
+  const delivery = await pipeline.deliverPending();
+  assert.equal(delivery.attempted, 0);
+  assert.equal(transport.requests.length, 2);
+  assert.equal(
+    logger.entries.filter((entry) => entry.message === 'item classified as nothing').length,
+    1,
+  );
 });

@@ -19,7 +19,13 @@ import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { RESPONSE_TRUNCATED_HEADER } from '../delivery/extension-fetch.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
-import { FakeClock, CollectingLogger, ScriptedTransport } from '../fixtures/test-doubles.ts';
+import {
+  FakeClock,
+  CollectingLogger,
+  ScriptedTransport,
+  fields,
+  one,
+} from '../fixtures/test-doubles.ts';
 import {
   countingIds,
   TEST_ENCRYPTION_KEY,
@@ -147,32 +153,61 @@ test('Mastodon HTTP errors map revoked credentials to disable, rate limits to ba
   assert.equal(extension.classifyError(new SiloError('not found', 404)), 'permanent');
 });
 
-test('an own post is an own-post and a reply, at any nesting depth, is a reply', () => {
-  const ownPost: MastodonItem = { kind: 'status', status: status(), subject: status() };
+test('only a reply whose immediate parent is the tracked own post is a reply; nested replies classify as nothing', () => {
+  const own = status();
+  const ownPost: MastodonItem = { kind: 'status', status: own, subject: own };
   assert.equal(extension.classify(ownPost, ALICE), 'own-post');
 
   const directReply: MastodonItem = {
     kind: 'status',
     status: reply({ id: '201', in_reply_to_id: '100' }),
-    subject: status(),
+    subject: own,
   };
   const nestedReply: MastodonItem = {
     kind: 'status',
     status: reply({ id: '202', in_reply_to_id: '201' }),
-    subject: status(),
+    subject: own,
+  };
+  const deeperReply: MastodonItem = {
+    kind: 'status',
+    status: reply({ id: '203', in_reply_to_id: '202' }),
+    subject: own,
+  };
+  // The user's own reply is not a tracked root when it answered another comment.
+  const replyToSelfAuthoredReply: MastodonItem = {
+    kind: 'status',
+    status: reply({ id: '204', in_reply_to_id: '201', account: ALICE_ACCOUNT }),
+    subject: own,
+  };
+  const missingSubject: MastodonItem = {
+    kind: 'status',
+    status: reply({ id: '205', in_reply_to_id: '100' }),
+  };
+  const ownDirectReply: MastodonItem = {
+    kind: 'status',
+    status: reply({ id: '206', in_reply_to_id: '100', account: ALICE_ACCOUNT }),
+    subject: own,
   };
   assert.equal(extension.classify(directReply, ALICE), 'in-reply-to');
-  assert.equal(extension.classify(nestedReply, ALICE), 'in-reply-to');
+  assert.equal(extension.classify(ownDirectReply, ALICE), 'in-reply-to');
+  for (const item of [
+    nestedReply,
+    deeperReply,
+    replyToSelfAuthoredReply,
+    missingSubject,
+  ]) {
+    assert.equal(extension.classify(item, ALICE), null);
+  }
 });
 
-test('a reply quoting one of the user own articles remains a reply and keeps the article as a target', () => {
+test('a direct comment quoting one of the user own articles remains an in-reply-to interaction and keeps the article as a target', () => {
   const quotedReply: MastodonItem = {
     kind: 'status',
     status: reply({
       id: '203',
       content:
         '<p>I quoted <a href="https://own.example/articles/42">this article</a> and replied.</p>',
-      in_reply_to_id: '201',
+      in_reply_to_id: '100',
       quote: status({
         id: '42',
         account: ALICE_ACCOUNT,
@@ -186,6 +221,13 @@ test('a reply quoting one of the user own articles remains a reply and keeps the
   const normalized = extension.normalize(quotedReply, ALICE);
   assert.ok(normalized.links.some((link) => link.url === 'https://own.example/articles/42'));
   assert.equal(normalized.authorIdentity, '@bob@elsewhere.example');
+
+  const standaloneQuote: MastodonItem = {
+    kind: 'status',
+    status: reply({ id: '210', in_reply_to_id: null, quote: status({ id: '42' }) }),
+    subject: status(),
+  };
+  assert.equal(extension.classify(standaloneQuote, ALICE), null);
 });
 
 test('a favourite is a like and a boost is a reshare, with the subject post links attached', () => {
@@ -863,14 +905,24 @@ test('a Mastodon poll reads own posts before reactions, expands nested replies, 
   const replies = first.items.filter(
     (entry) => ext.classify(entry.item, identity) === 'in-reply-to',
   );
-  assert.equal(replies.length, 2, 'the direct reply and the reply under another reply');
-  for (const entry of replies) {
-    const normalized = ext.normalize(entry.item, identity);
-    assert.ok(
-      normalized.links.some((link) => link.url === 'https://own.example/posts/1'),
-      'a nested reply still targets the article linked by the own post',
-    );
-  }
+  assert.deepEqual(
+    replies.map((entry) => entry.itemId),
+    ['201'],
+    'only the direct comment becomes an in-reply-to interaction',
+  );
+  assert.ok(
+    ext.normalize(replies[0]!.item, identity).links.some(
+      (link) => link.url === 'https://own.example/posts/1',
+    ),
+    'the direct comment targets the article linked by the own post',
+  );
+  const nested = first.items.find((entry) => entry.itemId === '202');
+  assert.ok(nested !== undefined, 'the nested reply is still fetched for classification');
+  assert.equal(
+    ext.classify(nested.item, identity),
+    null,
+    'a reply whose immediate parent is another reply is classified as nothing',
+  );
 
   const firstPaths = fake.server.requests.map((request) => new URL(request.path, fake.server.origin).pathname);
   assert.ok(firstPaths.indexOf('/api/v1/accounts/1/statuses') < firstPaths.indexOf('/api/v1/statuses/100/favourited_by'));
@@ -898,16 +950,20 @@ test('a Mastodon poll reads own posts before reactions, expands nested replies, 
   );
   assert.equal(JSON.parse(first.nextCursor ?? '{}').highWaterMark, '202');
 
-  const direct = fake.state.catalog.get('201')!;
   const newest = reply({
     id: '203',
-    in_reply_to_id: '201',
-    content: '<p>Another nested reply under the first one.</p>',
+    in_reply_to_id: '100',
+    content: '<p>Another direct reply.</p>',
+  });
+  const deeper = reply({
+    id: '204',
+    in_reply_to_id: '202',
+    content: '<p>A reply below the nested reply.</p>',
   });
   fake.state.catalog.set('203', newest);
-  fake.state.contexts.get('100')?.push(newest);
-  fake.state.ownStatuses = [{ ...fake.state.ownStatuses[0]!, replies_count: 3 }];
-  void direct;
+  fake.state.catalog.set('204', deeper);
+  fake.state.contexts.get('100')?.push(newest, deeper);
+  fake.state.ownStatuses = [{ ...fake.state.ownStatuses[0]!, replies_count: 4 }];
   const beforeChanged = fake.server.requests.length;
   const third = await ext.fetchItems(
     { ...context(), cursor: second.nextCursor ?? first.nextCursor },
@@ -921,8 +977,16 @@ test('a Mastodon poll reads own posts before reactions, expands nested replies, 
   assert.equal(changedPaths.includes('/api/v1/statuses/100/favourited_by'), false);
   assert.equal(changedPaths.includes('/api/v1/statuses/100/reblogged_by'), false);
   const allReplies = third.items.filter((entry) => ext.classify(entry.item, identity) === 'in-reply-to');
-  assert.deepEqual(allReplies.map((entry) => entry.itemId).sort(), ['201', '202', '203']);
-  assert.equal(JSON.parse(third.nextCursor ?? '{}').highWaterMark, '203');
+  assert.deepEqual(allReplies.map((entry) => entry.itemId).sort(), ['201', '203']);
+  const nestedAfterChange = third.items.filter(
+    (entry) => ext.classify(entry.item, identity) === null,
+  );
+  assert.deepEqual(
+    nestedAfterChange.map((entry) => entry.itemId).sort(),
+    ['202', '204'],
+    'a direct and a deeper reply below a nested reply both classify as nothing',
+  );
+  assert.equal(JSON.parse(third.nextCursor ?? '{}').highWaterMark, '204');
 });
 
 test('a malformed Mastodon status HTML fragment still polls, normalizes and delivers', async (t) => {
@@ -962,18 +1026,19 @@ test('a malformed Mastodon status HTML fragment still polls, normalizes and deli
   });
 
   const result = await pipeline.recordPoll(account.id);
-  assert.equal(result.dropped, 0);
+  assert.equal(result.dropped, 1, 'the nested reply in the same thread is discarded');
   const stored = (await repo.listInteractions(account.id)).find(
     (interaction) => interaction.siloItemId === '206',
   );
   assert.ok(stored !== undefined, 'the malformed reply was recorded');
+  assert.equal(await repo.findInteractionBySiloItem(account.id, '202'), undefined);
   assert.equal(stored.kind, 'in-reply-to');
   assert.equal(stored.body, 'Broken markup own link\ntail & more');
   assert.deepEqual(stored.links, [
     { url: 'https://own.example/posts/1', role: 'in-body' },
     { url: 'https://second.example/a?x=1&y=2', role: 'in-body' },
   ]);
-  assert.equal(transport.requests.length, 5);
+  assert.equal(transport.requests.length, 4);
   assert.ok(transport.requests.every((request) => request.target === 'https://own.example/posts/1'));
 });
 
@@ -1006,18 +1071,55 @@ test('Mastodon maps API failures into SiloError with the status and retry hint',
   );
 });
 
-test('Mastodon fetchItem returns the same nested reply and reaction items that a poll produced, and reports a removed status as deleted', async (t) => {
+test('Mastodon fetchItem applies the direct-comment rule to direct comments and nested replies, keeps favourite and boost items, and reports removed statuses as deleted', async (t) => {
   const fake = await startFakeMastodon(t);
   const ext = localExtension(fake);
   const identity = await localIdentity(fake, ext);
+  const direct = await ext.fetchItem(context(), identity, siloItemId('201'), fake.state.token);
+  assert.equal(direct.kind, 'ok');
+  if (direct.kind === 'ok') {
+    assert.equal(ext.classify(direct.item, identity), 'in-reply-to');
+    assert.ok(
+      ext.normalize(direct.item, identity).links.some(
+        (link) => link.url === 'https://own.example/posts/1',
+      ),
+    );
+  }
+  const ownPost = await ext.fetchItem(context(), identity, siloItemId('100'), fake.state.token);
+  assert.equal(ownPost.kind, 'ok');
+  if (ownPost.kind === 'ok') {
+    assert.equal(ext.classify(ownPost.item, identity), 'own-post');
+  }
   const nested = await ext.fetchItem(context(), identity, siloItemId('202'), fake.state.token);
   assert.equal(nested.kind, 'ok');
   if (nested.kind === 'ok') {
-    assert.equal(ext.classify(nested.item, identity), 'in-reply-to');
+    assert.equal(ext.classify(nested.item, identity), null);
     assert.ok(
       ext.normalize(nested.item, identity).links.some(
         (link) => link.url === 'https://own.example/posts/1',
       ),
+      'the ancestor walk still attaches the tracked own post as the discussion subject',
+    );
+  }
+  const selfNonRootReply = reply({
+    id: '207',
+    in_reply_to_id: '201',
+    account: { ...fake.state.owner, acct: 'alice' },
+    content: '<p>My reply to another comment.</p>',
+  });
+  fake.state.catalog.set(selfNonRootReply.id, selfNonRootReply);
+  const ownNested = await ext.fetchItem(
+    context(),
+    identity,
+    siloItemId('207'),
+    fake.state.token,
+  );
+  assert.equal(ownNested.kind, 'ok');
+  if (ownNested.kind === 'ok') {
+    assert.equal(
+      ext.classify(ownNested.item, identity),
+      null,
+      'a reply to a non-root comment stays nested even when the user authored it',
     );
   }
   const favourite = await ext.fetchItem(
@@ -1041,6 +1143,16 @@ test('Mastodon fetchItem returns the same nested reply and reaction items that a
     { kind: 'deleted' },
     'a favourite removed from the instance is a deleted interaction',
   );
+  fake.state.forcedError = {
+    path: '/api/v1/statuses/100',
+    status: 503,
+    remaining: 1,
+  };
+  assert.deepEqual(
+    await ext.fetchItem(context(), identity, siloItemId('202'), fake.state.token),
+    { kind: 'unavailable' },
+    'a nested reply whose own post is temporarily unavailable stays unavailable',
+  );
   fake.state.catalog.delete('202');
   assert.deepEqual(
     await ext.fetchItem(context(), identity, siloItemId('202'), fake.state.token),
@@ -1050,7 +1162,7 @@ test('Mastodon fetchItem returns the same nested reply and reaction items that a
   assert.deepEqual(
     await ext.fetchItem(context(), identity, siloItemId('201'), fake.state.token),
     { kind: 'deleted' },
-    'a nested reply whose own post is gone reports gone',
+    'a reply whose own post is gone reports gone',
   );
   fake.state.rejectToken = true;
   assert.deepEqual(
@@ -1142,7 +1254,7 @@ test('the shipped registry registers Mastodon and applies its optional configure
   assert.equal(workUrl.searchParams.get('client_id'), 'work-client');
 });
 
-test('Mastodon interactions reach the own site through the pipeline: a like, a boost, and nested replies', async (t) => {
+test('Mastodon interactions reach the own site through the pipeline: a like, a boost, and only the direct comment', async (t) => {
   const fake = await startFakeMastodon(t);
   const ext = localExtension(fake);
   const clock = new FakeClock('2026-01-03T00:00:00.000Z');
@@ -1171,22 +1283,48 @@ test('Mastodon interactions reach the own site through the pipeline: a like, a b
   assert.equal(testCredentialCipher().decrypt(account.credential), fake.state.token);
 
   const first = await pipeline.recordPoll(account.id);
-  assert.equal(first.dropped, 0);
+  assert.equal(first.fetched, 5);
+  assert.equal(first.ownPosts, 1);
+  assert.equal(first.created, 3);
+  assert.equal(first.updated, 0);
+  assert.equal(first.dropped, 1);
   assert.equal(first.suppressed, 0);
+  assert.equal(first.sourcePagesMinted.length, 3);
+  assert.equal(pipeline.examinedWithoutWebmention().length, 0);
   const interactions = (await repo.listInteractions(account.id)).filter(
     (interaction) => interaction.kind !== 'own-post',
   );
   assert.deepEqual(
     interactions.map((interaction) => interaction.kind).sort(),
-    ['in-reply-to', 'in-reply-to', 'like-of', 'repost-of'],
+    ['in-reply-to', 'like-of', 'repost-of'],
   );
+  const ownPostRecord = (await repo.listInteractions(account.id)).find(
+    (interaction) => interaction.kind === 'own-post',
+  );
+  assert.ok(ownPostRecord !== undefined, 'the tracked own post stays an own-post item');
+  assert.equal(
+    await repo.findSourcePageByInteraction(ownPostRecord.id),
+    undefined,
+    'an own post creates no source page',
+  );
+  assert.equal(interactions.some((interaction) => interaction.siloItemId === '202'), false);
+  assert.equal(await repo.findInteractionBySiloItem(account.id, '202'), undefined);
+  const dropLog = one(logger.entries, 'item classified as nothing');
+  assert.equal(fields(dropLog).siloAccountId, account.id);
+  assert.equal(fields(dropLog).extensionId, 'mastodon');
+  assert.equal(fields(dropLog).siloItemId, '202');
+  assert.equal(
+    fields(dropLog).reason,
+    'the extension classified the item as nothing to propagate',
+  );
+  assert.equal(logger.messages().includes('interaction produces no Webmention'), false);
   for (const interaction of interactions) {
     const page = await repo.findSourcePageByInteraction(interaction.id);
     assert.ok(page !== undefined, `${interaction.kind} has a permanent source page`);
     const targets = await repo.listTargets(page.id);
     assert.deepEqual(targets.map((target) => target.targetUrl), ['https://own.example/posts/1']);
   }
-  assert.equal(transport.requests.length, 4);
+  assert.equal(transport.requests.length, 3);
   assert.ok(transport.requests.every((request) => request.target === 'https://own.example/posts/1'));
   const kinds = await Promise.all(
     interactions.map(async (interaction) => {
@@ -1212,13 +1350,142 @@ test('Mastodon interactions reach the own site through the pipeline: a like, a b
   assert.equal(quietPaths.some((path) => path.endsWith('/reblogged_by')), false);
 });
 
+test('a historical Mastodon nested-reply page stays live and unchanged when the nested reply is observed again, with no delivery generated by the rule change', async (t) => {
+  const fake = await startFakeMastodon(t);
+  fake.state.ownStatuses = [
+    { ...fake.state.ownStatuses[0]!, favourites_count: 0, reblogs_count: 0 },
+  ];
+  fake.state.favourites.set('100', []);
+  fake.state.reblogs.set('100', []);
+  const ext = localExtension(fake);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: globalThis.fetch,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+
+  // Legacy state from the former rule: the nested reply already has a live
+  // page, a delivered target with pending retry work, and an avatar job.
+  const legacyInteraction = await repo.createInteraction({
+    siloAccountId: account.id,
+    siloItemId: '202',
+    kind: 'in-reply-to',
+    authorIdentity: '@carol@third.example',
+    authorDisplayName: 'Carol (old)',
+    authorHandle: '@carol@third.example',
+    authorProfileUrl: 'https://third.example/@carol',
+    authorAvatarUrl: 'https://avatars.example.com/avatars/legacy.png',
+    avatarVersion: 1,
+    body: 'An old nested reply.',
+    siloUrl: 'https://third.example/@carol/202',
+    publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+    links: [{ url: 'https://own.example/posts/1', role: 'in-body' }],
+    contentHash: 'legacy-content-hash',
+  });
+  const legacyPage = await repo.createSourcePage({
+    interactionId: legacyInteraction.id,
+    opaqueId: 'legacy-nested',
+    state: 'live',
+  });
+  const legacyTarget = await repo.createTarget({
+    sourcePageId: legacyPage.id,
+    targetUrl: 'https://own.example/posts/1',
+    state: 'error',
+    attempts: 1,
+    lastAttemptAt: new Date('2026-01-01T00:01:00.000Z'),
+    endpoint: 'https://own.example/webmention',
+    lastReason: 'server-error',
+    lastError: 'destination server-error',
+    nextAttemptAt: new Date('2026-01-03T00:01:00.000Z'),
+  });
+  const legacyJob = await repo.replaceAvatarJob({
+    interactionId: legacyInteraction.id,
+    mode: 'download',
+    descriptor: `${fake.server.origin}/avatars/carol_hot.png`,
+    snapshotVersion: 1,
+    nextAttemptAt: new Date('2026-01-03T00:01:00.000Z'),
+  });
+
+  const beforeRender = await pipeline.renderSourcePage('legacy-nested');
+  assert.ok(beforeRender !== undefined);
+  assert.equal(beforeRender.state, 'live');
+  const pageBefore = await repo.getSourcePage(legacyPage.id);
+  const interactionBefore = await repo.getInteraction(legacyInteraction.id);
+  const targetsBefore = await repo.listTargets(legacyPage.id);
+  const jobBefore = await repo.getAvatarJob(legacyInteraction.id);
+
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.created, 1, 'the new direct comment is the only created interaction');
+  assert.equal(poll.dropped, 1, 'the legacy nested reply re-observed now counts as dropped');
+  assert.equal(poll.suppressed, 0);
+  assert.equal(poll.sourcePagesMinted.length, 1);
+  assert.notEqual(poll.sourcePagesMinted[0]?.opaqueId, 'legacy-nested');
+  assert.equal(transport.requests.length, 1, 'no delivery is generated by the rule change');
+  assert.equal(transport.requests[0]?.target, 'https://own.example/posts/1');
+  assert.equal(await repo.findInteractionBySiloItem(account.id, '201') !== undefined, true);
+  const dropLog = one(logger.entries, 'item classified as nothing');
+  assert.equal(fields(dropLog).siloItemId, '202');
+
+  assert.deepEqual(await repo.getInteraction(legacyInteraction.id), interactionBefore);
+  assert.deepEqual(await repo.getSourcePage(legacyPage.id), pageBefore);
+  assert.deepEqual(await repo.listTargets(legacyPage.id), targetsBefore);
+  assert.deepEqual(await repo.getAvatarJob(legacyInteraction.id), jobBefore);
+  assert.deepEqual(await repo.getAvatarJob(legacyInteraction.id), legacyJob);
+  assert.deepEqual((await repo.getTarget(legacyTarget.id))?.attempts, 1);
+
+  const afterRender = await pipeline.renderSourcePage('legacy-nested');
+  assert.deepEqual(afterRender, beforeRender, 'the legacy page keeps its URL, content and ETag');
+  assert.equal((await repo.getSourcePage(legacyPage.id))?.state, 'live');
+
+  // Already-pending work keeps its ordinary lifecycle after the rule change.
+  clock.advance(60_000);
+  await pipeline.deliverPending();
+  assert.equal(transport.requests.length, 2);
+  assert.equal((await repo.getTarget(legacyTarget.id))?.attempts, 2);
+  assert.equal((await repo.getInteraction(legacyInteraction.id))?.contentHash, 'legacy-content-hash');
+
+  // Refetching keeps the ordinary unavailable and deleted lifecycle for a
+  // historical nested-reply page.
+  fake.state.forcedError = {
+    path: '/api/v1/statuses/202',
+    status: 503,
+    remaining: 1,
+  };
+  const unavailable = await pipeline.renderSourcePage('legacy-nested');
+  assert.equal(unavailable?.state, 'unavailable');
+  assert.equal(unavailable?.statusCode, 503);
+  assert.equal((await repo.getSourcePage(legacyPage.id))?.state, 'live');
+
+  fake.state.catalog.delete('202');
+  const gone = await pipeline.renderSourcePage('legacy-nested');
+  assert.equal(gone?.state, 'tombstone');
+  assert.equal(gone?.statusCode, 410);
+});
+
 test('owner-authored actions and non-public interactions produce no record or Webmention', async (t) => {
   const fake = await startFakeMastodon(t);
   const ext = localExtension(fake);
   const own = fake.state.ownStatuses[0]!;
   const selfReply = reply({
     id: '204',
-    in_reply_to_id: '201',
+    in_reply_to_id: '100',
     account: { ...fake.state.owner, acct: 'alice' },
     content: '<p>My own reply.</p>',
   });
@@ -1228,11 +1495,18 @@ test('owner-authored actions and non-public interactions produce no record or We
     visibility: 'unlisted',
     content: '<p>An unlisted interaction.</p>',
   });
+  const ownNestedReply = reply({
+    id: '206',
+    in_reply_to_id: '201',
+    account: { ...fake.state.owner, acct: 'alice' },
+    content: '<p>My own nested reply.</p>',
+  });
   fake.state.catalog.set(selfReply.id, selfReply);
   fake.state.catalog.set(unlistedReply.id, unlistedReply);
-  fake.state.contexts.get('100')?.push(selfReply, unlistedReply);
+  fake.state.catalog.set(ownNestedReply.id, ownNestedReply);
+  fake.state.contexts.get('100')?.push(selfReply, unlistedReply, ownNestedReply);
   fake.state.ownStatuses = [
-    { ...own, favourites_count: 2, reblogs_count: 2, replies_count: 4 },
+    { ...own, favourites_count: 2, reblogs_count: 2, replies_count: 5 },
   ];
   fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }, { ...fake.state.owner, acct: 'alice' }]);
   fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, { ...fake.state.owner, acct: 'alice' }]);
@@ -1242,6 +1516,7 @@ test('owner-authored actions and non-public interactions produce no record or We
   const registry = new ExtensionRegistry();
   registry.register(ext);
   const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
   const pipeline = new Pipeline({
     repo,
     registry,
@@ -1250,6 +1525,7 @@ test('owner-authored actions and non-public interactions produce no record or We
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
+    logger,
     fetch: globalThis.fetch,
     mintOpaqueId: countingIds('opaque'),
   });
@@ -1259,21 +1535,38 @@ test('owner-authored actions and non-public interactions produce no record or We
   });
   const result = await pipeline.recordPoll(account.id);
   assert.equal(result.suppressed, 4);
-  assert.equal(result.created, 4);
-  assert.equal(transport.requests.length, 4);
+  assert.equal(result.created, 3);
+  assert.equal(result.dropped, 2);
+  assert.equal(transport.requests.length, 3);
   const interactions = (await repo.listInteractions(account.id)).filter(
     (interaction) => interaction.kind !== 'own-post',
   );
-  assert.equal(interactions.length, 4);
+  assert.equal(interactions.length, 3);
   assert.equal(interactions.some((interaction) => interaction.siloItemId === '204'), false);
   assert.equal(interactions.some((interaction) => interaction.siloItemId === '205'), false);
+  assert.equal(interactions.some((interaction) => interaction.siloItemId === '202'), false);
+  assert.equal(interactions.some((interaction) => interaction.siloItemId === '206'), false);
   assert.equal(
     interactions.some((interaction) => interaction.authorIdentity === account.identity.accountId),
     false,
   );
-  const reasons = pipeline.examinedWithoutWebmention().map((item) => item.reason);
+  const examined = pipeline.examinedWithoutWebmention();
+  assert.equal(examined.length, 4);
+  assert.equal(
+    examined.some((item) => item.siloItemId === '202' || item.siloItemId === '206'),
+    false,
+    'nested replies never become examined refusals',
+  );
+  const reasons = examined.map((item) => item.reason);
   assert.equal(reasons.filter((reason) => reason === 'not public on the silo').length, 1);
   assert.equal(reasons.filter((reason) => reason === "the user's own action").length, 3);
+  assert.deepEqual(
+    logger.entries
+      .filter((entry) => entry.message === 'item classified as nothing')
+      .map((entry) => fields(entry).siloItemId)
+      .sort(),
+    ['202', '206'],
+  );
 });
 
 test('a revoked Mastodon credential disables the account, a rate limit lengthens the interval, and a transient failure retries', async (t) => {
@@ -1747,6 +2040,39 @@ function installDaveReply(fake: FakeMastodon): MastodonStatus {
   return daveReply;
 }
 
+function installAvatarThread(fake: FakeMastodon): void {
+  const own = fake.state.ownStatuses[0]!;
+  fake.state.ownStatuses = [
+    { ...own, replies_count: 2, favourites_count: 0, reblogs_count: 0 },
+  ];
+  fake.state.favourites.set('100', []);
+  fake.state.reblogs.set('100', []);
+  const direct = reply({
+    id: '301',
+    in_reply_to_id: '100',
+    account: DAVE_ACCOUNT,
+    content: '<p>A direct reply with avatar candidates.</p>',
+  });
+  const nestedAccount: MastodonAccount = {
+    id: '9',
+    username: 'carol',
+    acct: 'carol',
+    display_name: 'Carol N.',
+    url: 'https://instance.example/@carol',
+    avatar: 'https://instance.example/avatars/carol_hot.png',
+    avatar_static: 'https://instance.example/avatars/carol.png',
+  };
+  const nested = reply({
+    id: '302',
+    in_reply_to_id: '301',
+    account: nestedAccount,
+    content: '<p>A nested reply with avatar candidates.</p>',
+  });
+  fake.state.catalog.set('301', direct);
+  fake.state.catalog.set('302', nested);
+  fake.state.contexts.set('100', [direct, nested]);
+}
+
 function recordingContext(
   fetchImpl: typeof globalThis.fetch,
 ): { readonly ctx: ExtensionContext; readonly warns: { message: string; data: unknown }[] } {
@@ -1777,6 +2103,47 @@ function avatarOf(
   assert.ok(entry !== undefined, `item ${itemId} was fetched`);
   return ext.normalize(entry.item, identity).authorProfile;
 }
+
+test('a nested Mastodon reply performs no avatar lookup or download and carries no avatar candidate, while a direct comment keeps its avatar', async (t) => {
+  const fake = await startFakeMastodon(t);
+  installAvatarThread(fake);
+  const ext = localExtension(fake);
+  const identity = await localIdentity(fake, ext);
+  const fetched = await ext.fetchItems(context(), identity, fake.state.token);
+  const direct = fetched.items.find((entry) => entry.itemId === '301');
+  const nested = fetched.items.find((entry) => entry.itemId === '302');
+  assert.ok(direct !== undefined && nested !== undefined);
+  assert.equal(ext.classify(direct.item, identity), 'in-reply-to');
+  assert.equal(ext.classify(nested.item, identity), null);
+
+  const directProfile = ext.normalize(direct.item, identity).authorProfile;
+  assert.equal(directProfile?.displayName, 'Dave D.');
+  assert.equal(directProfile?.avatar?.kind, 'bytes');
+  const nestedProfile = ext.normalize(nested.item, identity).authorProfile;
+  assert.equal(nestedProfile?.displayName, 'Carol N.', 'the text profile stays pure mapping');
+  assert.equal(nestedProfile?.avatar, undefined);
+  assert.equal('avatar' in nested.item, false);
+
+  const avatarPaths = (): string[] =>
+    fake.server.requests
+      .map((request) => new URL(request.path, fake.server.origin).pathname)
+      .filter((path) => path.startsWith('/avatars/'));
+  assert.deepEqual(avatarPaths(), ['/avatars/dave_hot.png']);
+
+  const fetchedNested = await ext.fetchItem(
+    context(),
+    identity,
+    siloItemId('302'),
+    fake.state.token,
+  );
+  assert.equal(fetchedNested.kind, 'ok');
+  if (fetchedNested.kind === 'ok') {
+    assert.equal(ext.classify(fetchedNested.item, identity), null);
+    assert.equal(ext.normalize(fetchedNested.item, identity).authorProfile?.avatar, undefined);
+    assert.equal('avatar' in fetchedNested.item, false);
+  }
+  assert.deepEqual(avatarPaths(), ['/avatars/dave_hot.png'], 'fetchItem does no nested avatar request');
+});
 
 test('Mastodon tries avatar then avatar_static, skipping missing, invalid, oversized and truncated candidates', async (t) => {
   const fake = await startFakeMastodon(t);
@@ -2186,6 +2553,80 @@ test('Mastodon fetchAvatar uses the injected client without credentials, returni
     );
   }
   assert.equal(neverFetched.calls.length, 0, 'an invalid descriptor is never fetched');
+});
+
+test('an avatar-enabled Mastodon poll creates avatar work for the direct comment, one favourite and one boost, and none for the nested reply', async (t) => {
+  const fake = await startFakeMastodon(t);
+  installAvatarThread(fake);
+  const own = fake.state.ownStatuses[0]!;
+  fake.state.ownStatuses = [{ ...own, favourites_count: 1, reblogs_count: 1 }];
+  fake.state.favourites.set('100', [{ ...BOB_ACCOUNT }]);
+  fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }]);
+  const ext = localExtension(fake);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(ext);
+  const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
+  const uploader = new FakeAvatarUploader();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    credentialCipher: testCredentialCipher(),
+    baseUrl: 'https://luigi.example',
+    ownSites: ['own.example'],
+    clock,
+    logger,
+    fetch: globalThis.fetch,
+    avatarStorage: uploader,
+    mintOpaqueId: countingIds('opaque'),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: 'mastodon',
+    credential: fake.state.token,
+  });
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.created, 3);
+  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.dropped, 1);
+  assert.equal(poll.suppressed, 0);
+  assert.equal(poll.sourcePagesMinted.length, 3);
+  assert.equal(transport.requests.length, 3);
+  const direct = await repo.findInteractionBySiloItem(account.id, '301');
+  assert.ok(direct !== undefined);
+  assert.equal(direct.authorDisplayName, 'Dave D.');
+  assert.equal(await repo.findInteractionBySiloItem(account.id, '302'), undefined);
+  const interactions = await repo.listInteractions(account.id);
+  const like = interactions.find((interaction) => interaction.kind === 'like-of');
+  const repost = interactions.find((interaction) => interaction.kind === 'repost-of');
+  assert.ok(like !== undefined && repost !== undefined);
+  assert.equal(like.authorDisplayName, 'Bob');
+  assert.equal(repost.authorDisplayName, 'Bob');
+  assert.equal(pipeline.examinedWithoutWebmention().length, 0);
+  const dropLog = one(logger.entries, 'item classified as nothing');
+  assert.equal(fields(dropLog).siloItemId, '302');
+
+  const jobs = await repo.listDueAvatarJobs(clock.now());
+  assert.deepEqual(
+    jobs.map((job) => job.interactionId).sort(),
+    [direct.id, like.id, repost.id].sort(),
+    'the direct comment, favourite and boost have avatar jobs; the nested reply has none',
+  );
+  assert.ok(jobs.every((job) => job.mode === 'upload'));
+  const avatarPaths = fake.server.requests
+    .map((request) => new URL(request.path, fake.server.origin).pathname)
+    .filter((path) => path.startsWith('/avatars/'));
+  assert.deepEqual(
+    avatarPaths.sort(),
+    ['/avatars/bob.png', '/avatars/dave_hot.png'],
+  );
+
+  const summary = await pipeline.runAvatarJobs();
+  assert.equal(summary.succeeded, 3);
+  assert.equal(uploader.uploads.length, 3);
+  assert.equal(transport.requests.length, 3, 'avatar work never causes another delivery');
 });
 
 test('a Mastodon static avatar falls back during the poll, uploads through the pipeline, renders as u-photo and changes the ETag without redelivery', async (t) => {

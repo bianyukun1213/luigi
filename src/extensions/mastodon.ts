@@ -89,14 +89,16 @@ export interface MastodonStatus {
 
 /**
  * One fetched item. A status is either one of the account's own posts or a
- * reply (at any depth) to one of them; a favourite or boost records the actor
- * separately because Mastodon returns accounts, not status-shaped actions.
+ * status found in the discussion below one of them; only a reply whose
+ * immediate parent is that own post propagates. A favourite or boost records
+ * the actor separately because Mastodon returns accounts, not status-shaped
+ * actions.
  */
 export type MastodonItem =
   | {
       readonly kind: 'status';
       readonly status: MastodonStatus;
-      /** The own post this reply belongs to. Present on replies. */
+      /** The discussion's tracked own post. Present on replies, including nested ones. */
       readonly subject?: MastodonStatus;
       /** Avatar candidate fetched during the fetch phase for this author. */
       readonly avatar?: AuthorAvatar;
@@ -349,6 +351,10 @@ export function mastodonExtension(
       if (avatars !== undefined) {
         for (const [itemId, entry] of [...items.entries()]) {
           const item = entry.item;
+          // Only items that can still propagate receive optional avatar work.
+          // A nested reply classifies as nothing and must cost no lookup or
+          // download.
+          if (!mastodonCanPropagate(item, identity)) continue;
           const account = item.kind === 'status' ? item.status.account : item.actor;
           if (isOwnAccount(account, accountHost, identity)) continue;
           const avatar = await avatars.resolve(account);
@@ -418,41 +424,35 @@ export function mastodonExtension(
       if (fetched.kind === 'unavailable') return { kind: 'unavailable' };
       const status = fetched.status;
       const accountHost = hostFromIdentity(identity, instanceHost);
+      let subjectStatus: MastodonStatus;
+      if (status.in_reply_to_id === undefined || status.in_reply_to_id === null) {
+        subjectStatus = status;
+      } else {
+        const ownId = identity.accountId.toLowerCase();
+        const subject = await resolveOwnSubject(
+          ctx,
+          credential,
+          base,
+          status,
+          accountHost,
+          ownId,
+        );
+        if (subject.kind === 'deleted') return { kind: 'deleted' };
+        if (subject.kind === 'unavailable') return { kind: 'unavailable' };
+        subjectStatus = subject.status;
+      }
+      const item: MastodonItem = { kind: 'status', status, subject: subjectStatus };
+      // Optional avatar resolution applies only to items that can still
+      // propagate under the direct-comment rule.
       const avatar =
-        avatars === undefined || isOwnAccount(status.account, accountHost, identity)
+        avatars === undefined ||
+        isOwnAccount(status.account, accountHost, identity) ||
+        !mastodonCanPropagate(item, identity)
           ? undefined
           : await avatars.resolve(status.account);
-      if (status.in_reply_to_id === undefined || status.in_reply_to_id === null) {
-        return {
-          kind: 'ok',
-          item: {
-            kind: 'status',
-            status,
-            subject: status,
-            ...(avatar === undefined ? {} : { avatar }),
-          },
-        };
-      }
-
-      const ownId = identity.accountId.toLowerCase();
-      const subject = await resolveOwnSubject(
-        ctx,
-        credential,
-        base,
-        status,
-        accountHost,
-        ownId,
-      );
-      if (subject.kind === 'deleted') return { kind: 'deleted' };
-      if (subject.kind === 'unavailable') return { kind: 'unavailable' };
       return {
         kind: 'ok',
-        item: {
-          kind: 'status',
-          status,
-          subject: subject.status,
-          ...(avatar === undefined ? {} : { avatar }),
-        },
+        item: avatar === undefined ? item : { ...item, avatar },
       };
     },
 
@@ -539,7 +539,12 @@ export function mastodonClassify(
   if (item.kind === 'favourite') return 'like-of';
   if (item.kind === 'reblog') return 'repost-of';
   if (item.status.in_reply_to_id !== undefined && item.status.in_reply_to_id !== null) {
-    return 'in-reply-to';
+    // A subject identifies the discussion root. Only a reply whose immediate
+    // native parent is that root is a direct comment; every other reply is
+    // nested and produces nothing.
+    return item.subject !== undefined && item.status.in_reply_to_id === item.subject.id
+      ? 'in-reply-to'
+      : null;
   }
   const host = hostFromIdentity(identity, 'localhost');
   if (mastodonAccountId(item.status.account, host) === identity.accountId.toLowerCase()) {
@@ -549,8 +554,16 @@ export function mastodonClassify(
 }
 
 /**
+ * Whether an item can still propagate under the direct-comment rule. Only
+ * these items are eligible for optional avatar resolution.
+ */
+function mastodonCanPropagate(item: MastodonItem, identity: SiloIdentity): boolean {
+  return mastodonClassify(item, identity) !== null;
+}
+
+/**
  * Pure normalization over one fetched Mastodon item. Everything a reply or
- * quote needs (its own post, parent chain, and quoted status) was attached by
+ * quote needs (its subject own post and quoted status) was attached by
  * `fetchItems` or `fetchItem` before this runs.
  */
 export function mastodonNormalize(
