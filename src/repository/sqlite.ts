@@ -246,8 +246,9 @@ export class SqliteRepository implements Repository {
           .prepare(
             `INSERT INTO authors
                (id, extension_id, author_native_id, author_identity,
-                display_name, handle, profile_url, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                display_name, handle, profile_url, avatar_url, avatar_version,
+                created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -257,6 +258,8 @@ export class SqliteRepository implements Repository {
             bindText(author.displayName),
             bindText(author.handle),
             bindText(author.profileUrl),
+            bindText(author.avatarUrl),
+            author.avatarVersion ?? 0,
             now,
             now,
           );
@@ -303,7 +306,8 @@ export class SqliteRepository implements Repository {
         .prepare(
           `UPDATE authors SET
              extension_id = ?, author_native_id = ?, author_identity = ?,
-             display_name = ?, handle = ?, profile_url = ?, updated_at = ?
+             display_name = ?, handle = ?, profile_url = ?, avatar_url = ?,
+             avatar_version = ?, updated_at = ?
            WHERE id = ?`,
         )
         .run(
@@ -313,10 +317,79 @@ export class SqliteRepository implements Repository {
           bindText(author.displayName),
           bindText(author.handle),
           bindText(author.profileUrl),
+          bindText(author.avatarUrl),
+          author.avatarVersion,
           toEpoch(this.#clock.now()),
           author.id,
         );
       requireChanged(result, 'author', author.id);
+    });
+  }
+
+  async listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]> {
+    return this.#all(
+      'SELECT * FROM interactions WHERE author_id = ? ORDER BY rowid',
+      authorId,
+    ).map(toInteraction);
+  }
+
+  async advanceAuthorAvatarVersion(
+    authorId: string,
+    expectedVersion: number,
+  ): Promise<AuthorRecord | undefined> {
+    return this.#write(() => {
+      const existing = this.#readAuthor(authorId);
+      if (existing === undefined || existing.avatarVersion !== expectedVersion) {
+        return undefined;
+      }
+      const now = toEpoch(this.#clock.now());
+      const nextVersion = expectedVersion + 1;
+      const result = this.#db
+        .prepare(
+          `UPDATE authors SET avatar_version = ?, updated_at = ?
+            WHERE id = ? AND avatar_version = ?`,
+        )
+        .run(nextVersion, now, authorId, expectedVersion);
+      if (changesOf(result) === 0) return undefined;
+      this.#db
+        .prepare(
+          `UPDATE interactions SET avatar_version = ?, updated_at = ?
+            WHERE author_id = ?
+              AND EXISTS (
+                SELECT 1 FROM source_pages
+                 WHERE source_pages.interaction_id = interactions.id
+                   AND source_pages.state = 'live'
+              )`,
+        )
+        .run(nextVersion, now, authorId);
+      return this.#readAuthor(authorId);
+    });
+  }
+
+  async completeAuthorAvatar(
+    authorId: string,
+    version: number,
+    url: string,
+  ): Promise<boolean> {
+    return this.#write(() => {
+      const existing = this.#readAuthor(authorId);
+      if (existing === undefined || existing.avatarVersion !== version) return false;
+      const now = toEpoch(this.#clock.now());
+      this.#db
+        .prepare('UPDATE authors SET avatar_url = ?, updated_at = ? WHERE id = ?')
+        .run(url, now, authorId);
+      this.#db
+        .prepare(
+          `UPDATE interactions SET author_avatar_url = ?, avatar_version = ?, updated_at = ?
+            WHERE author_id = ?
+              AND EXISTS (
+                SELECT 1 FROM source_pages
+                 WHERE source_pages.interaction_id = interactions.id
+                   AND source_pages.state = 'live'
+              )`,
+        )
+        .run(url, version, now, authorId);
+      return true;
     });
   }
 
@@ -439,28 +512,24 @@ export class SqliteRepository implements Repository {
 
   async replaceAvatarJob(job: NewAvatarJob): Promise<AvatarJobRecord> {
     return this.#write(() => {
-      const interaction = this.#one(
-        'SELECT id FROM interactions WHERE id = ?',
-        job.interactionId,
-      );
-      if (interaction === undefined) {
-        throw new NoSuchRecordError('interaction', job.interactionId);
+      if (this.#readAuthor(job.authorId) === undefined) {
+        throw new NoSuchRecordError('author', job.authorId);
       }
       const id = this.#newId();
       const now = toEpoch(this.#clock.now());
       this.#db
-        .prepare('DELETE FROM avatar_jobs WHERE interaction_id = ?')
-        .run(job.interactionId);
+        .prepare('DELETE FROM avatar_jobs WHERE author_id = ?')
+        .run(job.authorId);
       this.#db
         .prepare(
           `INSERT INTO avatar_jobs
-             (id, interaction_id, mode, descriptor, bytes_blob, media_type, content_hash,
+             (id, author_id, mode, descriptor, bytes_blob, media_type, content_hash,
               snapshot_version, attempts, last_error, next_attempt_at, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
-          job.interactionId,
+          job.authorId,
           job.mode,
           bindText(job.descriptor),
           bindBytes(job.bytes),
@@ -477,10 +546,10 @@ export class SqliteRepository implements Repository {
     });
   }
 
-  async getAvatarJob(interactionId: string): Promise<AvatarJobRecord | undefined> {
+  async getAvatarJob(authorId: string): Promise<AvatarJobRecord | undefined> {
     const row = this.#one(
-      'SELECT * FROM avatar_jobs WHERE interaction_id = ?',
-      interactionId,
+      'SELECT * FROM avatar_jobs WHERE author_id = ?',
+      authorId,
     );
     return row === undefined ? undefined : toAvatarJob(row);
   }
@@ -505,13 +574,13 @@ export class SqliteRepository implements Repository {
       const result = this.#db
         .prepare(
           `UPDATE avatar_jobs SET
-             interaction_id = ?, mode = ?, descriptor = ?, bytes_blob = ?, media_type = ?,
+             author_id = ?, mode = ?, descriptor = ?, bytes_blob = ?, media_type = ?,
              content_hash = ?, snapshot_version = ?, attempts = ?, last_error = ?,
              next_attempt_at = ?, updated_at = ?
            WHERE id = ?`,
         )
         .run(
-          job.interactionId,
+          job.authorId,
           job.mode,
           bindText(job.descriptor),
           bindBytes(job.bytes),
@@ -1097,6 +1166,7 @@ function toAuthor(row: Row): AuthorRecord {
   const displayName = optionalTextAt(row, 'display_name');
   const handle = optionalTextAt(row, 'handle');
   const profileUrl = optionalTextAt(row, 'profile_url');
+  const avatarUrl = optionalTextAt(row, 'avatar_url');
   return {
     id: textAt(row, 'id'),
     extensionId: textAt(row, 'extension_id'),
@@ -1105,6 +1175,8 @@ function toAuthor(row: Row): AuthorRecord {
     ...(displayName === undefined ? {} : { displayName }),
     ...(handle === undefined ? {} : { handle }),
     ...(profileUrl === undefined ? {} : { profileUrl }),
+    ...(avatarUrl === undefined ? {} : { avatarUrl }),
+    avatarVersion: integerAt(row, 'avatar_version'),
     createdAt: instantAt(row, 'created_at'),
     updatedAt: instantAt(row, 'updated_at'),
   };
@@ -1118,7 +1190,7 @@ function toAvatarJob(row: Row): AvatarJobRecord {
   const lastError = optionalTextAt(row, 'last_error');
   return {
     id: textAt(row, 'id'),
-    interactionId: textAt(row, 'interaction_id'),
+    authorId: textAt(row, 'author_id'),
     mode: oneOfAt(row, 'mode', AVATAR_JOB_MODES),
     ...(descriptor === undefined ? {} : { descriptor }),
     ...(bytes === undefined ? {} : { bytes }),
@@ -1205,8 +1277,11 @@ function isUniqueViolationOn(error: unknown, columns: string): boolean {
 
 /** An update that matched no row named a record that is not there. */
 function requireChanged(result: StatementResultingChanges, what: string, id: string): void {
-  const changes = typeof result.changes === 'number' ? result.changes : Number(result.changes);
-  if (changes === 0) {
+  if (changesOf(result) === 0) {
     throw new NoSuchRecordError(what, id);
   }
+}
+
+function changesOf(result: StatementResultingChanges): number {
+  return typeof result.changes === 'number' ? result.changes : Number(result.changes);
 }

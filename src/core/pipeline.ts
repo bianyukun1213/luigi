@@ -205,6 +205,8 @@ export class Pipeline {
    * same target twice.
    */
   #deliveryChain: Promise<void> = Promise.resolve();
+  /** Per-author avatar writes are serialized so a completion cannot race an observation. */
+  readonly #avatarChains = new Map<string, Promise<void>>();
   #examined: ExaminedItem[] = [];
 
   constructor(options: PipelineOptions) {
@@ -838,8 +840,23 @@ export class Pipeline {
       this.#delivery.markForRediscovery(target.id);
     }
     await this.#repo.updateSourcePage({ ...latest, state: 'tombstone' });
-    if (this.#avatarStorage !== undefined) {
-      await this.#cancelAvatarWork(latest.interactionId, 'the source page was tombstoned');
+    const interaction = await this.#repo.getInteraction(latest.interactionId);
+    const authorId = interaction?.authorId;
+    const pendingAvatarWork =
+      authorId === undefined ? undefined : await this.#repo.getAvatarJob(authorId);
+    if (
+      authorId !== undefined &&
+      (this.#avatarStorage !== undefined || pendingAvatarWork !== undefined) &&
+      !(await this.#authorHasLivePage(authorId))
+    ) {
+      await this.#withAuthorAvatarLock(authorId, () =>
+        this.#cancelAuthorAvatarWork(
+          authorId,
+          this.#avatarStorage === undefined
+            ? 'the author has no live source page'
+            : 'the source page was tombstoned',
+        ),
+      );
     }
     this.#logger.info('source page tombstoned', {
       sourcePageId: latest.id,
@@ -910,6 +927,13 @@ export class Pipeline {
     });
 
     const existing = await this.#repo.findInteractionBySiloItem(account.id, siloItemId);
+    const existingPage =
+      existing === undefined
+        ? undefined
+        : await this.#repo.findSourcePageByInteraction(existing.id);
+    // A tombstoned page keeps its last snapshot: avatar fan-out and observation
+    // never rewrite its card.
+    const snapshotFrozen = existingPage?.state === 'tombstone';
     const profileFields = normalizedAuthorProfile(normalized.authorProfile);
     // A recorded non-own-post interaction with an extension-supplied stable
     // author native id creates or attaches to its one shared author record on
@@ -917,6 +941,11 @@ export class Pipeline {
     // this point with an author.
     const author =
       kind === 'own-post' ? undefined : await this.#recordAuthor(account, normalized);
+    const existingAuthor =
+      author === undefined && existing?.authorId !== undefined
+        ? await this.#repo.getAuthor(existing.authorId)
+        : undefined;
+    const snapshotAuthor = author ?? existingAuthor;
     const authorId = author?.id ?? existing?.authorId;
     const linkChanged = existing !== undefined && existing.authorId !== authorId;
     // The re-send hash covers the semantic interaction only. A profile is a
@@ -925,8 +954,28 @@ export class Pipeline {
     const contentChanged = existing !== undefined && existing.contentHash !== hash;
     const profileChanged =
       existing !== undefined && !sameAuthorProfileText(existing, profileFields);
+    const avatarSnapshotChanged =
+      existing !== undefined &&
+      snapshotAuthor !== undefined &&
+      !snapshotFrozen &&
+      (existing.authorAvatarUrl !== snapshotAuthor.avatarUrl ||
+        existing.avatarVersion !== snapshotAuthor.avatarVersion);
     const unchanged =
-      existing !== undefined && !contentChanged && !profileChanged && !linkChanged;
+      existing !== undefined &&
+      !contentChanged &&
+      !profileChanged &&
+      !linkChanged &&
+      !avatarSnapshotChanged;
+
+    const avatarFields =
+      snapshotAuthor === undefined || snapshotFrozen
+        ? {}
+        : {
+            ...(snapshotAuthor.avatarUrl === undefined
+              ? {}
+              : { authorAvatarUrl: snapshotAuthor.avatarUrl }),
+            avatarVersion: snapshotAuthor.avatarVersion,
+          };
 
     const fields = {
       siloAccountId: account.id,
@@ -935,6 +984,7 @@ export class Pipeline {
       authorIdentity: normalized.authorIdentity,
       ...(authorId === undefined ? {} : { authorId }),
       ...profileFields,
+      ...avatarFields,
       body: normalized.body,
       siloUrl: normalized.siloUrl,
       publishedAt: normalized.publishedAt,
@@ -950,7 +1000,14 @@ export class Pipeline {
     const interaction: InteractionRecord =
       existing === undefined
         ? await this.#repo.createInteraction(fields)
-        : { ...withoutAuthorProfile(existing), ...fields };
+        : {
+            ...withoutAuthorProfile(
+              snapshotAuthor === undefined || snapshotFrozen
+                ? existing
+                : withoutAvatarSnapshot(existing),
+            ),
+            ...fields,
+          };
 
     if (kind === 'own-post') {
       if (existing !== undefined && !unchanged) {
@@ -962,7 +1019,7 @@ export class Pipeline {
       };
     }
 
-    let page = await this.#repo.findSourcePageByInteraction(interaction.id);
+    let page = existingPage ?? (await this.#repo.findSourcePageByInteraction(interaction.id));
     let minted: SourcePageRecord | undefined;
     if (page === undefined) {
       // Minted even when the target set is empty: the URL is permanent, so
@@ -1027,7 +1084,9 @@ export class Pipeline {
     // Avatar work is queued after the interaction and its targets are safely
     // recorded. It never blocks a poll's delivery path, and with no storage
     // configured every avatar input is ignored.
-    await this.#applyAvatarWork(account, interaction, normalized.authorProfile?.avatar);
+    if (snapshotAuthor !== undefined) {
+      await this.#applyAvatarWork(account, snapshotAuthor.id, normalized.authorProfile?.avatar);
+    }
 
     const outcome = existing === undefined ? 'created' : unchanged ? 'unchanged' : 'updated';
     if (outcome === 'created' || outcome === 'updated') {
@@ -1118,164 +1177,212 @@ export class Pipeline {
     return author;
   }
 
+  /** Whether the author still has at least one live source page. */
+  async #authorHasLivePage(authorId: string): Promise<boolean> {
+    for (const interaction of await this.#repo.listInteractionsByAuthor(authorId)) {
+      if (interaction.kind === 'own-post') continue;
+      const page = await this.#repo.findSourcePageByInteraction(interaction.id);
+      if (page?.state === 'live') return true;
+    }
+    return false;
+  }
+
   /**
-   * Compare one observation's avatar with the stored snapshot and the pending
-   * job. Valid changed bytes become a durable upload job for a new snapshot
-   * version; an observation already matching the uploaded URL needs no work;
-   * invalid, absent, or superseding observations cancel pending work so an
-   * in-flight completion for the old snapshot is stale.
+   * Serialize avatar writes for one author. A newer observation, a tombstone
+   * and an upload completion for the same person can then never interleave
+   * their version check and their write.
+   */
+  #withAuthorAvatarLock<T>(authorId: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.#avatarChains.get(authorId) ?? Promise.resolve();
+    const operation = previous.then(run, run);
+    const settled = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#avatarChains.set(authorId, settled);
+    void settled.then(() => {
+      if (this.#avatarChains.get(authorId) === settled) this.#avatarChains.delete(authorId);
+    });
+    return operation;
+  }
+
+  /**
+   * Compare one author observation's avatar with the author's stored avatar
+   * state and pending job. Valid changed bytes become a durable upload job for
+   * a new author avatar version; an observation already matching the uploaded
+   * URL needs no work; invalid, absent, or superseding observations cancel
+   * pending work so an in-flight completion for the old version is stale.
    */
   async #applyAvatarWork(
     account: SiloAccountRecord,
-    current: InteractionRecord,
+    authorId: string,
     avatar: AuthorAvatar | undefined,
   ): Promise<void> {
     const uploader = this.#avatarStorage;
     if (uploader === undefined) return;
-    const pending = await this.#repo.getAvatarJob(current.id);
+    await this.#withAuthorAvatarLock(authorId, async () => {
+      const current = await this.#repo.getAuthor(authorId);
+      if (current === undefined) return;
+      // An author with no live source page runs no avatar work: no download,
+      // no upload, no job and no version change.
+      if (!(await this.#authorHasLivePage(authorId))) return;
+      const pending = await this.#repo.getAvatarJob(authorId);
 
-    if (avatar === undefined) {
-      if (pending !== undefined) {
-        await this.#cancelAvatarWork(current.id, 'the new observation carries no avatar');
+      if (avatar === undefined) {
+        if (pending !== undefined) {
+          await this.#cancelAuthorAvatarWork(authorId, 'the new observation carries no avatar');
+        }
+        return;
       }
-      return;
-    }
-    if (avatar.kind === 'descriptor') {
-      const descriptor =
-        typeof avatar.descriptor === 'string' ? avatar.descriptor : '';
-      if (descriptor.trim() === '') {
-        await this.#discardInvalidAvatar(account, current, pending, {
+      if (avatar.kind === 'descriptor') {
+        const descriptor =
+          typeof avatar.descriptor === 'string' ? avatar.descriptor : '';
+        if (descriptor.trim() === '') {
+          await this.#discardInvalidAvatar(account, authorId, pending, {
+            mode: 'download',
+            reason: 'invalid-descriptor',
+            detail: 'an avatar download descriptor must be a non-empty string',
+          });
+          return;
+        }
+        const samePendingDownload =
+          pending !== undefined &&
+          pending.mode === 'download' &&
+          pending.descriptor === descriptor &&
+          pending.snapshotVersion === current.avatarVersion;
+        if (samePendingDownload) {
+          // Re-observing the same descriptor keeps the job id, attempts and
+          // backoff. If it is already due, nudge the loop in case it is asleep.
+          if (pending.nextAttemptAt.getTime() <= this.#clock.now().getTime()) {
+            this.#onAvatarWork?.();
+          }
+          return;
+        }
+        const advanced = await this.#repo.advanceAuthorAvatarVersion(
+          authorId,
+          current.avatarVersion,
+        );
+        if (advanced === undefined) return;
+        const job = await this.#repo.replaceAvatarJob({
+          authorId,
           mode: 'download',
-          reason: 'invalid-descriptor',
-          detail: 'an avatar download descriptor must be a non-empty string',
+          descriptor,
+          snapshotVersion: advanced.avatarVersion,
+          nextAttemptAt: this.#clock.now(),
+        });
+        this.#logger.info('avatar job enqueued', {
+          jobId: job.id,
+          authorId,
+          siloAccountId: account.id,
+          mode: 'download',
+          attempt: 0,
+          snapshotVersion: advanced.avatarVersion,
+          nextAttemptAt: job.nextAttemptAt.toISOString(),
+          replacedJobId: pending?.id ?? null,
+        });
+        this.#onAvatarWork?.();
+        return;
+      }
+
+      const bytes = avatar.bytes;
+      if (!(bytes instanceof Uint8Array)) {
+        await this.#discardInvalidAvatar(account, authorId, pending, {
+          reason: 'unsupported-format',
+          detail: 'avatar bytes must be a Uint8Array',
         });
         return;
       }
-      const samePendingDownload =
+      const inspection = inspectAvatarImage(bytes, avatar.mediaType);
+      if (!inspection.ok) {
+        await this.#discardInvalidAvatar(account, authorId, pending, {
+          reason: inspection.reason,
+          detail: inspection.detail,
+          byteLength: bytes.byteLength,
+          ...(typeof avatar.mediaType === 'string' ? { declaredMediaType: avatar.mediaType } : {}),
+        });
+        return;
+      }
+      const inspected = inspection.avatar;
+      const publicUrl = uploader.publicUrl(inspected.key);
+
+      if (current.avatarUrl === publicUrl) {
+        // The bytes are already the published avatar. Any pending job for this
+        // author is older or duplicate work and is stopped; the attempts of
+        // a job are never reset.
+        if (pending !== undefined) {
+          await this.#cancelAuthorAvatarWork(
+            authorId,
+            'the observation matches the already uploaded avatar',
+          );
+        }
+        return;
+      }
+
+      const samePendingUpload =
         pending !== undefined &&
-        pending.mode === 'download' &&
-        pending.descriptor === descriptor &&
+        pending.mode === 'upload' &&
+        pending.contentHash === inspected.contentHash &&
+        pending.mediaType === inspected.mediaType &&
         pending.snapshotVersion === current.avatarVersion;
-      if (samePendingDownload) {
-        // Re-observing the same descriptor keeps the job id, attempts and
-        // backoff. If it is already due, nudge the loop in case it is asleep.
+      if (samePendingUpload) {
+        // Identical bytes still awaiting upload keep their job id, attempts, and
+        // backoff. If it is already due, nudge the loop in case it is sleeping.
         if (pending.nextAttemptAt.getTime() <= this.#clock.now().getTime()) {
           this.#onAvatarWork?.();
         }
         return;
       }
-      const nextVersion = current.avatarVersion + 1;
-      await this.#repo.updateInteraction({ ...current, avatarVersion: nextVersion });
+
+      const advanced = await this.#repo.advanceAuthorAvatarVersion(
+        authorId,
+        current.avatarVersion,
+      );
+      if (advanced === undefined) return;
       const job = await this.#repo.replaceAvatarJob({
-        interactionId: current.id,
-        mode: 'download',
-        descriptor,
-        snapshotVersion: nextVersion,
+        authorId,
+        mode: 'upload',
+        bytes,
+        mediaType: inspected.mediaType,
+        contentHash: inspected.contentHash,
+        snapshotVersion: advanced.avatarVersion,
         nextAttemptAt: this.#clock.now(),
       });
       this.#logger.info('avatar job enqueued', {
         jobId: job.id,
-        interactionId: current.id,
+        authorId,
         siloAccountId: account.id,
-        mode: 'download',
+        mode: 'upload',
         attempt: 0,
-        snapshotVersion: nextVersion,
+        contentHash: inspected.contentHash,
+        contentType: inspected.mediaType,
+        byteLength: inspected.byteLength,
+        snapshotVersion: advanced.avatarVersion,
         nextAttemptAt: job.nextAttemptAt.toISOString(),
         replacedJobId: pending?.id ?? null,
       });
       this.#onAvatarWork?.();
-      return;
-    }
-
-    const bytes = avatar.bytes;
-    if (!(bytes instanceof Uint8Array)) {
-      await this.#discardInvalidAvatar(account, current, pending, {
-        reason: 'unsupported-format',
-        detail: 'avatar bytes must be a Uint8Array',
-      });
-      return;
-    }
-    const inspection = inspectAvatarImage(bytes, avatar.mediaType);
-    if (!inspection.ok) {
-      await this.#discardInvalidAvatar(account, current, pending, {
-        reason: inspection.reason,
-        detail: inspection.detail,
-        byteLength: bytes.byteLength,
-        ...(typeof avatar.mediaType === 'string' ? { declaredMediaType: avatar.mediaType } : {}),
-      });
-      return;
-    }
-    const inspected = inspection.avatar;
-    const publicUrl = uploader.publicUrl(inspected.key);
-
-    if (current.authorAvatarUrl === publicUrl) {
-      // The bytes are already the published avatar. Any pending job for this
-      // interaction is older or duplicate work and is stopped; the attempts of
-      // a job are never reset.
-      if (pending !== undefined) {
-        await this.#cancelAvatarWork(current.id, 'the observation matches the already uploaded avatar');
-      }
-      return;
-    }
-
-    const samePendingUpload =
-      pending !== undefined &&
-      pending.mode === 'upload' &&
-      pending.contentHash === inspected.contentHash &&
-      pending.mediaType === inspected.mediaType &&
-      pending.snapshotVersion === current.avatarVersion;
-    if (samePendingUpload) {
-      // Identical bytes still awaiting upload keep their job id, attempts, and
-      // backoff. If it is already due, nudge the loop in case it is sleeping.
-      if (pending.nextAttemptAt.getTime() <= this.#clock.now().getTime()) {
-        this.#onAvatarWork?.();
-      }
-      return;
-    }
-
-    const nextVersion = current.avatarVersion + 1;
-    await this.#repo.updateInteraction({ ...current, avatarVersion: nextVersion });
-    const job = await this.#repo.replaceAvatarJob({
-      interactionId: current.id,
-      mode: 'upload',
-      bytes,
-      mediaType: inspected.mediaType,
-      contentHash: inspected.contentHash,
-      snapshotVersion: nextVersion,
-      nextAttemptAt: this.#clock.now(),
     });
-    this.#logger.info('avatar job enqueued', {
-      jobId: job.id,
-      interactionId: current.id,
-      siloAccountId: account.id,
-      mode: 'upload',
-      attempt: 0,
-      contentHash: inspected.contentHash,
-      contentType: inspected.mediaType,
-      byteLength: inspected.byteLength,
-      snapshotVersion: nextVersion,
-      nextAttemptAt: job.nextAttemptAt.toISOString(),
-      replacedJobId: pending?.id ?? null,
-    });
-    this.#onAvatarWork?.();
   }
 
-  /** Delete a pending job and bump the snapshot version so in-flight work is stale. */
-  async #cancelAvatarWork(interactionId: string, reason: string): Promise<void> {
-    const current = await this.#repo.getInteraction(interactionId);
+  /**
+   * Delete an author's pending job and advance the author avatar version so
+   * in-flight work is stale and every live snapshot records the new version.
+   */
+  async #cancelAuthorAvatarWork(authorId: string, reason: string): Promise<void> {
+    const current = await this.#repo.getAuthor(authorId);
     if (current === undefined) return;
-    const pending = await this.#repo.getAvatarJob(interactionId);
+    const pending = await this.#repo.getAvatarJob(authorId);
     if (pending !== undefined) {
       await this.#repo.deleteAvatarJob(pending.id);
     }
-    await this.#repo.updateInteraction({ ...current, avatarVersion: current.avatarVersion + 1 });
+    const advanced = await this.#repo.advanceAuthorAvatarVersion(authorId, current.avatarVersion);
     if (pending !== undefined) {
       this.#logger.info('avatar job discarded as stale', {
         jobId: pending.id,
-        interactionId,
+        authorId,
         mode: pending.mode,
         snapshotVersion: pending.snapshotVersion,
-        nextVersion: current.avatarVersion + 1,
+        nextVersion: advanced?.avatarVersion ?? current.avatarVersion + 1,
         reason,
       });
     }
@@ -1283,7 +1390,7 @@ export class Pipeline {
 
   async #discardInvalidAvatar(
     account: SiloAccountRecord,
-    current: InteractionRecord,
+    authorId: string,
     pending: AvatarJobRecord | undefined,
     details: {
       readonly reason: string;
@@ -1294,10 +1401,10 @@ export class Pipeline {
     },
   ): Promise<void> {
     if (pending !== undefined) {
-      await this.#cancelAvatarWork(current.id, 'the new observation is not a usable avatar');
+      await this.#cancelAuthorAvatarWork(authorId, 'the new observation is not a usable avatar');
     }
     this.#logger.warn('avatar permanently discarded', {
-      interactionId: current.id,
+      authorId,
       siloAccountId: account.id,
       mode: details.mode ?? pending?.mode ?? 'upload',
       reason: details.reason,
@@ -1493,6 +1600,15 @@ function lossWindowKey(window: LossWindow): string {
  */
 function stagedForRedelivery(target: TargetRecord): TargetRecord {
   return { ...target, ...clearedAttemptFields() };
+}
+
+/** Drop the snapshot avatar fields so an author without an uploaded URL clears them. */
+function withoutAvatarSnapshot<T extends { authorAvatarUrl?: string }>(
+  record: T,
+): Omit<T, 'authorAvatarUrl'> {
+  const { authorAvatarUrl, ...rest } = record;
+  void authorAvatarUrl;
+  return rest;
 }
 
 /**

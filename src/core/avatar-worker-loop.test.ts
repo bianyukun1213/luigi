@@ -84,6 +84,7 @@ interface World {
   readonly logger: CollectingLogger;
   readonly waits: ControllableWait;
   readonly interactionId: string;
+  readonly authorId: string;
 }
 
 const image = pngBytes(31);
@@ -112,12 +113,32 @@ async function world(): Promise<World> {
     contentHash: 'content-hash',
     publishedAt: clock.now(),
   });
-  return { repo, clock, uploader, logger, waits, interactionId: interaction.id };
+  const page = await repo.createSourcePage({
+    interactionId: interaction.id,
+    opaqueId: 'opaque-avatar-item-1',
+    state: 'live',
+  });
+  assert.ok(page !== undefined);
+  const author = await repo.createAuthor({
+    extensionId: 'fake',
+    authorNativeId: 'fake-native-1',
+    authorIdentity: '@bob@fake.example',
+  });
+  await repo.updateInteraction({ ...interaction, authorId: author.id });
+  return {
+    repo,
+    clock,
+    uploader,
+    logger,
+    waits,
+    interactionId: interaction.id,
+    authorId: author.id,
+  };
 }
 
 async function enqueueUpload(w: World, nextAttemptAt: Date): Promise<void> {
   await w.repo.replaceAvatarJob({
-    interactionId: w.interactionId,
+    authorId: w.authorId,
     mode: 'upload',
     bytes: image,
     mediaType: avatarImage.mediaType,
@@ -150,7 +171,7 @@ test('a started AvatarWorker resumes persisted due jobs immediately and waits at
 
   assert.equal(w.repo.passes, 1, 'the first pass ran without the clock advancing');
   assert.equal(w.uploader.uploads.length, 1, 'the due job was uploaded in that first pass');
-  assert.equal(await w.repo.getAvatarJob(w.interactionId), undefined, 'the completed job was removed');
+  assert.equal(await w.repo.getAvatarJob(w.authorId), undefined, 'the completed job was removed');
   assert.equal(w.waits.calls.length, 1);
   assert.equal(
     w.waits.calls[0]?.at.toISOString(),
@@ -232,7 +253,7 @@ test('wake() during a wait runs newly enqueued due work at once', async (t) => {
   await settle();
   assert.equal(w.repo.passes, 2, 'the wake ran a pass without the clock reaching the target');
   assert.equal(w.uploader.uploads.length, 1, 'the due work enqueued during the wait ran immediately');
-  assert.equal(await w.repo.getAvatarJob(w.interactionId), undefined, 'the completed job was removed');
+  assert.equal(await w.repo.getAvatarJob(w.authorId), undefined, 'the completed job was removed');
   assert.equal(w.waits.calls.length, 2, 'the loop waits again after that pass');
   assert.equal(w.waits.calls[1]?.at.toISOString(), '2026-01-01T00:00:30.000Z');
 

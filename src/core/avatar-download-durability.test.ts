@@ -35,6 +35,7 @@ class FakeUploader implements AvatarUploader {
 const DOWNLOAD_ITEM = item({
   id: 'durable-reply',
   classified: 'in-reply-to',
+  nativeId: 'fake-native-1',
   body: 'A reply whose avatar downloads later.',
   links: [link('https://own.example/post/1')],
   profile: {
@@ -102,6 +103,8 @@ test('a pending download job survives SQLite close and reopen, retries with back
   assert.equal(transport.requests.length, 1);
   const interaction = await firstRepo.findInteractionBySiloItem(account.id, 'durable-reply');
   assert.ok(interaction !== undefined);
+  const author = await firstRepo.findAuthorByNativeId('fake', 'fake-native-1');
+  assert.ok(author !== undefined);
   const page = await firstRepo.findSourcePageByInteraction(interaction.id);
   assert.ok(page !== undefined);
   const before = await firstPipeline.renderSourcePage(page.opaqueId);
@@ -111,7 +114,7 @@ test('a pending download job survives SQLite close and reopen, retries with back
   const failed = await firstPipeline.runAvatarJobs();
   assert.equal(failed.attempted, 1);
   assert.equal(failed.failed, 1);
-  const pending = await firstRepo.getAvatarJob(interaction.id);
+  const pending = await firstRepo.getAvatarJob(author.id);
   assert.ok(pending !== undefined);
   assert.equal(pending.mode, 'download');
   assert.equal(pending.attempts, 1);
@@ -127,7 +130,7 @@ test('a pending download job survives SQLite close and reopen, retries with back
     newId: countingIds('rec-b'),
   });
   opened.push(secondRepo);
-  const reopenedJob = await secondRepo.getAvatarJob(interaction.id);
+  const reopenedJob = await secondRepo.getAvatarJob(author.id);
   assert.ok(reopenedJob !== undefined);
   assert.equal(reopenedJob.id, pending.id);
   assert.equal(reopenedJob.mode, 'download');
@@ -168,7 +171,9 @@ test('a pending download job survives SQLite close and reopen, retries with back
   assert.ok(storedAfter !== undefined);
   assert.equal(storedAfter.authorAvatarUrl, uploader.publicUrl(inspection.avatar.key));
   assert.equal(storedAfter.avatarVersion, 1, 'the in-place transition kept the snapshot version');
-  assert.equal(await secondRepo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await secondRepo.getAvatarJob(author.id), undefined);
+  assert.equal((await secondRepo.getAuthor(author.id))?.avatarUrl, uploader.publicUrl(inspection.avatar.key));
+  assert.equal((await secondRepo.getAuthor(author.id))?.avatarVersion, 1);
 
   const after = await secondPipeline.renderSourcePage(page.opaqueId);
   assert.ok(after !== undefined);

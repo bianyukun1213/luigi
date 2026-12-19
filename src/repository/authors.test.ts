@@ -74,6 +74,8 @@ test('authors round-trip, update, clear and list deterministically in both repos
     assert.equal(created.displayName, 'Bob B.');
     assert.equal(created.handle, '@bob@instance.example');
     assert.equal(created.profileUrl, 'https://instance.example/@bob');
+    assert.equal(created.avatarUrl, undefined);
+    assert.equal(created.avatarVersion, 0);
     assert.ok(created.id !== '');
 
     assert.deepEqual(await repo.getAuthor(created.id), created, backend.name);
@@ -119,10 +121,14 @@ test('authors round-trip, update, clear and list deterministically in both repos
       displayName: 'Bobby',
       handle: undefined,
       profileUrl: 'https://instance.example/@bobby',
+      avatarUrl: 'https://avatars.example.com/avatars/bob.jpg',
+      avatarVersion: 2,
     });
     const updated = await repo.getAuthor(created.id);
     assert.ok(updated !== undefined, backend.name);
     assert.equal(updated.displayName, 'Bobby', backend.name);
+    assert.equal(updated.avatarUrl, 'https://avatars.example.com/avatars/bob.jpg', backend.name);
+    assert.equal(updated.avatarVersion, 2, backend.name);
     assert.equal(updated.handle, undefined, `${backend.name}: absent clears`);
     assert.equal(updated.profileUrl, 'https://instance.example/@bobby', backend.name);
     assert.equal(updated.authorNativeId, NATIVE);

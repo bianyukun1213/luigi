@@ -2780,7 +2780,7 @@ test('Mastodon fetchAvatar uses the injected client without credentials, returni
   assert.equal(neverFetched.calls.length, 0, 'an invalid descriptor is never fetched');
 });
 
-test('an avatar-enabled Mastodon poll creates avatar work for the direct comment, one favourite and one boost, and none for the nested reply', async (t) => {
+test('an avatar-enabled Mastodon poll creates one avatar job per author, uploads each image once and fans it out to that author pages', async (t) => {
   const fake = await startFakeMastodon(t);
   installAvatarThread(fake);
   const own = fake.state.ownStatuses[0]!;
@@ -2834,11 +2834,14 @@ test('an avatar-enabled Mastodon poll creates avatar work for the direct comment
   assert.equal(fields(dropLog).siloItemId, '302');
 
   const jobs = await repo.listDueAvatarJobs(clock.now());
+  assert.equal(jobs.length, 2, 'one job per author, never one per interaction');
   assert.deepEqual(
-    jobs.map((job) => job.interactionId).sort(),
-    [direct.id, like.id, repost.id].sort(),
-    'the direct comment, favourite and boost have avatar jobs; the nested reply has none',
+    jobs.map((job) => job.authorId).sort(),
+    [direct.authorId, like.authorId].sort(),
+    'the direct commenter and Bob own the jobs; the nested reply has none',
   );
+  assert.equal(like.authorId, repost.authorId, 'the favourite and boost by Bob share one author');
+  assert.notEqual(direct.authorId, like.authorId);
   assert.ok(jobs.every((job) => job.mode === 'upload'));
   const avatarPaths = fake.server.requests
     .map((request) => new URL(request.path, fake.server.origin).pathname)
@@ -2849,9 +2852,17 @@ test('an avatar-enabled Mastodon poll creates avatar work for the direct comment
   );
 
   const summary = await pipeline.runAvatarJobs();
-  assert.equal(summary.succeeded, 3);
-  assert.equal(uploader.uploads.length, 3);
+  assert.equal(summary.succeeded, 2);
+  assert.equal(uploader.uploads.length, 2, 'Bob has one image for both of his pages');
   assert.equal(transport.requests.length, 3, 'avatar work never causes another delivery');
+  const likeAfter = await repo.getInteraction(like.id);
+  const repostAfter = await repo.getInteraction(repost.id);
+  assert.ok(likeAfter?.authorAvatarUrl !== undefined);
+  assert.equal(
+    repostAfter?.authorAvatarUrl,
+    likeAfter.authorAvatarUrl,
+    'the uploaded URL is copied into both live snapshots of the shared author',
+  );
 });
 
 test('a Mastodon static avatar falls back during the poll, uploads through the pipeline, renders as u-photo and changes the ETag without redelivery', async (t) => {
@@ -2899,7 +2910,7 @@ test('a Mastodon static avatar falls back during the poll, uploads through the p
   const inspection = inspectAvatarImage(staticBytes);
   assert.ok(inspection.ok);
   if (!inspection.ok) return;
-  const pending = await repo.getAvatarJob(interaction.id);
+  const pending = await repo.getAvatarJob(interaction.authorId!);
   assert.ok(pending !== undefined);
   assert.equal(pending.mode, 'upload', 'valid avatar_static bytes enqueue an upload directly');
   assert.equal(pending.snapshotVersion, 1);
@@ -2931,7 +2942,7 @@ test('a Mastodon static avatar falls back during the poll, uploads through the p
   assert.deepEqual(Buffer.from(uploader.uploads[0]!.bytes), Buffer.from(staticBytes));
   const publicUrl = uploader.publicUrl(inspection.avatar.key);
   assert.equal((await repo.getInteraction(interaction.id))?.authorAvatarUrl, publicUrl);
-  assert.equal(await repo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await repo.getAvatarJob(interaction.authorId!), undefined);
 
   const after = await pipeline.renderSourcePage(page.opaqueId);
   assert.ok(after !== undefined);
@@ -2990,7 +3001,7 @@ test('a transient Mastodon avatar failure records a retry descriptor; the durabl
   assert.equal(interaction.authorDisplayName, 'Dave D.');
   assert.equal(interaction.authorAvatarUrl, undefined);
   const descriptorUrl = `${fake.server.origin}/avatars/dave_hot.png`;
-  const pending = await repo.getAvatarJob(interaction.id);
+  const pending = await repo.getAvatarJob(interaction.authorId!);
   assert.ok(pending !== undefined);
   assert.equal(pending.mode, 'download');
   assert.equal(pending.descriptor, descriptorUrl);
@@ -3015,7 +3026,7 @@ test('a transient Mastodon avatar failure records a retry descriptor; the durabl
   assert.equal(failed.attempted, 1);
   assert.equal(failed.failed, 1);
   assert.equal(uploader.uploads.length, 0);
-  const failedJob = await repo.getAvatarJob(interaction.id);
+  const failedJob = await repo.getAvatarJob(interaction.authorId!);
   assert.ok(failedJob !== undefined);
   assert.equal(failedJob.mode, 'download');
   assert.equal(failedJob.attempts, 1);
@@ -3042,7 +3053,7 @@ test('a transient Mastodon avatar failure records a retry descriptor; the durabl
   const stored = await repo.getInteraction(interaction.id);
   assert.equal(stored?.authorAvatarUrl, publicUrl);
   assert.equal(stored?.avatarVersion, 1);
-  assert.equal(await repo.getAvatarJob(interaction.id), undefined);
+  assert.equal(await repo.getAvatarJob(interaction.authorId!), undefined);
 
   const after = await pipeline.renderSourcePage(page.opaqueId);
   assert.ok(after !== undefined);
@@ -3157,7 +3168,7 @@ test('the pipeline performs no Mastodon avatar download without avatarStorage an
   assert.equal(interaction.authorHandle, `@dave@${new URL(fake.server.origin).host}`);
   assert.equal(interaction.authorProfileUrl, 'https://instance.example/@dave');
   assert.equal(interaction.authorAvatarUrl, undefined);
-  assert.equal(await repo.getAvatarJob(interaction.id), undefined, 'no avatar job without storage');
+  assert.equal(await repo.getAvatarJob(interaction.authorId!), undefined, 'no avatar job without storage');
   assert.equal(
     fake.server.requests.some((request) =>
       new URL(request.path, fake.server.origin).pathname.startsWith('/avatars/'),
