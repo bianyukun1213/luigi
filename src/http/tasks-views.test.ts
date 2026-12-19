@@ -18,6 +18,7 @@ const NEXT_DUE = new Date('2026-01-01T00:05:00.000Z');
 function task(overrides: Partial<TaskView> & Pick<TaskView, 'id' | 'label'>): TaskView {
   return {
     enabled: true,
+    forceSupported: false,
     kind: 'due-driven',
     intervalMs: 30_000,
     running: false,
@@ -148,7 +149,9 @@ test('a running or pending-wake task emits a plain HTML meta refresh and the mat
     '/admin',
   );
   assert.match(running, /<meta http-equiv="refresh" content="\d+">/);
-  assert.match(plain(cell(row(running, 'poll'), 'task-state')), /^running$/);
+  const runningState = plain(cell(row(running, 'poll'), 'task-state'));
+  assert.match(runningState, /^running\b/);
+  assert.match(runningState, /forced/, 'a pending forced wake is visible on the page');
 
   const queued = renderTasksPage(
     [
@@ -164,6 +167,19 @@ test('a running or pending-wake task emits a plain HTML meta refresh and the mat
   assert.match(queued, /<meta http-equiv="refresh" content="\d+">/);
   assert.match(plain(cell(row(queued, 'poll'), 'task-state')), /^queued$/);
   assert.match(plain(cell(row(queued, 'delivery'), 'task-state')), /^idle$/);
+  assert.equal(
+    plain(cell(row(queued, 'poll'), 'task-state')).includes('forced'),
+    false,
+    'an ordinary queued wake carries no forced marker',
+  );
+
+  const queuedForced = renderTasksPage(
+    [task({ id: 'poll', label: 'Account poll', pendingWake: true, pendingForce: true })],
+    '/admin',
+  );
+  const queuedForcedState = plain(cell(row(queuedForced, 'poll'), 'task-state'));
+  assert.match(queuedForcedState, /^queued\b/);
+  assert.match(queuedForcedState, /forced/, 'a queued forced wake is visible on the page');
 
   const idle = renderTasksPage(
     [task({ id: 'poll', label: 'Account poll' })],
@@ -175,7 +191,7 @@ test('a running or pending-wake task emits a plain HTML meta refresh and the mat
 test('every enabled task row has a Run now form posting to the task run path under the admin root, and disabled rows have no trigger', () => {
   const html = renderTasksPage(
     [
-      task({ id: 'poll', label: 'Account poll' }),
+      task({ id: 'poll', label: 'Account poll', forceSupported: true }),
       task({ id: 'author-refresh', label: 'Author refresh' }),
       task({
         id: 'avatars',
@@ -203,13 +219,79 @@ test('every enabled task row has a Run now form posting to the task run path und
       /<button\b[^>]*type="submit"[^>]*>Run now<\/button>/,
       `${id} form has a Run now submit button`,
     );
-    assert.equal(/<input\b/i.test(rowHtml), false, `${id} has no checkbox or other input yet`);
-    assert.equal(rowHtml.includes('name="force"'), false, `${id} has no force control yet`);
+    if (id === 'poll') {
+      assert.match(
+        form[2] ?? '',
+        /<input\b[^>]*\btype="checkbox"[^>]*\bname="force"[^>]*>/,
+        'the poll row has a force checkbox inside its Run now form',
+      );
+      assert.match(plain(form[2] ?? ''), /Force full run/);
+      assert.equal(/\bchecked\b/.test(rowHtml), false, 'the force checkbox is unchecked by default');
+    } else {
+      assert.equal(/<input\b/i.test(rowHtml), false, `${id} has no checkbox or other input yet`);
+      assert.equal(rowHtml.includes('name="force"'), false, `${id} has no force control yet`);
+      assert.equal(rowHtml.includes('Force full run'), false, `${id} has no force label yet`);
+    }
   }
 
   const disabled = row(html, 'avatars');
   assert.equal(/<form\b|<button\b/i.test(disabled), false, 'a disabled task has no trigger control');
   assert.equal(html.includes('token'), false, 'the forms carry no token');
+});
+
+test('the Force full run checkbox appears on the poll row, stays unchecked on every render, and is absent from other task rows', () => {
+  const render = (overrides: Partial<TaskView> = {}): string =>
+    renderTasksPage(
+      [
+        task({ id: 'poll', label: 'Account poll', forceSupported: true, ...overrides }),
+        task({ id: 'delivery', label: 'Webmention delivery', kind: 'fixed' }),
+        task({ id: 'discovery', label: 'Own-site discovery', kind: 'fixed' }),
+        task({ id: 'author-refresh', label: 'Author refresh' }),
+      ],
+      '/admin',
+    );
+
+  const idle = render();
+  const poll = row(idle, 'poll');
+  const form = /<form\b[^>]*>([\s\S]*?)<\/form>/.exec(poll)?.[1] ?? '';
+  assert.match(form, /<input\b[^>]*\btype="checkbox"[^>]*\bname="force"[^>]*>/);
+  assert.match(form, /<button\b[^>]*type="submit"[^>]*>Run now<\/button>/, 'the checkbox sits beside Run now');
+  assert.match(plain(form), /Force full run/);
+  assert.equal(/\bchecked\b/.test(poll), false, 'the checkbox starts unchecked');
+  assert.equal(/<input\b[^>]*\bchecked\b/.test(poll), false);
+
+  const queuedForced = render({ running: true, pendingWake: true, pendingForce: true });
+  assert.equal(
+    /\bchecked\b/.test(row(queuedForced, 'poll')),
+    false,
+    'a pending forced wake does not pre-check the next render',
+  );
+  const pending = render({ pendingWake: true, pendingForce: true });
+  assert.equal(/\bchecked\b/.test(row(pending, 'poll')), false, 'every render starts unchecked');
+
+  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+    const rowHtml = row(idle, id);
+    assert.equal(rowHtml.includes('name="force"'), false, `${id} has no force control`);
+    assert.equal(rowHtml.includes('Force full run'), false, `${id} has no force label`);
+    assert.equal(/<input\b/i.test(rowHtml), false, `${id} has no input`);
+  }
+});
+
+test('a task row gets the force checkbox when its own descriptor flag is on', () => {
+  const html = renderTasksPage(
+    [
+      task({ id: 'poll', label: 'Account poll', forceSupported: true }),
+      task({ id: 'delivery', label: 'Webmention delivery', kind: 'fixed', forceSupported: true }),
+    ],
+    '/admin',
+  );
+  for (const id of ['poll', 'delivery']) {
+    assert.match(
+      cell(row(html, id), 'task-actions'),
+      /<input\b[^>]*\btype="checkbox"[^>]*\bname="force"[^>]*>/,
+      `${id} enables force through its descriptor flag`,
+    );
+  }
 });
 
 test('the Tasks page marks Tasks active, builds its link from the configured admin root, and escapes every shown value', () => {

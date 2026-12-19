@@ -41,6 +41,7 @@ interface DescriptorFields {
   readonly id: TaskId;
   readonly label?: string;
   readonly enabled?: boolean;
+  readonly forceSupported?: boolean;
   readonly kind?: TaskDescriptor['kind'];
   readonly intervalMs?: number;
   readonly current?: () => ScheduledLoopStatus;
@@ -62,6 +63,7 @@ function descriptor(fields: DescriptorFields): TaskDescriptor {
     id: fields.id,
     label: fields.label ?? fields.id,
     enabled: fields.enabled ?? true,
+    forceSupported: fields.forceSupported ?? false,
     kind: fields.kind ?? 'fixed',
     intervalMs: fields.intervalMs ?? 30_000,
     ...(loop === undefined ? {} : { loop }),
@@ -92,6 +94,7 @@ test('a task view reads loop status, formats the last outcome and asks the due p
     descriptor({
       id: 'poll',
       label: 'Account poll',
+      forceSupported: true,
       kind: 'due-driven',
       intervalMs: 30_000,
       current: () =>
@@ -123,6 +126,7 @@ test('a task view reads loop status, formats the last outcome and asks the due p
   assert.equal(view.id, 'poll');
   assert.equal(view.label, 'Account poll');
   assert.equal(view.enabled, true);
+  assert.equal(view.forceSupported, true, 'the view carries the descriptor force support flag');
   assert.equal(view.kind, 'due-driven');
   assert.equal(view.intervalMs, 30_000);
   assert.equal(view.running, false);
@@ -155,6 +159,7 @@ test('a disabled task with no loop reports empty runtime fields and keeps its ex
   const [view] = await taskViews(registry);
   assert.ok(view !== undefined);
   assert.equal(view.enabled, false);
+  assert.equal(view.forceSupported, false);
   assert.equal(view.running, false);
   assert.equal(view.pendingWake, false);
   assert.equal(view.pendingForce, false);
@@ -193,6 +198,7 @@ test('taskJson has exactly the agreed fields as ISO strings or null and never le
     id: 'avatars',
     label: 'Avatar jobs',
     enabled: true,
+    forceSupported: false,
     kind: 'due-driven',
     intervalMs: 30_000,
     running: true,
@@ -230,6 +236,7 @@ test('taskJson has exactly the agreed fields as ISO strings or null and never le
   assert.equal(json.lastSummary, '1 attempted');
   assert.equal(json.lastError, null);
   assert.equal('disabledReason' in (json as unknown as Record<string, unknown>), false);
+  assert.equal('forceSupported' in (json as unknown as Record<string, unknown>), false);
 });
 
 test('each summary formatter renders a short readable result and tolerates an unknown shape', () => {

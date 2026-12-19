@@ -34,6 +34,11 @@ export interface TaskDescriptor {
   readonly id: TaskId;
   readonly label: string;
   readonly enabled: boolean;
+  /**
+   * Whether this task's pass understands force. Callers refuse a forced
+   * trigger for a task that does not, and the Tasks page offers no checkbox.
+   */
+  readonly forceSupported: boolean;
   readonly kind: TaskKind;
   /** The idle ceiling for due-driven tasks; the fixed interval for fixed tasks. */
   readonly intervalMs: number;
@@ -52,6 +57,7 @@ export interface TaskView {
   readonly id: TaskId;
   readonly label: string;
   readonly enabled: boolean;
+  readonly forceSupported: boolean;
   readonly kind: TaskKind;
   readonly intervalMs: number;
   readonly running: boolean;
@@ -127,6 +133,7 @@ export async function taskView(descriptor: TaskDescriptor): Promise<TaskView> {
     id: descriptor.id,
     label: descriptor.label,
     enabled: descriptor.enabled,
+    forceSupported: descriptor.forceSupported,
     kind: descriptor.kind,
     intervalMs: descriptor.intervalMs,
     running: status?.running ?? false,
