@@ -1218,7 +1218,7 @@ test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks
   assert.equal(pageResponse.status, 200);
   const html = await pageResponse.text();
   assert.equal(html.includes(ADMIN_TOKEN), false);
-  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+  for (const id of ['delivery', 'discovery']) {
     const rowHtml = taskRows(html).get(id) ?? '';
     assert.match(
       cell(rowHtml, 'task-actions'),
@@ -1227,19 +1227,20 @@ test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks
     );
     assert.equal((taskRows(html).get(id) ?? '').includes('Force full run'), false);
   }
-  const pollRowHtml = taskRows(html).get('poll') ?? '';
-  const pollActions = cell(pollRowHtml, 'task-actions');
-  assert.match(
-    pollActions,
-    /^<form class="task-run" method="post" action="\/admin\/tasks\/poll\/run"><button type="submit">Run now<\/button><label class="task-force"><input type="checkbox" name="force" value="on"> Force full run<\/label><\/form>$/,
-    'the poll row renders Run now plus an unchecked Force full run checkbox inside the form',
-  );
-  assert.equal(/\bchecked\b/.test(pollActions), false, 'the force checkbox is unchecked by default');
-  assert.equal((html.match(/name="force"/g) ?? []).length, 1, 'only the poll row has a force checkbox');
+  for (const id of ['poll', 'author-refresh']) {
+    const actions = cell(taskRows(html).get(id) ?? '', 'task-actions');
+    assert.match(
+      actions,
+      new RegExp(`^<form class="task-run" method="post" action="/admin/tasks/${id}/run"><button type="submit">Run now</button><label class="task-force"><input type="checkbox" name="force" value="on"> Force full run</label></form>$`),
+      `${id} row renders Run now plus an unchecked Force full run checkbox inside the form`,
+    );
+    assert.equal(/\bchecked\b/.test(actions), false, `${id}: the force checkbox is unchecked by default`);
+  }
+  assert.equal((html.match(/name="force"/g) ?? []).length, 2, 'the poll and author-refresh rows have force checkboxes');
   const avatarsRow = taskRows(html).get('avatars') ?? '';
   assert.equal(/<form\b|<button\b|<input\b/i.test(avatarsRow), false, 'disabled avatars has no trigger control');
   assert.equal(/<script\b/i.test(html), false);
-  assert.equal((html.match(/<input\b/g) ?? []).length, 1, 'the poll checkbox is the only input on the page');
+  assert.equal((html.match(/<input\b/g) ?? []).length, 2, 'the two force checkboxes are the only inputs on the page');
 
   // A trigger while the discovery fetch is blocked redirects before the pass finishes.
   holdDiscovery = true;
@@ -1610,7 +1611,7 @@ test('Run now on author-refresh wakes an ordinary pass: a due eligible author is
   const directory = newDirectory();
   const clock = new FakeClock(START);
   const waits = recordingWait();
-  const profile = {
+  let profile = {
     displayName: 'Bob B.',
     handle: '@bob@fake.example',
     profileUrl: 'https://fake.example/@bob',
@@ -1696,6 +1697,44 @@ test('Run now on author-refresh wakes an ordinary pass: a due eligible author is
   assert.ok(updated?.refresh.nextDueAt !== undefined);
   assert.ok(updated.refresh.nextDueAt.getTime() > clock.now().getTime(), 'normal bookkeeping wrote the next due time');
   assert.equal(after.nextDueAt, updated.refresh.nextDueAt.toISOString());
+
+  // A forced API trigger refreshes the not-due author carrying the unavailable
+  // mark and failure backoff, updating its profile and clearing the mark.
+  await service.repository.setAuthorRefreshState(author.id, {
+    ...updated.refresh,
+    nextDueAt: new Date(clock.now().getTime() + 48 * 60 * 60 * 1_000),
+    consecutiveFailures: 3,
+    lastError: 'temporary outage',
+    unavailableAt: new Date(clock.now().getTime() - 1_000),
+  });
+  profile = { ...profile, displayName: 'Bobby' };
+  clock.advance(1_000);
+  const forced = await runTaskWithBody(base, 'author-refresh', '{"force": true}');
+  assert.equal(forced.status, 202);
+  await waitFor(() => profileCalls === 2, 'the forced trigger to refresh the not-due unavailable author');
+  await waitFor(async () => {
+    const task = await taskOf(base, 'author-refresh');
+    return (
+      !task.running &&
+      !task.pendingWake &&
+      task.lastStartedAt === clock.now().toISOString() &&
+      task.nextCheckAt !== null
+    );
+  }, 'the forced author refresh pass to finish');
+  const forcedTask = await taskOf(base, 'author-refresh');
+  assert.equal(forcedTask.lastError, null);
+  assert.equal(forcedTask.lastSummary, '1 attempted, 1 succeeded, 0 failed, 0 deferred');
+  const forcedAuthor = await service.repository.getAuthor(author.id);
+  assert.equal(forcedAuthor?.displayName, 'Bobby');
+  assert.equal(forcedAuthor?.refresh.unavailableAt, undefined, 'forced success clears the unavailable mark');
+  assert.equal(forcedAuthor?.refresh.consecutiveFailures, 0);
+  assert.equal(forcedAuthor?.refresh.lastError, undefined);
+  assert.equal(forcedAuthor?.refresh.lastSuccessAt?.getTime(), clock.now().getTime());
+  assert.ok(
+    (forcedAuthor?.refresh.nextDueAt?.getTime() ?? 0) > clock.now().getTime(),
+    'normal bookkeeping wrote the next jittered due time',
+  );
+  assert.equal(forcedTask.nextDueAt, forcedAuthor?.refresh.nextDueAt?.toISOString());
 });
 
 test('Run now on avatars wakes an ordinary pass: a future job is skipped and a due job is processed', async (t) => {
@@ -1846,8 +1885,8 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and refus
   }
   await expectNoTrigger('non-boolean force');
 
-  // These enabled tasks have no force semantics yet: a forced request is refused, never treated as ordinary.
-  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+  // These enabled tasks have no force semantics: a forced request is refused, never treated as ordinary.
+  for (const id of ['delivery', 'discovery']) {
     const response = await runTaskWithBody(base, id, '{"force":true}');
     assert.equal(response.status, 400, `${id} refuses force`);
     assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
@@ -1895,12 +1934,23 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and refus
     await settled();
   }
 
+  // Author refresh supports force: its forced request is accepted and wakes its loop.
+  const forcedAuthor = await runTaskWithBody(base, 'author-refresh', '{"force":true}');
+  assert.equal(forcedAuthor.status, 202, await forcedAuthor.clone().text());
+  await waitFor(async () => {
+    const task = await taskOf(base, 'author-refresh');
+    return !task.running && !task.pendingWake;
+  }, 'the forced author-refresh pass to finish');
+
   const triggers = logger.entries.filter(
     (entry) => entry.level === 'info' && entry.message === 'task run requested',
   );
   assert.deepEqual(
     triggers.map((entry) => entry.data),
-    accepted.map((variant) => ({ taskId: 'poll', force: variant.force })),
+    [
+      ...accepted.map((variant) => ({ taskId: 'poll', force: variant.force })),
+      { taskId: 'author-refresh', force: true },
+    ],
     'the lifecycle log records the force flag of each accepted request',
   );
 });
@@ -2057,14 +2107,20 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
   const pageHtml = async (): Promise<string> =>
     (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
   const initial = await pageHtml();
-  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+  for (const id of ['delivery', 'discovery']) {
     const rowHtml = taskRows(initial).get(id) ?? '';
     assert.equal(rowHtml.includes('name="force"'), false, `${id} has no force checkbox`);
     assert.equal(rowHtml.includes('Force full run'), false, `${id} has no force label`);
   }
-  const initialPoll = cell(taskRows(initial).get('poll') ?? '', 'task-actions');
-  assert.match(initialPoll, /<form\b[^>]*action="\/admin\/tasks\/poll\/run"[^>]*>[\s\S]*<input\b[^>]*type="checkbox"[^>]*name="force"[^>]*>[\s\S]*Force full run[\s\S]*<\/form>/);
-  assert.equal(/\bchecked\b/.test(initialPoll), false, 'the checkbox starts unchecked');
+  for (const id of ['poll', 'author-refresh']) {
+    const initialRow = cell(taskRows(initial).get(id) ?? '', 'task-actions');
+    assert.match(
+      initialRow,
+      new RegExp(`<form\\b[^>]*action="/admin/tasks/${id}/run"[^>]*>[\\s\\S]*<input\\b[^>]*type="checkbox"[^>]*name="force"[^>]*>[\\s\\S]*Force full run[\\s\\S]*</form>`),
+      `${id} row has a force checkbox`,
+    );
+    assert.equal(/\bchecked\b/.test(initialRow), false, `${id}: the checkbox starts unchecked`);
+  }
 
   const postForm = async (id: string, body: string): Promise<Response> =>
     fetch(`${base}/admin/tasks/${id}/run`, {
@@ -2121,6 +2177,16 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
   assert.equal(siloCalls, 4, 'force=false stays ordinary');
   assert.equal((await taskOf(base, 'poll')).lastSummary, '0 polled');
 
+  // The author-refresh force checkbox posts and is accepted through the form route.
+  clock.advance(1_000);
+  const forcedAuthor = await postForm('author-refresh', 'force=on');
+  assert.equal(forcedAuthor.status, 303);
+  assert.equal(forcedAuthor.headers.get('location'), '/admin/tasks');
+  await waitFor(async () => {
+    const task = await taskOf(base, 'author-refresh');
+    return !task.running && !task.pendingWake;
+  }, 'the forced author-refresh form pass to finish');
+
   // The same unsupported-force error statuses apply to the form route.
   const unsupported = await postForm('delivery', 'force=on');
   assert.equal(unsupported.status, 400);
@@ -2142,6 +2208,7 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
       { taskId: 'poll', force: true },
       { taskId: 'poll', force: true },
       { taskId: 'poll', force: false },
+      { taskId: 'author-refresh', force: true },
     ],
     'every accepted HTML trigger is logged with its force flag, rejected ones are not',
   );

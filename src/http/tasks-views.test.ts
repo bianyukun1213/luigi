@@ -192,7 +192,8 @@ test('every enabled task row has a Run now form posting to the task run path und
   const html = renderTasksPage(
     [
       task({ id: 'poll', label: 'Account poll', forceSupported: true }),
-      task({ id: 'author-refresh', label: 'Author refresh' }),
+      task({ id: 'author-refresh', label: 'Author refresh', forceSupported: true }),
+      task({ id: 'delivery', label: 'Webmention delivery', kind: 'fixed' }),
       task({
         id: 'avatars',
         label: 'Avatar jobs',
@@ -219,46 +220,47 @@ test('every enabled task row has a Run now form posting to the task run path und
       /<button\b[^>]*type="submit"[^>]*>Run now<\/button>/,
       `${id} form has a Run now submit button`,
     );
-    if (id === 'poll') {
-      assert.match(
-        form[2] ?? '',
-        /<input\b[^>]*\btype="checkbox"[^>]*\bname="force"[^>]*>/,
-        'the poll row has a force checkbox inside its Run now form',
-      );
-      assert.match(plain(form[2] ?? ''), /Force full run/);
-      assert.equal(/\bchecked\b/.test(rowHtml), false, 'the force checkbox is unchecked by default');
-    } else {
-      assert.equal(/<input\b/i.test(rowHtml), false, `${id} has no checkbox or other input yet`);
-      assert.equal(rowHtml.includes('name="force"'), false, `${id} has no force control yet`);
-      assert.equal(rowHtml.includes('Force full run'), false, `${id} has no force label yet`);
-    }
+    assert.match(
+      form[2] ?? '',
+      /<input\b[^>]*\btype="checkbox"[^>]*\bname="force"[^>]*>/,
+      `${id} row has a force checkbox inside its Run now form`,
+    );
+    assert.match(plain(form[2] ?? ''), /Force full run/);
+    assert.equal(/\bchecked\b/.test(rowHtml), false, 'the force checkbox is unchecked by default');
   }
+
+  const delivery = row(html, 'delivery');
+  assert.equal(delivery.includes('name="force"'), false, 'a task without force support has no checkbox');
+  assert.equal(delivery.includes('Force full run'), false, 'a task without force support has no force label');
+  assert.equal(/<input\b/i.test(delivery), false, 'a task without force support has no input');
 
   const disabled = row(html, 'avatars');
   assert.equal(/<form\b|<button\b/i.test(disabled), false, 'a disabled task has no trigger control');
   assert.equal(html.includes('token'), false, 'the forms carry no token');
 });
 
-test('the Force full run checkbox appears on the poll row, stays unchecked on every render, and is absent from other task rows', () => {
+test('the Force full run checkbox appears on the poll and author-refresh rows, stays unchecked on every render, and is absent from rows without force support', () => {
   const render = (overrides: Partial<TaskView> = {}): string =>
     renderTasksPage(
       [
         task({ id: 'poll', label: 'Account poll', forceSupported: true, ...overrides }),
         task({ id: 'delivery', label: 'Webmention delivery', kind: 'fixed' }),
         task({ id: 'discovery', label: 'Own-site discovery', kind: 'fixed' }),
-        task({ id: 'author-refresh', label: 'Author refresh' }),
+        task({ id: 'author-refresh', label: 'Author refresh', forceSupported: true }),
       ],
       '/admin',
     );
 
   const idle = render();
-  const poll = row(idle, 'poll');
-  const form = /<form\b[^>]*>([\s\S]*?)<\/form>/.exec(poll)?.[1] ?? '';
-  assert.match(form, /<input\b[^>]*\btype="checkbox"[^>]*\bname="force"[^>]*>/);
-  assert.match(form, /<button\b[^>]*type="submit"[^>]*>Run now<\/button>/, 'the checkbox sits beside Run now');
-  assert.match(plain(form), /Force full run/);
-  assert.equal(/\bchecked\b/.test(poll), false, 'the checkbox starts unchecked');
-  assert.equal(/<input\b[^>]*\bchecked\b/.test(poll), false);
+  for (const id of ['poll', 'author-refresh']) {
+    const rowHtml = row(idle, id);
+    const form = /<form\b[^>]*>([\s\S]*?)<\/form>/.exec(rowHtml)?.[1] ?? '';
+    assert.match(form, /<input\b[^>]*\btype="checkbox"[^>]*\bname="force"[^>]*>/);
+    assert.match(form, /<button\b[^>]*type="submit"[^>]*>Run now<\/button>/, 'the checkbox sits beside Run now');
+    assert.match(plain(form), /Force full run/);
+    assert.equal(/\bchecked\b/.test(rowHtml), false, 'the checkbox starts unchecked');
+    assert.equal(/<input\b[^>]*\bchecked\b/.test(rowHtml), false);
+  }
 
   const queuedForced = render({ running: true, pendingWake: true, pendingForce: true });
   assert.equal(
@@ -269,7 +271,7 @@ test('the Force full run checkbox appears on the poll row, stays unchecked on ev
   const pending = render({ pendingWake: true, pendingForce: true });
   assert.equal(/\bchecked\b/.test(row(pending, 'poll')), false, 'every render starts unchecked');
 
-  for (const id of ['delivery', 'discovery', 'author-refresh']) {
+  for (const id of ['delivery', 'discovery']) {
     const rowHtml = row(idle, id);
     assert.equal(rowHtml.includes('name="force"'), false, `${id} has no force control`);
     assert.equal(rowHtml.includes('Force full run'), false, `${id} has no force label`);
@@ -282,10 +284,11 @@ test('a task row gets the force checkbox when its own descriptor flag is on', ()
     [
       task({ id: 'poll', label: 'Account poll', forceSupported: true }),
       task({ id: 'delivery', label: 'Webmention delivery', kind: 'fixed', forceSupported: true }),
+      task({ id: 'author-refresh', label: 'Author refresh', forceSupported: true }),
     ],
     '/admin',
   );
-  for (const id of ['poll', 'delivery']) {
+  for (const id of ['poll', 'delivery', 'author-refresh']) {
     assert.match(
       cell(row(html, id), 'task-actions'),
       /<input\b[^>]*\btype="checkbox"[^>]*\bname="force"[^>]*>/,

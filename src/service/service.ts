@@ -452,7 +452,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       id: 'author-refresh',
       label: 'Author refresh',
       enabled: true,
-      forceSupported: false,
+      forceSupported: true,
       kind: 'due-driven',
       intervalMs: authorRefreshIdleMs,
       loop: authorScheduler,
