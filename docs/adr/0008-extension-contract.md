@@ -21,6 +21,10 @@ may carry an optional native channel key, and the core owns blocklist policy.
 Amended by ADR-0021: normalized interactions may carry a stable author native
 id, and an extension may implement an optional author-profile lookup.
 
+Amended by ADR-0023: the account blocklist is the sole author-level refusal and
+the own-action check is removed. Non-public refusal remains a separate gate
+ahead of the blocklist.
+
 ## Context
 
 ADR-0002 fixed the split — the extension normalizes, the core interprets and delivers. This records the contract's actual shape, which was settled by five follow-on decisions about where individual judgements live.

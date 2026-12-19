@@ -297,7 +297,12 @@ export interface AuthorProfile {
  * thread are `fetchItems`' job.
  */
 export interface NormalizedInteraction {
-  /** Comparable to `SiloIdentity.accountId`, to drop the user's own actions. */
+  /**
+   * Stable comparable author identity: the core's key for author records,
+   * blocklist matching, deduplication and other identity comparisons. Supply
+   * it for every author, including the connected account's own public
+   * interactions, and leave author admission to the core's blocklist.
+   */
   readonly authorIdentity: string;
   /**
    * Optional stable native identifier of the author, unique within this

@@ -296,13 +296,20 @@ test('removing an entry lets a later observation of the same previously refused 
   assert.equal(transport.requests.length, 1);
 });
 
-test('non-public and own-action refusals keep their reasons and precedence over the blocklist', async () => {
+test('non-public refusal keeps its reason and precedence over the blocklist for every author, including the connected identity', async () => {
   const transport = new ScriptedTransport();
   const w = await walkthrough({
     items: [
       item({
         id: 'private-like',
         author: BOB,
+        channelKey: 'channel:ops',
+        isPublic: false,
+        links: [link(`${OWN}/post/1`)],
+      }),
+      item({
+        id: 'private-own-like',
+        author: ALICE,
         channelKey: 'channel:ops',
         isPublic: false,
         links: [link(`${OWN}/post/1`)],
@@ -320,7 +327,7 @@ test('non-public and own-action refusals keep their reasons and precedence over 
   await w.pipeline.blocklist.add({ scope: 'fake:channel:ops', authorIdentity: ALICE });
 
   const poll = await w.pipeline.recordPoll(w.account.id);
-  assert.equal(poll.suppressed, 2);
+  assert.equal(poll.suppressed, 3);
   assert.equal(poll.created, 0);
   assert.equal(transport.requests.length, 0);
 
@@ -328,16 +335,21 @@ test('non-public and own-action refusals keep their reasons and precedence over 
   const examinedFor = (id: string) => examined.find((entry) => entry.siloItemId === id);
   const reasonFor = (id: string): string | undefined => examinedFor(id)?.reason;
   assert.equal(reasonFor('private-like'), 'not public on the silo');
-  assert.equal(reasonFor('own-like'), "the user's own action");
-  for (const id of ['private-like', 'own-like']) {
+  assert.equal(reasonFor('private-own-like'), 'not public on the silo');
+  assert.equal(reasonFor('own-like'), 'author is blocklisted for this channel');
+  for (const id of ['private-like', 'private-own-like']) {
     const entry = examinedFor(id);
     assert.ok(entry !== undefined, `an examined explanation for ${id}`);
     assert.equal(
       'channelScope' in entry,
       false,
-      `the existing refusal explanation for ${id} carries no channelScope`,
+      `the non-public refusal explanation for ${id} carries no channelScope`,
     );
   }
+  const ownExamined = examinedFor('own-like');
+  assert.ok(ownExamined !== undefined);
+  assert.equal(ownExamined.channelScope, 'fake:channel:ops');
+  assert.equal(ownExamined.authorIdentity, ALICE);
 
   const refusalLogs = w.logger.entries.filter(
     (entry) => entry.message === 'interaction produces no Webmention',
@@ -348,14 +360,104 @@ test('non-public and own-action refusals keep their reasons and precedence over 
     return found;
   };
   assert.equal(fields(logFor('private-like'))['reason'], 'not public on the silo');
-  assert.equal(fields(logFor('own-like'))['reason'], "the user's own action");
-  for (const id of ['private-like', 'own-like']) {
+  assert.equal(fields(logFor('private-own-like'))['reason'], 'not public on the silo');
+  assert.equal(fields(logFor('own-like'))['reason'], 'author is blocklisted for this channel');
+  assert.equal(fields(logFor('own-like'))['channelScope'], 'fake:channel:ops');
+  for (const id of ['private-like', 'private-own-like']) {
     assert.equal(
       'channelScope' in fields(logFor(id)),
       false,
-      `the existing refusal log for ${id} carries no channelScope`,
+      `the non-public refusal log for ${id} carries no channelScope`,
     );
   }
+  assert.equal(JSON.stringify(examined).includes('own action'), false);
+  assert.equal(JSON.stringify(refusalLogs).includes('own action'), false);
+});
+
+test('the connected identity is admitted without an entry, refused through the blocklist with its scope when listed, and stays live once recorded', async () => {
+  const transport = new ScriptedTransport();
+  const selfItem = (id: string, post: string, body: string) =>
+    item({
+      id,
+      author: ALICE,
+      nativeId: 'alice-native',
+      channelKey: 'channel:ops',
+      links: [link(`${OWN}/${post}`)],
+      body,
+    });
+  const w = await walkthrough({
+    items: [selfItem('self-like-1', 'post/1', 'first body')],
+    transport,
+  });
+
+  const first = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(first.created, 1);
+  assert.equal(first.suppressed, 0);
+  assert.equal(transport.requests.length, 1);
+  const recorded = await w.repo.findInteractionBySiloItem(w.account.id, 'self-like-1');
+  assert.ok(recorded !== undefined);
+  const page = first.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const beforeTargets = await w.repo.listTargets(page.id);
+  const author = await w.repo.findAuthorByNativeId('fake', 'alice-native');
+  assert.ok(author !== undefined);
+  assert.equal(author.authorIdentity, ALICE);
+
+  await w.pipeline.blocklist.add({ scope: 'fake:channel:ops', authorIdentity: ALICE });
+
+  // Adding the entry leaves the recorded interaction, its page and delivery alone.
+  assert.deepEqual(await w.repo.findInteractionBySiloItem(w.account.id, 'self-like-1'), recorded);
+  assert.deepEqual(await w.repo.listTargets(page.id), beforeTargets);
+  assert.equal(transport.requests.length, 1);
+
+  // A new observation of the listed author is refused through the blocklist gate,
+  // carrying the ordinary reason and channel scope.
+  w.extension.setItems([
+    selfItem('self-like-1', 'post/1', 'first body'),
+    selfItem('self-like-2', 'post/2', 'second body'),
+  ]);
+  const blocked = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(blocked.created, 0);
+  assert.equal(blocked.unchanged, 1);
+  assert.equal(blocked.suppressed, 1);
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'self-like-2'), undefined);
+  assert.equal(transport.requests.length, 1);
+
+  const examined = w.pipeline.examinedWithoutWebmention();
+  assert.equal(examined.length, 1);
+  assert.equal(examined[0]?.siloItemId, 'self-like-2');
+  assert.equal(examined[0]?.authorIdentity, ALICE);
+  assert.equal(examined[0]?.reason, 'author is blocklisted for this channel');
+  assert.equal(examined[0]?.channelScope, 'fake:channel:ops');
+  const refused = one(w.logger.entries, 'interaction produces no Webmention');
+  assert.equal(fields(refused)['siloItemId'], 'self-like-2');
+  assert.equal(fields(refused)['authorIdentity'], ALICE);
+  assert.equal(fields(refused)['reason'], 'author is blocklisted for this channel');
+  assert.equal(fields(refused)['channelScope'], 'fake:channel:ops');
+  assert.equal(JSON.stringify(examined).includes('own action'), false);
+  assert.equal(JSON.stringify(w.logger.entries).includes('own action'), false);
+
+  // The already-recorded interaction keeps updating and delivering normally.
+  w.extension.setItems([selfItem('self-like-1', 'post/1', 'edited body')]);
+  const edited = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(edited.created, 0);
+  assert.equal(edited.updated, 1);
+  assert.equal(edited.suppressed, 0);
+  assert.equal((await w.repo.getInteraction(recorded.id))?.body, 'edited body');
+  assert.equal(transport.requests.length, 2);
+
+  // Removing the entry lets a later new observation of that author propagate.
+  assert.equal(
+    await w.pipeline.blocklist.remove({ scope: 'fake:channel:ops', authorIdentity: ALICE }),
+    true,
+  );
+  w.extension.setItems([selfItem('self-like-2', 'post/2', 'second body')]);
+  const allowed = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(allowed.created, 1);
+  assert.equal(allowed.suppressed, 0);
+  assert.ok((await w.repo.findInteractionBySiloItem(w.account.id, 'self-like-2')) !== undefined);
+  assert.equal(transport.requests.length, 3);
+  assert.deepEqual(w.pipeline.examinedWithoutWebmention(), []);
 });
 
 test('an interaction without a native channel key is blocked by its account-scoped entry', async () => {

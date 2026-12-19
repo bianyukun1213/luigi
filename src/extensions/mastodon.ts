@@ -356,12 +356,12 @@ export function mastodonExtension(
       if (avatars !== undefined) {
         for (const [itemId, entry] of [...items.entries()]) {
           const item = entry.item;
-          // Only items that can still propagate receive optional avatar work.
-          // A nested reply classifies as nothing and must cost no lookup or
-          // download.
-          if (!mastodonCanPropagate(item, identity)) continue;
+          // Only items classified as interactions receive optional avatar
+          // work. A nested reply classifies as nothing and must cost no lookup
+          // or download. Non-public items are still candidates here; the core
+          // refuses them later.
+          if (!isAvatarCandidate(item, identity)) continue;
           const account = item.kind === 'status' ? item.status.account : item.actor;
-          if (isOwnAccount(account, accountHost, identity)) continue;
           const avatar = await avatars.resolve(account);
           if (avatar !== undefined) {
             items.set(itemId, { itemId: entry.itemId, item: { ...item, avatar } });
@@ -407,11 +407,7 @@ export function mastodonExtension(
           return mastodonAuthorIdentity(entry, host) === parsedReaction.actorIdentity;
         });
         if (actor === undefined) return { kind: 'deleted' };
-        const accountHost = hostFromIdentity(identity, instanceHost);
-        const avatar =
-          avatars === undefined || isOwnAccount(actor, accountHost, identity)
-            ? undefined
-            : await avatars.resolve(actor);
+        const avatar = avatars === undefined ? undefined : await avatars.resolve(actor);
         return {
           kind: 'ok',
           item: {
@@ -447,12 +443,11 @@ export function mastodonExtension(
         subjectStatus = subject.status;
       }
       const item: MastodonItem = { kind: 'status', status, subject: subjectStatus };
-      // Optional avatar resolution applies only to items that can still
-      // propagate under the direct-comment rule.
+      // Optional avatar resolution follows the same candidate rule as the
+      // poll: classified interactions other than own posts, including
+      // non-public items that the core refuses later.
       const avatar =
-        avatars === undefined ||
-        isOwnAccount(status.account, accountHost, identity) ||
-        !mastodonCanPropagate(item, identity)
+        avatars === undefined || !isAvatarCandidate(item, identity)
           ? undefined
           : await avatars.resolve(status.account);
       return {
@@ -604,11 +599,13 @@ export function mastodonClassify(
 }
 
 /**
- * Whether an item can still propagate under the direct-comment rule. Only
- * these items are eligible for optional avatar resolution.
+ * Whether an item is classified as an interaction that may carry an optional
+ * avatar. This gates avatar work only: it ignores visibility, which the core
+ * refuses separately and later.
  */
-function mastodonCanPropagate(item: MastodonItem, identity: SiloIdentity): boolean {
-  return mastodonClassify(item, identity) !== null;
+function isAvatarCandidate(item: MastodonItem, identity: SiloIdentity): boolean {
+  const classification = mastodonClassify(item, identity);
+  return classification !== null && classification !== 'own-post';
 }
 
 /**
@@ -716,14 +713,6 @@ export function mastodonAvatarCandidates(account: MastodonAccount): string[] {
     if (url !== undefined && !candidates.includes(url)) candidates.push(url);
   }
   return candidates;
-}
-
-function isOwnAccount(
-  account: MastodonAccount,
-  accountHost: string,
-  identity: SiloIdentity,
-): boolean {
-  return mastodonAuthorIdentity(account, accountHost) === identity.accountId.toLowerCase();
 }
 
 type AvatarDownloadOutcome =

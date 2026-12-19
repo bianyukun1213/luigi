@@ -405,7 +405,7 @@ export function telegramExtension(
       // photo lookup or download failure leaves the item's text profile intact
       // and never fails the poll. Text profiles are independent of this flag.
       if (ctx.avatarsEnabled === true) {
-        const avatars = createTelegramAvatarResolver(ctx, apiBase, credential, identity);
+        const avatars = createTelegramAvatarResolver(ctx, apiBase, credential);
         for (const [key, entry] of [...items.entries()]) {
           if (entry.item.kind !== 'comment' || !entry.item.direct) continue;
           const avatar = await avatars.resolve(entry.item.message);
@@ -1698,7 +1698,6 @@ function createTelegramAvatarResolver(
   ctx: ExtensionContext,
   apiBase: string,
   credential: string,
-  identity: SiloIdentity,
 ): TelegramAvatarResolver {
   const byUser = new Map<number, Promise<AuthorAvatar | undefined>>();
   const byChatPhoto = new Map<string, Promise<AuthorAvatar | undefined>>();
@@ -1720,9 +1719,6 @@ function createTelegramAvatarResolver(
       const from = message.from;
       if (isRecord(from) && isSafeInteger(from.id)) {
         const userId = from.id;
-        // The bot's own comments are the user's own actions and produce no
-        // source page, so no profile photo is fetched for them.
-        if (telegramAccountId(userId) === identity.accountId) return Promise.resolve(undefined);
         let pending = byUser.get(userId);
         if (pending === undefined) {
           pending = toAvatar(

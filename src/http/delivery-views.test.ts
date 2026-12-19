@@ -159,7 +159,7 @@ test('an interaction view lists each target with state, attempts, last reason or
 });
 
 test('an interaction that was examined and produced no Webmention has a visible explanation', async (t) => {
-  const { w, base, cookie } = await viewsFixture(t, {
+  const { w, base, cookie, transport } = await viewsFixture(t, {
     items: [
       item({
         id: 'outside-1',
@@ -173,7 +173,7 @@ test('an interaction that was examined and produced no Webmention has a visible 
         links: [link('https://own.example/post/1')],
       }),
       item({
-        id: 'own-action-1',
+        id: 'connected-like-1',
         classified: 'like-of',
         author: '@alice@fake.example',
         links: [link('https://own.example/post/1')],
@@ -182,9 +182,26 @@ test('an interaction that was examined and produced no Webmention has a visible 
   });
 
   const records = await w.repo.listInteractions(w.account.id);
-  assert.equal(records.length, 1, 'the refused interactions still get no stored record');
-  const outside = records[0];
+  assert.equal(records.length, 2, 'the private observation still gets no stored record');
+  const outside = records.find((record) => record.siloItemId === 'outside-1');
   assert.ok(outside !== undefined);
+  const connectedLike = records.find((record) => record.siloItemId === 'connected-like-1');
+  assert.ok(
+    connectedLike !== undefined,
+    'the public interaction by the connected identity is recorded like any other author',
+  );
+  assert.equal(connectedLike.kind, 'like-of');
+  assert.equal(connectedLike.authorIdentity, '@alice@fake.example');
+  const connectedLikePage = await w.repo.findSourcePageByInteraction(connectedLike.id);
+  assert.ok(connectedLikePage !== undefined);
+  assert.deepEqual(
+    (await w.repo.listTargets(connectedLikePage.id)).map((target) => target.targetUrl),
+    ['https://own.example/post/1'],
+  );
+  assert.equal(
+    transport.requests.some((request) => request.target === 'https://own.example/post/1'),
+    true,
+  );
 
   const detail = await getHtml(base, `/admin/interactions/${outside.id}`, cookie);
   assert.match(detail, /produced no Webmention/i);
@@ -193,11 +210,19 @@ test('an interaction that was examined and produced no Webmention has a visible 
 
   const list = await getHtml(base, '/admin/interactions', cookie);
   assert.match(list, /produced no Webmention/i);
-  for (const reason of ['not public on the silo', "the user's own action"]) {
-    assert.ok(list.includes(reason), `the list explains the refusal: ${reason}`);
-  }
-  assert.ok(list.includes('private-1'));
-  assert.ok(list.includes('own-action-1'));
+  assert.ok(list.includes('not public on the silo'), 'the list explains the non-public refusal');
+  assert.equal(list.includes("the user's own action"), false);
+  assert.ok(list.includes('data-silo-item-id="private-1"'));
+  assert.equal(
+    list.includes('data-silo-item-id="connected-like-1"'),
+    false,
+    'an admitted interaction by the connected identity is not in the examined window',
+  );
+  assert.ok(list.includes('connected-like-1'), 'its recorded interaction row is listed');
+  assert.deepEqual(
+    w.pipeline.examinedWithoutWebmention().map((entry) => [entry.siloItemId, entry.reason]),
+    [['private-1', 'not public on the silo']],
+  );
   const landing = await getHtml(base, '/admin', cookie);
   assert.equal(
     landing.includes('not public on the silo'),

@@ -24,6 +24,8 @@ export function referenceClassify(item: ReferenceItem, identity: SiloIdentity): 
 
 The core rejects any value outside the closed table with `InvalidClassificationError` and renders nothing. The hostile fixture declares `quote-of`; the test shows that the rejection leaves no record and sends nothing. Return `null` for items with nothing to propagate, and let the core decide what `isPublic` implies.
 
+`own-post` is the structural classification for a top-level post fetched as a discussion subject: it is stored as context and never becomes a source page. It is not an author-admission rule. Report a public interaction authored by the connected account or bot exactly as you report any other author's; the core's account blocklist is the only author-level refusal, and extensions do not apply their own author filter.
+
 Exercised by: “the reference fixture maps recorded API items with pure classify and normalize” and “the hostile fixture type outside the closed vocabulary is rejected before rendering”.
 
 ## 2. Declare the credential flow, capabilities, bounds, and error mapping
@@ -64,9 +66,11 @@ export type AuthorAvatar =
   | { readonly kind: 'descriptor'; readonly descriptor: string };
 ```
 
-Every value is untrusted silo text: the core trims and escapes it when rendering. Omit missing values so the source page can fall through display name, handle, then author identity for the visible name and page title. The `authorIdentity` used for own-action detection and matching stays unchanged.
+Every value is untrusted silo text: the core trims and escapes it when rendering. Omit missing values so the source page can fall through display name, handle, then author identity for the visible name and page title. `authorIdentity` is the stable comparable key the core uses for author records, blocklist matching, deduplication and other identity comparisons; its value stays unchanged when presentation fields change.
 
 `normalize` must remain pure and synchronous. Download avatar candidate bytes during `fetchItems` or `fetchItem`, using only `ctx.fetch` so the core's timeouts, redirects, response ceiling and address or proxy routing apply, then carry the result on the item into normalization. Do this avatar work only while `ctx.avatarsEnabled === true`; otherwise skip every avatar request while still mapping the text profile. A temporary download failure can be carried as a small retry descriptor instead of failing the poll or blocking Webmention delivery. A missing, invalid or oversized image leaves only the avatar absent; the text profile remains. Profile data is a per-interaction snapshot, and a profile-only change refreshes the page bytes and ETag without triggering Webmention redelivery.
+
+Avatar and profile resolution follows the same path for every author, including the connected account and the Telegram bot. Do not skip it because an author identity matches the connected identity.
 
 A descriptor is extension-owned and stored durably with the interaction's avatar job. Keep it small and credential-free: a public URL, or a silo-native user or file identifier the extension can resolve again. Never put a bearer credential, access token, bot token or a token-bearing download URL in a descriptor, job, log entry, error message or page. Errors thrown from fetch or avatar code must be redacted the same way.
 
@@ -115,7 +119,7 @@ A normalized interaction may carry an optional `channelKey`: the extension's sta
 
 Telegram supplies `channel:<channelChatId>` from the subject channel post's channel chat id. Every comment in that channel's linked discussion group, including nested replies, carries the same key as the channel post, so all of them share the scope `telegram:channel:-1001111`. A bot serving several channels gives each channel its own key. Mastodon omits the key, so its scope is the account's stable identity such as `mastodon:mastodon:instance.example:123`; an aliased extension such as `mastodon-work` gives the distinct scope `mastodon-work:mastodon:instance.example:123`.
 
-The core owns blocklist policy. Extensions do not read or write blocklists, do not filter their own items, and receive no blocklist capability in this change. Keep reporting `isPublic` as the silo sees it: the core refuses a blocked author's newly observed interaction after the existing non-public and own-action checks and before creating any record, source page, or target. Existing recorded interactions stay untouched by a later block.
+The core owns blocklist policy, and the account blocklist is its only author-level admission rule. Extensions do not read or write blocklists, do not filter their own items by author, and receive no blocklist capability. Report the connected identity's public interactions exactly as any other author's, and leave author admission to the core: keep only the silo's structural rules, such as classifying a top-level own post as `own-post` and a direct comment as `in-reply-to`. Keep reporting `isPublic` as the silo sees it: classification, non-public refusal and Telegram direct-comment eligibility are separate gates, and the core then refuses a blocked author's newly observed interaction before creating any record, source page, author record, avatar job, or target. Existing recorded interactions stay untouched by a later block.
 
 ## 4. Register it
 
