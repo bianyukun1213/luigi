@@ -616,6 +616,18 @@ export interface Repository {
   addBlocklistEntryIfAbsent(key: BlocklistEntryKey): Promise<AddBlocklistEntryResult>;
   /** Remove the entry; the result is whether a row existed. */
   removeBlocklistEntry(key: BlocklistEntryKey): Promise<boolean>;
+  /**
+   * Atomically remove every entry of one extension for one exact author
+   * identity: the extension-wide `*` entry and every per-channel entry, with
+   * no other author, differently-cased identity or extension selected. Returns
+   * the removed rows in listing order (empty when nothing matched). The
+   * existence check and deletion are one serialized write / transaction, so a
+   * concurrent write cannot interleave and leave a partial result.
+   */
+  removeAllBlocklistEntriesForExtensionAuthor(
+    extensionId: string,
+    authorIdentity: string,
+  ): Promise<AccountBlocklistEntryRecord[]>;
   /** Whether the exact `(extensionId, channelKey, authorIdentity)` tuple is present. */
   isBlocklisted(key: BlocklistEntryKey): Promise<boolean>;
   /**

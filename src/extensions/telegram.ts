@@ -991,12 +991,10 @@ async function telegramCommandRequest(
   const needsUsername = commandTokenMayCarryBotUsername(tokens[0] ?? '');
   const username = needsUsername ? await botUsername() : undefined;
   const verb = recognizedTelegramCommandVerb(tokens, username);
-  // Ticket #3 implements the disable request only. `/webmention on` and every
-  // other private text stay silent and are consumed without a state change.
-  if (verb !== 'off') return undefined;
+  if (verb === undefined) return undefined;
   return {
     authorIdentity: telegramAccountId(message.from.id),
-    intent: 'disable',
+    intent: verb === 'off' ? 'disable' : 'enable',
     replyRef: telegramCommandReplyRef(message.chat.id, message.from.language_code),
   };
 }

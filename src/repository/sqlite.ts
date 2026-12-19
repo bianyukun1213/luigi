@@ -1137,6 +1137,31 @@ export class SqliteRepository implements Repository {
     });
   }
 
+  async removeAllBlocklistEntriesForExtensionAuthor(
+    extensionId: string,
+    authorIdentity: string,
+  ): Promise<AccountBlocklistEntryRecord[]> {
+    return this.#write(() => {
+      const removed = this.#all(
+        `SELECT * FROM account_blocklist
+          WHERE extension_id = ? AND author_identity = ?`,
+        extensionId,
+        authorIdentity,
+      )
+        .map(toAccountBlocklistEntry)
+        .sort(compareAccountBlocklistEntries);
+      if (removed.length > 0) {
+        this.#db
+          .prepare(
+            `DELETE FROM account_blocklist
+              WHERE extension_id = ? AND author_identity = ?`,
+          )
+          .run(extensionId, authorIdentity);
+      }
+      return removed;
+    });
+  }
+
   async isBlocklisted(key: BlocklistEntryKey): Promise<boolean> {
     const row = this.#one(
       `SELECT 1 AS present FROM account_blocklist

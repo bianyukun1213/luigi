@@ -179,8 +179,8 @@ keys:
 character and fit Telegram's 4096-character message limit. Missing, blank,
 wrong-typed, unknown or overlong values fail startup with a
 `ConfigurationError` naming the complete path, including the language block and
-field. `webmentionEnabled` and `webmentionAlreadyEnabled` are required now even
-though only the two off replies are sent by this version. No default wording
+field. `webmentionEnabled` and `webmentionAlreadyEnabled` are the confirmations
+for `/webmention on`; all four outcome replies are used. No default wording
 exists in code: configured strings are stored and sent verbatim. Text and
 language changes take effect after restart.
 
@@ -520,12 +520,19 @@ problem.
 ### Telegram private-chat commands
 
 A real Telegram user can send the bot a newly sent, non-forwarded private
-message containing `/webmention off` to add their own canonical author identity
-(`telegram:<numeric user id>`) as an extension-wide `telegram:*` entry. The
-command operates the same account blocklist as the admin page, API and CLI; no
-separate author preference is stored. An operator can use the command for their
-own Telegram author identity, and `/webmention off` removes nothing: existing
-per-channel entries remain, while a new `telegram:*` row is added.
+message containing `/webmention off` or `/webmention on`. Both commands use the
+sender's own canonical author identity (`telegram:<numeric user id>`) and
+operate the same account blocklist as the admin page, API and CLI; no separate
+author preference is stored. An operator can use the commands for their own
+Telegram author identity. `/webmention off` adds the extension-wide
+`telegram:*` entry when it is absent and leaves existing per-channel entries in
+place; when only per-channel entries exist it still adds the wildcard and
+reports newly disabled. `/webmention on` removes the author's `telegram:*` row
+and every per-channel Telegram row with the same exact author identity in one
+atomic transition. Operator-added entries are ordinary rows with no origin or
+provenance, so `/webmention on` removes them exactly like command-added ones.
+Other authors, other extensions such as Mastodon, and the sender's other or
+differently-cased identities are untouched.
 
 Only a `message` in a private chat from a real, non-bot `from` user and not
 forwarded is eligible. `edited_message`, group and channel messages,
@@ -539,56 +546,68 @@ whitespace and split on whitespace; exactly two tokens are required. The first
 is `/webmention`, optionally with Telegram's attached bot suffix
 `/webmention@<username>`; the suffix must match the username returned by this
 bot's `getMe` call, ASCII case-insensitively, and a bot without a username
-accepts only the bare form. The second token is `off` (or `on`, reserved for a
-later release), also ASCII case-insensitively. Surrounding whitespace and
-repeated separators are tolerated. Wrong bot suffixes, a suffix on the
-argument, extra tokens, punctuation, abbreviations, translated verbs and every
-other private text are invalid: they are consumed silently with no reply and
-no state change. There is no help, usage or error message. This version
-implements `/webmention off`; `/webmention on` is currently silent, and menu
-registration and optional language blocks are not implemented yet.
+accepts only the bare form. The second token is `off` or `on`, also ASCII
+case-insensitively. Surrounding whitespace and repeated separators are
+tolerated. Wrong bot suffixes, a suffix on the argument, extra tokens,
+punctuation, abbreviations, translated verbs and every other private text are
+invalid: they are consumed silently with no reply and no state change. There is
+no help, usage or error message. Menu registration and optional language blocks
+are not implemented yet; the required reply keys for both commands exist now.
 
-The core applies the transition in Telegram `update_id` order as it consumes
+The core applies each transition in Telegram `update_id` order as it consumes
 the poll's ordered stream. `/webmention off` atomically checks for the sender's
 own `telegram:*` row and inserts it when absent. Creating the row returns
 `newlyDisabled`; an existing `telegram:*` row returns `alreadyDisabled` without
 rewriting it, preserving its original creation time. Per-channel entries do not
-count as globally disabled. Other authors, other extensions and the sender's
-other identities are untouched. Within one poll, a comment that precedes the
-command is evaluated under the old state and may be admitted; a comment after
-the command is refused. A later command never retroactively affects an earlier
-item.
+count as globally disabled. `/webmention on` atomically deletes the sender's
+`telegram:*` row and every per-channel row under Telegram with the exact same
+author identity. Removing at least one row returns `newlyEnabled`; having no
+Telegram row returns `alreadyEnabled` with no write. The existence check and
+removal are one transition, so a concurrent operator write cannot leave a
+partial result. Other authors, other extensions and the sender's other
+identities are untouched, and entries cover every Telegram bot connection and
+every channel tracked by this instance. Within one poll, a comment that
+precedes a command is evaluated under the old state and may be admitted; a
+comment after that command sees its effect. A batch containing `/webmention
+off` then `/webmention on` applies both in order: a comment before `off` can be
+admitted, one between the commands is refused, and one after `on` is admitted.
+A later command never retroactively affects an earlier item, and the final
+state of a batch is never applied retroactively to earlier comments.
 
 After the transition returns, the Telegram extension sends exactly one
-`sendMessage` to the private sender: `webmentionDisabled` after a new row is
-created, `webmentionAlreadyDisabled` when the row already existed. The
+`sendMessage` to the private sender: `webmentionDisabled` after a new wildcard
+is created, `webmentionAlreadyDisabled` when the wildcard already existed,
+`webmentionEnabled` when at least one Telegram row was removed, and
+`webmentionAlreadyEnabled` when the author had no Telegram row to remove. The
 configured text is sent verbatim as plain text, with newlines preserved and no
 `parse_mode`, markup interpretation, interpolation or generated prefix or
 suffix; the reply does not quote the instruction. The confirmation is best
-effort. A network error, rate limit or Bot API error from `sendMessage` is
-caught and logged as a token-redacted warning; the committed blocklist entry
-stays, the update is consumed, later work in the batch continues and there is
-no automatic retry. Repeating the command sends a fresh confirmation for the
-current state (`webmentionAlreadyDisabled` after a lost confirmation). A
-blocklist transition failure is different: it is not swallowed, no confirmation
-is sent, the update's cursor is not saved, and the next poll reads the update
-again. A crash or failed cursor save after a committed transition can replay
-the command and produce an additional already-in-state confirmation;
-confirmations are at-least-once and there is no durable outgoing-message
-queue.
+effort for both commands. A network error, rate limit or Bot API error from
+`sendMessage` is caught and logged as a token-redacted warning; the committed
+blocklist change stays, the update is consumed, later work in the batch
+continues and there is no automatic retry. Repeating either command sends a
+fresh confirmation for the current state (`webmentionAlreadyDisabled` or
+`webmentionAlreadyEnabled` after a lost confirmation). A blocklist transition
+failure is different: it is not swallowed, no confirmation is sent, the
+update's cursor is not saved, and the next poll reads the update again. A crash
+or failed cursor save after a committed transition can replay the command and
+produce an additional already-in-state confirmation; confirmations are
+at-least-once and there is no durable outgoing-message queue.
 
-The effect is prospective, exactly like operator-managed entries. Already
-recorded interactions keep their source pages, ETags, targets and delivery
-states; pending retries, edit-triggered redelivery and manual resends continue.
-Refused observations create no interaction, page, target, author record, avatar
-job or Webmention, and nothing is backfilled. Entries survive disconnection,
-reconnection, token replacement and service restart, and cover Telegram
-channels tracked later.
+The effect is prospective for both commands, exactly like operator-managed
+entries. Already recorded interactions keep their source pages, ETags, targets
+and delivery states; pending retries, edit-triggered redelivery and manual
+resends continue. Refused observations create no interaction, page, target,
+author record, avatar job or Webmention. Re-enabling admits only newly
+observed comments: comments refused while the author was off are not
+backfilled, and Telegram updates already consumed are not replayed. Entries
+and their removal survive disconnection, reconnection, token replacement and
+service restart, and `/webmention off` covers Telegram channels tracked later.
 
-Structured logs may name the author identity, outcome, scope and affected
-entry, but never the raw private-message text, configured confirmation text or
-bot token. The confirmation failure warning uses the extension's existing token
-redaction for Bot API diagnostics.
+Structured logs may name the author identity, outcome, scope and affected or
+removed entries, but never the raw private-message text, configured
+confirmation text or bot token. The confirmation failure warning uses the
+extension's existing token redaction for Bot API diagnostics.
 
 ### Suppressing your own interactions
 
@@ -1163,14 +1182,15 @@ The operational events are:
   `channelKey: "*"`. Duplicate adds and
   missing removals are no-ops that emit no lifecycle event.
   An applied private-chat command logs `account blocklist control applied` with
-  the author identity, `intent: "disable"`, `outcome` (`newlyDisabled` or
-  `alreadyDisabled`), `created`, `channelScope: "telegram:*"` and the stored
-  entry; the pipeline also logs `account control event applied` with the
-  account, author identity, intent, outcome and extension-wide scope. A
-  confirmation that cannot be sent logs the `warn` event `Telegram command
-  confirmation failed` with the author identity, outcome and token-redacted
-  Bot API diagnostic. Neither event contains raw private-message text or
-  configured reply text.
+  the author identity, `intent` (`"disable"` or `"enable"`), `outcome`
+  (`newlyDisabled`, `alreadyDisabled`, `newlyEnabled` or `alreadyEnabled`),
+  `channelScope: "telegram:*"`, and the stored `entry` with `created` for
+  disable or the `removed` entries for enable; the pipeline also logs `account
+  control event applied` with the account, author identity, intent, outcome
+  and extension-wide scope. A confirmation that cannot be sent logs the `warn`
+  event `Telegram command confirmation failed` with the author identity,
+  outcome and token-redacted Bot API diagnostic. Neither event contains raw
+  private-message text or configured reply text.
 - **Delivery attempts.** Every attempt ends with an `info` event named
   `delivery attempt`. It carries `targetId`, source-page id/opaque id/source
   URL, `targetUrl`, `previousState`, `state`, `attempts`, `endpoint`,

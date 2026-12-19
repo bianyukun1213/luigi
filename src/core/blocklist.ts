@@ -121,6 +121,12 @@ export interface DisableAccountResult {
   readonly entry: AccountBlocklistEntryRecord;
 }
 
+export interface EnableAccountResult {
+  readonly outcome: 'newlyEnabled' | 'alreadyEnabled';
+  /** Every entry this call removed, in repository listing order. */
+  readonly removed: readonly AccountBlocklistEntryRecord[];
+}
+
 export interface AddBlocklistEntryOptions {
   /**
    * Runs after input validation and before any write. Management policy (for
@@ -232,16 +238,7 @@ export class BlocklistService {
    * extensions and the author's other silo identities are never selected.
    */
   async disableAccount(extensionId: string, authorIdentity: string): Promise<DisableAccountResult> {
-    if (
-      typeof extensionId !== 'string' ||
-      extensionId.trim() === '' ||
-      /\s/.test(extensionId) ||
-      extensionId.includes(':')
-    ) {
-      throw new BlocklistValidationError(
-        'extensionId must be a non-empty extension id without whitespace or a colon',
-      );
-    }
+    validateControlExtensionId(extensionId);
     const key = validateEntryInput({ scope: `${extensionId}:*`, authorIdentity });
     this.#validateScopeSupport(key.scope);
     const { entry, created } = await this.#repo.addBlocklistEntryIfAbsent(key);
@@ -265,6 +262,40 @@ export class BlocklistService {
   }
 
   /**
+   * Apply the enable transition for one author of one extension: atomically
+   * delete the reserved `*` entry together with every per-channel entry for
+   * that exact extension and author identity. Removing at least one row
+   * reports `newlyEnabled`; having no row reports `alreadyEnabled` with no
+   * write. Operator-added rows are ordinary rows and are removed the same way.
+   * Other authors, other identities and other extensions are never selected.
+   */
+  async enableAccount(extensionId: string, authorIdentity: string): Promise<EnableAccountResult> {
+    validateControlExtensionId(extensionId);
+    const key = validateEntryInput({ scope: `${extensionId}:*`, authorIdentity });
+    this.#validateScopeSupport(key.scope);
+    const removed = await this.#repo.removeAllBlocklistEntriesForExtensionAuthor(
+      extensionId,
+      key.authorIdentity,
+    );
+    const outcome = removed.length > 0 ? 'newlyEnabled' : 'alreadyEnabled';
+    this.#logger.info('account blocklist control applied', {
+      extensionId,
+      channelScope: formatChannelScope(key.scope),
+      authorIdentity: key.authorIdentity,
+      intent: 'enable',
+      outcome,
+      removed: removed.map((entry) => ({
+        scope: formatChannelScope(entry.scope),
+        extensionId: entry.scope.extensionId,
+        channelKey: entry.scope.channelKey,
+        authorIdentity: entry.authorIdentity,
+        createdAt: entry.createdAt.toISOString(),
+      })),
+    });
+    return { outcome, removed };
+  }
+
+  /**
    * Only an extension that declares extension-wide blocklist support accepts
    * the reserved channel key `*` as management input. Other wildcard input is
    * rejected through the ordinary validation error, before any read or write.
@@ -281,6 +312,19 @@ export class BlocklistService {
 
 function scopeFilter(scope: ChannelScope): ListAccountBlocklistOptions {
   return { extensionId: scope.extensionId, channelKey: scope.channelKey };
+}
+
+function validateControlExtensionId(extensionId: string): void {
+  if (
+    typeof extensionId !== 'string' ||
+    extensionId.trim() === '' ||
+    /\s/.test(extensionId) ||
+    extensionId.includes(':')
+  ) {
+    throw new BlocklistValidationError(
+      'extensionId must be a non-empty extension id without whitespace or a colon',
+    );
+  }
 }
 
 function validateEntryInput(input: BlocklistEntryInput): BlocklistEntryKey {

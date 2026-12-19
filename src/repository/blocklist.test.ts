@@ -375,3 +375,96 @@ test('an extension-wide entry survives closing and reopening SQLite and still ga
   );
   await reopened.close();
 });
+
+test('removing all entries for one extension author deletes its wildcard and every per-channel row in one operation and leaves every other tuple untouched', async (t) => {
+  for (const backend of backends(t)) {
+    const { repo, name } = backend;
+    const removed = [
+      keyFor('chat', '*', 'chat:501'),
+      keyFor('chat', 'channel:-1001111', 'chat:501'),
+      keyFor('chat', 'channel:-1005555', 'chat:501'),
+      keyFor('chat', 'some:other:key', 'chat:501'),
+    ];
+    const untouched = [
+      keyFor('chat', '*', 'chat:502'),
+      keyFor('chat', '*', 'Chat:501'),
+      keyFor('chat', 'channel:-1001111', 'chat:502'),
+      keyFor('chat', 'channel:-1001111', 'chat:5010'),
+      keyFor('social', '*', 'chat:501'),
+      keyFor('social', 'channel:-1001111', 'chat:501'),
+      keyFor('chat-work', '*', 'chat:501'),
+    ];
+    for (const key of [...removed, ...untouched]) await repo.addBlocklistEntry(key);
+
+    const deleted = await repo.removeAllBlocklistEntriesForExtensionAuthor('chat', 'chat:501');
+    assert.deepEqual(
+      deleted.map(
+        (entry) =>
+          `${entry.scope.extensionId}:${entry.scope.channelKey}#${entry.authorIdentity}`,
+      ),
+      [
+        'chat:*#chat:501',
+        'chat:channel:-1001111#chat:501',
+        'chat:channel:-1005555#chat:501',
+        'chat:some:other:key#chat:501',
+      ],
+      `${name}: every matching row is returned in listing order`,
+    );
+    for (const entry of deleted) {
+      assert.equal(
+        await repo.isBlocklisted({
+          scope: entry.scope,
+          authorIdentity: entry.authorIdentity,
+        }),
+        false,
+        `${name}: the removed tuple is gone`,
+      );
+    }
+    assert.deepEqual(
+      (await repo.listBlocklistEntries()).map(
+        (entry) =>
+          `${entry.scope.extensionId}:${entry.scope.channelKey}#${entry.authorIdentity}`,
+      ),
+      [
+        'chat:*#Chat:501',
+        'chat:*#chat:502',
+        'chat:channel:-1001111#chat:5010',
+        'chat:channel:-1001111#chat:502',
+        'chat-work:*#chat:501',
+        'social:*#chat:501',
+        'social:channel:-1001111#chat:501',
+      ],
+      `${name}: other authors, identities, extensions and extensions' own wildcard stay`,
+    );
+    assert.deepEqual(
+      await repo.removeAllBlocklistEntriesForExtensionAuthor('chat', 'chat:501'),
+      [],
+      `${name}: removing again is a no-op with no rows to report`,
+    );
+    assert.equal((await repo.listBlocklistEntries()).length, untouched.length, name);
+  }
+});
+
+test('a bulk extension-author removal is durable across closing and reopening SQLite', async (t) => {
+  const storage = sqliteStorage(t);
+  const clock = new FakeClock('2026-03-04T05:06:07.000Z');
+  const first = storage.open(clock);
+  await first.addBlocklistEntry(keyFor('chat', '*', 'chat:501'));
+  await first.addBlocklistEntry(keyFor('chat', 'channel:-1001111', 'chat:501'));
+  await first.addBlocklistEntry(keyFor('chat', 'channel:-1001111', 'chat:502'));
+  assert.equal(
+    (await first.removeAllBlocklistEntriesForExtensionAuthor('chat', 'chat:501')).length,
+    2,
+  );
+  await first.close();
+
+  const reopened = storage.open(clock);
+  assert.deepEqual(
+    (await reopened.listBlocklistEntries()).map(
+      (entry) =>
+        `${entry.scope.extensionId}:${entry.scope.channelKey}#${entry.authorIdentity}`,
+    ),
+    ['chat:channel:-1001111#chat:502'],
+  );
+  await reopened.close();
+});

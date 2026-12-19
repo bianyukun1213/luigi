@@ -722,6 +722,24 @@ export class InMemoryRepository implements Repository {
     return this.#blocklistEntries.delete(this.#blocklistKey(key));
   }
 
+  async removeAllBlocklistEntriesForExtensionAuthor(
+    extensionId: string,
+    authorIdentity: string,
+  ): Promise<AccountBlocklistEntryRecord[]> {
+    const removed = [...this.#blocklistEntries.values()]
+      .filter(
+        (entry) =>
+          entry.scope.extensionId === extensionId &&
+          entry.authorIdentity === authorIdentity,
+      )
+      .sort(compareAccountBlocklistEntries)
+      .map((entry) => copy(entry));
+    for (const entry of removed) {
+      this.#blocklistEntries.delete(this.#blocklistKey(entry));
+    }
+    return removed;
+  }
+
   async isBlocklisted(key: BlocklistEntryKey): Promise<boolean> {
     return this.#blocklistEntries.has(this.#blocklistKey(key));
   }

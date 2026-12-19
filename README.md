@@ -142,10 +142,13 @@ encrypted like every other silo credential. For a self-hosted Bot API server,
 set `extensions.telegram.apiBaseUrl`.
 
 An author can send `/webmention off` in a newly sent, non-forwarded private
-message to the bot to turn off Webmentions for their own future comments. The
-bot replies with the configured `extensions.telegram.commandMessages.default`
-text. This version supports the `off` instruction only; other private text,
-including `/webmention on`, stays silent. See
+message to the bot to turn off Webmentions for their own future comments, and
+`/webmention on` to restore them. `/webmention off` adds the extension-wide
+`telegram:*` entry; `/webmention on` removes that entry together with every
+per-channel Telegram entry for the same author identity, including entries an
+operator added through the Blocklist page, API or CLI. The bot replies with the
+configured `extensions.telegram.commandMessages.default` text for the outcome
+(now off, already off, now on, or already on). Other private text stays silent. See
 [Telegram private-chat commands](docs/deployment.md#telegram-private-chat-commands)
 for the exact grammar, ordering and failure behavior.
 
