@@ -402,7 +402,7 @@ test('deleting the subject tombstones the page and re-notifies every target ever
   assert.equal(transport.requests.length, 8, 'fetching a tombstone notifies nobody a second time');
 });
 
-test('an empty target set mints a permanent page, and a later edit adds targets without changing its URL', async () => {
+test('a targetless interaction has no page until a later edit adds a target, and the page URL stays fixed from then on', async () => {
   const transport = new ScriptedTransport();
   const w = await walkthrough({
     items: [
@@ -415,14 +415,14 @@ test('an empty target set mints a permanent page, and a later edit adds targets 
     transport,
   });
   const poll = await w.pipeline.recordPoll(w.account.id);
-  const page = firstPage(poll);
-  assert.deepEqual(await w.repo.listTargets(page.id), []);
+  assert.equal(poll.created, 1);
+  assert.deepEqual(poll.sourcePagesMinted, []);
+  assert.deepEqual(poll.targetsCreated, []);
   assert.equal(transport.requests.length, 0);
-
-  const empty = await w.pipeline.renderSourcePage(page.opaqueId);
-  assert.ok(empty !== undefined);
-  assert.equal(empty.state, 'live');
-  assert.equal(empty.sourceUrl, `${w.baseUrl}/i/${page.opaqueId}`);
+  const targetless = await w.repo.findInteractionBySiloItem(w.account.id, 'mention-1');
+  assert.ok(targetless !== undefined);
+  assert.equal(await w.repo.findSourcePageByInteraction(targetless.id), undefined);
+  assert.deepEqual(await w.repo.listPendingDeliveryTargets(), []);
 
   w.extension.setItems([
     item({
@@ -434,19 +434,51 @@ test('an empty target set mints a permanent page, and a later edit adds targets 
   const second = await w.pipeline.recordPoll(w.account.id);
   assert.equal(second.created, 0);
   assert.equal(second.updated, 1);
+  assert.equal(second.sourcePagesMinted.length, 1);
+  const page = second.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
   assert.deepEqual(
     second.targetsCreated.map((target) => target.targetUrl),
     [`${OWN}/post/9`],
   );
   assert.equal(transport.requests.length, 1);
+  const firstTargets = await w.repo.listTargets(page.id);
+  assert.deepEqual(
+    firstTargets.map((target) => [target.targetUrl, target.state, target.attempts]),
+    [[`${OWN}/post/9`, 'sent', 1]],
+  );
 
   const samePage = await w.repo.findSourcePageByInteraction(
     (await w.repo.findInteractionBySiloItem(w.account.id, 'mention-1'))!.id,
   );
-  assert.equal(samePage?.opaqueId, page.opaqueId, 'the URL was fixed before there was a target');
+  assert.equal(samePage?.opaqueId, page.opaqueId);
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(rendered !== undefined);
+  assert.equal(rendered.sourceUrl, `${w.baseUrl}/i/${page.opaqueId}`);
   assert.ok(rendered.html.includes(`${OWN}/post/9`));
+
+  // Once minted, the URL stays the same through later edits, which re-notify
+  // every existing target instead of creating a new page or target.
+  w.extension.setItems([
+    item({
+      id: 'mention-1',
+      classified: 'mention-of',
+      body: 'A later edit after the page exists.',
+      links: [link(`${FRIEND}/post/1`), link(`${OWN}/post/9`)],
+    }),
+  ]);
+  const third = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(third.updated, 1);
+  assert.deepEqual(third.sourcePagesMinted, []);
+  assert.deepEqual(third.targetsCreated, []);
+  const afterEdit = await w.repo.findSourcePageByInteraction(targetless.id);
+  assert.equal(afterEdit?.opaqueId, page.opaqueId, 'the URL stays stable after an edit');
+  const editedTargets = await w.repo.listTargets(page.id);
+  assert.equal(editedTargets.length, 1);
+  assert.equal(editedTargets[0]?.id, firstTargets[0]?.id);
+  assert.equal(editedTargets[0]?.state, 'sent');
+  assert.equal(editedTargets[0]?.attempts, 2);
+  assert.equal(transport.requests.length, 2);
 });
 
 test('a subject the silo reports temporarily unavailable renders an error and notifies nothing', async () => {

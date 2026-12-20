@@ -2193,7 +2193,15 @@ test('Run now on avatars wakes an ordinary pass: a future job is skipped and a d
   let avatarCalls = 0;
   const extension = fakeExtension({
     id: 'fake',
-    items: [item({ id: 'like-1', classified: 'like-of', nativeId: 'bob-native', author: 'fake:bob' })],
+    items: [
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        nativeId: 'bob-native',
+        author: 'fake:bob',
+        links: [link('https://own.example/post/1')],
+      }),
+    ],
     fetchAvatar: async () => {
       avatarCalls += 1;
       return { kind: 'unavailable' };
@@ -2295,7 +2303,15 @@ test('avatars force true processes a future job through the Tasks trigger with n
   let failing = false;
   const extension = fakeExtension({
     id: 'fake',
-    items: [item({ id: 'like-1', classified: 'like-of', nativeId: 'bob-native', author: 'fake:bob' })],
+    items: [
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        nativeId: 'bob-native',
+        author: 'fake:bob',
+        links: [link('https://own.example/post/1')],
+      }),
+    ],
     fetchAvatar: async () => {
       avatarCalls += 1;
       if (failing) throw new Error('the silo rejected the deferred avatar');

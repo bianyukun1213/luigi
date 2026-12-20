@@ -188,8 +188,10 @@ interface TargetContext {
 }
 
 /**
- * The walkthrough: an interaction exists on a silo, and a source page serving it
- * is live with a delivery state on each of its targets.
+ * The walkthrough: an admitted interaction exists on a silo. While it has no
+ * own-site target it is a targetless interaction with no source page; the first
+ * non-empty target set creates the live source page and its complete first
+ * target batch atomically, and each target carries a delivery state.
  *
  * The core here owns the interaction-type table, the visibility policy, edit
  * detection, target computation, the source page, and delivery. The extension is
@@ -484,8 +486,9 @@ export class Pipeline implements AuthorAvatarObserver {
 
   /**
    * Read the account once: classify every item, record what is propagatable,
-   * mint a source page per interaction, compute its targets against the
-   * configured own sites, then attempt whatever is awaiting delivery.
+   * compute each interaction's targets against the configured own sites, create
+   * a source page with its complete first target batch when that set first
+   * becomes non-empty, then attempt whatever is awaiting delivery.
    */
   async recordPoll(siloAccountId: string): Promise<PollResult> {
     const account = await this.#repo.getSiloAccount(siloAccountId);
@@ -1291,39 +1294,57 @@ export class Pipeline implements AuthorAvatarObserver {
       interaction = { ...base, ...fields };
     }
 
-    let page = existingPage ?? (await this.#repo.findSourcePageByInteraction(interaction.id));
-    let minted: SourcePageRecord | undefined;
-    if (page === undefined) {
-      // Minted even when the target set is empty: the URL is permanent, so
-      // waiting for a target would change a URL a receiver may already have seen.
-      page = await this.#repo.createSourcePage({
-        interactionId: interaction.id,
-        opaqueId: this.#mintOpaqueId(),
-        state: 'live',
-      });
-      minted = page;
-      this.#logger.info('source page minted', {
-        sourcePageId: page.id,
-        interactionId: interaction.id,
-        siloAccountId: account.id,
-        extensionId: account.extensionId,
-        siloItemId,
-        opaqueId: page.opaqueId,
-        sourceUrl: this.sourceUrl(page.opaqueId),
-        state: page.state,
-      });
-    }
-
-    const existingTargets = await this.#repo.listTargets(page.id);
-    // Target computation consults the current active mappings even when the
-    // interaction is unchanged: a mapping imported or discovered after the
-    // interaction was recorded must still add its target row.
     const computed = computeTargets(normalized.links, this.#ownSiteDomains, {
       siloPermalink: normalized.siloPermalink,
       mappings: targetContext.mappings,
       canonicalizeSiloUrl: targetContext.canonicalizeSiloUrl,
     });
-    const targets = await this.#createMissingTargets(page.id, computed, existingTargets);
+
+    let page = existingPage ?? (await this.#repo.findSourcePageByInteraction(interaction.id));
+    let minted: SourcePageRecord | undefined;
+    /** Targets the page had before this observation; the rows an edit re-notifies. */
+    let existingTargets: readonly TargetRecord[] = [];
+    let targets: TargetRecord[] = [];
+    if (page === undefined) {
+      if (computed.length > 0) {
+        // The source page and its complete first target batch are one atomic
+        // write. The rows start unsent; the poll's pending-delivery path sends
+        // them only after that transaction commits.
+        const created = await this.#repo.createSourcePageWithTargets(
+          {
+            interactionId: interaction.id,
+            opaqueId: this.#mintOpaqueId(),
+            state: 'live',
+          },
+          computed.map((target) => target.url),
+        );
+        page = created.page;
+        minted = page;
+        targets = [...created.targets];
+        this.#logger.info('source page minted', {
+          sourcePageId: page.id,
+          interactionId: interaction.id,
+          siloAccountId: account.id,
+          extensionId: account.extensionId,
+          siloItemId,
+          opaqueId: page.opaqueId,
+          sourceUrl: this.sourceUrl(page.opaqueId),
+          state: page.state,
+        });
+        for (const target of targets) {
+          this.#logTargetCreated(target);
+        }
+      }
+      // An empty target set leaves the interaction targetless: no source page,
+      // no target row and no delivery. A later observation or edit retries
+      // this branch once it computes a non-empty target set.
+    } else {
+      existingTargets = await this.#repo.listTargets(page.id);
+      // Target computation consults the current active mappings even when the
+      // interaction is unchanged: a mapping imported or discovered after the
+      // interaction was recorded must still add its target row.
+      targets = await this.#createMissingTargets(page.id, computed, existingTargets);
+    }
 
     if (computed.length === 0 && (existing === undefined || contentChanged)) {
       this.#logger.info('interaction produced no targets', {
@@ -1343,6 +1364,7 @@ export class Pipeline implements AuthorAvatarObserver {
       // An edit is a new notification to every target this page ever had:
       // ones still linked, ones removed by the edit, and ones whose previous
       // attempt was skipped or failed. The attempt history stays on the row.
+      // A page minted by this observation has no earlier targets to stage.
       for (const target of existingTargets) {
         await this.#stageForRedelivery(target, 'interaction edited');
         this.#delivery.markForRediscovery(target.id);
@@ -1393,7 +1415,12 @@ export class Pipeline implements AuthorAvatarObserver {
       );
     }
 
-    const outcome = existing === undefined ? 'created' : unchanged ? 'unchanged' : 'updated';
+    const outcome =
+      existing === undefined
+        ? 'created'
+        : unchanged && minted === undefined
+          ? 'unchanged'
+          : 'updated';
     if (outcome === 'created' || outcome === 'updated') {
       this.#logger.info(`interaction ${outcome}`, {
         interactionId: interaction.id,
@@ -1404,9 +1431,9 @@ export class Pipeline implements AuthorAvatarObserver {
         authorIdentity: normalized.authorIdentity,
         siloPermalink: normalized.siloPermalink,
         previousType: existing?.type ?? null,
-        sourcePageId: page.id,
-        sourcePageOpaqueId: page.opaqueId,
-        sourceUrl: this.sourceUrl(page.opaqueId),
+        sourcePageId: page?.id ?? null,
+        sourcePageOpaqueId: page?.opaqueId ?? null,
+        sourceUrl: page === undefined ? null : this.sourceUrl(page.opaqueId),
         targetsCreated: targets.length,
         targetCount: existingTargets.length + targets.length,
         currentTargetCount: computed.length,
@@ -1760,10 +1787,11 @@ export class Pipeline implements AuthorAvatarObserver {
 
   /**
    * After the mapping table changes, create any target row the new active
-   * mappings reach from an interaction already on record. Existing target rows
-   * are left alone: they are the record of what was previously notified, and a
-   * mapping that disappeared must not delete them. A newly created target row
-   * is `unsent` and is delivered by the caller's pending run.
+   * mappings reach from an interaction that already has a live source page.
+   * Existing target rows are left alone: they are the record of what was
+   * previously notified, and a mapping that disappeared must not delete them.
+   * A newly created target row is `unsent` and is delivered by the caller's
+   * pending run.
    */
   async #refreshTargetsForExistingInteractions(): Promise<void> {
     const mappings = await this.#repo.listSyndicationMappings({ activeOnly: true });
@@ -1806,16 +1834,20 @@ export class Pipeline implements AuthorAvatarObserver {
         state: 'unsent',
         attempts: 0,
       });
-      this.#logger.info('target created', {
-        targetId: record.id,
-        sourcePageId,
-        targetUrl: record.targetUrl,
-        state: record.state,
-      });
+      this.#logTargetCreated(record);
       created.push(record);
       knownUrls.add(target.url);
     }
     return created;
+  }
+
+  #logTargetCreated(record: TargetRecord): void {
+    this.#logger.info('target created', {
+      targetId: record.id,
+      sourcePageId: record.sourcePageId,
+      targetUrl: record.targetUrl,
+      state: record.state,
+    });
   }
 
   /** The extension's canonicalizer bound to this account's identity. */
