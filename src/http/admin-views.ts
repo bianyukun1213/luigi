@@ -507,7 +507,8 @@ export function renderInteractionsPage(
     'Interactions',
     '<h1>Interactions and deliveries</h1>' +
       '<p class="intro">Read-only view of what <code>luigi</code> examined and delivered. ' +
-      'Open an interaction to see each target and resend a failed or errored delivery.</p>' +
+      'Open an interaction to see each target and resend a failed or errored delivery, ' +
+      'or re-send a sent one whose receiver failed verification.</p>' +
       scopeNavigation +
       interactionsTable(interactions, adminRoot, scope) +
       '<h2>Examined without a Webmention</h2>' +
@@ -781,11 +782,15 @@ function renderTargetRow(target: TargetRecord, adminRoot: string): string {
     target.endpoint === undefined
       ? '<span class="never">none</span>'
       : `<code>${escapeHtml(target.endpoint)}</code>`;
+  const action = escapeHtml(`${adminRoot}/targets/${encodeURIComponent(target.id)}/resend`);
   const resend =
     target.state === 'failed' || target.state === 'error'
-      ? `<form class="resend" method="post" action="${escapeHtml(`${adminRoot}/targets/${encodeURIComponent(target.id)}/resend`)}">` +
+      ? `<form class="resend" method="post" action="${action}">` +
         '<button type="submit">Resend</button></form>'
-      : '<span class="never">not resendable</span>';
+      : target.state === 'sent'
+        ? `<form class="resend" method="post" action="${action}">` +
+          '<button type="submit">Re-send anyway</button></form>'
+        : '<span class="never">not resendable</span>';
   return (
     `<tr class="target" data-target-id="${escapeHtml(target.id)}">` +
     `<td class="target-url"><code>${escapeHtml(target.targetUrl)}</code></td>` +
