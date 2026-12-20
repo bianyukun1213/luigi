@@ -22,14 +22,25 @@ export const TELEGRAM_COMMAND_REPLY_KEYS = [
 
 export type TelegramCommandReplyKey = (typeof TELEGRAM_COMMAND_REPLY_KEYS)[number];
 
-export const TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS = [
-  'webmentionOff',
-  'webmentionOn',
-  'help',
+/**
+ * The single ordered Telegram private-chat command vocabulary: the Bot API
+ * command name without its slash, the menu-description configuration key and
+ * the recognized verb. Parsing, recognition and menu registration all iterate
+ * this table in this order.
+ */
+export const TELEGRAM_COMMANDS = [
+  { command: 'webmention_off', descriptionKey: 'webmentionOff', verb: 'off' },
+  { command: 'webmention_on', descriptionKey: 'webmentionOn', verb: 'on' },
+  { command: 'help', descriptionKey: 'help', verb: 'help' },
 ] as const;
 
+export type TelegramCommandVerb = (typeof TELEGRAM_COMMANDS)[number]['verb'];
+
 export type TelegramCommandMenuDescriptionKey =
-  (typeof TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS)[number];
+  (typeof TELEGRAM_COMMANDS)[number]['descriptionKey'];
+
+export const TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS: readonly TelegramCommandMenuDescriptionKey[] =
+  TELEGRAM_COMMANDS.map((entry) => entry.descriptionKey);
 
 export interface TelegramCommandMenuDescriptions {
   readonly webmentionOff: string;
