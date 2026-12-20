@@ -82,7 +82,7 @@ export interface InteractionRecord {
   /** One of the six interaction types. Never null: an item classified as
    * nothing gets no record at all (ADR-0008), and a silo post has its own
    * record in `silo_posts`. */
-  readonly kind: InteractionType;
+  readonly type: InteractionType;
   readonly authorIdentity: string;
   /**
    * The shared author record this interaction belongs to, when the extension
@@ -102,7 +102,7 @@ export interface InteractionRecord {
    */
   readonly avatarVersion: number;
   readonly body: string;
-  readonly siloUrl?: string;
+  readonly siloPermalink?: string;
   readonly publishedAt: Date;
   /** The links as the silo currently reports them. Drives rendering and targets. */
   readonly links: readonly LinkRef[];

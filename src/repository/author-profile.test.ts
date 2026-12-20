@@ -91,7 +91,7 @@ async function seed(backend: Backend): Promise<{
     repo.createInteraction({
       siloAccountId: account.id,
       siloItemId,
-      kind: 'in-reply-to',
+      type: 'in-reply-to',
       authorIdentity: owner.authorIdentity,
       authorId: owner.id,
       authorDisplayName: owner.displayName,

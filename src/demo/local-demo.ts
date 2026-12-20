@@ -23,7 +23,7 @@ import type {
   ErrorDisposition,
   FetchResult,
   ItemAvailability,
-  NormalizedInteraction,
+  NormalizedItem,
   PollBounds,
   SiloExtension,
   SiloIdentity,
@@ -98,7 +98,7 @@ interface StartedLocalDemo {
 interface DemoItem {
   readonly id: string;
   readonly classification: Classification;
-  readonly normalized: NormalizedInteraction;
+  readonly normalized: NormalizedItem;
 }
 
 interface DemoExtension extends SiloExtension<DemoItem> {
@@ -356,7 +356,7 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
         normalized: {
           authorIdentity: '@demo-visitor@demo.example',
           body: 'A demo visitor liked this post.',
-          siloUrl: 'https://demo.example/@demo-visitor/1',
+          siloPermalink: 'https://demo.example/@demo-visitor/1',
           publishedAt: new Date(),
           links: [{ url: targetUrl, role: 'reply-to' }],
           isPublic: true,

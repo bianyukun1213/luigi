@@ -112,7 +112,7 @@ async function world(): Promise<World> {
   const interaction = await repo.createInteraction({
     siloAccountId: account.id,
     siloItemId: 'avatar-item-1',
-    kind: 'in-reply-to',
+    type: 'in-reply-to',
     authorIdentity: '@bob@fake.example',
     body: 'A reply.',
     links: [],

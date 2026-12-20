@@ -7,7 +7,7 @@ export const SOURCE_URL = 'https://luigi.example/i/7fK2pQ9vLmZ0aB1cD3eF4g';
 export function sourcePageView(overrides: Partial<SourcePageView> = {}): SourcePageView {
   return {
     sourceUrl: SOURCE_URL,
-    kind: 'in-reply-to',
+    type: 'in-reply-to',
     body: 'What a lovely post.',
     authorIdentity: '@bob@fake.example',
     publishedAt: new Date('2026-02-03T04:05:06.000Z'),

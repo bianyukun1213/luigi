@@ -24,14 +24,14 @@ export interface SourcePageView extends AuthorProfileText {
   /** The permanent URL this page is served at. */
   readonly sourceUrl: string;
   /** A source page exists only for a propagatable interaction, never for a silo post. */
-  readonly kind: InteractionType;
+  readonly type: InteractionType;
   /** Plain text. Escaped, never parsed. */
   readonly body: string;
   readonly authorIdentity: string;
   /** The public URL of the uploaded avatar, when one has been stored. */
   readonly authorAvatarUrl?: string;
   /** Where the interaction happened on the silo, when the silo has such a URL. */
-  readonly siloUrl?: string;
+  readonly siloPermalink?: string;
   readonly publishedAt: Date;
   /** The currently linked targets, most significant first. Never rewritten. */
   readonly targetUrls: readonly string[];
@@ -109,7 +109,7 @@ function usableDestination(url: URL): boolean {
  */
 function usableSiloPermalink(view: SourcePageView): string | undefined {
   if (view.state !== 'live') return undefined;
-  const stored = trimmed(view.siloUrl);
+  const stored = trimmed(view.siloPermalink);
   if (stored === '') return undefined;
 
   let standalone: URL;
@@ -311,7 +311,7 @@ function targetLines(view: SourcePageView): string[] {
     return ['<p>This interaction names no page on your own sites.</p>'];
   }
 
-  const property = MF2_PROPERTY[view.kind];
+  const property = MF2_PROPERTY[view.type];
 
   return view.targetUrls.map((url, index) => {
     const className = index === 0 ? property : MF2_MENTION_PROPERTY;

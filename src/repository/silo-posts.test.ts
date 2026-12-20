@@ -172,10 +172,10 @@ test('silo posts and interactions live in separate namespaces in both repositori
     const interaction = await repo.createInteraction({
       siloAccountId: account.id,
       siloItemId: 'shared-1',
-      kind: 'like-of',
+      type: 'like-of',
       authorIdentity: '@bob@fake.example',
       body: 'A like.',
-      siloUrl: 'https://fake.example/@bob/1',
+      siloPermalink: 'https://fake.example/@bob/1',
       publishedAt: new Date('2026-01-01T00:00:00.000Z'),
       links: [],
       contentHash: 'hash-like',

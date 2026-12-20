@@ -30,7 +30,7 @@ test('GET /i/<opaqueId> serves the microformats2 page without a token, and its U
         classified: 'like-of',
         links: [link('https://own.example/post/1')],
         // A live page with no stored silo permalink keeps the self canonical.
-        siloUrl: '',
+        siloPermalink: '',
       }),
     ],
   });
@@ -87,7 +87,7 @@ test('source pages are also served under a configured public base path, while in
         classified: 'like-of',
         links: [link('https://own.example/post/1')],
         // A fallback live page names its own public, base-path-prefixed URL.
-        siloUrl: '',
+        siloPermalink: '',
       }),
     ],
   });
@@ -221,14 +221,14 @@ test('a source page returns identical bytes at the same URL and never redirects 
 });
 
 test('a live page with a usable stored silo permalink serves its refresh and final-byte validator across GET and HEAD', async (t) => {
-  const siloUrl = 'https://fake.example/@bob/1?x=1&y=2#frag';
+  const siloPermalink = 'https://fake.example/@bob/1?x=1&y=2#frag';
   const extension = fakeExtension({
     items: [
       item({
         id: 'like-1',
         classified: 'like-of',
         body: 'stored body',
-        siloUrl,
+        siloPermalink,
         links: [link('https://own.example/post/1')],
       }),
     ],
@@ -261,10 +261,10 @@ test('a live page with a usable stored silo permalink serves its refresh and fin
   const html = await response.text();
   const etag = response.headers.get('etag') ?? '';
   assert.equal(etag, sourcePageEtag(html), 'the validator covers the exact served bytes');
-  assert.equal(canonicalOf(html), siloUrl);
-  assert.equal(refreshDestinationOf(html), siloUrl);
+  assert.equal(canonicalOf(html), siloPermalink);
+  assert.equal(refreshDestinationOf(html), siloPermalink);
   assert.deepEqual(entryUrlAnchors(html), [
-    { href: siloUrl, rel: 'nofollow', text: 'fake.example' },
+    { href: siloPermalink, rel: 'nofollow', text: 'fake.example' },
   ]);
   assert.deepEqual(
     elementsWithClass(html, 'u-like-of').map((anchor) => attributeOf(anchor, 'href')),
@@ -298,7 +298,7 @@ test('a live page with a usable stored silo permalink serves its refresh and fin
   assert.equal(await notModified.text(), '');
 
   const movedSilo = 'https://fake.example/@bob/2?x=9#moved';
-  await w.repo.updateInteraction({ ...interaction, siloUrl: movedSilo });
+  await w.repo.updateInteraction({ ...interaction, siloPermalink: movedSilo });
   const moved = await fetch(url, { headers: { 'if-none-match': etag }, redirect: 'manual' });
   assert.equal(moved.status, 200, 'the old validator no longer matches the rendered page');
   assert.equal(moved.headers.get('location'), null);
@@ -313,7 +313,7 @@ test('a live page with a usable stored silo permalink serves its refresh and fin
   assert.equal(movedConditional.status, 304);
   assert.equal(await movedConditional.text(), '');
 
-  await w.repo.updateInteraction({ ...interaction, siloUrl: 'javascript:alert(1)' });
+  await w.repo.updateInteraction({ ...interaction, siloPermalink: 'javascript:alert(1)' });
   const fallback = await fetch(url, { redirect: 'manual' });
   assert.equal(fallback.status, 200);
   assert.equal(fallback.headers.get('location'), null);
@@ -467,7 +467,7 @@ test('a live page, its tombstone, and a temporarily unavailable response keep th
     id: 'like-1',
     classified: 'like-of',
     body: 'stored body',
-    siloUrl: '',
+    siloPermalink: '',
     links: [link('https://own.example/post/1')],
   });
   let unavailable = false;

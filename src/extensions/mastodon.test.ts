@@ -326,7 +326,9 @@ test('Mastodon derives reply, favourite and boost identity from the instance hos
         kind: kinds[index]!,
         authorIdentity: renamed.authorIdentity,
         body: renamed.body,
-        ...(renamed.siloUrl === undefined ? {} : { siloUrl: renamed.siloUrl }),
+        ...(renamed.siloPermalink === undefined
+          ? {}
+          : { siloPermalink: renamed.siloPermalink }),
         publishedAt: renamed.publishedAt,
         links: renamed.links,
       }),
@@ -334,7 +336,9 @@ test('Mastodon derives reply, favourite and boost identity from the instance hos
         kind: kinds[index]!,
         authorIdentity: normalized.authorIdentity,
         body: normalized.body,
-        ...(normalized.siloUrl === undefined ? {} : { siloUrl: normalized.siloUrl }),
+        ...(normalized.siloPermalink === undefined
+          ? {}
+          : { siloPermalink: normalized.siloPermalink }),
         publishedAt: normalized.publishedAt,
         links: normalized.links,
       }),
@@ -405,7 +409,7 @@ test('Mastodon turns HTML content into plain text and carries status URLs and li
   };
   const normalized = extension.normalize(directReply, ALICE);
   assert.equal(normalized.body, 'Hello & welcome\nto the post.');
-  assert.equal(normalized.siloUrl, 'https://elsewhere.example/@bob/200');
+  assert.equal(normalized.siloPermalink, 'https://elsewhere.example/@bob/200');
   assert.equal(normalized.publishedAt.toISOString(), '2026-01-02T03:04:05.000Z');
   assert.ok(normalized.links.some((link) => link.url === 'https://own.example/posts/1'));
 });
@@ -1189,7 +1193,7 @@ test('a malformed Mastodon status HTML fragment still polls, normalizes and deli
   );
   assert.ok(stored !== undefined, 'the malformed reply was recorded');
   assert.equal(await repo.findInteractionBySiloItem(account.id, '202'), undefined);
-  assert.equal(stored.kind, 'in-reply-to');
+  assert.equal(stored.type, 'in-reply-to');
   assert.equal(stored.body, 'Broken markup own link\ntail & more');
   assert.deepEqual(stored.links, [
     { url: 'https://own.example/posts/1', role: 'in-body' },
@@ -1570,7 +1574,7 @@ test('Mastodon interactions reach the own site through the pipeline: a like, a b
   assert.equal(pipeline.examinedWithoutWebmention().length, 0);
   const interactions = await repo.listInteractions(account.id);
   assert.deepEqual(
-    interactions.map((interaction) => interaction.kind).sort(),
+    interactions.map((interaction) => interaction.type).sort(),
     ['in-reply-to', 'like-of', 'repost-of'],
   );
   const siloPostRecord = await repo.findSiloPostBySiloItem(account.id, '100');
@@ -1593,7 +1597,7 @@ test('Mastodon interactions reach the own site through the pipeline: a like, a b
   assert.equal(logger.messages().includes('interaction produces no Webmention'), false);
   for (const interaction of interactions) {
     const page = await repo.findSourcePageByInteraction(interaction.id);
-    assert.ok(page !== undefined, `${interaction.kind} has a permanent source page`);
+    assert.ok(page !== undefined, `${interaction.type} has a permanent source page`);
     const targets = await repo.listTargets(page.id);
     assert.deepEqual(targets.map((target) => target.targetUrl), ['https://own.example/posts/1']);
   }
@@ -1725,7 +1729,7 @@ test('Mastodon admits public self-reply, self-favourite and self-boost as ordina
   for (const [itemId, kind, property, body] of expectedSelf) {
     const interaction = byId.get(itemId);
     assert.ok(interaction !== undefined, `the self ${kind} is recorded`);
-    assert.equal(interaction.kind, kind);
+    assert.equal(interaction.type, kind);
     assert.equal(interaction.authorIdentity, selfIdentity);
     if (body !== undefined) assert.equal(interaction.body, body);
     assert.equal(interaction.authorId, selfAuthor.id);
@@ -1980,7 +1984,7 @@ test('Mastodon self-interactions stay admitted with the stable identity after th
   );
   assert.equal(selfInteractions.length, 3);
   assert.deepEqual(
-    selfInteractions.map((interaction) => interaction.kind).sort(),
+    selfInteractions.map((interaction) => interaction.type).sort(),
     ['in-reply-to', 'like-of', 'repost-of'],
   );
   assert.equal(selfInteractions.some((interaction) => interaction.siloItemId === '204'), true);
@@ -2094,7 +2098,7 @@ test('a Mastodon blocklist entry for the connected author suppresses new self-in
   assert.equal(nonPublicExamined[0]?.authorIdentity, account.identity.accountId);
   assert.equal('channelScope' in nonPublicExamined[0]!, false);
   assert.deepEqual(
-    blocklistedExamined.map((item) => item.kind).sort(),
+    blocklistedExamined.map((item) => item.type).sort(),
     ['in-reply-to', 'like-of', 'repost-of'],
   );
   for (const item of blocklistedExamined) {
@@ -2587,8 +2591,8 @@ test('a Mastodon poll stores and escapes reply, favourite and boost text profile
   assert.equal(result.created, 3);
   const interactions = await repo.listInteractions(account.id);
   const replyRecord = interactions.find((record) => record.siloItemId === '201');
-  const likeRecord = interactions.find((record) => record.kind === 'like-of');
-  const boostRecord = interactions.find((record) => record.kind === 'repost-of');
+  const likeRecord = interactions.find((record) => record.type === 'like-of');
+  const boostRecord = interactions.find((record) => record.type === 'repost-of');
   assert.ok(replyRecord !== undefined && likeRecord !== undefined && boostRecord !== undefined);
 
   assert.equal(replyRecord.authorIdentity, `mastodon:${host}:2`);
@@ -3365,7 +3369,7 @@ test('a Mastodon poll resolves the connected author avatar for admitted self-rep
   assert.equal(selfAuthor.authorIdentity, account.identity.accountId);
   const interactions = await repo.listInteractions(account.id);
   assert.deepEqual(
-    interactions.map((entry) => entry.kind).sort(),
+    interactions.map((entry) => entry.type).sort(),
     ['in-reply-to', 'like-of', 'repost-of'],
   );
   assert.ok(interactions.every((entry) => entry.authorId === selfAuthor.id));
@@ -3388,7 +3392,7 @@ test('a Mastodon poll resolves the connected author avatar for admitted self-rep
     assert.ok(rendered !== undefined);
     assert.ok(
       rendered.html.includes(`<img class="u-photo" src="${stored.authorAvatarUrl}" alt="">`),
-      `the ${interaction.kind} source page renders the stored connected author avatar`,
+      `the ${interaction.type} source page renders the stored connected author avatar`,
     );
     assert.ok(rendered.html.includes('Alice'));
   }

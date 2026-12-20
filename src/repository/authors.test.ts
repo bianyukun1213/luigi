@@ -170,7 +170,7 @@ test('an interaction links to its author, and an unknown author link is refused 
     const interaction = await repo.createInteraction({
       siloAccountId: account.id,
       siloItemId: 'reply-1',
-      kind: 'in-reply-to',
+      type: 'in-reply-to',
       authorIdentity: author.authorIdentity,
       authorId: author.id,
       body: 'A reply.',
@@ -190,7 +190,7 @@ test('an interaction links to its author, and an unknown author link is refused 
     const unlinked = await repo.createInteraction({
       siloAccountId: account.id,
       siloItemId: 'like-2',
-      kind: 'like-of',
+      type: 'like-of',
       authorIdentity: '@bob@fake.example',
       body: '',
       publishedAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -204,7 +204,7 @@ test('an interaction links to its author, and an unknown author link is refused 
         repo.createInteraction({
           siloAccountId: account.id,
           siloItemId: 'reply-3',
-          kind: 'in-reply-to',
+          type: 'in-reply-to',
           authorIdentity: author.authorIdentity,
           authorId: 'no-such-author',
           body: 'Another reply.',
@@ -233,13 +233,13 @@ test('both repositories report whether an author has a live source page, with si
     const author = await repo.createAuthor(authorFields());
     const addInteraction = async (
       siloItemId: string,
-      kind: 'in-reply-to',
+      type: 'in-reply-to',
       state?: 'live' | 'tombstone',
     ) => {
       const interaction = await repo.createInteraction({
         siloAccountId: account.id,
         siloItemId,
-        kind,
+        type,
         authorIdentity: author.authorIdentity,
         authorId: author.id,
         body: 'An interaction.',
@@ -320,7 +320,7 @@ test('authors and their interaction links survive closing and reopening a real d
   const interaction = await first.createInteraction({
     siloAccountId: account.id,
     siloItemId: 'reply-1',
-    kind: 'in-reply-to',
+    type: 'in-reply-to',
     authorIdentity: author.authorIdentity,
     authorId: author.id,
     body: 'A reply.',

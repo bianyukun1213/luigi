@@ -188,7 +188,7 @@ test('an interaction that was examined and produced no Webmention has a visible 
     connectedLike !== undefined,
     'the public interaction by the connected identity is recorded like any other author',
   );
-  assert.equal(connectedLike.kind, 'like-of');
+  assert.equal(connectedLike.type, 'like-of');
   assert.equal(connectedLike.authorIdentity, '@alice@fake.example');
   const connectedLikePage = await w.repo.findSourcePageByInteraction(connectedLike.id);
   assert.ok(connectedLikePage !== undefined);

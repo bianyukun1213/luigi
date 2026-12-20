@@ -94,9 +94,9 @@ test('the interaction subject comes first, whichever order the silo listed it in
   );
 });
 
-test('a mapping from the interaction silo URL produces its own-site post as a target', () => {
+test('a mapping from the interaction silo permalink produces its own-site post as a target', () => {
   const targets = computeTargets([], OWN, {
-    siloUrl: 'https://social.example/@alice/copy-1',
+    siloPermalink: 'https://social.example/@alice/copy-1',
     mappings: [
       {
         siloUrl: 'https://social.example/@alice/copy-1',
@@ -144,7 +144,7 @@ test('merely mentioning or quoting a mapped copy in the body does not turn it in
 
 test('a mapping to a URL outside the configured own sites never produces a target', () => {
   const targets = computeTargets([], OWN, {
-    siloUrl: 'https://social.example/@alice/copy-1',
+    siloPermalink: 'https://social.example/@alice/copy-1',
     mappings: [
       {
         siloUrl: 'https://social.example/@alice/copy-1',
@@ -171,7 +171,7 @@ test('a mapping can match through the extension canonicalizer when the URLs are 
     [link('https://social.example/copy/1', 'in-body')],
     OWN,
     {
-      siloUrl: 'https://social.example/@alice/copy-1',
+      siloPermalink: 'https://social.example/@alice/copy-1',
       mappings: [
         {
           siloUrl: 'https://mirror.example/statuses/copy-1',
@@ -187,7 +187,7 @@ test('a mapping can match through the extension canonicalizer when the URLs are 
 
 test('a mapped target and a direct link to the same own-site URL resolve to one target', () => {
   const targets = computeTargets([link('https://own.example/posts/1', 'mentioned')], OWN, {
-    siloUrl: 'https://social.example/@alice/copy-1',
+    siloPermalink: 'https://social.example/@alice/copy-1',
     mappings: [
       {
         siloUrl: 'https://social.example/@alice/copy-1',
@@ -205,7 +205,7 @@ test('a mapped target ranks ahead of a secondary own-site link and an explicit r
     [link('https://own.example/aside', 'in-body')],
     OWN,
     {
-      siloUrl: 'https://social.example/@alice/copy-1',
+      siloPermalink: 'https://social.example/@alice/copy-1',
       mappings: [
         {
           siloUrl: 'https://social.example/@alice/copy-1',
@@ -242,7 +242,7 @@ test('a mapped target ranks ahead of a secondary own-site link and an explicit r
 
   assert.deepEqual(
     computeTargets([link('https://social.example/@alice/copy-1', 'in-body')], OWN, {
-      siloUrl: 'https://social.example/@alice/copy-1',
+      siloPermalink: 'https://social.example/@alice/copy-1',
       mappings: [
         {
           siloUrl: 'https://social.example/@alice/copy-other',

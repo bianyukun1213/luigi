@@ -1,7 +1,7 @@
 import type {
   Classification,
   LinkRef,
-  NormalizedInteraction,
+  NormalizedItem,
   SiloIdentity,
 } from '../extension/interface.ts';
 import { fakeExtension } from './fake-extension.ts';
@@ -47,17 +47,17 @@ export interface HostileItemSpec {
   readonly classified?: Classification | string;
   readonly author?: string;
   readonly body?: string;
-  readonly siloUrl?: string;
+  readonly siloPermalink?: string;
   readonly publishedAt?: Date | string;
   readonly links?: readonly LinkRef[];
   readonly isPublic?: boolean;
 }
 
 function hostileItem(spec: HostileItemSpec): HostileItem {
-  const normalized: NormalizedInteraction = {
+  const normalized: NormalizedItem = {
     authorIdentity: spec.author ?? '@mallory@hostile.example',
     body: spec.body ?? 'A hostile fixture item.',
-    siloUrl: spec.siloUrl ?? 'https://hostile.example/records/1',
+    siloPermalink: spec.siloPermalink ?? 'https://hostile.example/records/1',
     publishedAt: new Date(spec.publishedAt ?? '2026-02-02T00:00:00.000Z'),
     links: spec.links ?? [{ url: 'https://own.example/posts/1', role: 'reply-to' }],
     isPublic: spec.isPublic ?? true,

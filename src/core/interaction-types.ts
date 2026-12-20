@@ -18,14 +18,6 @@ export const INTERACTION_TYPES = [
 export type InteractionType = (typeof INTERACTION_TYPES)[number];
 
 /**
- * Kept as a narrower alias until ticket #14 deletes it: the core's interaction
- * records now hold only the six interaction types.
- */
-export const INTERACTION_KINDS = INTERACTION_TYPES;
-
-export type InteractionKind = (typeof INTERACTION_KINDS)[number];
-
-/**
  * `null` for non-propagatable, `'silo-post'` for one of the user's silo posts,
  * otherwise the interaction type.
  */
