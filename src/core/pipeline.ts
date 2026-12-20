@@ -34,6 +34,7 @@ import { inspectAvatarImage } from './avatar.ts';
 import type { AvatarUploader } from './avatar-storage.ts';
 import {
   authorProfileFromSnapshot,
+  authorProfileSnapshot,
   normalizedAuthorProfile,
   sameAuthorProfileText,
   withoutAuthorProfile,
@@ -444,7 +445,7 @@ export class Pipeline implements AuthorAvatarObserver {
         claim: 'manual',
       });
     }
-    await this.#refreshTargetsForExistingInteractions();
+    await this.#recalculateTargetsForRecordedInteractions();
     await this.deliverPending();
     return saved;
   }
@@ -480,7 +481,7 @@ export class Pipeline implements AuthorAvatarObserver {
         state: update.siloCopyUrls.length === 0 ? 'retracted' : 'active',
       });
     }
-    await this.#refreshTargetsForExistingInteractions();
+    await this.#recalculateTargetsForRecordedInteractions();
     await this.deliverPending();
   }
 
@@ -1787,24 +1788,30 @@ export class Pipeline implements AuthorAvatarObserver {
 
   /**
    * After the mapping table changes, create any target row the new active
-   * mappings reach from an interaction that already has a live source page.
-   * Existing target rows are left alone: they are the record of what was
-   * previously notified, and a mapping that disappeared must not delete them.
-   * A newly created target row is `unsent` and is delivered by the caller's
-   * pending run.
+   * mappings reach from an interaction on record. A page-less interaction whose
+   * target set becomes non-empty is promoted through the same atomic
+   * page-plus-first-targets write as a fresh observation. Existing target rows
+   * are left alone: they are the record of what was previously notified, and a
+   * mapping that disappeared must not delete them. Every newly created target
+   * row is `unsent` and is delivered by the caller's pending run.
    */
-  async #refreshTargetsForExistingInteractions(): Promise<void> {
+  async #recalculateTargetsForRecordedInteractions(): Promise<void> {
     const mappings = await this.#repo.listSyndicationMappings({ activeOnly: true });
     for (const account of await this.#repo.listSiloAccounts()) {
       const canonicalizeSiloUrl = this.#canonicalizeFor(account);
       for (const interaction of await this.#repo.listInteractions(account.id)) {
         const page = await this.#repo.findSourcePageByInteraction(interaction.id);
-        if (page === undefined || page.state !== 'live') continue;
+        if (page?.state === 'tombstone') continue;
         const computed = computeTargets(interaction.links, this.#ownSiteDomains, {
           siloPermalink: interaction.siloPermalink,
           mappings,
           canonicalizeSiloUrl,
         });
+        if (computed.length === 0) continue;
+        if (page === undefined) {
+          await this.#promoteTargetlessInteraction(account, interaction, computed);
+          continue;
+        }
         await this.#createMissingTargets(
           page.id,
           computed,
@@ -1812,6 +1819,65 @@ export class Pipeline implements AuthorAvatarObserver {
         );
       }
     }
+  }
+
+  /**
+   * Give a recorded targetless interaction its first source page and complete
+   * first target batch in one repository write. Used by mapping recalculation
+   * now and reusable for a configuration-driven recalculation later.
+   */
+  async #promoteTargetlessInteraction(
+    account: SiloAccountRecord,
+    interaction: InteractionRecord,
+    computed: readonly ComputedTarget[],
+  ): Promise<void> {
+    await this.#refreshPromotedPresentation(interaction);
+    const created = await this.#repo.createSourcePageWithTargets(
+      {
+        interactionId: interaction.id,
+        opaqueId: this.#mintOpaqueId(),
+        state: 'live',
+      },
+      computed.map((target) => target.url),
+    );
+    this.#logger.info('source page minted', {
+      sourcePageId: created.page.id,
+      interactionId: interaction.id,
+      siloAccountId: account.id,
+      extensionId: account.extensionId,
+      siloItemId: interaction.siloItemId,
+      opaqueId: created.page.opaqueId,
+      sourceUrl: this.sourceUrl(created.page.opaqueId),
+      state: created.page.state,
+    });
+    for (const target of created.targets) {
+      this.#logTargetCreated(target);
+    }
+  }
+
+  /**
+   * A targetless interaction keeps its creation-time presentation snapshot
+   * because the ordinary author-profile fan-out reaches only live pages. When
+   * a mapping-triggered recalculation gives it its first page, seed that
+   * snapshot from the author record's latest profile and uploaded avatar so
+   * the new page shows current author presentation.
+   */
+  async #refreshPromotedPresentation(interaction: InteractionRecord): Promise<void> {
+    if (interaction.authorId === undefined) return;
+    const author = await this.#repo.getAuthor(interaction.authorId);
+    if (author === undefined) return;
+    const profile = authorProfileSnapshot(author);
+    const avatarChanged =
+      interaction.authorAvatarUrl !== author.avatarUrl ||
+      interaction.avatarVersion !== author.avatarVersion;
+    if (sameAuthorProfileText(interaction, profile) && !avatarChanged) return;
+    const updated: InteractionRecord = {
+      ...withoutAuthorProfile(withoutAvatarSnapshot(interaction)),
+      ...profile,
+      ...(author.avatarUrl === undefined ? {} : { authorAvatarUrl: author.avatarUrl }),
+      avatarVersion: author.avatarVersion,
+    };
+    await this.#repo.updateInteraction(updated);
   }
 
   /**
