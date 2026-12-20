@@ -646,6 +646,8 @@ test('an edited page and a tombstone survive a restart at the same permanent URL
   assert.ok(originalRender !== undefined);
   await settle();
 
+  // The ticket #26 refresh TTL has passed since the first render finished.
+  clock.advance(10 * 60 * 1_000);
   first.extension.setItems([edited]);
   const triggeringEdit = await first.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(triggeringEdit !== undefined);
@@ -673,6 +675,8 @@ test('an edited page and a tombstone survive a restart at the same permanent URL
   assert.equal(afterRestart.etag, editedRender.etag, 'the validator is deterministic across a restart');
   await settle();
 
+  // The post-restart render above started this process's refresh TTL.
+  clock.advance(10 * 60 * 1_000);
   second.extension.setItems([]);
   const triggeringDelete = await second.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(triggeringDelete !== undefined);

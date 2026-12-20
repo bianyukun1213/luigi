@@ -398,6 +398,8 @@ test('a conditional request with a matching validator returns 304, and an edit o
   assert.equal(editedHtml.includes('post/2'), false);
   await settle();
 
+  // The ticket #26 refresh TTL since the first request's refresh has passed.
+  w.clock.advance(10 * 60 * 1_000);
   w.extension.setItems([]);
   const triggering = await fetch(url, { redirect: 'manual' });
   assert.equal(triggering.status, 200, 'the request that triggers deletion serves the stored snapshot');

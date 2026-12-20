@@ -40,6 +40,7 @@ import {
   ScriptedTransport,
   fields,
   one,
+  settle,
 } from '../fixtures/test-doubles.ts';
 import {
   adminEnvironment,
@@ -1921,7 +1922,12 @@ test('after a Mastodon username change the same reply, favourite and boost keep 
     );
   }
   assert.equal(transport.requests.length, requestsBeforeRefetch, 'refetch stages no redelivery');
-  await waitForRefreshFinished(logger, 6);
+  await settle();
+  assert.equal(
+    logger.entries.filter((entry) => entry.message === 'source page refresh finished').length,
+    3,
+    'rendering the refreshed pages inside the TTL enqueues no second refresh',
+  );
 
   // A later poll re-reads the renamed reply and reaction lists. The same
   // three interactions stay current, with no edit, duplicate or redelivery.

@@ -273,6 +273,8 @@ test('a startup-triggered promotion calls the single item, defers on temporary u
   // Once a page exists, deleting its subject still tombstones it and
   // re-notifies every target that was ever attempted.
   mode = 'deleted';
+  // The ticket #26 refresh TTL since the first source page refresh finished.
+  second.clock.advance(10 * 60 * 1_000);
   const requestsBeforeDelete = second.transport.requests.length;
   const fetchBeforeDelete = fetchItemCalls(extension);
   const triggeringPage = await fetch(`${second.base}/i/opaque-1`);

@@ -5,6 +5,7 @@ import type { TestContext } from 'node:test';
 import type {
   AuthorProfile,
   Capabilities,
+  ExtensionContext,
   ItemAvailability,
   SiloItemId,
 } from '../extension/interface.ts';
@@ -20,6 +21,7 @@ import {
   entriesFor,
   fields,
   settle,
+  type Deferred,
 } from '../fixtures/test-doubles.ts';
 import { sourcePageEtag } from '../core/source-page.ts';
 
@@ -31,6 +33,8 @@ import { sourcePageEtag } from '../core/source-page.ts';
 
 const OWN = 'https://own.example';
 const BOB_NATIVE = 'bob-native';
+/** The ticket #26 contract: a finished refresh suppresses the next one for 10 minutes. */
+const TEN_MINUTES_MS = 10 * 60 * 1_000;
 
 const BOB_PROFILE: AuthorProfile = {
   displayName: 'Bob B.',
@@ -74,6 +78,21 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, what: string
   }
 }
 
+/** A failure deadline for an awaited step, so a blocked response fails instead of hanging. */
+async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 function finishedLogs(started: { readonly logger: CollectingLogger }) {
   return entriesFor(started.logger.entries, 'source page refresh finished');
 }
@@ -92,6 +111,7 @@ interface ScenarioOptions {
   readonly items: readonly FakeItem[];
   readonly availability?: (
     id: SiloItemId,
+    ctx: ExtensionContext,
   ) => ItemAvailability<FakeItem> | Promise<ItemAvailability<FakeItem>>;
   readonly capabilities?: Capabilities;
   readonly transport?: ScriptedTransport;
@@ -325,6 +345,8 @@ test('a profile-only refresh updates page bytes and ETag without staging redeliv
   extension.setItems([
     mention('mention-1', [link(`${OWN}/post/1`)], 'Same body.', RENAMED_PROFILE),
   ]);
+  // The ticket #26 TTL has passed since the first refresh finished.
+  started.clock.advance(TEN_MINUTES_MS);
   const triggered = await fetch(url);
   assert.equal(triggered.status, 200);
   assert.ok((await triggered.text()).includes('Bob B.'), 'the triggering response is the old snapshot');
@@ -441,6 +463,8 @@ test('unavailable and thrown refresh results keep the live snapshot untouched, n
   assert.equal(started.transport.requests.length, 1);
 
   outcome = 'unavailable';
+  // The ticket #26 TTL has passed since the baseline refresh finished.
+  started.clock.advance(TEN_MINUTES_MS);
   const unavailable = await fetch(url);
   assert.equal(unavailable.status, 200, 'a live page never answers 503');
   assert.equal(await unavailable.text(), baselineHtml);
@@ -453,6 +477,8 @@ test('unavailable and thrown refresh results keep the live snapshot untouched, n
   assert.equal(started.transport.requests.length, 1, 'unavailable notifies nobody');
 
   outcome = 'thrown';
+  // The unavailable refresh also started the TTL; wait it out before retrying.
+  started.clock.advance(TEN_MINUTES_MS);
   const failed = await fetch(url);
   assert.equal(failed.status, 200, 'a thrown refresh never fails the HTTP response');
   assert.equal(await failed.text(), baselineHtml);
@@ -496,12 +522,14 @@ test('304 conditional requests, HEAD requests and following the admin source-pag
   await waitForFinished(started, 1);
   assert.equal(fetchItemCalls(extension), 1);
 
+  started.clock.advance(TEN_MINUTES_MS);
   const conditional = await fetch(url, { headers: { 'if-none-match': etag } });
   assert.equal(conditional.status, 304);
   assert.equal(await conditional.text(), '');
   await waitForFinished(started, 2);
   assert.equal(fetchItemCalls(extension), 2, 'a 304 still enqueues a refresh');
 
+  started.clock.advance(TEN_MINUTES_MS);
   const head = await fetch(url, { method: 'HEAD' });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
@@ -517,6 +545,7 @@ test('304 conditional requests, HEAD requests and following the admin source-pag
   assert.equal(fetchItemCalls(extension), 3, 'rendering the admin detail itself enqueues nothing');
   const href = /<p class="source-page">[\s\S]*?<a href="([^"]+)"/.exec(detailHtml)?.[1];
   assert.ok(href !== undefined, 'the admin detail links to the source page');
+  started.clock.advance(TEN_MINUTES_MS);
   const visited = await fetch(`${started.base}${href}`);
   assert.equal(visited.status, 200);
   assert.ok((await visited.text()).includes('Revalidated snapshot.'));
@@ -622,6 +651,13 @@ test('concurrent requests for one interaction call fetchItem once, and advancing
   pending.resolve({ kind: 'ok', item: original });
   await waitForFinished(started, 1);
   assert.equal(calls, 1);
+
+  // No timer or periodic pass exists: once the TTL has passed, only a request
+  // can enqueue the next refresh.
+  started.clock.advance(60 * 60 * 1_000);
+  await settle();
+  assert.equal(calls, 1, 'advancing time with no request starts no refresh');
+  assert.equal(entriesFor(started.logger.entries, 'source page refresh started').length, 1);
 });
 
 test('the updated snapshot and its complete target batch are persisted before the pending-delivery path is asked to deliver', async (t) => {
@@ -711,4 +747,363 @@ test('refreshes add no admin state or task row', async (t) => {
     headers: { cookie: started.cookie },
   });
   assert.equal(refreshView.status, 404);
+});
+
+test('within 10 minutes of the last finished refresh, GET and HEAD return the snapshot and enqueue nothing; at the boundary the next eligible request enqueues while still returning the snapshot', async (t) => {
+  const original = mention('mention-1', [link(`${OWN}/post/1`)], 'Inside the TTL.');
+  const edited = mention('mention-1', [link(`${OWN}/post/1`)], 'Edited after the TTL.');
+  const scenario = await startScenario(t, { items: [original] });
+  const { started, extension, page } = scenario;
+  const url = `${started.base}/i/${page.opaqueId}`;
+
+  const first = await fetch(url);
+  assert.equal(first.status, 200);
+  assert.ok((await first.text()).includes('Inside the TTL.'));
+  await waitForFinished(started, 1);
+  assert.equal(fetchItemCalls(extension), 1);
+  const firstFinishedAt = started.clock.now().getTime();
+
+  extension.setItems([edited]);
+  started.clock.advance(TEN_MINUTES_MS - 1);
+  const inside = await fetch(url);
+  assert.equal(inside.status, 200);
+  const insideHtml = await inside.text();
+  assert.ok(insideHtml.includes('Inside the TTL.'), 'inside the TTL the stored snapshot answers');
+  assert.equal(insideHtml.includes('Edited after the TTL.'), false);
+  await settle();
+  assert.equal(fetchItemCalls(extension), 1, 'GET inside the TTL enqueues nothing');
+  assert.equal(finishedLogs(started).length, 1);
+
+  const head = await fetch(url, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
+  await settle();
+  assert.equal(fetchItemCalls(extension), 1, 'HEAD inside the TTL enqueues nothing');
+  assert.equal(finishedLogs(started).length, 1);
+
+  started.clock.advance(1);
+  assert.equal(
+    started.clock.now().getTime() - firstFinishedAt,
+    TEN_MINUTES_MS,
+    'the clock is exactly at the 10 minute boundary',
+  );
+  const boundary = await fetch(url);
+  assert.equal(boundary.status, 200);
+  assert.ok(
+    (await boundary.text()).includes('Inside the TTL.'),
+    'the triggering request still answers the stored snapshot',
+  );
+  await waitForFinished(started, 2);
+  assert.equal(fetchItemCalls(extension), 2, 'at the TTL boundary the next eligible request enqueues');
+
+  const after = await fetch(url);
+  assert.equal(after.status, 200);
+  assert.ok((await after.text()).includes('Edited after the TTL.'));
+  await settle();
+  assert.equal(fetchItemCalls(extension), 2, 'a request inside the next TTL reuses the refreshed snapshot');
+});
+
+test('a refresh that ends unavailable or throws starts the TTL, and a poll observation does not reset it', async (t) => {
+  const original = mention('mention-1', [link(`${OWN}/post/1`)], 'Kept through failure.');
+  let answer: () => ItemAvailability<FakeItem> | Promise<ItemAvailability<FakeItem>> = () => ({
+    kind: 'unavailable',
+  });
+  let calls = 0;
+  const scenario = await startScenario(t, {
+    items: [original],
+    availability: () => {
+      calls += 1;
+      return answer();
+    },
+  });
+  const { started, account, page } = scenario;
+  const url = `${started.base}/i/${page.opaqueId}`;
+
+  const first = await fetch(url);
+  assert.equal(first.status, 200);
+  assert.ok((await first.text()).includes('Kept through failure.'));
+  await waitForFinished(started, 1);
+  assert.equal(calls, 1);
+  assert.equal(fields(finishedLogs(started)[0]!).outcome, 'unavailable');
+  const firstFinishedAt = started.clock.now().getTime();
+
+  // A fresh poll observation while the TTL is running does not move its start.
+  started.clock.advance(6 * 60 * 1_000);
+  const observed = await started.service.pipeline.recordPoll(account.id);
+  assert.equal(observed.created, 0);
+  await settle();
+  assert.equal(calls, 1, 'a poll observation does not fetch the item again');
+
+  started.clock.advance(4 * 60 * 1_000 - 1);
+  const inside = await fetch(url);
+  assert.equal(inside.status, 200);
+  assert.ok((await inside.text()).includes('Kept through failure.'));
+  await settle();
+  assert.equal(calls, 1, 'still inside the TTL measured from the refresh finish');
+  const head = await fetch(url, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  await head.text();
+  await settle();
+  assert.equal(calls, 1, 'a HEAD after the poll still enqueues nothing');
+
+  // Exactly 10 minutes after the unavailable refresh finished; this one throws.
+  answer = () => {
+    throw new Error('silo unreachable');
+  };
+  started.clock.advance(1);
+  assert.equal(
+    started.clock.now().getTime() - firstFinishedAt,
+    TEN_MINUTES_MS,
+    'the poll did not reset the TTL start',
+  );
+  const boundary = await fetch(url);
+  assert.equal(boundary.status, 200);
+  assert.ok((await boundary.text()).includes('Kept through failure.'));
+  await waitForFinished(started, 2);
+  assert.equal(calls, 2);
+  const failedFields = fields(finishedLogs(started)[1]!);
+  assert.equal(failedFields.outcome, 'failed');
+  assert.equal(failedFields.error, 'silo unreachable');
+  const secondFinishedAt = started.clock.now().getTime();
+
+  started.clock.advance(TEN_MINUTES_MS - 1);
+  const afterFailure = await fetch(url);
+  assert.equal(afterFailure.status, 200);
+  assert.ok((await afterFailure.text()).includes('Kept through failure.'));
+  await settle();
+  assert.equal(calls, 2, 'a thrown refresh starts the TTL too');
+  assert.equal(started.clock.now().getTime() - secondFinishedAt, TEN_MINUTES_MS - 1);
+
+  // Past the TTL the next eligible request enqueues again and succeeds.
+  answer = () => ({ kind: 'ok', item: original });
+  started.clock.advance(1);
+  const retried = await fetch(url);
+  assert.equal(retried.status, 200);
+  await waitForFinished(started, 3);
+  assert.equal(calls, 3);
+  assert.equal(fields(finishedLogs(started)[2]!).outcome, 'ok');
+  await settle();
+  assert.equal(started.transport.requests.length, 1, 'none of the failures notified anybody');
+});
+
+test('at most two refreshes run at once; further interactions wait in memory in queue order while their HTTP responses stay immediate', async (t) => {
+  const ids = ['mention-1', 'mention-2', 'mention-3', 'mention-4'];
+  const items = ids.map((id) => mention(id, [link(`${OWN}/post/1`)], `Body ${id}`));
+  const gates = new Map<string, Deferred<ItemAvailability<FakeItem>>>();
+  for (const id of ids) gates.set(id, deferred());
+  const calls: string[] = [];
+  const scenario = await startScenario(t, {
+    items,
+    availability: (id) => {
+      calls.push(id);
+      return gates.get(id)!.promise;
+    },
+  });
+  const { started, account } = scenario;
+  const pageFor = async (id: string) => {
+    const interaction = await started.service.repository.findInteractionBySiloItem(account.id, id);
+    assert.ok(interaction !== undefined);
+    const page = await started.service.repository.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    return page;
+  };
+  const pages = new Map<string, string>();
+  for (const id of ids) {
+    const page = await pageFor(id);
+    pages.set(id, `${started.base}/i/${page.opaqueId}`);
+  }
+  assert.equal(started.transport.requests.length, 4);
+
+  for (const id of ids) {
+    const response = await within(
+      fetch(pages.get(id)!),
+      3_000,
+      `the ${id} snapshot response while its refresh is pending`,
+    );
+    assert.equal(response.status, 200);
+    assert.ok((await response.text()).includes(`Body ${id}`));
+  }
+  await waitFor(() => calls.length >= 2, 'two refreshes to start');
+  await settle();
+  assert.deepEqual(calls, ['mention-1', 'mention-2'], 'only two refreshes run at once');
+  assert.equal(finishedLogs(started).length, 0);
+  assert.equal(started.transport.requests.length, 4, 'pending refreshes deliver nothing');
+
+  // A request for a running interaction coalesces, and one for a waiting
+  // interaction answers from the snapshot without enqueueing a second copy.
+  for (const id of ['mention-1', 'mention-3']) {
+    const extra = await within(fetch(pages.get(id)!), 3_000, `the extra ${id} snapshot response`);
+    assert.equal(extra.status, 200);
+    assert.ok((await extra.text()).includes(`Body ${id}`));
+  }
+  await settle();
+  assert.deepEqual(calls, ['mention-1', 'mention-2'], 'extra requests add no fetchItem calls');
+
+  // Freeing a slot starts the first waiting interaction, preserving queue order.
+  gates.get('mention-2')!.resolve({ kind: 'ok', item: items[1]! });
+  await waitForFinished(started, 1);
+  await waitFor(() => calls.length >= 3, 'mention-3 to start after a slot frees');
+  await settle();
+  assert.deepEqual(calls, ['mention-1', 'mention-2', 'mention-3']);
+
+  // Freeing another slot starts the remaining waiting interaction.
+  gates.get('mention-1')!.resolve({ kind: 'ok', item: items[0]! });
+  await waitForFinished(started, 2);
+  await waitFor(() => calls.length >= 4, 'mention-4 to start after a slot frees');
+  await settle();
+  assert.deepEqual(calls, ['mention-1', 'mention-2', 'mention-3', 'mention-4']);
+
+  gates.get('mention-3')!.resolve({ kind: 'ok', item: items[2]! });
+  gates.get('mention-4')!.resolve({ kind: 'ok', item: items[3]! });
+  await waitForFinished(started, 4);
+  await settle();
+  assert.equal(finishedLogs(started).length, 4);
+  assert.equal(started.transport.requests.length, 4, 'unchanged refreshes deliver nothing');
+});
+
+test('a fresh process over the same data directory refreshes on its first eligible request', async (t) => {
+  const original = mention('mention-1', [link(`${OWN}/post/1`)], 'Before the restart.');
+  const edited = mention('mention-1', [link(`${OWN}/post/1`)], 'Edited while the process was gone.');
+  const firstExtension = fakeExtension({ id: 'fake', items: [original] });
+  const fixture = runningService(t, {
+    prefix: 'luigi-source-refresh-',
+    dormant: true,
+    service: { mintOpaqueId: countingIds('opaque') },
+  });
+  const first = await fixture.start({ extension: firstExtension });
+  const account = await first.service.pipeline.connectAccount({
+    extensionId: 'fake',
+    credential: 'a-credential',
+  });
+  const poll = await first.service.pipeline.recordPoll(account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const persistedUrl = `${first.base}/i/${page.opaqueId}`;
+  const served = await fetch(persistedUrl);
+  assert.equal(served.status, 200);
+  assert.ok((await served.text()).includes('Before the restart.'));
+  await waitForFinished(first, 1);
+  assert.equal(fetchItemCalls(firstExtension), 1);
+  // Keep the account's ordinary poll out of the way, so the only silo read
+  // the second process can make is the source page refresh under test.
+  const storedAccount = await first.service.repository.getSiloAccount(account.id);
+  assert.ok(storedAccount !== undefined);
+  await first.service.repository.updateSiloAccount({
+    ...storedAccount,
+    nextPollAt: new Date(first.clock.now().getTime() + 24 * 60 * 60 * 1_000),
+  });
+  // The old process's TTL is still fresh; the new process starts at the same
+  // clock instant with no in-memory state from the old one.
+  await first.service.stop();
+
+  const secondExtension = fakeExtension({ id: 'fake', items: [edited] });
+  const second = await fixture.start({ extension: secondExtension });
+  assert.equal(fetchItemCalls(secondExtension), 0, 'startup itself refreshes nothing');
+  const firstInSecond = await fetch(`${second.base}/i/${page.opaqueId}`);
+  assert.equal(firstInSecond.status, 200);
+  const firstInSecondHtml = await firstInSecond.text();
+  assert.ok(firstInSecondHtml.includes('Before the restart.'), 'the stored snapshot answers');
+  await waitForFinished(second, 1);
+  assert.equal(fetchItemCalls(secondExtension), 1, 'the fresh process refreshes on its first eligible request');
+  const next = await fetch(`${second.base}/i/${page.opaqueId}`);
+  assert.equal(next.status, 200);
+  assert.ok((await next.text()).includes('Edited while the process was gone.'));
+});
+
+test('stopping the service cancels pending and in-flight refreshes without blocking; a later process can enqueue on its first eligible request', async (t) => {
+  const ids = ['mention-1', 'mention-2', 'mention-3'];
+  const originals = ids.map((id) => mention(id, [link(`${OWN}/post/1`)], `Original ${id}`));
+  const gates = new Map<string, Deferred<ItemAvailability<FakeItem>>>();
+  for (const id of ids) gates.set(id, deferred());
+  const signals = new Map<string, AbortSignal>();
+  const scenario = await startScenario(t, {
+    items: originals,
+    availability: (id, ctx) => {
+      signals.set(id, ctx.signal);
+      return gates.get(id)!.promise;
+    },
+  });
+  const { fixture, started, extension, account } = scenario;
+  const pages = new Map<string, { readonly id: string; readonly opaqueId: string }>();
+  for (const id of ids) {
+    const interaction = await started.service.repository.findInteractionBySiloItem(account.id, id);
+    assert.ok(interaction !== undefined);
+    const page = await started.service.repository.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    pages.set(id, page);
+  }
+  for (const id of ids) {
+    const response = await within(
+      fetch(`${started.base}/i/${pages.get(id)!.opaqueId}`),
+      3_000,
+      `the ${id} snapshot response while its refresh is pending`,
+    );
+    assert.equal(response.status, 200);
+    assert.ok((await response.text()).includes(`Original ${id}`));
+  }
+  await waitFor(() => signals.size === 2, 'two in-flight refresh fetchItem calls');
+  await settle();
+  assert.deepEqual([...signals.keys()], ['mention-1', 'mention-2'], 'the third interaction waits in memory');
+  assert.equal(fetchItemCalls(extension), 2);
+  for (const signal of signals.values()) assert.equal(signal.aborted, false);
+  assert.equal(started.transport.requests.length, 3, 'only the initial poll deliveries exist so far');
+  // Keep the account's ordinary poll out of the way in the later process.
+  const storedAccount = await started.service.repository.getSiloAccount(account.id);
+  assert.ok(storedAccount !== undefined);
+  await started.service.repository.updateSiloAccount({
+    ...storedAccount,
+    nextPollAt: new Date(started.clock.now().getTime() + 24 * 60 * 60 * 1_000),
+  });
+
+  await within(started.service.stop(), 3_000, 'service shutdown with refreshes in flight');
+  for (const [id, signal] of signals) {
+    assert.equal(signal.aborted, true, `the ${id} refresh was cancelled through its extension context`);
+  }
+  assert.equal(fetchItemCalls(extension), 2, 'the waiting refresh never called fetchItem');
+
+  // A late result from a cancelled in-flight fetch must not write state, stage
+  // delivery, or log a misleading finished outcome.
+  const lateEdits = ids.map((id) => mention(id, [link(`${OWN}/post/1`)], `Late edit ${id}`));
+  for (const [index, id] of ids.entries()) {
+    gates.get(id)!.resolve({ kind: 'ok', item: lateEdits[index]! });
+  }
+  await settle();
+  assert.equal(
+    finishedLogs(started).length,
+    0,
+    'cancelled refreshes log no finished outcome after they resolve late',
+  );
+  assert.equal(entriesFor(started.logger.entries, 'source page refresh started').length, 2);
+  assert.equal(started.transport.requests.length, 3, 'cancelled refreshes stage no delivery');
+  assert.equal(fetchItemCalls(extension), 2);
+
+  // A fresh process over the same data directory sees the old snapshot and,
+  // with no in-memory state from the stopped process, refreshes on its first
+  // eligible request for every interaction, including the one that was
+  // waiting at shutdown.
+  const secondExtension = fakeExtension({ id: 'fake', items: lateEdits });
+  const second = await fixture.start({ extension: secondExtension });
+  assert.equal(fetchItemCalls(secondExtension), 0, 'startup itself refreshes nothing');
+  for (const [index, id] of ids.entries()) {
+    const response = await fetch(`${second.base}/i/${pages.get(id)!.opaqueId}`);
+    assert.equal(response.status, 200);
+    assert.ok(
+      (await response.text()).includes(`Original ${id}`),
+      'the cancelled edit never touched stored state',
+    );
+    await waitFor(
+      () => entriesFor(second.logger.entries, 'source page refresh finished').length >= index + 1,
+      `the fresh process refresh for ${id}`,
+    );
+    assert.equal(fetchItemCalls(secondExtension), index + 1);
+  }
+  await settle();
+  assert.equal(fetchItemCalls(secondExtension), 3);
+  for (const id of ids) {
+    const next = await fetch(`${second.base}/i/${pages.get(id)!.opaqueId}`);
+    assert.equal(next.status, 200);
+    assert.ok((await next.text()).includes(`Late edit ${id}`));
+  }
+  assert.equal(finishedLogs(started).length, 0);
+  assert.equal(fetchItemCalls(extension), 2, 'the stopped process never fetched again');
 });
