@@ -301,9 +301,7 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
   });
   const repository = first.service.repository;
   const commentInteractions = async () =>
-    (await repository.listInteractions(telegramAccount.id)).filter(
-      (interaction) => interaction.kind !== 'own-post',
-    );
+    await repository.listInteractions(telegramAccount.id);
 
   let nextUpdateId = 101;
   const pushUpdate = (update: Omit<TelegramUpdate, 'update_id'>): void => {
@@ -683,7 +681,9 @@ test('telegram:* and per-channel rows survive a SQLite restart and still refuse 
   assert.equal(second.transport.requests.length, 1);
   assert.equal(second.transport.requests[0]?.target, OWN_A);
   const recorded = await second.service.repository.listInteractions(account.id);
-  assert.equal(recorded.length, 5, 'two own-post context records plus the two pre-restart and one new comment');
+  assert.equal(recorded.length, 3, 'the two pre-restart interactions and the one new comment');
+  const siloPosts = await second.service.repository.listSiloPosts(account.id);
+  assert.equal(siloPosts.length, 2, 'the two channel posts are silo posts');
   assert.equal(
     recorded.some(
       (interaction) =>

@@ -441,9 +441,7 @@ test('a fresh /webmention_off adds only the sender extension-wide entry, confirm
   });
   const repository = started.service.repository;
   const commentInteractions = async () =>
-    (await repository.listInteractions(account.id)).filter(
-      (interaction) => interaction.kind !== 'own-post',
-    );
+    (await repository.listInteractions(account.id));
   const a = CHANNEL_FIXTURES.a;
   const b = CHANNEL_FIXTURES.b;
 
@@ -451,7 +449,7 @@ test('a fresh /webmention_off adds only the sender extension-wide entry, confirm
   api.push({ channel_post: b.post });
   api.push({ message: directComment(a, 501, BOB, 'Bob before opting out') });
   const before = await started.service.pipeline.recordPoll(account.id);
-  assert.equal(before.ownPosts, 2);
+  assert.equal(before.siloPosts, 2);
   assert.equal(before.created, 1, 'the default-empty blocklist admits a new comment');
   assert.equal(before.suppressed, 0);
   assert.equal(started.transport.requests.length, 1);
@@ -785,7 +783,7 @@ test('bots, edits, forwards, group and channel command lookalikes and non-messag
   });
   // A group message that looks like a command remains an ordinary direct comment.
   api.push({ message: directComment(CHANNEL_FIXTURES.a, 701, BOB, '/webmention_off') });
-  // A channel post that looks like a command remains an ordinary own post.
+  // A channel post that looks like a command remains an ordinary silo post.
   api.push({
     channel_post: {
       message_id: 21,
@@ -810,13 +808,13 @@ test('bots, edits, forwards, group and channel command lookalikes and non-messag
 
   const poll = await started.service.pipeline.recordPoll(account.id);
   assert.equal(poll.created, 1, 'the group command lookalike is recorded as the ordinary comment it is');
-  assert.equal(poll.ownPosts, 1, 'the channel command lookalike is an ordinary own post');
+  assert.equal(poll.siloPosts, 1, 'the channel command lookalike is an ordinary silo post');
   assert.equal(sendMessageCalls(api).length, 0, 'invalid private text is silent');
   const entries = await apiList(started.base);
   assert.equal(entries.status, 200);
   assert.deepEqual(entries.body, { count: 0, entries: [] });
   const interactionBodies = (await started.service.repository.listInteractions(account.id))
-    .filter((interaction) => interaction.kind !== 'own-post')
+
     .map((interaction) => interaction.body)
     .filter((body) => body === '/webmention_off');
   assert.equal(interactionBodies.length, 1, 'only the group lookalike was recorded as a comment');
@@ -950,7 +948,7 @@ test('within one Telegram batch a comment before /webmention_off is admitted und
   assert.equal(poll.suppressed, 1, 'only the comment after the command is refused');
   assert.equal(started.transport.requests.length, requestsBefore + 2);
   const recorded = (await started.service.repository.listInteractions(account.id))
-    .filter((interaction) => interaction.kind !== 'own-post')
+
     .map((interaction) => interaction.body);
   assert.ok(recorded.includes('Bob before the command in the batch'));
   assert.ok(recorded.includes('Carol after the command in the batch'));
@@ -992,7 +990,7 @@ test('within one batch /webmention_off before a comment refuses that comment, an
   assert.equal(started.transport.requests.length, 1);
   assert.equal(started.transport.requests[0]?.target, OWN_A);
   const recorded = (await started.service.repository.listInteractions(account.id))
-    .filter((interaction) => interaction.kind !== 'own-post')
+
     .map((interaction) => interaction.body);
   assert.deepEqual(recorded, ['Carol later in the batch']);
   const sends = sendMessageCalls(api);
@@ -1027,9 +1025,7 @@ test('within one batch a comment refused before /webmention_on becomes admitted 
   assert.equal(poll.suppressed, 1, 'only the occurrence before the command is refused');
   assert.equal(started.transport.requests.length, requestsBefore + 1);
   assert.equal(started.transport.requests.at(-1)?.target, OWN_A);
-  const interactions = (await started.service.repository.listInteractions(account.id)).filter(
-    (interaction) => interaction.kind !== 'own-post',
-  );
+  const interactions = (await started.service.repository.listInteractions(account.id));
   assert.deepEqual(
     interactions.map((interaction) => interaction.body),
     ['Bob edits the comment after enabling in the same batch'],
@@ -1066,9 +1062,7 @@ test('within one batch a comment admitted before /webmention_off keeps its exist
   assert.equal(poll.suppressed, 0, 'the later edit is never retroactively refused by the command');
   assert.equal(started.transport.requests.length, 1);
   assert.equal(started.transport.requests[0]?.target, OWN_A);
-  const interactions = (await started.service.repository.listInteractions(account.id)).filter(
-    (interaction) => interaction.kind !== 'own-post',
-  );
+  const interactions = (await started.service.repository.listInteractions(account.id));
   assert.deepEqual(
     interactions.map((interaction) => interaction.body),
     ['Bob edits the comment after turning Webmentions off'],
@@ -1306,9 +1300,7 @@ test('a blocklist transition write failure sends no confirmation, leaves the cur
   assert.deepEqual((await apiList(started.base)).body, { count: 0, entries: [] });
   assert.equal((await repository.getSiloAccount(account.id))?.cursor, cursorBefore);
   assert.equal(
-    (await repository.listInteractions(account.id)).filter(
-      (interaction) => interaction.kind !== 'own-post',
-    ).length,
+    (await repository.listInteractions(account.id)).length,
     0,
     'no later item in the batch was processed while the transition failed',
   );
@@ -1376,9 +1368,7 @@ test('an enable transition failure sends no confirmation, keeps every entry and 
   assert.deepEqual(await entryLabels(started.base), entriesBefore);
   assert.equal((await repository.getSiloAccount(account.id))?.cursor, cursorBefore);
   assert.equal(
-    (await repository.listInteractions(account.id)).filter(
-      (interaction) => interaction.kind !== 'own-post',
-    ).length,
+    (await repository.listInteractions(account.id)).length,
     0,
     'no later item in the batch was processed while the transition failed',
   );
@@ -1454,9 +1444,7 @@ test('a replay after a committed command and a failed cursor save reports alread
   assert.equal((await apiList(started.base)).body.count, 1);
   assert.equal(started.transport.requests.length, 0);
   assert.equal(
-    (await repository.listInteractions(account.id)).filter(
-      (interaction) => interaction.kind !== 'own-post',
-    ).length,
+    (await repository.listInteractions(account.id)).length,
     0,
   );
 });
@@ -1555,7 +1543,7 @@ test('extension-wide disabling persists across restart and reconnect and still r
   api.push({ message: directComment(fixtureC, 851, BOB, 'Bob in a channel first seen later') });
   api.push({ message: directComment(fixtureC, 852, CAROL, 'Carol in a channel first seen later') });
   const poll = await second.service.pipeline.recordPoll(account.id);
-  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.siloPosts, 1);
   assert.equal(poll.created, 1, 'only Carol is admitted in the newly tracked channel');
   assert.equal(poll.suppressed, 1);
   assert.equal(second.transport.requests.length, 1);
@@ -1583,9 +1571,7 @@ test('disabling leaves a recorded interaction, its page, ETag and target intact 
   assert.equal(firstPoll.created, 1);
   assert.equal(started.transport.requests.length, 1);
 
-  const recorded = (await repository.listInteractions(account.id)).find(
-    (interaction) => interaction.kind !== 'own-post',
-  );
+  const recorded = (await repository.listInteractions(account.id))[0];
   assert.ok(recorded !== undefined);
   const recordedPage = await repository.findSourcePageByInteraction(recorded.id);
   assert.ok(recordedPage !== undefined);
@@ -1634,7 +1620,7 @@ test('disabling leaves a recorded interaction, its page, ETag and target intact 
   assert.equal(updated?.body, 'Bob edited after opting out');
   const pageAfterEdit = await repository.findSourcePageByInteraction(recorded.id);
   assert.equal(pageAfterEdit?.opaqueId, recordedPage.opaqueId);
-  assert.equal((await repository.listInteractions(account.id)).filter((i) => i.kind !== 'own-post').length, 1);
+  assert.equal((await repository.listInteractions(account.id)).length, 1);
   assert.equal(
     (await repository.listInteractions(account.id)).some(
       (interaction) => interaction.body === 'Bob new comment after opting out',
@@ -1705,9 +1691,7 @@ test('an error-state target still retries and delivers after the author turns We
   const firstPoll = await started.service.pipeline.recordPoll(account.id);
   assert.equal(firstPoll.created, 1);
   assert.equal(started.transport.requests.length, 1);
-  const recorded = (await repository.listInteractions(account.id)).find(
-    (interaction) => interaction.kind !== 'own-post',
-  );
+  const recorded = (await repository.listInteractions(account.id))[0];
   assert.ok(recorded !== undefined);
   const page = await repository.findSourcePageByInteraction(recorded.id);
   assert.ok(page !== undefined);
@@ -1866,9 +1850,7 @@ test('re-enabling admits only newly observed comments while recorded interaction
   assert.equal(recordedPoll.created, 2);
   assert.equal(started.transport.requests.length, 2);
   const comments = async () =>
-    (await repository.listInteractions(account.id)).filter(
-      (interaction) => interaction.kind !== 'own-post',
-    );
+    (await repository.listInteractions(account.id));
   const interactionA = (await comments()).find((entry) => entry.body === commentA.text);
   const interactionB = (await comments()).find((entry) => entry.body === commentB.text);
   assert.ok(interactionA !== undefined && interactionB !== undefined);
@@ -2047,7 +2029,7 @@ test('an enabled state persists across service restart and token replacement, so
   assert.equal(second.transport.requests.length, 1);
   assert.equal(second.transport.requests[0]?.target, OWN_A);
   const bodies = (await second.service.repository.listInteractions(account.id))
-    .filter((interaction) => interaction.kind !== 'own-post')
+
     .map((interaction) => interaction.body);
   assert.deepEqual(bodies, ['Bob newly observed after restart']);
   const sends = sendMessageCalls(api).slice(sendsBefore);
@@ -2081,8 +2063,8 @@ test('the same Telegram author extension-wide entry covers two connected bot acc
 
   // Each bot connection observes the channel post in its own update stream.
   api.push({ channel_post: a.post });
-  assert.equal((await started.service.pipeline.recordPoll(firstAccount.id)).ownPosts, 1);
-  assert.equal((await started.service.pipeline.recordPoll(secondAccount.id)).ownPosts, 1);
+  assert.equal((await started.service.pipeline.recordPoll(firstAccount.id)).siloPosts, 1);
+  assert.equal((await started.service.pipeline.recordPoll(secondAccount.id)).siloPosts, 1);
 
   // Bob sends off only to the first bot.
   api.push({ message: privateMessage(BOB, '/webmention_off') }, FIRST_TOKEN);
@@ -2130,7 +2112,7 @@ test('the same Telegram author extension-wide entry covers two connected bot acc
   assert.equal(started.transport.requests.length, 1);
   assert.deepEqual(
     (await started.service.repository.listInteractions(firstAccount.id))
-      .filter((interaction) => interaction.kind !== 'own-post')
+
       .map((interaction) => interaction.body),
     ['Bob comment seen by the first bot after enable'],
   );
@@ -2349,7 +2331,7 @@ test('within one batch a comment before /webmention_on stays refused under the o
   assert.equal(poll.created, 2, 'only the comments after on are admitted');
   assert.equal(poll.suppressed, 1, 'the comment before on still sees the disabled state');
   const recorded = (await started.service.repository.listInteractions(account.id))
-    .filter((interaction) => interaction.kind !== 'own-post')
+
     .map((interaction) => interaction.body);
   assert.deepEqual(
     recorded.sort(),
@@ -2376,9 +2358,7 @@ test('within one batch a comment before /webmention_on stays refused under the o
   assert.equal(idle.fetched, 0);
   assert.equal(idle.created, 0);
   assert.equal(
-    (await started.service.repository.listInteractions(account.id)).filter(
-      (interaction) => interaction.kind !== 'own-post',
-    ).length,
+    (await started.service.repository.listInteractions(account.id)).length,
     2,
   );
 });
@@ -2406,7 +2386,7 @@ test('a batch containing off then on applies both in order: a comment before off
   assert.equal(poll.created, 2);
   assert.equal(poll.suppressed, 1);
   const recorded = (await started.service.repository.listInteractions(account.id))
-    .filter((interaction) => interaction.kind !== 'own-post')
+
     .map((interaction) => interaction.body);
   assert.deepEqual(
     recorded.sort(),
@@ -2444,7 +2424,7 @@ test('/help sends exactly one verbatim plain-text help reply before any comment 
   api.push({ message: privateMessage(BOB, '/help') });
   const first = await started.service.pipeline.recordPoll(account.id);
   assert.equal(first.fetched, 0, 'help is never counted as a fetched item');
-  assert.equal(first.ownPosts, 0);
+  assert.equal(first.siloPosts, 0);
   assert.equal(first.created, 0);
   assert.equal(first.suppressed, 0);
   const sends = sendMessageCalls(api);
@@ -2475,9 +2455,7 @@ test('/help sends exactly one verbatim plain-text help reply before any comment 
 
   const entriesBefore = await apiList(started.base);
   const interactionsBefore = structuredClone(await repository.listInteractions(account.id));
-  const recordedInteractions = interactionsBefore.filter(
-    (interaction) => interaction.kind !== 'own-post',
-  );
+  const recordedInteractions = interactionsBefore;
   assert.equal(recordedInteractions.length, 1);
   const pagesBefore = structuredClone(
     await Promise.all(
@@ -2706,7 +2684,7 @@ test('edited, forwarded, bot, group, channel and non-message /help lookalikes ne
 
   // Group lookalike stays an ordinary direct comment.
   api.push({ message: directComment(a, 961, BOB, '/help') });
-  // Channel post lookalike stays an ordinary own post.
+  // Channel post lookalike stays an ordinary silo post.
   api.push({
     channel_post: { ...CHANNEL_FIXTURES.b.post, text: '/help' },
   });
@@ -2782,7 +2760,7 @@ test('edited, forwarded, bot, group, channel and non-message /help lookalikes ne
   });
 
   const poll = await started.service.pipeline.recordPoll(account.id);
-  assert.equal(poll.ownPosts, 1, 'the channel lookalike is an ordinary own post');
+  assert.equal(poll.siloPosts, 1, 'the channel lookalike is an ordinary silo post');
   assert.equal(
     poll.created,
     2,
@@ -2795,7 +2773,7 @@ test('edited, forwarded, bot, group, channel and non-message /help lookalikes ne
   assert.equal(sends[0]?.params.get('chat_id'), String(CAROL.id));
   assert.equal(sends[0]?.params.get('text'), HELP_TEXT);
   const bodies = (await repository.listInteractions(account.id))
-    .filter((interaction) => interaction.kind !== 'own-post')
+
     .map((interaction) => interaction.body)
     .sort();
   assert.deepEqual(
@@ -2957,9 +2935,7 @@ test('a blocklist transition failure earlier in the same batch leaves a later /h
   assert.deepEqual(await entryLabels(started.base), []);
   assert.equal((await repository.getSiloAccount(account.id))?.cursor, cursorBefore);
   assert.equal(
-    (await repository.listInteractions(account.id)).filter(
-      (interaction) => interaction.kind !== 'own-post',
-    ).length,
+    (await repository.listInteractions(account.id)).length,
     0,
     'the later comment was not processed while the transition failed',
   );

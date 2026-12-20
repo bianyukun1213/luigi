@@ -486,7 +486,7 @@ export interface SiloExtension<Item> {
   ): Promise<string>;
 
   /**
-   * Fetch the user's own posts and the interactions on them.
+   * Fetch the user's silo posts and the interactions on them.
    *
    * This is where a silo's thread expansion happens: comments nested under a
    * comment, quoted posts, and reaction lists must all be resolved here, since

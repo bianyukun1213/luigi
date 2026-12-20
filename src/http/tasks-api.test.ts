@@ -1346,10 +1346,10 @@ test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now 
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const transport = new ScriptedTransport();
-  const ownPost = 'https://own.example/post/1';
+  const ownSitePost = 'https://own.example/post/1';
   const extension = fakeExtension({
     id: 'fake',
-    items: [item({ id: 'like-1', classified: 'like-of', links: [link(ownPost)] })],
+    items: [item({ id: 'like-1', classified: 'like-of', links: [link(ownSitePost)] })],
   });
   const { service, base } = await running.start({
     extension,
@@ -1365,7 +1365,7 @@ test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now 
   assert.equal(connected.status, 200);
   await waitFor(() => transport.requests.length === 1, 'the poll pass to deliver its target once');
   await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
-  assert.equal(transport.requests[0]?.target, ownPost);
+  assert.equal(transport.requests[0]?.target, ownSitePost);
 
   const account = (await service.repository.listSiloAccounts())[0];
   assert.ok(account !== undefined);
@@ -1416,7 +1416,7 @@ test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now 
       task.nextCheckAt !== null
     );
   }, 'the triggered delivery pass to finish');
-  assert.equal(transport.requests[1]?.target, ownPost);
+  assert.equal(transport.requests[1]?.target, ownSitePost);
   assert.equal((await taskOf(base, 'delivery')).lastSummary, '1 attempted, 1 sent, 0 skipped, 0 failed, 0 errored');
   assert.equal((await service.repository.getTarget(target.id))?.state, 'sent');
 });
@@ -1426,12 +1426,12 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const ownPost = (name: string): string => `https://own.example/post/${name}`;
+  const ownSitePost = (name: string): string => `https://own.example/post/${name}`;
   const names = ['unsent', 'future', 'failed', 'skipped', 'sent'] as const;
   type Name = (typeof names)[number];
   let phase: 'initial' | 'forced' = 'initial';
   const transport = new ScriptedTransport((request) => {
-    if (phase === 'forced' && request.target === ownPost('future')) {
+    if (phase === 'forced' && request.target === ownSitePost('future')) {
       return erroredOutcome('server-error');
     }
     return sentOutcome(200);
@@ -1442,7 +1442,7 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
       item({
         id: `item-${name}`,
         classified: 'like-of',
-        links: [link(ownPost(name))],
+        links: [link(ownSitePost(name))],
       }),
     ),
   });
@@ -1462,7 +1462,7 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
   await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
   assert.deepEqual(
     transport.requests.map((request) => request.target),
-    names.map(ownPost),
+    names.map(ownSitePost),
     'the poll delivered every target once in creation order',
   );
 
@@ -1562,7 +1562,7 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
   }, 'the forced delivery pass to finish');
   assert.deepEqual(
     transport.requests.slice(5).map((request) => request.target),
-    [ownPost('unsent'), ownPost('future')],
+    [ownSitePost('unsent'), ownSitePost('future')],
     'the forced pass attempted every unsent and error target in creation order',
   );
   const afterForced = await taskOf(base, 'delivery');
@@ -1685,7 +1685,7 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
       transport.requests.length === 9
     );
   }, 'the HTML-forced delivery pass to finish');
-  assert.equal(transport.requests[8]?.target, ownPost('future'));
+  assert.equal(transport.requests[8]?.target, ownSitePost('future'));
   const afterHtml = await service.repository.getTarget(targetOf('future').id);
   assert.ok(afterHtml !== undefined);
   assert.equal(afterHtml.state, 'error');

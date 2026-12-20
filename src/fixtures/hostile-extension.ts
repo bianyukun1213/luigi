@@ -30,7 +30,7 @@ export const HOSTILE_DISPLAY_NAME = 'Hostile Fixture';
 export const HOSTILE_ITEM_ID =
   '../../i/forged%2Fpage?next=https://luigi.example/i/stolen#frag';
 
-/** Not one of the six interaction types or `own-post`. */
+/** Not one of the six interaction types or `silo-post`. */
 export const HOSTILE_INTERACTION_TYPE = 'quote-of';
 
 export const HOSTILE_FORGED_SOURCE_URL = 'https://luigi.example/i/forged';

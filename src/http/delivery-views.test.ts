@@ -112,9 +112,7 @@ test('an interaction view lists each target with state, attempts, last reason or
     },
   });
   assert.equal(poll.sourcePagesMinted.length, 3);
-  const [rejected, temporary, noEndpoint] = (await w.repo.listInteractions(w.account.id)).filter(
-    (record) => record.kind !== 'own-post',
-  );
+  const [rejected, temporary, noEndpoint] = await w.repo.listInteractions(w.account.id);
   assert.ok(rejected !== undefined && temporary !== undefined && noEndpoint !== undefined);
 
   const list = await getHtml(base, '/admin/interactions', cookie);

@@ -7,12 +7,12 @@ import { inTransaction } from './sqlite-transaction.ts';
  *
  * An empty database is created at this version. Every later schema change
  * increments it and adds an explicit forward migration from the previous
- * version (ADR-0026). Released migrations are append-only: a correction ships
- * as another migration. Databases older than baseline version 14 or newer than
- * this build are refused with instructions to delete the data directory.
+ * version (ADR-0026, ADR-0029). Version 16 is the clean baseline: there is no
+ * migration chain before it, so a database whose marker is anything other than
+ * 16 is refused with instructions to delete the data directory.
  */
-export const SCHEMA_BASELINE_VERSION = 14;
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_BASELINE_VERSION = 16;
+export const SCHEMA_VERSION = 16;
 
 const REGISTRATION_LEDGER_TABLE = `CREATE TABLE extension_registration_ledger (
      extension_id     TEXT NOT NULL,
@@ -77,13 +77,36 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      ON authors (extension_id, author_native_id)`,
   `CREATE INDEX authors_next_refresh ON authors (next_refresh_at)`,
 
+  // One row per (silo account, silo item id) the extension classified as one of
+  // the user's silo posts. A silo post has no author record, avatar columns or
+  // source-page relationship: it never becomes a Webmention.
+  `CREATE TABLE silo_posts (
+     id                  TEXT PRIMARY KEY,
+     silo_account_id     TEXT NOT NULL REFERENCES silo_accounts(id) ON DELETE CASCADE,
+     silo_item_id        TEXT NOT NULL,
+     author_identity     TEXT NOT NULL,
+     author_display_name TEXT,
+     author_handle       TEXT,
+     author_profile_url  TEXT,
+     body                TEXT NOT NULL,
+     silo_permalink      TEXT,
+     published_at        INTEGER NOT NULL,
+     links_json          TEXT NOT NULL,
+     content_hash        TEXT NOT NULL,
+     created_at          INTEGER NOT NULL,
+     updated_at          INTEGER NOT NULL
+   ) STRICT`,
+  `CREATE UNIQUE INDEX silo_posts_silo_item
+     ON silo_posts (silo_account_id, silo_item_id)`,
+  `CREATE INDEX silo_posts_account ON silo_posts (silo_account_id)`,
+
   `CREATE TABLE interactions (
      id                  TEXT PRIMARY KEY,
      silo_account_id     TEXT NOT NULL REFERENCES silo_accounts(id) ON DELETE CASCADE,
      silo_item_id        TEXT NOT NULL,
-     kind                TEXT NOT NULL CHECK (kind IN (
+     type                TEXT NOT NULL CHECK (type IN (
                            'in-reply-to', 'like-of', 'repost-of',
-                           'bookmark-of', 'mention-of', 'rsvp', 'own-post'
+                           'bookmark-of', 'mention-of', 'rsvp'
                          )),
      author_identity     TEXT NOT NULL,
      author_id           TEXT REFERENCES authors(id),
@@ -93,7 +116,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      author_avatar_url   TEXT,
      avatar_version      INTEGER NOT NULL DEFAULT 0,
      body                TEXT NOT NULL,
-     silo_url            TEXT,
+     silo_permalink      TEXT,
      published_at        INTEGER NOT NULL,
      links_json          TEXT NOT NULL,
      content_hash        TEXT NOT NULL,
@@ -142,7 +165,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
   // for the same pair be one row, and lets discovery retract only its own claim.
   `CREATE TABLE syndication_mappings (
      id           TEXT PRIMARY KEY,
-     silo_url     TEXT NOT NULL,
+     silo_copy_url TEXT NOT NULL,
      own_site_url TEXT NOT NULL,
      manual       INTEGER NOT NULL CHECK (manual IN (0, 1)),
      discovered   INTEGER NOT NULL CHECK (discovered IN (0, 1)),
@@ -150,7 +173,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      updated_at   INTEGER NOT NULL
    ) STRICT`,
   `CREATE UNIQUE INDEX syndication_mappings_pair
-     ON syndication_mappings (silo_url, own_site_url)`,
+     ON syndication_mappings (silo_copy_url, own_site_url)`,
   `CREATE INDEX syndication_mappings_own_site
      ON syndication_mappings (own_site_url)`,
 
@@ -207,47 +230,15 @@ const SCHEMA_STATEMENTS: readonly string[] = [
   REGISTRATION_LEDGER_TABLE,
 ];
 
-interface SchemaMigration {
-  readonly from: number;
-  readonly to: number;
-  /** Apply exactly this version step; the caller owns the transaction. */
-  readonly up: (db: DatabaseSync) => void;
-}
-
-/**
- * Released forward migrations, append-only. Each entry upgrades precisely the
- * next version, so an older database walks the chain in order while an empty
- * database starts directly at the current fresh schema. Never edit a released
- * entry; a correction ships as a new migration.
- */
-const MIGRATIONS: readonly SchemaMigration[] = [
-  {
-    from: 14,
-    to: 15,
-    up: (db) => {
-      // Frozen copy of the version 15 ledger DDL. This released migration must
-      // stay as written even if the current fresh schema later changes.
-      db.exec(`CREATE TABLE extension_registration_ledger (
-         extension_id     TEXT NOT NULL,
-         identity_account TEXT NOT NULL,
-         registration_key TEXT NOT NULL CHECK (registration_key <> '' AND registration_key <> 'default'),
-         created_at       INTEGER NOT NULL,
-         PRIMARY KEY (extension_id, identity_account, registration_key)
-       ) STRICT`);
-    },
-  },
-];
-
 export interface SchemaInitialization {
   /** True when this call created the schema on an empty database. */
   readonly created: boolean;
 }
 
 /**
- * Create the schema on an empty database, migrate a baseline-or-later one
- * forward inside a transaction, accept a current one, and refuse pre-baseline
- * or newer databases without modifying them. The caller owns closing the
- * database on failure.
+ * Create the schema on an empty database, accept a current one, and refuse any
+ * other database without modifying it. The caller owns closing the database on
+ * failure.
  */
 export function initializeSchema(
   db: DatabaseSync,
@@ -266,32 +257,6 @@ export function initializeSchema(
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
     return { created: true };
-  }
-
-  if (from >= SCHEMA_BASELINE_VERSION && from < SCHEMA_VERSION) {
-    try {
-      inTransaction(db, () => {
-        let version = from;
-        while (version < SCHEMA_VERSION) {
-          const migration = MIGRATIONS.find(
-            (candidate) => candidate.from === version && candidate.to === version + 1,
-          );
-          if (migration === undefined) {
-            throw new Error(`no forward migration from schema version ${version}`);
-          }
-          migration.up(db);
-          version = migration.to;
-          db.exec(`PRAGMA user_version = ${version}`);
-        }
-      });
-    } catch (error) {
-      throw new Error(
-        `migrating the database in ${dataDirectory} from schema version ${from} ` +
-          `to ${SCHEMA_VERSION} failed; it was left at version ${from}`,
-        { cause: error },
-      );
-    }
-    return { created: false };
   }
 
   throw new Error(

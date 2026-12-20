@@ -429,7 +429,7 @@ export class AdminSurface {
       }
       const id = decodePathPart(interactionRoute[1]);
       const interaction = await this.#repository.getInteraction(id);
-      if (interaction === undefined || interaction.kind === 'own-post') {
+      if (interaction === undefined) {
         throw new HttpRequestError(404, `no such interaction: ${id}`);
       }
       sendHtml(
@@ -982,7 +982,6 @@ export class AdminSurface {
     const views: AdminInteractionView[] = [];
     for (const account of await this.#repository.listSiloAccounts()) {
       for (const interaction of await this.#repository.listInteractions(account.id)) {
-        if (interaction.kind === 'own-post') continue;
         views.push(await this.#interactionView(interaction, account));
       }
     }

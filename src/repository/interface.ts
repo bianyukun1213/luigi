@@ -2,7 +2,7 @@ import type { LinkRef, LossWindow, SiloIdentity } from '../extension/interface.t
 import type { AvatarMediaType } from '../core/avatar.ts';
 import type { AuthorProfileValues } from '../core/author-profile.ts';
 import type { AuthorRefreshState } from '../core/author-refresh.ts';
-import type { InteractionKind } from '../core/interaction-types.ts';
+import type { InteractionType } from '../core/interaction-types.ts';
 
 /**
  * All persistence goes through this interface (ADR-0004).
@@ -79,9 +79,10 @@ export interface InteractionRecord {
   readonly siloAccountId: string;
   /** The extension's stable id for the silo item. Unique with the account. */
   readonly siloItemId: string;
-  /** One of the six interaction types, or `own-post`. Never null: an item
-   * classified as nothing gets no record at all (ADR-0008). */
-  readonly kind: InteractionKind;
+  /** One of the six interaction types. Never null: an item classified as
+   * nothing gets no record at all (ADR-0008), and a silo post has its own
+   * record in `silo_posts`. */
+  readonly kind: InteractionType;
   readonly authorIdentity: string;
   /**
    * The shared author record this interaction belongs to, when the extension
@@ -106,6 +107,28 @@ export interface InteractionRecord {
   /** The links as the silo currently reports them. Drives rendering and targets. */
   readonly links: readonly LinkRef[];
   /** Over the fields that matter for re-sending. Drives resend. */
+  readonly contentHash: string;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+/**
+ * One of the user's posts on a silo, fetched because interactions on it can
+ * become Webmentions. A silo post never has a source page, a shared author
+ * record, an avatar job or a target.
+ */
+export interface SiloPostRecord {
+  readonly id: string;
+  readonly siloAccountId: string;
+  readonly siloItemId: string;
+  readonly authorIdentity: string;
+  readonly authorDisplayName?: string;
+  readonly authorHandle?: string;
+  readonly authorProfileUrl?: string;
+  readonly body: string;
+  readonly siloPermalink?: string;
+  readonly publishedAt: Date;
+  readonly links: readonly LinkRef[];
   readonly contentHash: string;
   readonly createdAt: Date;
   readonly updatedAt: Date;
@@ -470,6 +493,7 @@ export type NewInteraction = Omit<
   InteractionRecord,
   'id' | 'createdAt' | 'updatedAt' | 'avatarVersion'
 > & { readonly avatarVersion?: number };
+export type NewSiloPost = Omit<SiloPostRecord, 'id' | 'createdAt' | 'updatedAt'>;
 export type NewSourcePage = Omit<SourcePageRecord, 'id' | 'createdAt' | 'updatedAt'>;
 export type NewTarget = Omit<TargetRecord, 'id' | 'createdAt' | 'updatedAt'>;
 
@@ -497,7 +521,8 @@ export interface Repository {
   listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]>;
   /**
    * Whether this author has at least one live source page for a recorded
-   * interaction. Own posts and tombstoned source pages do not count.
+   * interaction. Only interactions have source pages, so tombstoned pages are
+   * the only exclusion.
    */
   authorHasLiveSourcePage(authorId: string): Promise<boolean>;
   /**
@@ -566,6 +591,16 @@ export interface Repository {
   ): Promise<InteractionRecord | undefined>;
   listInteractions(siloAccountId: string): Promise<InteractionRecord[]>;
   updateInteraction(interaction: InteractionRecord): Promise<void>;
+
+  // Silo posts.
+  createSiloPost(siloPost: NewSiloPost): Promise<SiloPostRecord>;
+  getSiloPost(id: string): Promise<SiloPostRecord | undefined>;
+  findSiloPostBySiloItem(
+    siloAccountId: string,
+    siloItemId: string,
+  ): Promise<SiloPostRecord | undefined>;
+  listSiloPosts(siloAccountId: string): Promise<SiloPostRecord[]>;
+  updateSiloPost(siloPost: SiloPostRecord): Promise<void>;
 
   // Avatar jobs.
   /** Remove any existing job for the author and insert this one with a new id. */

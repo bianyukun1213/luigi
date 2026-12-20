@@ -925,7 +925,7 @@ test('a direct comment normalizes as a reply to the channel post links while nes
 
   const channelPost = fetched.items.find((entry) => entry.item.kind === 'channel-post');
   assert.ok(channelPost !== undefined);
-  assert.equal(extension.classify(channelPost.item, identity), 'own-post');
+  assert.equal(extension.classify(channelPost.item, identity), 'silo-post');
   assert.equal(
     extension.normalize(channelPost.item, identity).siloUrl,
     'https://t.me/own_channel/10',
@@ -980,7 +980,7 @@ test('Telegram classifies only comments whose immediate native parent is the cha
   assert.equal(extension.classify(threadOnly, identity), null);
   const channelPost = byId.get('channel-post:-1001111:10');
   assert.ok(channelPost !== undefined);
-  assert.equal(extension.classify(channelPost, identity), 'own-post');
+  assert.equal(extension.classify(channelPost, identity), 'silo-post');
 });
 
 test('a private non-command message that resolves a stored channel post through its native reply still becomes an ordinary comment', async (t) => {
@@ -1202,7 +1202,7 @@ test('Telegram classifies replies to the channel post itself, its automatic-forw
   }
   const channelPost = fetched.items.find((entry) => entry.item.kind === 'channel-post');
   assert.ok(channelPost !== undefined);
-  assert.equal(extension.classify(channelPost.item, identity), 'own-post');
+  assert.equal(extension.classify(channelPost.item, identity), 'silo-post');
   assert.equal(JSON.parse(fetched.nextCursor ?? '{}').nextOffset, 107);
 });
 
@@ -1415,7 +1415,7 @@ test('a direct Telegram comment that links to the own site delivers that target 
     text: plainPost.text ?? '',
     entities: [],
   };
-  const directText = `Our own post is ${directLink}`;
+  const directText = `Our silo post is ${directLink}`;
   const directMessage = directCommentMessage(501, {
     text: directText,
     entities: entityFor(directText, directLink),
@@ -1444,7 +1444,7 @@ test('a direct Telegram comment that links to the own site delivers that target 
   const pipeline = pipelineFor({ repo, clock, transport, registry, logger });
   const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
   const poll = await pipeline.recordPoll(account.id);
-  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.siloPosts, 1);
   assert.equal(poll.created, 1);
   assert.equal(poll.dropped, 1);
   assert.equal(poll.suppressed, 0);
@@ -1653,22 +1653,20 @@ test('a mixed Telegram poll records and delivers direct comments by any author w
   assert.equal(testCredentialCipher().decrypt(account.credential), TOKEN);
 
   const first = await pipeline.recordPoll(account.id);
-  assert.equal(first.ownPosts, 1);
+  assert.equal(first.siloPosts, 1);
   assert.equal(first.updated, 0);
   assert.equal(first.created, 2, 'the direct human and direct bot comments become interactions');
   assert.equal(first.dropped, 4, 'the nested, deeper, thread-only, and bot-nested comments are discarded');
   assert.equal(first.suppressed, 0);
-  const recorded = await repo.listInteractions(account.id);
-  const ownPosts = recorded.filter((interaction) => interaction.kind === 'own-post');
-  assert.equal(ownPosts.length, 1);
-  const ownPost = ownPosts[0]!;
-  assert.equal(ownPost.siloItemId, 'channel-post:-1001111:10');
+  const interactions = await repo.listInteractions(account.id);
+  const siloPost = await repo.findSiloPostBySiloItem(account.id, 'channel-post:-1001111:10');
+  assert.ok(siloPost !== undefined);
+  assert.equal(siloPost.siloItemId, 'channel-post:-1001111:10');
   assert.equal(
-    await repo.findSourcePageByInteraction(ownPost.id),
+    await repo.findSourcePageByInteraction(siloPost.id),
     undefined,
-    'a channel post remains an own-post and creates no source page',
+    'a channel post remains a silo post and creates no source page',
   );
-  const interactions = recorded.filter((interaction) => interaction.kind !== 'own-post');
   assert.equal(interactions.length, 2);
   const interaction = interactions.find((entry) => entry.siloItemId === 'comment:-1002222:501');
   const botInteraction = interactions.find((entry) => entry.siloItemId === 'comment:-1002222:503');
@@ -1785,7 +1783,7 @@ test('Telegram admits direct bot-authored comments with text, caption or no cont
   assert.deepEqual(await pipeline.blocklist.list(), [], 'no blocklist entry is seeded');
 
   const poll = await pipeline.recordPoll(account.id);
-  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.siloPosts, 1);
   assert.equal(poll.created, 3, 'the bot text, caption and contentless photo comments become interactions');
   assert.equal(poll.dropped, 3, 'nested, deeper and thread-only comments are dropped');
   assert.equal(poll.suppressed, 0);
@@ -1794,12 +1792,11 @@ test('Telegram admits direct bot-authored comments with text, caption or no cont
   assert.equal(transport.requests.length, 3);
   assert.ok(transport.requests.every((request) => request.target === OWN_POST_URL));
 
-  const recorded = await repo.listInteractions(account.id);
-  const ownPost = recorded.find((entry) => entry.kind === 'own-post');
-  assert.ok(ownPost !== undefined);
-  assert.equal(ownPost.siloItemId, 'channel-post:-1001111:10');
-  assert.equal(await repo.findSourcePageByInteraction(ownPost.id), undefined);
-  const interactions = recorded.filter((entry) => entry.kind !== 'own-post');
+  const interactions = await repo.listInteractions(account.id);
+  const siloPost = await repo.findSiloPostBySiloItem(account.id, 'channel-post:-1001111:10');
+  assert.ok(siloPost !== undefined);
+  assert.equal(siloPost.siloItemId, 'channel-post:-1001111:10');
+  assert.equal(await repo.findSourcePageByInteraction(siloPost.id), undefined);
   assert.deepEqual(
     interactions.map((entry) => entry.siloItemId).sort(),
     ['comment:-1002222:503', 'comment:-1002222:504', 'comment:-1002222:508'],
@@ -1886,7 +1883,7 @@ test('a bot-authored Telegram direct comment resolves the bot avatar through the
   );
 
   const poll = await pipeline.recordPoll(account.id);
-  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.siloPosts, 1);
   assert.equal(poll.created, 3, 'the bot text, caption and contentless photo comments become interactions');
   assert.equal(poll.dropped, 2, 'nested and thread-only bot comments are dropped');
   assert.equal(poll.suppressed, 0);
@@ -1896,9 +1893,7 @@ test('a bot-authored Telegram direct comment resolves the bot avatar through the
   assert.ok(botAuthor !== undefined, 'the bot has an ordinary author record');
   assert.equal(botAuthor.authorIdentity, 'telegram:900');
   assert.equal(botAuthor.displayName, 'Luigi');
-  const interactions = (await repo.listInteractions(account.id)).filter(
-    (entry) => entry.kind !== 'own-post',
-  );
+  const interactions = await repo.listInteractions(account.id);
   assert.deepEqual(
     interactions.map((entry) => entry.siloItemId).sort(),
     ['comment:-1002222:503', 'comment:-1002222:504', 'comment:-1002222:508'],
@@ -1984,7 +1979,7 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
   });
 
   const first = await pipeline.recordPoll(account.id);
-  assert.equal(first.ownPosts, 2);
+  assert.equal(first.siloPosts, 2);
   assert.equal(first.created, 3, 'the personal comment in channel one and both comments in channel two are admitted');
   assert.equal(first.suppressed, 1, 'only the bot comment in channel one is blocklisted');
   assert.equal(first.dropped, 0);
@@ -1995,9 +1990,7 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
     transport.requests.map((request) => request.target).sort(),
     [OWN_POST_URL, SECOND_OWN_POST_URL, SECOND_OWN_POST_URL].sort(),
   );
-  const admissions = (await repo.listInteractions(account.id)).filter(
-    (entry) => entry.kind !== 'own-post',
-  );
+  const admissions = await repo.listInteractions(account.id);
   assert.deepEqual(
     admissions.map((entry) => entry.siloItemId).sort(),
     ['comment:-1002222:510', 'comment:-1002222:520', 'comment:-1002222:521'],
@@ -2047,7 +2040,7 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
     { update_id: 110, message: secondChannelCommentMessage(523, { from: USER_PERSONAL }) },
   );
   const second = await pipeline.recordPoll(account.id);
-  assert.equal(second.ownPosts, 0);
+  assert.equal(second.siloPosts, 0);
   assert.equal(second.created, 2, 'both comments in the other channel scope are still admitted');
   assert.equal(second.suppressed, 2, 'both listed identities are suppressed in channel one');
   assert.equal(second.sourcePagesMinted.length, 2);
@@ -2056,9 +2049,7 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
   assert.ok(
     transport.requests.slice(3).every((request) => request.target === SECOND_OWN_POST_URL),
   );
-  const afterSecond = (await repo.listInteractions(account.id)).filter(
-    (entry) => entry.kind !== 'own-post',
-  );
+  const afterSecond = await repo.listInteractions(account.id);
   assert.deepEqual(
     afterSecond.map((entry) => entry.siloItemId).sort(),
     [
@@ -2121,7 +2112,7 @@ test('a stored Telegram bot blocklist entry survives reopening SQLite and suppre
     authorIdentity: 'telegram:900',
   });
   const initial = await pipeline.recordPoll(account.id);
-  assert.equal(initial.ownPosts, 1);
+  assert.equal(initial.siloPosts, 1);
   assert.equal(initial.created, 0);
   assert.equal(initial.suppressed, 0);
   await repo.close();
@@ -2148,7 +2139,7 @@ test('a stored Telegram bot blocklist entry survives reopening SQLite and suppre
     { update_id: 103, message: directCommentMessage(510, { from: USER_PERSONAL }) },
   );
   const afterReopen = await pipeline.recordPoll(account.id);
-  assert.equal(afterReopen.ownPosts, 0);
+  assert.equal(afterReopen.siloPosts, 0);
   assert.equal(afterReopen.created, 1, 'the personal comment is admitted');
   assert.equal(afterReopen.suppressed, 1, 'the bot comment is still refused by the stored entry');
   assert.equal(afterReopen.sourcePagesMinted.length, 1);
@@ -2238,10 +2229,7 @@ test('a replay of the same comment updates nothing and sends nothing twice', asy
   const second = await pipeline.recordPoll(account.id);
   assert.equal(second.created, 0);
   assert.equal(second.updated, 0);
-  assert.equal(
-    (await repo.listInteractions(account.id)).filter((entry) => entry.kind !== 'own-post').length,
-    1,
-  );
+  assert.equal((await repo.listInteractions(account.id)).length, 1);
   assert.equal(transport.requests.length, 1);
 });
 
@@ -2276,9 +2264,7 @@ test('a comment reaches the own-site post mapped from its channel-post URL even 
   ]);
   assert.equal(transport.requests.length, 1);
   assert.equal(transport.requests[0]?.target, 'https://own.example/posts/mapped');
-  const interaction = (await repo.listInteractions(account.id)).find(
-    (entry) => entry.kind !== 'own-post',
-  );
+  const interaction = (await repo.listInteractions(account.id))[0];
   assert.ok(interaction !== undefined);
   const page = await repo.findSourcePageByInteraction(interaction.id);
   assert.ok(page !== undefined);
@@ -2903,7 +2889,7 @@ test('Telegram comment authors map display name, @username handle and t.me profi
   });
   assert.equal(withAvatar.authorNativeId, '611');
 
-  // Channel posts remain own posts with their existing identity and no profile.
+  // Channel posts remain silo posts with their existing identity and no profile.
   const post = telegramNormalize({ kind: 'channel-post', post: subject }, identity);
   assert.equal(post.authorIdentity, 'telegram:channel:-1001111');
   assert.equal(post.authorProfile, undefined);
@@ -3008,15 +2994,13 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   });
   const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
   const poll = await pipeline.recordPoll(account.id);
-  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.siloPosts, 1);
   assert.equal(poll.created, 6, 'the direct comments, including sender_chat and the bot, become interactions');
   assert.equal(poll.dropped, 3, 'the nested, thread-only, and bot-nested comments are discarded');
   assert.equal(poll.suppressed, 0);
   assert.equal(transport.requests.length, 6, 'every direct comment is delivered immediately');
 
-  const interactions = (await repo.listInteractions(account.id)).filter(
-    (entry) => entry.kind !== 'own-post',
-  );
+  const interactions = await repo.listInteractions(account.id);
   const byItem = new Map(interactions.map((entry) => [entry.siloItemId, entry]));
   const direct = byItem.get('comment:-1002222:501');
   const carol = byItem.get('comment:-1002222:502');
@@ -4035,16 +4019,14 @@ test('with avatars enabled, excluded Telegram comments cause no profile or chat 
   });
   const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
   const poll = await pipeline.recordPoll(account.id);
-  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.siloPosts, 1);
   assert.equal(poll.created, 1);
   assert.equal(poll.dropped, 5);
   assert.equal(poll.suppressed, 0);
   assert.equal(transport.requests.length, 1);
   assert.equal(transport.requests[0]?.target, OWN_POST_URL);
 
-  const interactions = (await repo.listInteractions(account.id)).filter(
-    (entry) => entry.kind !== 'own-post',
-  );
+  const interactions = await repo.listInteractions(account.id);
   assert.equal(interactions.length, 1);
   const direct = interactions[0]!;
   assert.equal(direct.siloItemId, 'comment:-1002222:501');
@@ -4336,11 +4318,11 @@ test('Telegram comments classify as in-reply-to by directness alone and choose t
   const textPost = byId.get('channel-post:-1001111:10');
   const noTextPost = byId.get('channel-post:-1001111:11');
   assert.ok(textPost !== undefined && noTextPost !== undefined);
-  assert.equal(extension.classify(textPost, identity), 'own-post');
+  assert.equal(extension.classify(textPost, identity), 'silo-post');
   assert.equal(
     extension.classify(noTextPost, identity),
-    'own-post',
-    'a channel post with no text stays an own post',
+    'silo-post',
+    'a channel post with no text stays a silo post',
   );
   assert.equal(extension.normalize(noTextPost, identity).body, '');
   assert.equal(JSON.parse(fetched.nextCursor ?? '{}').nextOffset, 116);
@@ -4349,7 +4331,7 @@ test('Telegram comments classify as in-reply-to by directness alone and choose t
 test('a Telegram channel post keeps the text-first body when its text is whitespace-only and a caption is present', async (t) => {
   const post = channelPostMessage(12, {
     text: ' \n\t ',
-    caption: 'A channel post caption the own-post body does not select.',
+    caption: 'A channel post caption the silo-post body does not select.',
     entities: [],
     caption_entities: [],
   });
@@ -4363,11 +4345,11 @@ test('a Telegram channel post keeps the text-first body when its text is whitesp
     (entry) => String(entry.itemId) === 'channel-post:-1001111:12',
   )?.item;
   assert.ok(item !== undefined);
-  assert.equal(extension.classify(item, identity), 'own-post');
+  assert.equal(extension.classify(item, identity), 'silo-post');
   assert.equal(
     extension.normalize(item, identity).body,
     ' \n\t ',
-    'the own-post body uses the same text-first content rule as comments',
+    'the silo-post body uses the same text-first content rule as comments',
   );
 });
 
@@ -4502,7 +4484,7 @@ test('a Telegram media comment edited to gain text and a text comment edited to 
     gainedNormalized.links.some(
       (link) => link.url === 'https://t.me/own_channel/10' && link.role === 'reply-to',
     ),
-    "the edited comment still resolves to the channel's own post",
+    "the edited comment still resolves to the channel's silo post",
   );
   assert.equal(extension.classify(clearedText, identity), 'in-reply-to');
   assert.equal(extension.normalize(clearedText, identity).body, '  \n\t ');
@@ -4553,7 +4535,7 @@ test('a Telegram image-only comment becomes an in-reply-to interaction with an e
   const { repo, transport, pipeline, account } = await telegramPipelineHarness(fake, clock);
 
   const first = await pipeline.recordPoll(account.id);
-  assert.equal(first.ownPosts, 1);
+  assert.equal(first.siloPosts, 1);
   assert.equal(first.created, 1, 'the image-only comment becomes an interaction on the first poll');
   assert.equal(first.dropped, 0);
   assert.equal(first.suppressed, 0);
@@ -4594,7 +4576,7 @@ test('a Telegram image-only comment becomes an in-reply-to interaction with an e
     edited_message: { ...imageOnly, text: editedText, entities: [], date: 1_010 },
   });
   const second = await pipeline.recordPoll(account.id);
-  assert.equal(second.ownPosts, 0);
+  assert.equal(second.siloPosts, 0);
   assert.equal(second.created, 0);
   assert.equal(second.updated, 1);
   assert.equal(second.dropped, 0);
@@ -4656,7 +4638,7 @@ test('polling a Telegram photo-only comment records an in-reply-to interaction w
   );
   const poll = await pipeline.recordPoll(account.id);
 
-  assert.equal(poll.ownPosts, 1, 'the no-text channel post stays an own post');
+  assert.equal(poll.siloPosts, 1, 'the no-text channel post stays a silo post');
   assert.equal(poll.created, 1, 'the photo-only comment becomes an interaction');
   assert.equal(poll.updated, 0);
   assert.equal(poll.unchanged, 0);
@@ -4667,11 +4649,10 @@ test('polling a Telegram photo-only comment records an in-reply-to interaction w
   assert.equal(poll.delivery.attempted, 0);
   assert.equal(transport.requests.length, 0);
 
-  const recorded = await repo.listInteractions(account.id);
-  const ownPost = recorded.find((entry) => entry.kind === 'own-post');
-  assert.ok(ownPost !== undefined);
-  assert.equal(ownPost.siloItemId, 'channel-post:-1001111:11');
-  assert.equal(await repo.findSourcePageByInteraction(ownPost.id), undefined);
+  const siloPost = await repo.findSiloPostBySiloItem(account.id, 'channel-post:-1001111:11');
+  assert.ok(siloPost !== undefined);
+  assert.equal(siloPost.siloItemId, 'channel-post:-1001111:11');
+  assert.equal(await repo.findSourcePageByInteraction(siloPost.id), undefined);
 
   const interaction = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:601');
   assert.ok(interaction !== undefined);
@@ -4733,7 +4714,7 @@ test('a captioned Telegram photo comment renders its caption as the source page 
   const { repo, transport, pipeline, account } = await telegramPipelineHarness(fake, clock);
   const poll = await pipeline.recordPoll(account.id);
 
-  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.siloPosts, 1);
   assert.equal(poll.created, 1);
   assert.equal(poll.dropped, 0);
   assert.equal(poll.suppressed, 0);
@@ -4833,7 +4814,7 @@ test('a Telegram image-only comment becomes an interaction while nested and thre
         .links.some(
           (link) => link.url === 'https://t.me/own_channel/10' && link.role === 'reply-to',
         ),
-      `comment ${id} still resolves to the channel's own post`,
+      `comment ${id} still resolves to the channel's silo post`,
     );
   }
   const fetchedCursor = JSON.parse(fetched.nextCursor ?? '{}') as {
@@ -4860,7 +4841,7 @@ test('a Telegram image-only comment becomes an interaction while nested and thre
     { extension },
   );
   const poll = await pipeline.recordPoll(account.id);
-  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.siloPosts, 1);
   assert.equal(poll.created, 1, 'the image-only direct comment becomes the one interaction');
   assert.equal(poll.dropped, 2, 'the nested and thread-only replies are classified as nothing');
   assert.equal(poll.suppressed, 0);
@@ -5284,7 +5265,7 @@ async function startTelegramAuthorService(
   });
   const poll = await service.pipeline.recordPoll(account.id);
   assert.equal(poll.created, 2, 'the two Telegram user comments became interactions');
-  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.siloPosts, 1);
   const configPath = join(directory, 'client.json');
   writeFileSync(
     configPath,
@@ -5346,9 +5327,7 @@ test('admin API refresh of a Telegram user author updates every live page and up
   assert.equal(author.avatarUrl, undefined);
   assert.equal(author.avatarVersion, 0);
 
-  const interactions = (await service.repository.listInteractionsByAuthor(author.id)).filter(
-    (interaction) => interaction.kind !== 'own-post',
-  );
+  const interactions = await service.repository.listInteractionsByAuthor(author.id);
   assert.equal(interactions.length, 2, 'both comments of the Telegram user share one author');
   const before = new Map<string, { html: string; etag: string | undefined }>();
   for (const interaction of interactions) {
@@ -5478,9 +5457,7 @@ test('admin API refresh keeps Telegram snapshots on an unavailable user and repo
   const { service, clock, transport, base } = started;
   const author = await service.repository.findAuthorByNativeId('telegram', '501');
   assert.ok(author !== undefined);
-  const interactions = (await service.repository.listInteractionsByAuthor(author.id)).filter(
-    (interaction) => interaction.kind !== 'own-post',
-  );
+  const interactions = await service.repository.listInteractionsByAuthor(author.id);
   assert.equal(interactions.length, 2);
   const before = new Map<string, { html: string; etag: string | undefined }>();
   for (const interaction of interactions) {
@@ -5631,9 +5608,7 @@ test('luigi authors refresh updates a Telegram user author through the running s
   const { service, transport, directory, configPath, logger } = started;
   const author = await service.repository.findAuthorByNativeId('telegram', '501');
   assert.ok(author !== undefined);
-  const interactions = (await service.repository.listInteractionsByAuthor(author.id)).filter(
-    (interaction) => interaction.kind !== 'own-post',
-  );
+  const interactions = await service.repository.listInteractionsByAuthor(author.id);
   assert.equal(interactions.length, 2);
   const before = new Map<string, { html: string; etag: string | undefined }>();
   for (const interaction of interactions) {

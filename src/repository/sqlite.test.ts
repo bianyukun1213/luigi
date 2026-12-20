@@ -100,6 +100,7 @@ test('a fresh database holds only the single-user tables, with no user or owner 
     'extension_registration_ledger',
     'interactions',
     'silo_accounts',
+    'silo_posts',
     'source_pages',
     'syndication_mappings',
     'targets',
@@ -129,6 +130,8 @@ test('a fresh database holds only the single-user tables, with no user or owner 
     'interactions_author',
     'interactions_silo_item',
     'silo_accounts_identity',
+    'silo_posts_account',
+    'silo_posts_silo_item',
     'syndication_mappings_own_site',
     'syndication_mappings_pair',
     'targets_due',
@@ -217,7 +220,7 @@ test('a database with a different schema marker is refused, and left alone', asy
   assert.doesNotThrow(() => rmSync(dataDirectory, { recursive: true, force: true }));
 });
 
-test('the schema accepts every interaction kind and delivery state the core declares', async (t) => {
+test('the schema accepts every interaction type and delivery state the core declares', async (t) => {
   const { open } = storage(t);
   const repo = open();
 

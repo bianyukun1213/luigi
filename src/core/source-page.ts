@@ -23,7 +23,7 @@ import { SOURCE_PAGE_STYLE } from './source-page-style.ts';
 export interface SourcePageView extends AuthorProfileText {
   /** The permanent URL this page is served at. */
   readonly sourceUrl: string;
-  /** A source page exists only for a propagatable interaction, never for an own post. */
+  /** A source page exists only for a propagatable interaction, never for a silo post. */
   readonly kind: InteractionType;
   /** Plain text. Escaped, never parsed. */
   readonly body: string;

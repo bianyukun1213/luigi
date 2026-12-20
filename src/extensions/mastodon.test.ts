@@ -176,10 +176,10 @@ test('Mastodon HTTP errors map revoked credentials to disable, rate limits to ba
   assert.equal(extension.classifyError(new SiloError('not found', 404)), 'permanent');
 });
 
-test('only a reply whose immediate parent is the tracked own post is a reply; nested replies classify as nothing', () => {
+test('only a reply whose immediate parent is the tracked silo post is a reply; nested replies classify as nothing', () => {
   const own = status();
-  const ownPost: MastodonItem = { kind: 'status', status: own, subject: own };
-  assert.equal(extension.classify(ownPost, ALICE), 'own-post');
+  const siloPost: MastodonItem = { kind: 'status', status: own, subject: own };
+  assert.equal(extension.classify(siloPost, ALICE), 'silo-post');
 
   const directReply: MastodonItem = {
     kind: 'status',
@@ -352,7 +352,7 @@ test('Mastodon classification and author identity keep using the connected accou
     url: 'https://instance.example/@alice-renamed',
   };
   const own = status({ account: renamedAlice });
-  assert.equal(extension.classify({ kind: 'status', status: own, subject: own }, ALICE), 'own-post');
+  assert.equal(extension.classify({ kind: 'status', status: own, subject: own }, ALICE), 'silo-post');
   const ownReply = reply({ id: '206', in_reply_to_id: '100', account: renamedAlice });
   const item: MastodonItem = { kind: 'status', status: ownReply, subject: status() };
   assert.equal(extension.classify(item, ALICE), 'in-reply-to');
@@ -1044,7 +1044,7 @@ test('Mastodon exchanges the redirect code, derives the authenticated instance i
   );
 });
 
-test('a Mastodon poll reads own posts before reactions, expands nested replies, and the next quiet poll skips every reaction list', async (t) => {
+test('a Mastodon poll reads silo posts before reactions, expands nested replies, and the next quiet poll skips every reaction list', async (t) => {
   const fake = await startFakeMastodon(t);
   const ext = localExtension(fake);
   const identity = await localIdentity(fake, ext);
@@ -1053,10 +1053,10 @@ test('a Mastodon poll reads own posts before reactions, expands nested replies, 
   assert.ok(first.nextCursor !== undefined);
   const byKind = (kind: MastodonItem['kind']) =>
     first.items.filter((entry) => entry.item.kind === kind);
-  const ownPosts = first.items.filter(
-    (entry) => ext.classify(entry.item, identity) === 'own-post',
+  const siloPosts = first.items.filter(
+    (entry) => ext.classify(entry.item, identity) === 'silo-post',
   );
-  assert.equal(ownPosts.length, 1);
+  assert.equal(siloPosts.length, 1);
   assert.equal(ext.classify(byKind('favourite')[0]!.item, identity), 'like-of');
   assert.equal(ext.classify(byKind('reblog')[0]!.item, identity), 'repost-of');
   const replies = first.items.filter(
@@ -1071,7 +1071,7 @@ test('a Mastodon poll reads own posts before reactions, expands nested replies, 
     ext.normalize(replies[0]!.item, identity).links.some(
       (link) => link.url === 'https://own.example/posts/1',
     ),
-    'the direct comment targets the article linked by the own post',
+    'the direct comment targets the article linked by the silo post',
   );
   const nested = first.items.find((entry) => entry.itemId === '202');
   assert.ok(nested !== undefined, 'the nested reply is still fetched for classification');
@@ -1101,7 +1101,7 @@ test('a Mastodon poll reads own posts before reactions, expands nested replies, 
   assert.equal(quietPaths.some((path) => path.endsWith('/favourited_by')), false);
   assert.equal(quietPaths.some((path) => path.endsWith('/reblogged_by')), false);
   assert.equal(
-    second.items.some((entry) => ext.classify(entry.item, identity) !== 'own-post'),
+    second.items.some((entry) => ext.classify(entry.item, identity) !== 'silo-post'),
     false,
     'a quiet poll returns no interaction again',
   );
@@ -1243,10 +1243,10 @@ test('Mastodon fetchItem applies the direct-comment rule to direct comments and 
       ),
     );
   }
-  const ownPost = await ext.fetchItem(context(), identity, siloItemId('100'), fake.state.token);
-  assert.equal(ownPost.kind, 'ok');
-  if (ownPost.kind === 'ok') {
-    assert.equal(ext.classify(ownPost.item, identity), 'own-post');
+  const siloPost = await ext.fetchItem(context(), identity, siloItemId('100'), fake.state.token);
+  assert.equal(siloPost.kind, 'ok');
+  if (siloPost.kind === 'ok') {
+    assert.equal(ext.classify(siloPost.item, identity), 'silo-post');
   }
   const nested = await ext.fetchItem(context(), identity, siloItemId('202'), fake.state.token);
   assert.equal(nested.kind, 'ok');
@@ -1256,7 +1256,7 @@ test('Mastodon fetchItem applies the direct-comment rule to direct comments and 
       ext.normalize(nested.item, identity).links.some(
         (link) => link.url === 'https://own.example/posts/1',
       ),
-      'the ancestor walk still attaches the tracked own post as the discussion subject',
+      'the ancestor walk still attaches the tracked silo post as the discussion subject',
     );
   }
   const selfNonRootReply = reply({
@@ -1309,7 +1309,7 @@ test('Mastodon fetchItem applies the direct-comment rule to direct comments and 
   assert.deepEqual(
     await ext.fetchItem(context(), identity, siloItemId('202'), fake.state.token),
     { kind: 'unavailable' },
-    'a nested reply whose own post is temporarily unavailable stays unavailable',
+    'a nested reply whose silo post is temporarily unavailable stays unavailable',
   );
   fake.state.catalog.delete('202');
   assert.deepEqual(
@@ -1320,7 +1320,7 @@ test('Mastodon fetchItem applies the direct-comment rule to direct comments and 
   assert.deepEqual(
     await ext.fetchItem(context(), identity, siloItemId('201'), fake.state.token),
     { kind: 'deleted' },
-    'a reply whose own post is gone reports gone',
+    'a reply whose silo post is gone reports gone',
   );
   fake.state.rejectToken = true;
   assert.deepEqual(
@@ -1329,7 +1329,7 @@ test('Mastodon fetchItem applies the direct-comment rule to direct comments and 
   );
 });
 
-test('Mastodon reads every page of favourites and boosts on an own post', async (t) => {
+test('Mastodon reads every page of favourites and boosts on an silo post', async (t) => {
   const fake = await startFakeMastodon(t);
   const actors: MastodonAccount[] = Array.from({ length: 81 }, (_, index) => ({
     id: String(1_000 + index),
@@ -1561,28 +1561,24 @@ test('Mastodon interactions reach the own site through the pipeline: a like, a b
 
   const first = await pipeline.recordPoll(account.id);
   assert.equal(first.fetched, 5);
-  assert.equal(first.ownPosts, 1);
+  assert.equal(first.siloPosts, 1);
   assert.equal(first.created, 3);
   assert.equal(first.updated, 0);
   assert.equal(first.dropped, 1);
   assert.equal(first.suppressed, 0);
   assert.equal(first.sourcePagesMinted.length, 3);
   assert.equal(pipeline.examinedWithoutWebmention().length, 0);
-  const interactions = (await repo.listInteractions(account.id)).filter(
-    (interaction) => interaction.kind !== 'own-post',
-  );
+  const interactions = await repo.listInteractions(account.id);
   assert.deepEqual(
     interactions.map((interaction) => interaction.kind).sort(),
     ['in-reply-to', 'like-of', 'repost-of'],
   );
-  const ownPostRecord = (await repo.listInteractions(account.id)).find(
-    (interaction) => interaction.kind === 'own-post',
-  );
-  assert.ok(ownPostRecord !== undefined, 'the tracked own post stays an own-post item');
+  const siloPostRecord = await repo.findSiloPostBySiloItem(account.id, '100');
+  assert.ok(siloPostRecord !== undefined, 'the tracked silo post stays in silo_posts');
   assert.equal(
-    await repo.findSourcePageByInteraction(ownPostRecord.id),
+    await repo.findSourcePageByInteraction(siloPostRecord.id),
     undefined,
-    'an own post creates no source page',
+    'a silo post creates no source page',
   );
   assert.equal(interactions.some((interaction) => interaction.siloItemId === '202'), false);
   assert.equal(await repo.findInteractionBySiloItem(account.id, '202'), undefined);
@@ -1690,7 +1686,7 @@ test('Mastodon admits public self-reply, self-favourite and self-boost as ordina
   assert.deepEqual(await pipeline.blocklist.list(), [], 'no blocklist entry is seeded');
   const result = await pipeline.recordPoll(account.id);
   assert.equal(result.fetched, 10);
-  assert.equal(result.ownPosts, 1);
+  assert.equal(result.siloPosts, 1);
   assert.equal(result.suppressed, 1, 'only the unlisted self-reply is refused');
   assert.equal(result.created, 6);
   assert.equal(result.dropped, 2);
@@ -1708,11 +1704,10 @@ test('Mastodon admits public self-reply, self-favourite and self-boost as ordina
     transport.requests.every((request) => request.target === 'https://own.example/posts/1'),
   );
 
-  const recorded = await repo.listInteractions(account.id);
-  const ownPostRecord = recorded.find((interaction) => interaction.kind === 'own-post');
-  assert.ok(ownPostRecord !== undefined, 'the tracked own post stays an own-post item');
-  assert.equal(await repo.findSourcePageByInteraction(ownPostRecord.id), undefined);
-  const interactions = recorded.filter((interaction) => interaction.kind !== 'own-post');
+  const interactions = await repo.listInteractions(account.id);
+  const siloPostRecord = await repo.findSiloPostBySiloItem(account.id, '100');
+  assert.ok(siloPostRecord !== undefined, 'the tracked silo post stays in silo_posts');
+  assert.equal(await repo.findSourcePageByInteraction(siloPostRecord.id), undefined);
   assert.equal(interactions.length, 6);
   const byId = new Map(interactions.map((interaction) => [interaction.siloItemId, interaction]));
 
@@ -1779,7 +1774,7 @@ test('Mastodon admits public self-reply, self-favourite and self-boost as ordina
   assert.equal(second.created, 0);
   assert.equal(second.updated, 0);
   assert.equal(second.fetched, 1, 'a quiet poll reads only the own status');
-  assert.equal(second.ownPosts, 1);
+  assert.equal(second.siloPosts, 1);
   assert.equal(second.suppressed, 0);
   assert.equal(second.sourcePagesMinted.length, 0);
   assert.equal(transport.requests.length, transportBeforeQuiet);
@@ -1822,9 +1817,7 @@ test('after a Mastodon username change the same reply, favourite and boost keep 
   const initial = await pipeline.recordPoll(account.id);
   assert.equal(initial.created, 3);
   assert.equal(transport.requests.length, 3);
-  const before = (await repo.listInteractions(account.id)).filter(
-    (interaction) => interaction.kind !== 'own-post',
-  );
+  const before = await repo.listInteractions(account.id);
   assert.deepEqual(before.map((interaction) => interaction.siloItemId).sort(), [...itemIds].sort());
   const opaqueIds = new Map<string, string>();
   for (const interaction of before) {
@@ -1911,9 +1904,7 @@ test('after a Mastodon username change the same reply, favourite and boost keep 
   assert.equal(second.suppressed, 0);
   assert.equal(transport.requests.length, requestsBeforePoll, 'a rename stages no redelivery');
 
-  const after = (await repo.listInteractions(account.id)).filter(
-    (interaction) => interaction.kind !== 'own-post',
-  );
+  const after = await repo.listInteractions(account.id);
   assert.equal(after.length, 3);
   for (const original of before) {
     const current = after.find((interaction) => interaction.id === original.id);
@@ -1979,12 +1970,10 @@ test('Mastodon self-interactions stay admitted with the stable identity after th
   fake.state.reblogs.set('100', [{ ...BOB_ACCOUNT }, renamedAccount]);
 
   const result = await pipeline.recordPoll(account.id);
-  assert.equal(result.ownPosts, 1, 'the renamed account own post stays an own post');
+  assert.equal(result.siloPosts, 1, 'the renamed account silo post stays a silo post');
   assert.equal(result.created, 6);
   assert.equal(result.suppressed, 0);
-  const interactions = (await repo.listInteractions(account.id)).filter(
-    (interaction) => interaction.kind !== 'own-post',
-  );
+  const interactions = await repo.listInteractions(account.id);
   assert.equal(interactions.length, 6);
   const selfInteractions = interactions.filter(
     (interaction) => interaction.authorIdentity === account.identity.accountId,
@@ -2055,7 +2044,7 @@ test('a Mastodon blocklist entry for the connected author suppresses new self-in
 
   const result = await pipeline.recordPoll(account.id);
   assert.equal(result.fetched, 9);
-  assert.equal(result.ownPosts, 1, 'the renamed account own post stays an own post');
+  assert.equal(result.siloPosts, 1, 'the renamed account silo post stays a silo post');
   assert.equal(result.created, 3, 'only the other author propagates');
   assert.equal(result.suppressed, 4, 'three self-interactions are blocklisted and the unlisted one is not public');
   assert.equal(result.dropped, 1, 'the nested self-reply stays classified as nothing');
@@ -2063,11 +2052,10 @@ test('a Mastodon blocklist entry for the connected author suppresses new self-in
   assert.equal(result.targetsCreated.length, 3);
   assert.equal(transport.requests.length, 3);
 
-  const recorded = await repo.listInteractions(account.id);
-  const ownPostRecord = recorded.find((interaction) => interaction.kind === 'own-post');
-  assert.ok(ownPostRecord !== undefined);
-  assert.equal(await repo.findSourcePageByInteraction(ownPostRecord.id), undefined);
-  const interactions = recorded.filter((interaction) => interaction.kind !== 'own-post');
+  const interactions = await repo.listInteractions(account.id);
+  const siloPostRecord = await repo.findSiloPostBySiloItem(account.id, '100');
+  assert.ok(siloPostRecord !== undefined);
+  assert.equal(await repo.findSourcePageByInteraction(siloPostRecord.id), undefined);
   assert.equal(interactions.length, 3);
   assert.equal(
     interactions.some((interaction) => interaction.authorIdentity === account.identity.accountId),
@@ -2275,12 +2263,7 @@ test('a Mastodon blocklist entry under the stable identity and account scope sti
   assert.equal(result.created, 0);
   assert.equal(result.suppressed, 3);
   assert.equal(transport.requests.length, 0);
-  assert.equal(
-    (await repo.listInteractions(account.id)).filter(
-      (interaction) => interaction.kind !== 'own-post',
-    ).length,
-    0,
-  );
+  assert.equal((await repo.listInteractions(account.id)).length, 0);
   const examined = pipeline.examinedWithoutWebmention();
   assert.equal(examined.length, 3);
   for (const item of examined) {
@@ -3364,7 +3347,7 @@ test('a Mastodon poll resolves the connected author avatar for admitted self-rep
     { avatarStorage: uploader },
   );
   const poll = await pipeline.recordPoll(account.id);
-  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.siloPosts, 1);
   assert.equal(poll.created, 3, 'the self reply, self favourite and self boost are all admitted');
   assert.equal(poll.dropped, 0);
   assert.equal(poll.suppressed, 0);
@@ -3380,9 +3363,7 @@ test('a Mastodon poll resolves the connected author avatar for admitted self-rep
   const selfAuthor = await repo.findAuthorByNativeId('mastodon', `${host}:1`);
   assert.ok(selfAuthor !== undefined);
   assert.equal(selfAuthor.authorIdentity, account.identity.accountId);
-  const interactions = (await repo.listInteractions(account.id)).filter(
-    (entry) => entry.kind !== 'own-post',
-  );
+  const interactions = await repo.listInteractions(account.id);
   assert.deepEqual(
     interactions.map((entry) => entry.kind).sort(),
     ['in-reply-to', 'like-of', 'repost-of'],

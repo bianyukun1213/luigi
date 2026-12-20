@@ -76,7 +76,7 @@ interface ReferenceItemsResponse {
 export function referenceClassify(item: ReferenceItem, identity: SiloIdentity): Classification {
   switch (item.kind) {
     case 'post':
-      return item.actor === identity.accountId ? 'own-post' : null;
+      return item.actor === identity.accountId ? 'silo-post' : null;
     case 'reply':
       return 'in-reply-to';
     case 'like':
