@@ -4,7 +4,30 @@
   "dataDir": "./data",
   "listen": "127.0.0.1:8731",
   "adminToken": "replace-with-a-long-random-token",
-  "extensions": {},
+  "extensions": {
+    "telegram": {
+      "commandMessages": {
+        "default": {
+          "menuDescription": "Use /webmention off or /webmention on to control Webmentions for your comments.",
+          "replies": {
+            "webmentionDisabled": "Webmentions are now off for your comments.",
+            "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
+            "webmentionEnabled": "Webmentions are now on for your comments.",
+            "webmentionAlreadyEnabled": "Webmentions are already on for your comments."
+          }
+        },
+        "zh": {
+          "menuDescription": "发送 /webmention off 或 /webmention on，控制你的评论是否发送 Webmention。",
+          "replies": {
+            "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
+            "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",
+            "webmentionEnabled": "现在开始，你的评论会恢复发送 Webmention。",
+            "webmentionAlreadyEnabled": "你的评论已经开启 Webmention。"
+          }
+        }
+      }
+    }
+  },
   "outboundProxy": null,
   "avatarStorage": {
     "endpoint": "https://account-id.r2.cloudflarestorage.com",

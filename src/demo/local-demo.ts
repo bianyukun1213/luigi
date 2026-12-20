@@ -29,6 +29,7 @@ import type {
 } from '../extension/interface.ts';
 import { siloItemId } from '../extension/interface.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { EXAMPLE_EXTENSION_SETTINGS } from '../extensions/example-settings.ts';
 import type { InteractionRecord, SourcePageRecord, TargetRecord } from '../repository/interface.ts';
 import { startConfiguredService } from '../service/service.ts';
 import type { ConfiguredService } from '../service/service.ts';
@@ -281,6 +282,7 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
           dataDir,
           listen: `127.0.0.1:${servicePort}`,
           adminToken,
+          extensions: EXAMPLE_EXTENSION_SETTINGS,
         },
         null,
         2,

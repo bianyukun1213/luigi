@@ -4,6 +4,7 @@ import type { TestContext } from 'node:test';
 
 import {
   BLOCKLIST_AUTHOR_EXAMPLE,
+  BLOCKLIST_EXTENSION_WIDE_SCOPE_EXAMPLE,
   BLOCKLIST_SCOPE_EXAMPLE,
 } from '../extensions/blocklist-examples.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
@@ -34,7 +35,7 @@ function runningBlocklistUiService(
     service: { deliveryIntervalMs: 60_000 },
     extensions: ({ items }) => ({
       extension: fakeExtension({ id: 'fake', items }),
-      chat: fakeExtension({ id: 'chat' }),
+      chat: fakeExtension({ id: 'chat', supportsExtensionWideBlocklist: true }),
       social: fakeExtension({ id: 'social' }),
       'social-work': fakeExtension({ id: 'social-work' }),
     }),
@@ -245,6 +246,134 @@ test('the Blocklist tab describes public allow-all and the connected account own
     filled.html.includes('class="blocklist-empty"'),
     false,
     'a non-empty blocklist omits the empty-state row',
+  );
+});
+
+test('the Blocklist page explains extension-wide entries, manages a supporting extension wildcard through the existing forms and filters, and rejects other extensions wildcard input', async (t) => {
+  const started = await runningBlocklistUiService(t).start();
+  const author = 'chat:501';
+  const wildcardScope = 'chat:*';
+
+  const { html } = await page(started, '/admin/blocklist');
+  assert.match(html, /extension-wide/i, 'the page explains extension-wide entries');
+  assert.ok(
+    html.includes(BLOCKLIST_EXTENSION_WIDE_SCOPE_EXAMPLE),
+    'the page names the canonical extension-wide scope example',
+  );
+  assert.match(
+    html,
+    /every public interaction is allowed unless its author is listed/i,
+    'the existing allow-all wording stays',
+  );
+  assert.match(html, /Matching is exact and case-sensitive against the canonical author identity/i);
+
+  // Add the extension-wide entry through the existing add form.
+  const added = await postForm(started, '/admin/blocklist', {
+    scope: wildcardScope,
+    authorIdentity: `  ${author}  `,
+  });
+  assert.equal(added.status, 303);
+  assert.equal(added.location, '/admin/blocklist?notice=added');
+
+  // Adding a per-channel entry for the same author keeps both rows visible.
+  const exactScope = 'chat:channel:-1001111';
+  const exactAdded = await postForm(started, '/admin/blocklist', {
+    scope: exactScope,
+    authorIdentity: author,
+  });
+  assert.equal(exactAdded.status, 303);
+  assert.equal(exactAdded.location, '/admin/blocklist?notice=added');
+
+  const listed = await page(started, '/admin/blocklist');
+  assert.equal(listed.status, 200);
+  const rows = listRows(listed.html);
+  assert.deepEqual(
+    rows.map((row) => `${row.scope} ${row.authorIdentity}`),
+    [`${wildcardScope} ${author}`, `${exactScope} ${author}`],
+  );
+  const wildcardRow = rows[0];
+  assert.ok(wildcardRow !== undefined);
+  assert.ok(
+    wildcardRow.html.includes(`<input type="hidden" name="scope" value="${wildcardScope}">`),
+    'the per-row Remove form carries the canonical wildcard scope',
+  );
+  assert.ok(
+    wildcardRow.html.includes(`<input type="hidden" name="authorIdentity" value="${author}">`),
+  );
+  assert.equal(listed.html.includes(ADMIN_TOKEN), false);
+
+  // The stored wildcard scope appears as a filter link and narrows the rows.
+  const links = filterLinks(listed.html);
+  assert.ok(
+    links.some(
+      (link) =>
+        link.label === wildcardScope &&
+        link.href === `/admin/blocklist?scope=${encodeURIComponent(wildcardScope)}`,
+    ),
+    'the wildcard scope is offered as a filter',
+  );
+  const filtered = await page(
+    started,
+    `/admin/blocklist?scope=${encodeURIComponent(wildcardScope)}`,
+  );
+  assert.equal(filtered.status, 200);
+  assert.deepEqual(
+    listRows(filtered.html).map((row) => `${row.scope} ${row.authorIdentity}`),
+    [`${wildcardScope} ${author}`],
+  );
+  assert.match(
+    filtered.html,
+    /Showing entries for channel scope <code>chat:\*<\/code>\./,
+  );
+
+  // Repeating the add through the form is idempotent and keeps the creation time.
+  const duplicate = await postForm(started, '/admin/blocklist', {
+    scope: wildcardScope,
+    authorIdentity: author,
+  });
+  assert.equal(duplicate.status, 303);
+  assert.equal(duplicate.location, '/admin/blocklist?notice=exists');
+  assert.equal(listRows((await page(started, '/admin/blocklist')).html).length, 2);
+
+  // A wildcard scope for another extension is rejected without a write and
+  // re-renders the page with the ordinary validation error.
+  const rejectedScope = 'social:*';
+  const rejected = await postForm(started, '/admin/blocklist', {
+    scope: rejectedScope,
+    authorIdentity: '@bob@example.social',
+  });
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.body, /<h1>Account blocklist<\/h1>/);
+  assert.match(rejected.body, /role="alert"/);
+  assert.match(rejected.body, /extension-wide/i);
+  assert.ok(rejected.body.includes(rejectedScope));
+  assert.equal(inputValue(addForm(rejected.body), 'scope'), rejectedScope);
+  const rejectedFilter = await page(
+    started,
+    `/admin/blocklist?scope=${encodeURIComponent(rejectedScope)}`,
+  );
+  assert.equal(rejectedFilter.status, 400);
+  assert.match(rejectedFilter.html, /role="alert"/);
+  assert.match(rejectedFilter.html, /extension-wide/i);
+  assert.equal(rejectedFilter.html.includes('class="notice notice-added"'), false);
+  assert.deepEqual(
+    listRows(rejectedFilter.html).map((row) => row.scope),
+    [wildcardScope, exactScope],
+    'the rejected filter falls back to the stored entries and writes nothing',
+  );
+
+  // Removing only the wildcard row leaves the per-channel row in place.
+  const removed = await postForm(started, '/admin/blocklist/remove', {
+    scope: wildcardScope,
+    authorIdentity: author,
+  });
+  assert.equal(removed.status, 303);
+  assert.equal(removed.location, '/admin/blocklist?notice=removed');
+  const remaining = await page(started, '/admin/blocklist');
+  assert.deepEqual(
+    listRows(remaining.html).map((row) => row.scope),
+    [exactScope],
+    'removing the extension-wide entry leaves the per-channel entry intact',
   );
 });
 

@@ -591,3 +591,280 @@ test('the in-memory and SQLite repositories reach the same blocked state for the
     );
   }
 });
+
+test('an extension-wide entry refuses the matching author in every channel of its extension while other authors and extensions stay admitted', async () => {
+  const transport = new ScriptedTransport();
+  const CAROL = '@carol@fake.example';
+  const w = await walkthrough({
+    extension: fakeExtension({
+      id: 'fake',
+      supportsExtensionWideBlocklist: true,
+      items: [
+        item({
+          id: 'bob-in-one',
+          author: BOB,
+          channelKey: 'channel:one',
+          links: [link(`${OWN}/post/1`)],
+        }),
+        item({
+          id: 'bob-in-two',
+          author: BOB,
+          channelKey: 'channel:two',
+          links: [link(`${OWN}/post/2`)],
+        }),
+        item({
+          id: 'carol-in-one',
+          author: CAROL,
+          channelKey: 'channel:one',
+          links: [link(`${OWN}/post/3`)],
+        }),
+      ],
+    }),
+    transport,
+  });
+  // Another extension id with the same author identity is a different extension.
+  w.registry.register(
+    fakeExtension({
+      id: 'alias',
+      items: [
+        item({
+          id: 'alias-bob',
+          author: BOB,
+          channelKey: 'channel:one',
+          links: [link(`${OWN}/post/alias`)],
+        }),
+      ],
+    }),
+  );
+  const aliasAccount = await w.pipeline.connectAccount({
+    extensionId: 'alias',
+    credential: 'alias-credential',
+  });
+
+  const added = await w.pipeline.blocklist.add({ scope: 'fake:*', authorIdentity: BOB });
+  assert.deepEqual(added.scope, { extensionId: 'fake', channelKey: '*' });
+  assert.equal(added.authorIdentity, BOB);
+
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(poll.fetched, 3);
+  assert.equal(poll.suppressed, 2);
+  assert.equal(poll.created, 1);
+  assert.deepEqual(poll.sourcePagesMinted.length, 1);
+  assert.equal(transport.requests.length, 1);
+  assert.equal(transport.requests[0]?.target, `${OWN}/post/3`);
+
+  const recorded = await w.repo.listInteractions(w.account.id);
+  assert.deepEqual(recorded.map((interaction) => interaction.siloItemId), ['carol-in-one']);
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'bob-in-one'), undefined);
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'bob-in-two'), undefined);
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'carol-in-one') !== undefined, true);
+  assert.equal(
+    (await w.repo.listTargetsAwaitingDelivery(new Date())).length,
+    0,
+    'the admitted interaction was delivered and the refused ones created no targets',
+  );
+
+  const examined = w.pipeline.examinedWithoutWebmention();
+  const examinedByItem = new Map(examined.map((entry) => [entry.siloItemId, entry]));
+  assert.equal(examined.length, 2);
+  for (const [itemId, scope] of [
+    ['bob-in-one', 'fake:channel:one'],
+    ['bob-in-two', 'fake:channel:two'],
+  ] as const) {
+    const entry = examinedByItem.get(itemId);
+    assert.ok(entry !== undefined, `examined explanation for ${itemId}`);
+    assert.equal(entry.authorIdentity, BOB);
+    assert.equal(entry.channelScope, scope, 'the interaction channel scope, not the wildcard, is reported');
+    assert.equal(entry.reason, 'author is blocklisted for this channel');
+  }
+  const refusalLogs = w.logger.entries.filter(
+    (entry) => entry.message === 'interaction produces no Webmention',
+  );
+  assert.equal(refusalLogs.length, 2);
+  for (const [itemId, scope] of [
+    ['bob-in-one', 'fake:channel:one'],
+    ['bob-in-two', 'fake:channel:two'],
+  ] as const) {
+    const log = refusalLogs.find((entry) => fields(entry)['siloItemId'] === itemId);
+    assert.ok(log !== undefined, `refusal log for ${itemId}`);
+    assert.equal(fields(log)['authorIdentity'], BOB);
+    assert.equal(fields(log)['channelScope'], scope);
+    assert.equal(fields(log)['reason'], 'author is blocklisted for this channel');
+  }
+
+  // The other extension's identically named author is admitted.
+  const aliasPoll = await w.pipeline.recordPoll(aliasAccount.id);
+  assert.equal(aliasPoll.created, 1);
+  assert.equal(aliasPoll.suppressed, 0);
+  assert.equal(transport.requests.length, 2);
+  assert.equal(transport.requests[1]?.target, `${OWN}/post/alias`);
+
+  // A per-channel entry for another author still applies only to its channel
+  // while the extension-wide entry for the first author stays in force.
+  await w.pipeline.blocklist.add({
+    scope: 'fake:channel:one',
+    authorIdentity: CAROL,
+  });
+  w.extension.setItems([
+    item({
+      id: 'carol-in-one-again',
+      author: CAROL,
+      channelKey: 'channel:one',
+      links: [link(`${OWN}/post/4`)],
+    }),
+    item({
+      id: 'carol-in-two',
+      author: CAROL,
+      channelKey: 'channel:two',
+      links: [link(`${OWN}/post/5`)],
+    }),
+    item({
+      id: 'bob-in-one-again',
+      author: BOB,
+      channelKey: 'channel:one',
+      links: [link(`${OWN}/post/6`)],
+    }),
+    item({
+      id: 'bob-in-two-again',
+      author: BOB,
+      channelKey: 'channel:two',
+      links: [link(`${OWN}/post/7`)],
+    }),
+  ]);
+  const mixed = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(mixed.created, 1, 'only the other channel CAROL comment is admitted');
+  assert.equal(mixed.suppressed, 3);
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'carol-in-two') !== undefined, true);
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'carol-in-one-again'), undefined);
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'bob-in-one-again'), undefined);
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'bob-in-two-again'), undefined);
+  assert.equal(transport.requests.length, 3);
+  assert.equal(transport.requests[2]?.target, `${OWN}/post/5`);
+});
+
+test('an extension-wide entry is prospective, preserves existing records and ETags, and its removal admits later observations', async () => {
+  const transport = new ScriptedTransport();
+  const comment = (body: string) =>
+    item({
+      id: 'bob-1',
+      author: BOB,
+      channelKey: 'channel:one',
+      links: [link(`${OWN}/post/1`)],
+      body,
+    });
+  const w = await walkthrough({
+    extension: fakeExtension({
+      id: 'fake',
+      supportsExtensionWideBlocklist: true,
+      items: [comment('first body')],
+    }),
+    transport,
+  });
+  const first = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(first.created, 1);
+  assert.equal(first.suppressed, 0);
+  const page = first.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  const recorded = await w.repo.findInteractionBySiloItem(w.account.id, 'bob-1');
+  assert.ok(recorded !== undefined);
+  const targetsBefore = await w.repo.listTargets(page.id);
+  assert.equal(targetsBefore.length, 1);
+  const renderedBefore = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(renderedBefore !== undefined);
+  assert.equal(renderedBefore.statusCode, 200);
+  assert.ok(typeof renderedBefore.etag === 'string' && renderedBefore.etag.length > 0);
+  assert.equal(transport.requests.length, 1);
+
+  await w.pipeline.blocklist.add({ scope: 'fake:*', authorIdentity: BOB });
+
+  // Adding the extension-wide entry changes no existing record or delivery.
+  assert.deepEqual(await w.repo.findInteractionBySiloItem(w.account.id, 'bob-1'), recorded);
+  assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
+  const renderedAfter = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.equal(renderedAfter?.etag, renderedBefore.etag);
+  assert.equal(renderedAfter?.html, renderedBefore.html);
+  assert.equal(transport.requests.length, 1, 'adding the entry sends no new Webmention');
+
+  // The already-recorded interaction keeps updating, re-rendering and
+  // delivering through its ordinary lifecycle.
+  w.extension.setItems([comment('edited body')]);
+  const edited = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(edited.created, 0);
+  assert.equal(edited.updated, 1);
+  assert.equal(edited.suppressed, 0);
+  assert.equal((await w.repo.getInteraction(recorded.id))?.body, 'edited body');
+  assert.equal(transport.requests.length, 2);
+  const rerendered = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.equal(rerendered?.statusCode, 200);
+  assert.match(rerendered?.html ?? '', /edited body/);
+  assert.notEqual(rerendered?.etag, renderedBefore.etag, 'the edited page gets its own ETag');
+
+  // A new observation of the same author in that channel is refused with no
+  // record, page, target or Webmention.
+  w.extension.setItems([
+    comment('edited body'),
+    item({
+      id: 'bob-2',
+      author: BOB,
+      channelKey: 'channel:one',
+      links: [link(`${OWN}/post/2`)],
+      body: 'new body',
+    }),
+  ]);
+  const refused = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(refused.created, 0);
+  assert.equal(refused.updated, 0);
+  assert.equal(refused.unchanged, 1);
+  assert.equal(refused.suppressed, 1);
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'bob-2'), undefined);
+  assert.equal(transport.requests.length, 2, 'the refused observation sends no Webmention');
+
+  // Non-public refusal keeps its place ahead of the wildcard blocklist and its
+  // existing reason without a channelScope.
+  w.extension.setItems([
+    comment('edited body'),
+    item({
+      id: 'bob-private',
+      author: BOB,
+      channelKey: 'channel:one',
+      isPublic: false,
+      links: [link(`${OWN}/post/3`)],
+      body: 'private body',
+    }),
+  ]);
+  const privatePoll = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(privatePoll.created, 0);
+  assert.equal(privatePoll.suppressed, 1);
+  const privateExamined = w.pipeline
+    .examinedWithoutWebmention()
+    .find((entry) => entry.siloItemId === 'bob-private');
+  assert.ok(privateExamined !== undefined);
+  assert.equal(privateExamined.reason, 'not public on the silo');
+  assert.equal('channelScope' in privateExamined, false);
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'bob-private'), undefined);
+
+  // Removing the entry admits later observations and does not backfill the
+  // previously refused item.
+  assert.equal(
+    await w.pipeline.blocklist.remove({ scope: 'fake:*', authorIdentity: BOB }),
+    true,
+  );
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'bob-2'), undefined);
+  w.extension.setItems([
+    comment('edited body'),
+    item({
+      id: 'bob-3',
+      author: BOB,
+      channelKey: 'channel:one',
+      links: [link(`${OWN}/post/4`)],
+      body: 'later body',
+    }),
+  ]);
+  const allowed = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(allowed.created, 1);
+  assert.equal(allowed.suppressed, 0);
+  assert.ok((await w.repo.findInteractionBySiloItem(w.account.id, 'bob-3')) !== undefined);
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'bob-2'), undefined);
+  assert.equal(transport.requests.length, 3);
+  assert.equal(transport.requests[2]?.target, `${OWN}/post/4`);
+});

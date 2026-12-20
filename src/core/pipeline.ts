@@ -2,8 +2,11 @@ import type { DeliveryRunOptions, DeliveryRunSummary } from '../delivery/deliver
 import { DeliveryService, clearedAttemptFields } from '../delivery/delivery.ts';
 import type { DeliveryTransport } from '../delivery/transport.ts';
 import type {
+  AccountControlOutcome,
+  AccountControlRequest,
   AuthorAvatar,
   ExtensionContext,
+  FetchStreamEntry,
   LossWindow,
   NormalizedInteraction,
   RedirectAuthorization,
@@ -57,6 +60,7 @@ import type { OpaqueIdFactory } from './opaque-id.ts';
 import { randomOpaqueId, sourceUrlFor } from './opaque-id.ts';
 import type { OwnDomains } from './own-sites.ts';
 import { ownDomainsFrom } from './own-sites.ts';
+import { ExtensionRegistrationCoordinator } from './registrations.ts';
 import type { CoreServices } from './services.ts';
 import type { SourcePageView } from './source-page.ts';
 import { renderSourcePage, renderUnavailableSourcePage, sourcePageEtag } from './source-page.ts';
@@ -209,6 +213,8 @@ export class Pipeline implements AuthorAvatarObserver {
   readonly #random: () => number;
   /** The shared author refresh service; the admin surface and service use this one. */
   readonly authorRefresh: AuthorRefreshService;
+  /** In-process scheduling and retry state for extension-owned registrations. */
+  readonly #registrations: ExtensionRegistrationCoordinator;
   /**
    * Delivery runs are queued behind one another. A poll and the service's
    * delivery loop can both ask for due targets; serializing here means the
@@ -234,7 +240,19 @@ export class Pipeline implements AuthorAvatarObserver {
     this.#avatarStorage = options.avatarStorage;
     this.#onAvatarWork = options.onAvatarWork;
     this.#random = options.random ?? Math.random;
-    this.blocklist = new BlocklistService({ repo: options.repo, logger: this.#logger });
+    this.blocklist = new BlocklistService({
+      repo: options.repo,
+      logger: this.#logger,
+      supportsExtensionWideScope: (extensionId) =>
+        this.#registry.get(extensionId)?.capabilities.supportsExtensionWideBlocklist === true,
+    });
+    this.#registrations = new ExtensionRegistrationCoordinator({
+      repo: options.repo,
+      registry: this.#registry,
+      logger: this.#logger,
+      decryptCredential: async (account) => this.#cipher.decrypt(account.credential),
+      context: () => this.#extensionContext(),
+    });
     this.#delivery = new DeliveryService({
       repo: options.repo,
       transport: options.transport,
@@ -308,6 +326,7 @@ export class Pipeline implements AuthorAvatarObserver {
         previousNextPollAt: existing.nextPollAt?.toISOString() ?? null,
         nextPollAt: null,
       });
+      await this.#reconcileRegistrations(reconnected, input.credential);
       return reconnected;
     }
 
@@ -323,7 +342,23 @@ export class Pipeline implements AuthorAvatarObserver {
       identityDisplayName: created.identity.displayName,
       nextPollAt: null,
     });
+    await this.#reconcileRegistrations(created, input.credential);
     return created;
+  }
+
+  /**
+   * Reassert every connected account's extension-owned registrations. Called
+   * by the service at startup before it returns; registration failures are
+   * logged and never fail startup.
+   */
+  async reconcileExtensionRegistrations(): Promise<void> {
+    try {
+      await this.#registrations.reconcileAll();
+    } catch (error) {
+      this.#logger.warn('extension registration reconciliation failed at startup', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /**
@@ -362,6 +397,7 @@ export class Pipeline implements AuthorAvatarObserver {
       pollIntervalMs: undefined,
     };
     await this.#repo.updateSiloAccount(disconnected);
+    this.#registrations.forgetAccount(disconnected.id);
     this.#logger.info('silo account disconnected', {
       siloAccountId: disconnected.id,
       extensionId: disconnected.extensionId,
@@ -457,6 +493,10 @@ export class Pipeline implements AuthorAvatarObserver {
     const extension = this.#extension(account.extensionId);
     const now = this.#clock.now();
     const credential = await this.#credentialForExtensionCall(account);
+    // Retry only transiently failed registrations for this account. The
+    // coordinator catches and logs every failure, so a registration problem
+    // never blocks this poll, comments, blocklist state or delivery.
+    await this.#registrations.retryPending(account, credential);
 
     const fetched = await extension.fetchItems(
       { ...this.#extensionContext(), cursor: account.cursor },
@@ -476,8 +516,18 @@ export class Pipeline implements AuthorAvatarObserver {
     let unchanged = 0;
     let dropped = 0;
     let suppressed = 0;
+    let fetchedCount = 0;
+    const events: readonly FetchStreamEntry<never>[] =
+      fetched.stream ??
+      fetched.items.map((item) => ({ kind: 'item' as const, item }));
 
-    for (const fetchedItem of fetched.items) {
+    for (const event of events) {
+      if (event.kind === 'account-control') {
+        await this.#applyAccountControl(account, extension, event.request, credential);
+        continue;
+      }
+      fetchedCount += 1;
+      const fetchedItem = event.item;
       const classification = extension.classify(fetchedItem.item, account.identity);
       if (!isClassification(classification)) {
         throw new InvalidClassificationError(extension.id, classification);
@@ -624,7 +674,7 @@ export class Pipeline implements AuthorAvatarObserver {
 
     const cursorChanged = (fetched.nextCursor ?? latest.cursor) !== account.cursor;
     const result: PollResult = {
-      fetched: fetched.items.length,
+      fetched: fetchedCount,
       ownPosts,
       created,
       updated,
@@ -652,6 +702,95 @@ export class Pipeline implements AuthorAvatarObserver {
       cursorChanged,
     });
     return result;
+  }
+
+  /**
+   * Apply one extension-reported account-control request. The blocklist
+   * transition is authoritative and must succeed before any confirmation: a
+   * thrown transition propagates out of `recordPoll` before the cursor is
+   * saved. Confirmation write-back is best effort: a failure is logged without
+   * the transition being reverted or the poll failing.
+   */
+  async #applyAccountControl(
+    account: SiloAccountRecord,
+    extension: AnyExtension,
+    request: AccountControlRequest,
+    credential: string,
+  ): Promise<void> {
+    let outcome: AccountControlOutcome;
+    switch (request.intent) {
+      case 'disable': {
+        const result = await this.blocklist.disableAccount(
+          account.extensionId,
+          request.authorIdentity,
+        );
+        outcome = result.outcome;
+        break;
+      }
+      case 'enable': {
+        const result = await this.blocklist.enableAccount(
+          account.extensionId,
+          request.authorIdentity,
+        );
+        outcome = result.outcome;
+        break;
+      }
+      default:
+        throw new Error(`account control intent "${String(request.intent)}" is not supported`);
+    }
+    this.#logger.info('account control event applied', {
+      siloAccountId: account.id,
+      extensionId: account.extensionId,
+      authorIdentity: request.authorIdentity,
+      intent: request.intent,
+      outcome,
+      channelScope: formatChannelScope({ extensionId: account.extensionId, channelKey: '*' }),
+    });
+    const writeConfirmation = extension.writeAccountControlConfirmation;
+    if (writeConfirmation === undefined) {
+      this.#logger.warn('account control confirmation is not supported by the extension', {
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        authorIdentity: request.authorIdentity,
+        outcome,
+      });
+      return;
+    }
+    try {
+      await writeConfirmation.call(
+        extension,
+        this.#extensionContext(),
+        account.identity,
+        request,
+        outcome,
+        credential,
+      );
+    } catch {
+      // The extension owns redaction of its own confirmation diagnostics; the
+      // core logs only the author, outcome and scope so an unexpected error
+      // cannot copy private text or a credential.
+      this.#logger.warn('account control confirmation failed', {
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        authorIdentity: request.authorIdentity,
+        outcome,
+      });
+    }
+  }
+
+  async #reconcileRegistrations(
+    account: SiloAccountRecord,
+    credential: string,
+  ): Promise<void> {
+    try {
+      await this.#registrations.reconcileAccount(account, credential);
+    } catch (error) {
+      this.#logger.warn('extension registration reconciliation failed after connect', {
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /**

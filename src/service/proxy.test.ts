@@ -7,6 +7,7 @@ import { join } from 'node:path';
 
 import { parseConfiguration } from '../config/configuration.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { startConnectProxy } from '../fixtures/connect-proxy.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { testCredentialCipher } from '../fixtures/harness.ts';
@@ -65,6 +66,7 @@ test('a configured outbound proxy carries extension HTTP calls', async (t: TestC
       listen: '127.0.0.1:0',
       adminToken: ADMIN_TOKEN,
       outboundProxy: proxy.url,
+      extensions: REQUIRED_EXTENSIONS,
     }),
   );
   service = await startService({

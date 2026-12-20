@@ -35,6 +35,7 @@ import { SqliteRepository } from '../repository/sqlite.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
 import { startService } from '../service/service.ts';
+import { REQUIRED_COMMAND_MESSAGES, REQUIRED_EXTENSIONS } from './command-message-fixtures.ts';
 import { createExtensionRegistry } from './index.ts';
 import {
   TELEGRAM_CAPABILITIES,
@@ -368,6 +369,32 @@ async function startFakeTelegram(
       });
       return;
     }
+    if (method === 'sendMessage') {
+      const chatIdText = params.get('chat_id') ?? '';
+      const text = params.get('text');
+      if (chatIdText === '' || text === null) {
+        respondJson(response, 400, {
+          ok: false,
+          error_code: 400,
+          description: 'Bad Request: chat_id and text are required',
+        });
+        return;
+      }
+      respondJson(response, 200, {
+        ok: true,
+        result: {
+          message_id: 1,
+          date: 1,
+          chat: { id: Number(chatIdText), type: 'private' },
+          text,
+        },
+      });
+      return;
+    }
+    if (method === 'setMyCommands' || method === 'deleteMyCommands') {
+      respondJson(response, 200, { ok: true, result: true });
+      return;
+    }
     // Any other Bot API method is recorded above and refused.
     respondJson(response, 400, {
       ok: false,
@@ -397,6 +424,7 @@ function localExtension(
     apiBaseUrl: fake.server.origin,
     longPollTimeoutSeconds: 0,
     now,
+    commandMessages: REQUIRED_COMMAND_MESSAGES,
   });
 }
 
@@ -763,7 +791,7 @@ function pipelineFor(
 }
 
 test('the Telegram extension declares a paste-bot-token flow with admin instructions, no reactions or backfill, and its error mapping', () => {
-  const extension = telegramExtension();
+  const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
   assert.equal(extension.id, 'telegram');
   assert.equal(extension.displayName, 'Telegram');
   assert.equal(extension.credentialFlow.kind, 'pasteBotToken');
@@ -778,6 +806,11 @@ test('the Telegram extension declares a paste-bot-token flow with admin instruct
   assert.equal(extension.capabilities.canEnumerateReactions, false);
   assert.equal(extension.capabilities.canBackfillHistory, false);
   assert.equal(extension.capabilities.supportsSingleItemFetch, false);
+  assert.equal(
+    extension.capabilities.supportsExtensionWideBlocklist,
+    true,
+    'Telegram accepts the extension-wide blocklist scope telegram:*',
+  );
   assert.deepEqual(extension.pollBounds, TELEGRAM_POLL_BOUNDS);
   assert.ok(TELEGRAM_POLL_BOUNDS.minMs < TELEGRAM_POLL_BOUNDS.maxMs);
 
@@ -941,6 +974,49 @@ test('Telegram classifies only comments whose immediate native parent is the cha
   const channelPost = byId.get('channel-post:-1001111:10');
   assert.ok(channelPost !== undefined);
   assert.equal(extension.classify(channelPost, identity), 'own-post');
+});
+
+test('a private non-command message that resolves a stored channel post through its native reply still becomes an ordinary comment', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      {
+        update_id: 102,
+        message: {
+          message_id: 520,
+          date: 1_002,
+          chat: { id: 501, type: 'private' },
+          from: BOB,
+          text: 'A private note that is not a command, replying to the tracked post.',
+          reply_to_message: channelPostMessage(),
+        },
+      },
+    ],
+  });
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  const comment = fetched.items.find(
+    (entry) => String(entry.itemId) === 'comment:501:520',
+  );
+  assert.ok(
+    comment !== undefined,
+    'the private non-command message stays on the ordinary comment path',
+  );
+  assert.equal(extension.classify(comment.item, identity), 'in-reply-to');
+  const normalized = extension.normalize(comment.item, identity);
+  assert.equal(
+    normalized.body,
+    'A private note that is not a command, replying to the tracked post.',
+  );
+  assert.equal(normalized.authorIdentity, 'telegram:501');
+  assert.ok(
+    normalized.links.some(
+      (link) => link.url === 'https://t.me/own_channel/10' && link.role === 'reply-to',
+    ),
+    'the private comment keeps the resolved channel post as its reply-to link',
+  );
+  assert.equal(JSON.parse(fetched.nextCursor ?? '{}').nextOffset, 103);
 });
 
 test('Telegram classifies replies to the channel post itself, its automatic-forward copy, and a channel-origin external reply as direct comments', async (t) => {
@@ -1445,6 +1521,7 @@ test('the routing snapshots carried in the cursor stay bounded and keep the newe
     apiBaseUrl: fake.server.origin,
     longPollTimeoutSeconds: 0,
     pageSize: 100,
+    commandMessages: REQUIRED_COMMAND_MESSAGES,
   });
   const identity = await extension.deriveIdentity(context(), TOKEN);
   let cursor: string | undefined;
@@ -1583,8 +1660,8 @@ test('a mixed Telegram poll records and delivers direct comments by any author w
   assert.equal(refusalLogs.length, 0);
   assert.deepEqual(
     [...new Set(fake.calls.map((call) => call.method))].sort(),
-    ['getMe', 'getUpdates'],
-    'without avatar storage the poll performs no photo lookup or file call, and never enumerates reactions or history',
+    ['getMe', 'getUpdates', 'setMyCommands'],
+    'connect registers the private menu; without avatar storage the poll performs no photo lookup or file call, and never enumerates reactions or history',
   );
   assert.equal(fake.downloads.length, 0);
   const requestsBeforeStoredRender = fake.calls.length;
@@ -1697,8 +1774,8 @@ test('Telegram admits direct bot-authored comments with text, caption or no cont
   );
   assert.deepEqual(
     [...new Set(fake.calls.map((call) => call.method))].sort(),
-    ['getMe', 'getUpdates'],
-    'without avatar storage no photo or file lookup happens for the bot comment',
+    ['getMe', 'getUpdates', 'setMyCommands'],
+    'connect registers the private menu; without avatar storage no photo or file lookup happens for the bot comment',
   );
 });
 
@@ -2345,6 +2422,7 @@ test('the CLI connects a Telegram bot through the declared paste-bot-token flow 
     telegramExtension({
       apiBaseUrl: fake.server.origin,
       longPollTimeoutSeconds: 0,
+      commandMessages: REQUIRED_COMMAND_MESSAGES,
     }),
   );
   const service = await startService({
@@ -2355,6 +2433,7 @@ test('the CLI connects a Telegram bot through the declared paste-bot-token flow 
         dataDir: dataDirectory,
         listen: '127.0.0.1:0',
         adminToken,
+        extensions: REQUIRED_EXTENSIONS,
       }),
       { baseDir: directory },
     ),
@@ -2377,6 +2456,7 @@ test('the CLI connects a Telegram bot through the declared paste-bot-token flow 
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
       adminToken,
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );
@@ -3554,6 +3634,7 @@ test('the shipped registry applies the configured Telegram apiBaseUrl and ignore
       apiBaseUrl: fake.server.origin,
       longPollTimeoutSeconds: 0,
       pageSize: 7,
+      commandMessages: REQUIRED_COMMAND_MESSAGES,
     },
   });
   const extension = configured.get('telegram');
@@ -3567,10 +3648,16 @@ test('the shipped registry applies the configured Telegram apiBaseUrl and ignore
   assert.equal(getUpdates?.params.get('timeout'), '10', 'the extension keeps its own long-poll default');
   assert.equal(getUpdates?.params.get('limit'), '100', 'the extension keeps its own page-size default');
   // The default registry keeps the shipped ids and does not contact the fake.
-  const shipped = createExtensionRegistry();
+  const shipped = createExtensionRegistry({
+    telegram: { commandMessages: REQUIRED_COMMAND_MESSAGES },
+  });
   assert.deepEqual(shipped.ids(), ['mastodon', 'telegram']);
-  const nonObject = createExtensionRegistry({ telegram: 'not an object' });
-  assert.deepEqual(nonObject.ids(), ['mastodon', 'telegram']);
+  assert.throws(
+    () => createExtensionRegistry({ telegram: 'not an object' }),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message.includes('extensions.telegram.commandMessages'),
+  );
 });
 
 interface HeldS3Response {
@@ -3897,6 +3984,56 @@ test('with avatars enabled, excluded Telegram comments cause no profile or chat 
     logger.entries.filter((entry) => entry.message === 'item classified as nothing').length,
     5,
   );
+});
+
+test('repeated observations of one comment in a batch keep a resolved avatar on each stream occurrence with one avatar lookup', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      { update_id: 102, message: directCommentMessage(710, { text: 'Original body' }) },
+      { update_id: 103, edited_message: directCommentMessage(710, { text: 'Edited body' }) },
+    ],
+  });
+  addUserPhoto(fake, BOB.id, [
+    {
+      fileId: 'bob-batch-photo',
+      filePath: 'photos/bob_batch.png',
+      bytes: pngBytes(191),
+      contentType: 'image/png',
+    },
+  ]);
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  const streamItems = (fetched.stream ?? []).flatMap((entry) =>
+    entry.kind === 'item' ? [entry.item] : [],
+  );
+  assert.deepEqual(
+    streamItems.map((entry) => entry.item.kind),
+    ['channel-post', 'comment', 'comment'],
+    'each ordinary observation keeps its own ascending update position',
+  );
+  const commentItems = streamItems.filter((entry) => entry.item.kind === 'comment');
+  assert.deepEqual(
+    commentItems.map((entry) => extension.normalize(entry.item, identity).body),
+    ['Original body', 'Edited body'],
+  );
+  for (const entry of commentItems) {
+    const avatar = extension.normalize(entry.item, identity).authorProfile?.avatar;
+    assert.equal(avatar?.kind, 'bytes', 'each occurrence carries the resolved avatar');
+  }
+  assert.deepEqual(
+    fake.calls
+      .filter((call) => call.method === 'getUserProfilePhotos')
+      .map((call) => call.params.get('user_id')),
+    ['501'],
+    'the per-user resolver makes one Bot API lookup for repeated occurrences',
+  );
+  const latest = fetched.items.find(
+    (entry) => String(entry.itemId) === 'comment:-1002222:710',
+  );
+  assert.ok(latest !== undefined, 'the deduped item list keeps the latest observation');
+  assert.equal(extension.normalize(latest.item, identity).body, 'Edited body');
 });
 
 test('Telegram comments classify as in-reply-to by directness alone and choose the body with the single text-then-caption content rule', async (t) => {
@@ -4436,8 +4573,8 @@ test('polling a Telegram photo-only comment records an in-reply-to interaction w
   );
   assert.deepEqual(
     [...new Set(fake.calls.map((call) => call.method))].sort(),
-    ['getMe', 'getUpdates'],
-    'the photo-only poll makes no attachment or avatar lookup',
+    ['getMe', 'getUpdates', 'setMyCommands'],
+    'connect registers the private menu; the photo-only poll makes no attachment or avatar lookup',
   );
   assert.equal(fake.downloads.length, 0, 'the Telegram photo is not downloaded');
 });
@@ -4501,8 +4638,8 @@ test('a captioned Telegram photo comment renders its caption as the source page 
   );
   assert.deepEqual(
     [...new Set(fake.calls.map((call) => call.method))].sort(),
-    ['getMe', 'getUpdates'],
-    'the photo-only poll makes no attachment or avatar lookup',
+    ['getMe', 'getUpdates', 'setMyCommands'],
+    'connect registers the private menu; the photo-only poll makes no attachment or avatar lookup',
   );
   assert.equal(fake.downloads.length, 0, 'the Telegram photo is not downloaded');
   assert.equal(transport.requests.length, 1);
@@ -4978,6 +5115,7 @@ async function startTelegramAuthorService(
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
       adminToken: TELEGRAM_AUTHOR_ADMIN_TOKEN,
+      extensions: REQUIRED_EXTENSIONS,
       avatarStorage: {
         endpoint: s3.server.origin,
         bucket: 'avatar-bucket',
@@ -5025,6 +5163,7 @@ async function startTelegramAuthorService(
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
       adminToken: TELEGRAM_AUTHOR_ADMIN_TOKEN,
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );

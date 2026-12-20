@@ -7,5 +7,8 @@
 /** Example canonical channel scope: `<extensionId>:<channelKey>`. */
 export const BLOCKLIST_SCOPE_EXAMPLE = 'telegram:channel:-1001111';
 
+/** Example canonical extension-wide scope: `<extensionId>:*`. */
+export const BLOCKLIST_EXTENSION_WIDE_SCOPE_EXAMPLE = 'telegram:*';
+
 /** Example canonical author identity. */
 export const BLOCKLIST_AUTHOR_EXAMPLE = 'telegram:520334623';

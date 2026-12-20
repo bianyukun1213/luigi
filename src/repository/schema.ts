@@ -7,10 +7,20 @@ import { inTransaction } from './sqlite-transaction.ts';
  *
  * An empty database is created at this version. Every later schema change
  * increments it and adds an explicit forward migration from the previous
- * version (ADR-0026). Databases older than baseline version 14 or newer than
+ * version (ADR-0026). Released migrations are append-only: a correction ships
+ * as another migration. Databases older than baseline version 14 or newer than
  * this build are refused with instructions to delete the data directory.
  */
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_BASELINE_VERSION = 14;
+export const SCHEMA_VERSION = 15;
+
+const REGISTRATION_LEDGER_TABLE = `CREATE TABLE extension_registration_ledger (
+     extension_id     TEXT NOT NULL,
+     identity_account TEXT NOT NULL,
+     registration_key TEXT NOT NULL CHECK (registration_key <> '' AND registration_key <> 'default'),
+     created_at       INTEGER NOT NULL,
+     PRIMARY KEY (extension_id, identity_account, registration_key)
+   ) STRICT`;
 
 /**
  * The fresh single-user schema.
@@ -188,6 +198,44 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      created_at      INTEGER NOT NULL,
      PRIMARY KEY (extension_id, channel_key, author_identity)
    ) STRICT`,
+
+  // One row per (extension, stable silo identity, extension-owned registration
+  // key) the core successfully applied and must later remove when the extension
+  // stops desiring it. Keyed by the stable identity rather than an account row
+  // or its credential/cursor, so it survives reconnection and token replacement.
+  // The reserved fallback key 'default' is always reasserted, never recorded.
+  REGISTRATION_LEDGER_TABLE,
+];
+
+interface SchemaMigration {
+  readonly from: number;
+  readonly to: number;
+  /** Apply exactly this version step; the caller owns the transaction. */
+  readonly up: (db: DatabaseSync) => void;
+}
+
+/**
+ * Released forward migrations, append-only. Each entry upgrades precisely the
+ * next version, so an older database walks the chain in order while an empty
+ * database starts directly at the current fresh schema. Never edit a released
+ * entry; a correction ships as a new migration.
+ */
+const MIGRATIONS: readonly SchemaMigration[] = [
+  {
+    from: 14,
+    to: 15,
+    up: (db) => {
+      // Frozen copy of the version 15 ledger DDL. This released migration must
+      // stay as written even if the current fresh schema later changes.
+      db.exec(`CREATE TABLE extension_registration_ledger (
+         extension_id     TEXT NOT NULL,
+         identity_account TEXT NOT NULL,
+         registration_key TEXT NOT NULL CHECK (registration_key <> '' AND registration_key <> 'default'),
+         created_at       INTEGER NOT NULL,
+         PRIMARY KEY (extension_id, identity_account, registration_key)
+       ) STRICT`);
+    },
+  },
 ];
 
 export interface SchemaInitialization {
@@ -196,9 +244,10 @@ export interface SchemaInitialization {
 }
 
 /**
- * Create the schema on an empty database, accept a current one, and refuse
- * pre-baseline or newer databases. The caller owns closing the database on
- * failure.
+ * Create the schema on an empty database, migrate a baseline-or-later one
+ * forward inside a transaction, accept a current one, and refuse pre-baseline
+ * or newer databases without modifying them. The caller owns closing the
+ * database on failure.
  */
 export function initializeSchema(
   db: DatabaseSync,
@@ -217,6 +266,32 @@ export function initializeSchema(
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
     return { created: true };
+  }
+
+  if (from >= SCHEMA_BASELINE_VERSION && from < SCHEMA_VERSION) {
+    try {
+      inTransaction(db, () => {
+        let version = from;
+        while (version < SCHEMA_VERSION) {
+          const migration = MIGRATIONS.find(
+            (candidate) => candidate.from === version && candidate.to === version + 1,
+          );
+          if (migration === undefined) {
+            throw new Error(`no forward migration from schema version ${version}`);
+          }
+          migration.up(db);
+          version = migration.to;
+          db.exec(`PRAGMA user_version = ${version}`);
+        }
+      });
+    } catch (error) {
+      throw new Error(
+        `migrating the database in ${dataDirectory} from schema version ${from} ` +
+          `to ${SCHEMA_VERSION} failed; it was left at version ${from}`,
+        { cause: error },
+      );
+    }
+    return { created: false };
   }
 
   throw new Error(

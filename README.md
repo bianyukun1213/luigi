@@ -41,9 +41,67 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
   "publicUrl": "https://luigi.example.com",
   "dataDir": "./data",
   "listen": "127.0.0.1:8731",
-  "adminToken": "replace-with-a-long-random-token"
+  "adminToken": "replace-with-a-long-random-token",
+  "extensions": {
+    "telegram": {
+      "commandMessages": {
+        "default": {
+          "menuDescription": "Use /webmention off or /webmention on to control Webmentions for your comments.",
+          "replies": {
+            "webmentionDisabled": "Webmentions are now off for your comments.",
+            "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
+            "webmentionEnabled": "Webmentions are now on for your comments.",
+            "webmentionAlreadyEnabled": "Webmentions are already on for your comments."
+          }
+        },
+        "zh": {
+          "menuDescription": "发送 /webmention off 或 /webmention on，控制你的评论是否发送 Webmention。",
+          "replies": {
+            "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
+            "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",
+            "webmentionEnabled": "现在开始，你的评论会恢复发送 Webmention。",
+            "webmentionAlreadyEnabled": "你的评论已经开启 Webmention。"
+          }
+        }
+      }
+    }
+  }
 }
 ```
+
+The `extensions.telegram.commandMessages.default` block is required by every
+`luigi serve` configuration, even when no Telegram account is connected. Beside
+it, you can add optional dedicated blocks keyed by two-letter lowercase ISO
+639-1 language codes such as `zh` or `en`. Every configured block contains all
+five values: `menuDescription` and the four replies. A missing, partial, blank,
+wrongly typed, unknown or overlong value fails startup naming the complete
+setting path, including the language code and field. A sender's confirmation
+uses the block selected from Telegram's `from.language_code` (lowercased
+primary subtag, so `zh-hans` uses `zh`); missing, unconfigured or unrecognized
+tags use `default`. Commands stay `/webmention off` and `/webmention on` in
+every language.
+
+For every connected Telegram bot, luigi registers the private-chat
+`/webmention` menu for `default` and each configured language block through
+`setMyCommands`. This replaces operator-configured private-chat command lists
+in those managed scopes and languages; group menus, other scopes and operator
+lists for unmanaged languages stay untouched. Registration runs at service
+startup and after connect, reconnect or token replacement, and a transient
+failure is retried on later polls.
+
+luigi durably records in the repository which dedicated two-letter languages it
+successfully registered for each bot, keyed by the bot's stable Telegram
+identity. Removing a configured language takes effect after restart: luigi calls
+`deleteMyCommands` for that bot, the `all_private_chats` scope and that language
+until the call succeeds, then removes the ledger record. Telegram falls back to
+luigi's current `default` menu, a further restart does not repeat the deletion,
+and adding the language back registers it again. The record survives disconnect
+and token replacement, so a disconnected bot is cleaned when it reconnects with
+its current credential. A crash between the Bot API call and the ledger write
+safely replays the idempotent set or delete. `default` is always reasserted and
+is never recorded or deleted; languages luigi never registered and group or
+other scopes stay untouched. Editing text, adding a language or removing one
+takes effect after restart.
 
 [`docs/deployment.md`](docs/deployment.md) is the operator reference for every
 setting, startup validation, the listener and proxy boundary, and the data
@@ -94,6 +152,8 @@ the registered application's client id and secret in `extensions`:
 }
 ```
 
+Keep the required `extensions.telegram.commandMessages.default` block in the
+same `extensions` object; the snippet shows only the Mastodon settings.
 Then run `luigi connect mastodon --config ./luigi.config.json`. For accounts on
 additional instances, add entries whose ids begin with `mastodon-` (for example
 `mastodon-work`) and connect that alias. Each alias keeps its own credential and
@@ -118,12 +178,27 @@ standard input. The derived identity is stored on the silo account; the token is
 encrypted like every other silo credential. For a self-hosted Bot API server,
 set `extensions.telegram.apiBaseUrl`.
 
+An author can send `/webmention off` in a newly sent, non-forwarded private
+message to the bot to turn off Webmentions for their own future comments, and
+`/webmention on` to restore them. `/webmention off` adds the extension-wide
+`telegram:*` entry; `/webmention on` removes that entry together with every
+per-channel Telegram entry for the same author identity, including entries an
+operator added through the Blocklist page, API or CLI. The bot replies with the
+matching configured reply from the language block selected by the sender's
+Telegram language tag, falling back to `default` (now off, already off, now on,
+or already on). Other private text stays silent. See
+[Telegram private-chat commands](docs/deployment.md#telegram-private-chat-commands)
+for the exact grammar, localization, menu ownership and failure behavior.
+
 ## After connecting
 
 The link printed by `luigi link` opens the admin web UI on the configured
 listener. Its tabs show Accounts, Interactions, Mappings, Own sites, Blocklist,
 and Tasks; an interaction view explains its targets, delivery state, and resend
-controls. The operator reference describes
+controls. The Blocklist tab and the shared admin API and CLI manage per-channel
+entries and extension-wide entries such as `telegram:*`, which refuses an
+author's newly observed Telegram comments in every tracked channel. The operator
+reference describes
 [account blocklist management](docs/deployment.md#account-blocklist),
 [authors and refresh](docs/deployment.md#authors),
 [source pages and admin views](docs/deployment.md#source-pages-and-admin-views),

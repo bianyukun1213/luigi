@@ -308,3 +308,302 @@ test('addWithResult reports whether the call created the row while add keeps ret
     createdAt: new Date('2026-02-01T00:00:00.000Z'),
   });
 });
+
+function extensionWideBlocklistService(): {
+  service: BlocklistService;
+  logger: CollectingLogger;
+} {
+  const clock = new FakeClock('2026-01-01T00:00:00.000Z');
+  const logger = new CollectingLogger();
+  const repo = new InMemoryRepository({ clock });
+  return {
+    service: new BlocklistService({
+      repo,
+      logger,
+      supportsExtensionWideScope: (extensionId) => extensionId === 'chat',
+    }),
+    logger,
+  };
+}
+
+test('the blocklist service parses the extension-wide spelling and refuses a matching author in every channel of that extension', async () => {
+  assert.deepEqual(parseChannelScope('chat:*'), {
+    extensionId: 'chat',
+    channelKey: '*',
+  });
+  const { service, logger } = extensionWideBlocklistService();
+  const added = await service.add({
+    scope: 'chat:*',
+    authorIdentity: '  chat:501  ',
+  });
+  assert.deepEqual(added, {
+    scope: { extensionId: 'chat', channelKey: '*' },
+    authorIdentity: 'chat:501',
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  });
+  assert.deepEqual(logger.entries[0]?.data, {
+    channelScope: 'chat:*',
+    extensionId: 'chat',
+    channelKey: '*',
+    authorIdentity: 'chat:501',
+  });
+
+  assert.equal(
+    await service.isBlocked(key('chat', 'channel:-1001111', 'chat:501')),
+    true,
+    'the first channel is refused through the extension-wide entry',
+  );
+  assert.equal(
+    await service.isBlocked(key('chat', 'channel:-1005555', 'chat:501')),
+    true,
+    'another channel of the same extension is refused too',
+  );
+  assert.equal(
+    await service.isBlocked(key('chat', 'channel:-1001111', 'chat:502')),
+    false,
+    'another author is unaffected',
+  );
+  assert.equal(
+    await service.isBlocked(key('chat-work', 'channel:-1001111', 'chat:501')),
+    false,
+    'an alias extension id is a different extension',
+  );
+  assert.deepEqual(
+    (await service.list('chat:*')).map((entry) => entry.authorIdentity),
+    ['chat:501'],
+    'the canonical wildcard scope filters through the existing list shape',
+  );
+  assert.deepEqual(
+    (await service.list('chat:channel:-1001111')).map((entry) => entry.authorIdentity),
+    [],
+    'the wildcard entry is not stored under any per-channel scope',
+  );
+
+  // A per-channel entry keeps its exact, single-channel meaning alongside the
+  // extension-wide entry for a different author.
+  await service.add({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:502' });
+  assert.equal(
+    await service.isBlocked(key('chat', 'channel:-1001111', 'chat:502')),
+    true,
+  );
+  assert.equal(
+    await service.isBlocked(key('chat', 'channel:-1005555', 'chat:502')),
+    false,
+    'the per-channel entry covers only its own channel',
+  );
+  assert.equal(
+    await service.isBlocked(key('fake', 'channel:-1001111', 'chat:501')),
+    false,
+    'an extension-wide entry never matches another extension',
+  );
+
+  // Removing only the extension-wide entry leaves the per-channel row intact.
+  assert.equal(
+    await service.remove({ scope: 'chat:*', authorIdentity: 'chat:501' }),
+    true,
+  );
+  assert.equal(
+    await service.isBlocked(key('chat', 'channel:-1001111', 'chat:501')),
+    false,
+  );
+  assert.equal(
+    await service.isBlocked(key('chat', 'channel:-1001111', 'chat:502')),
+    true,
+  );
+  assert.deepEqual(
+    (await service.list()).map((entry) => `${formatChannelScope(entry.scope)} ${entry.authorIdentity}`),
+    ['chat:channel:-1001111 chat:502'],
+  );
+});
+
+test('wildcard add, remove and list management rejects an extension that does not declare extension-wide support without writing', async () => {
+  const clock = new FakeClock('2026-01-01T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock });
+  const service = new BlocklistService({
+    repo,
+    supportsExtensionWideScope: (extensionId) => extensionId === 'chat',
+  });
+
+  const isWildcardRejection = (error: unknown, extensionId: string): boolean => {
+    assert.ok(error instanceof BlocklistValidationError);
+    assert.match(error.message, /extension-wide/i);
+    assert.ok(error.message.includes(extensionId), 'the error names the extension');
+    assert.ok(error.message.includes('*'), 'the error names the rejected scope');
+    return true;
+  };
+  for (const extensionId of ['social', 'other-work']) {
+    const scope = `${extensionId}:*`;
+    await assert.rejects(
+      () => service.add({ scope, authorIdentity: 'user:1' }),
+      (error) => isWildcardRejection(error, extensionId),
+    );
+    await assert.rejects(
+      () => service.add({ scope, authorIdentity: 'user:1' }, { validateScope: () => {} }),
+      (error) => isWildcardRejection(error, extensionId),
+      'the rejection holds even when the caller adds its own scope validation',
+    );
+    await assert.rejects(
+      () => service.remove({ scope, authorIdentity: 'user:1' }),
+      (error) => isWildcardRejection(error, extensionId),
+    );
+    await assert.rejects(
+      () => service.list(scope),
+      (error) => isWildcardRejection(error, extensionId),
+    );
+  }
+  assert.deepEqual(await service.list(), [], 'no rejected wildcard input performed a write');
+
+  // A BlocklistService without a supporting extension accepts no wildcard at all.
+  const plain = new BlocklistService({ repo });
+  await assert.rejects(
+    () => plain.add({ scope: 'chat:*', authorIdentity: 'chat:501' }),
+    BlocklistValidationError,
+  );
+  await assert.rejects(
+    () => plain.list('chat:*'),
+    BlocklistValidationError,
+  );
+  assert.deepEqual(await service.list(), []);
+
+  // Exact scopes on those same extensions keep working unchanged.
+  await service.add({ scope: 'social:@alice@instance', authorIdentity: '@bob@example.social' });
+  assert.deepEqual(
+    (await service.list('social:@alice@instance')).map((entry) => entry.authorIdentity),
+    ['@bob@example.social'],
+  );
+  assert.equal(
+    await service.remove({ scope: 'social:@alice@instance', authorIdentity: '@bob@example.social' }),
+    true,
+  );
+});
+
+test('enableAccount removes the wildcard and every per-channel row of one exact author, reports what it removed, and rejects malformed input without writing', async () => {
+  const { service, logger } = extensionWideBlocklistService();
+  await service.add({ scope: 'chat:*', authorIdentity: 'chat:501' });
+  await service.add({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:501' });
+  await service.add({ scope: 'chat:channel:-1005555', authorIdentity: 'chat:501' });
+  await service.add({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:502' });
+  await service.add({ scope: 'social:@alice@instance', authorIdentity: 'chat:501' });
+  await service.add({ scope: 'chat:channel:-1001111', authorIdentity: 'Chat:501' });
+
+  const enabled = await service.enableAccount('chat', '  chat:501  ');
+  assert.equal(enabled.outcome, 'newlyEnabled');
+  assert.deepEqual(
+    enabled.removed.map(
+      (entry) => `${formatChannelScope(entry.scope)}#${entry.authorIdentity}`,
+    ),
+    [
+      'chat:*#chat:501',
+      'chat:channel:-1001111#chat:501',
+      'chat:channel:-1005555#chat:501',
+    ],
+  );
+  assert.deepEqual(
+    (await service.list()).map(
+      (entry) => `${formatChannelScope(entry.scope)}#${entry.authorIdentity}`,
+    ),
+    [
+      'chat:channel:-1001111#Chat:501',
+      'chat:channel:-1001111#chat:502',
+      'social:@alice@instance#chat:501',
+    ],
+  );
+  const controlLog = logger.entries.find(
+    (entry) => entry.message === 'account blocklist control applied',
+  );
+  assert.ok(controlLog !== undefined);
+  const controlFields = controlLog.data as Record<string, unknown>;
+  assert.equal(controlFields['intent'], 'enable');
+  assert.equal(controlFields['outcome'], 'newlyEnabled');
+  assert.equal(controlFields['channelScope'], 'chat:*');
+  assert.equal(controlFields['authorIdentity'], 'chat:501');
+  assert.equal((controlFields['removed'] as unknown[]).length, 3);
+
+  const again = await service.enableAccount('chat', 'chat:501');
+  assert.equal(again.outcome, 'alreadyEnabled');
+  assert.deepEqual(again.removed, []);
+  assert.equal(
+    (await service.list()).length,
+    3,
+    'an already-enabled author has nothing removed or rewritten',
+  );
+
+  await assert.rejects(() => service.enableAccount('bad id', 'chat:501'), BlocklistValidationError);
+  await assert.rejects(() => service.enableAccount('chat', '   '), BlocklistValidationError);
+  assert.equal(
+    (await service.list()).length,
+    3,
+    'rejected enable input deletes nothing',
+  );
+});
+
+test('account-control transitions apply for a generic extension without the wildcard management capability while its wildcard management input stays rejected', async () => {
+  const clock = new FakeClock('2026-01-01T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock });
+  const service = new BlocklistService({
+    repo,
+    supportsExtensionWideScope: (extensionId) => extensionId === 'chat',
+  });
+  const author = 'social:user:501';
+
+  // `social` does not declare extension-wide management support, yet the core
+  // applies its generic account-control transitions.
+  const disabled = await service.disableAccount('social', author);
+  assert.equal(disabled.outcome, 'newlyDisabled');
+  assert.deepEqual(disabled.entry.scope, { extensionId: 'social', channelKey: '*' });
+  assert.equal(disabled.entry.authorIdentity, author);
+  assert.equal(await service.isBlocked(key('social', 'channel:-1001111', author)), true);
+
+  const againDisabled = await service.disableAccount('social', `  ${author}  `);
+  assert.equal(againDisabled.outcome, 'alreadyDisabled');
+  assert.deepEqual(againDisabled.entry, disabled.entry);
+
+  // A per-channel row of the same author is an ordinary row enable removes too.
+  await service.add({ scope: 'social:@alice@instance', authorIdentity: author });
+
+  // Management wildcard input for that same extension stays rejected.
+  for (const call of [
+    () => service.add({ scope: 'social:*', authorIdentity: author }),
+    () => service.remove({ scope: 'social:*', authorIdentity: author }),
+    () => service.list('social:*'),
+  ]) {
+    await assert.rejects(call, (error: unknown) => {
+      assert.ok(error instanceof BlocklistValidationError);
+      assert.match(error.message, /extension-wide/i);
+      assert.ok(error.message.includes('social:*'));
+      return true;
+    });
+  }
+
+  const enabled = await service.enableAccount('social', author);
+  assert.equal(enabled.outcome, 'newlyEnabled');
+  assert.deepEqual(
+    enabled.removed
+      .map((entry) => `${formatChannelScope(entry.scope)}#${entry.authorIdentity}`)
+      .sort(),
+    ['social:*#social:user:501', 'social:@alice@instance#social:user:501'],
+  );
+  assert.equal(await service.isBlocked(key('social', 'channel:-1001111', author)), false);
+  const againEnabled = await service.enableAccount('social', author);
+  assert.equal(againEnabled.outcome, 'alreadyEnabled');
+  assert.deepEqual(againEnabled.removed, []);
+
+  await assert.rejects(() => service.disableAccount('bad id', author), BlocklistValidationError);
+  await assert.rejects(() => service.disableAccount('social', '   '), BlocklistValidationError);
+
+  // A service with no extension-wide management support at all applies the
+  // same generic transitions while its own wildcard management stays rejected.
+  const plain = new BlocklistService({ repo });
+  const plainAuthor = 'social:user:502';
+  const plainDisabled = await plain.disableAccount('social', plainAuthor);
+  assert.equal(plainDisabled.outcome, 'newlyDisabled');
+  assert.equal(await plain.isBlocked(key('social', 'channel:-1001111', plainAuthor)), true);
+  await assert.rejects(
+    () => plain.add({ scope: 'social:*', authorIdentity: plainAuthor }),
+    BlocklistValidationError,
+  );
+  await assert.rejects(() => plain.list('social:*'), BlocklistValidationError);
+  const plainEnabled = await plain.enableAccount('social', plainAuthor);
+  assert.equal(plainEnabled.outcome, 'newlyEnabled');
+  assert.equal(await plain.isBlocked(key('social', 'channel:-1001111', plainAuthor)), false);
+});

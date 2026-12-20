@@ -310,6 +310,61 @@ export interface ListAccountBlocklistOptions {
 }
 
 /**
+ * One durable registration the core has successfully applied to an extension's
+ * external state and must later remove when the extension stops desiring it.
+ *
+ * The registration key is opaque to the core and owned by the extension. The
+ * identity account is the extension's stable identity for the registration
+ * (for example, a bot's own user identity), so the record survives reconnecting
+ * and replacing the credential and stays independent of the polling cursor. The
+ * reserved fallback key `'default'` is always reasserted and is never recorded.
+ */
+export interface RegistrationLedgerKey {
+  readonly extensionId: string;
+  readonly identityAccount: string;
+  readonly registrationKey: string;
+}
+
+/** One stored registration ledger row. */
+export interface RegistrationLedgerEntryRecord extends RegistrationLedgerKey {
+  readonly createdAt: Date;
+}
+
+export interface ListRegistrationLedgerOptions {
+  /** Return only entries for this extension id. */
+  readonly extensionId?: string;
+  /** Return only entries for this stable identity account. */
+  readonly identityAccount?: string;
+}
+
+/**
+ * The one listing order both repositories share: extension id, then identity
+ * account, then registration key, all ascending by code unit.
+ */
+export function compareRegistrationLedgerEntries(
+  left: Pick<RegistrationLedgerEntryRecord, 'extensionId' | 'identityAccount' | 'registrationKey'>,
+  right: Pick<RegistrationLedgerEntryRecord, 'extensionId' | 'identityAccount' | 'registrationKey'>,
+): number {
+  return (
+    compareText(left.extensionId, right.extensionId) ||
+    compareText(left.identityAccount, right.identityAccount) ||
+    compareText(left.registrationKey, right.registrationKey)
+  );
+}
+
+/**
+ * The reserved fallback key is always reasserted and an empty key names no
+ * registration; neither belongs in the durable ledger.
+ */
+export function assertRecordableRegistrationKey(registrationKey: string): void {
+  if (registrationKey === '' || registrationKey === 'default') {
+    throw new Error(
+      `the registration ledger cannot record the ${registrationKey === '' ? 'empty' : 'reserved default'} key`,
+    );
+  }
+}
+
+/**
  * The one listing order both repositories share: extension id, then native
  * channel key, then author identity, all ascending by code unit.
  */
@@ -600,14 +655,64 @@ export interface Repository {
    */
   listBlocklistEntries(options?: ListAccountBlocklistOptions): Promise<AccountBlocklistEntryRecord[]>;
   /**
-   * Insert the entry, or return the existing row (with its original
-   * createdAt) when the `(extensionId, channelKey, authorIdentity)` tuple is
-   * already present. Adding is idempotent; `created` reports whether this
-   * call inserted a new row.
+   * Atomically insert the entry, or return the existing row (with its
+   * original createdAt) when the `(extensionId, channelKey, authorIdentity)`
+   * tuple is already present. Adding is idempotent; `created` reports whether
+   * this call inserted a new row. Account-control transitions use this
+   * check-and-insert to report newly applied versus already-in-state from one
+   * repository operation, with no separate read/write that could interleave.
    */
   addBlocklistEntry(key: BlocklistEntryKey): Promise<AddBlocklistEntryResult>;
   /** Remove the entry; the result is whether a row existed. */
   removeBlocklistEntry(key: BlocklistEntryKey): Promise<boolean>;
+  /**
+   * Atomically remove every entry of one extension for one exact author
+   * identity: the extension-wide `*` entry and every per-channel entry, with
+   * no other author, differently-cased identity or extension selected. Returns
+   * the removed rows in listing order (empty when nothing matched). The
+   * existence check and deletion are one serialized write / transaction, so a
+   * concurrent write cannot interleave and leave a partial result.
+   */
+  removeAllBlocklistEntriesForExtensionAuthor(
+    extensionId: string,
+    authorIdentity: string,
+  ): Promise<AccountBlocklistEntryRecord[]>;
   /** Whether the exact `(extensionId, channelKey, authorIdentity)` tuple is present. */
   isBlocklisted(key: BlocklistEntryKey): Promise<boolean>;
+  /**
+   * Whether a newly observed interaction in this channel scope is refused:
+   * the exact `(extensionId, channelKey, authorIdentity)` tuple is present,
+   * or an extension-wide entry `(extensionId, '*', authorIdentity)` exists
+   * for the same extension. The author identity compare remains exact and
+   * case-sensitive, and another extension id or another author never matches.
+   * {@link isBlocklisted} stays the exact membership lookup.
+   */
+  isBlocklistedIncludingExtensionWide(key: BlocklistEntryKey): Promise<boolean>;
+
+  // Extension registration ledger.
+  /**
+   * Durable records of successfully applied extension registrations, in
+   * `(extensionId, identityAccount, registrationKey)` ascending order,
+   * optionally filtered by extension id and/or stable identity account.
+   */
+  listRegistrationLedgerEntries(
+    options?: ListRegistrationLedgerOptions,
+  ): Promise<RegistrationLedgerEntryRecord[]>;
+  /** The exact stored ledger row, or undefined when it is not recorded. */
+  getRegistrationLedgerEntry(
+    key: RegistrationLedgerKey,
+  ): Promise<RegistrationLedgerEntryRecord | undefined>;
+  /**
+   * Record one successfully applied registration. Adding is idempotent: an
+   * existing row keeps its original createdAt. The reserved key `'default'`
+   * and an empty registration key are refused.
+   */
+  addRegistrationLedgerEntry(
+    key: RegistrationLedgerKey,
+  ): Promise<RegistrationLedgerEntryRecord>;
+  /**
+   * Remove one exact ledger row; the result is whether a row existed.
+   * Removing an absent row is a no-op.
+   */
+  removeRegistrationLedgerEntry(key: RegistrationLedgerKey): Promise<boolean>;
 }

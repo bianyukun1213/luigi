@@ -107,6 +107,15 @@ export interface Capabilities {
   readonly canBackfillHistory: boolean;
   /** True where the core can refetch one item cheaply for a source-page render. */
   readonly supportsSingleItemFetch: boolean;
+  /**
+   * True where operator blocklist management accepts an extension-wide entry
+   * for this extension, stored under the reserved native channel key `*`.
+   * Absent or false rejects wildcard management input for the extension;
+   * exact per-channel and account-scoped entries keep working unchanged.
+   * Admission consults any stored extension-wide entry for the extension the
+   * interaction belongs to, regardless of this declaration.
+   */
+  readonly supportsExtensionWideBlocklist?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -173,8 +182,53 @@ export interface Fetched<Item> {
   readonly item: Item;
 }
 
+/** The account-wide state change an extension can report for the polled account's own author. */
+export type AccountControlIntent = 'disable' | 'enable';
+
+/** The four stable outcomes of an account-control transition the core applied. */
+export type AccountControlOutcome =
+  | 'newlyDisabled'
+  | 'alreadyDisabled'
+  | 'newlyEnabled'
+  | 'alreadyEnabled';
+
+/**
+ * An extension-reported request to change the blocklist state of the author
+ * who sent it. The extension never reads or writes blocklist state itself: the
+ * core applies the transition and supplies the outcome back when it asks the
+ * extension to write the confirmation.
+ */
+export interface AccountControlRequest {
+  /** Canonical author identity of the authenticated sender. */
+  readonly authorIdentity: string;
+  readonly intent: AccountControlIntent;
+  /**
+   * Extension-owned opaque reference the core hands back unchanged when it asks
+   * for the confirmation, e.g. the reply chat and language. The core never
+   * interprets it.
+   */
+  readonly replyRef?: string;
+}
+
+/**
+ * One element of the ordered fetch stream: an ordinary fetched item or a
+ * generic account-control request. Extensions that emit only items keep using
+ * `FetchResult.items` and may leave the stream absent.
+ */
+export type FetchStreamEntry<Item> =
+  | { readonly kind: 'item'; readonly item: Fetched<Item> }
+  | { readonly kind: 'account-control'; readonly request: AccountControlRequest };
+
 export interface FetchResult<Item> {
   readonly items: readonly Fetched<Item>[];
+  /**
+   * Optional ordered stream of ordinary items and account-control requests.
+   * When present, the core consumes this stream in order instead of `items`;
+   * an earlier element is never affected by a later control request. `items`
+   * still lists the ordinary fetched items in the same order. An extension
+   * that emits only items leaves this absent and remains valid.
+   */
+  readonly stream?: readonly FetchStreamEntry<Item>[];
   /**
    * The cursor to hand back verbatim on the next poll. Absent leaves the stored
    * cursor alone: the core does not interpret the cursor, so it cannot decide
@@ -449,6 +503,59 @@ export interface SiloExtension<Item> {
     authorNativeId: string,
     credential: string,
   ): Promise<AuthorProfileResult>;
+
+  /**
+   * Optional write-back of the confirmation for an account-control request the
+   * core applied. The core calls this after the blocklist transition has
+   * committed, once for the computed outcome, with the original request
+   * (including its opaque `replyRef`) and the outcome. The extension selects
+   * any configured text and performs its own silo/API call; the core supplies
+   * no wording and never learns the silo's command syntax or message shape.
+   * A confirmation failure must not undo or fail the already-committed
+   * transition, and the extension owns redacting its diagnostics. Extensions
+   * that never emit account-control requests may omit this method.
+   */
+  writeAccountControlConfirmation?(
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    request: AccountControlRequest,
+    outcome: AccountControlOutcome,
+    credential: string,
+  ): Promise<void>;
+
+  /**
+   * Optional lifecycle capability: the opaque external registration keys this
+   * extension wants kept applied for a connected account under its current
+   * configuration (for example, one key per configured language). The core
+   * treats the keys as opaque and owns when to apply and retry them. The
+   * fallback key `'default'` is always reasserted and is never recorded for
+   * later removal. Successfully applied non-default keys are recorded in a
+   * durable per-identity repository ledger; when a recorded key is no longer
+   * returned here the core calls `applyRegistration` with `desired` false
+   * until it succeeds, then prunes the record. Extensions with no external
+   * registrations omit this.
+   */
+  desiredRegistrations?(identity: SiloIdentity): readonly string[];
+
+  /**
+   * Optional lifecycle capability paired with `desiredRegistrations`: apply
+   * one opaque key for a connected account. `desired` true registers or
+   * overwrites the key's external state; false removes it. The extension
+   * performs its own silo/API call and throws on failure; the core classifies
+   * the error with `classifyError` and owns retry state without disabling the
+   * account. The extension owns redaction of any diagnostics it throws or logs.
+   * Removing `'default'` is a no-op because the fallback is never removed.
+   * Repeating a successful set or delete must be safe: a failed ledger write
+   * after the external call succeeded leaves the work pending, so a later poll
+   * replays the idempotent call and converges the durable record.
+   */
+  applyRegistration?(
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    key: string,
+    desired: boolean,
+    credential: string,
+  ): Promise<void>;
 
   readonly classify: Classify<Item>;
   readonly normalize: Normalize<Item>;

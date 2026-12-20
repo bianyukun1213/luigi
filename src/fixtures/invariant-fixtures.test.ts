@@ -11,6 +11,10 @@ import type { SiloIdentity } from '../extension/interface.ts';
 import { AdminSurface } from '../http/admin.ts';
 import { LuigiHttpServer } from '../http/http-server.ts';
 import { createExtensionRegistry } from '../extensions/index.ts';
+import {
+  REQUIRED_COMMAND_MESSAGES,
+  REQUIRED_EXTENSION_ID,
+} from '../extensions/command-message-fixtures.ts';
 import { InMemoryRepository } from '../repository/memory.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 import { startServer } from './local-server.ts';
@@ -317,7 +321,9 @@ test('the reference fixture declares a redirect flow, a distinct capability prof
 });
 
 test('the reference fixture declaration differs from every shipped extension that is registered', () => {
-  const shipped = createExtensionRegistry();
+  const shipped = createExtensionRegistry({
+    [REQUIRED_EXTENSION_ID]: { commandMessages: REQUIRED_COMMAND_MESSAGES },
+  });
   for (const id of shipped.ids()) {
     const extension = shipped.get(id);
     assert.ok(extension !== undefined);

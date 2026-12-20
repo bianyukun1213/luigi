@@ -110,6 +110,34 @@ test('adding the same tuple twice is idempotent and returns the existing row wit
   }
 });
 
+test('addBlocklistEntry atomically reports a fresh extension-wide insert, then preserves the existing row without rewriting it', async (t) => {
+  for (const backend of backends(t)) {
+    const { repo, clock, name } = backend;
+    const wildcard = keyFor('social', '*', 'social:501');
+    const exact = keyFor('social', 'channel:-1001111', 'social:501');
+    clock.set('2026-01-01T00:00:00.000Z');
+    const addedExact = await repo.addBlocklistEntry(exact);
+    assert.equal(addedExact.created, true, name);
+    const first = await repo.addBlocklistEntry(wildcard);
+    assert.equal(first.created, true, `${name}: a per-channel row does not count as globally disabled`);
+    assert.equal(first.entry.scope.channelKey, '*', name);
+    assert.equal(first.entry.createdAt.toISOString(), '2026-01-01T00:00:00.000Z', name);
+
+    clock.set('2026-01-02T00:00:00.000Z');
+    const second = await repo.addBlocklistEntry(wildcard);
+    assert.equal(second.created, false, `${name}: an existing wildcard row is already present`);
+    assert.deepEqual(second.entry, first.entry, `${name}: the creation time is preserved`);
+    assert.equal(
+      (await repo.listBlocklistEntries({ extensionId: 'social', channelKey: '*' })).length,
+      1,
+      name,
+    );
+    assert.equal(await repo.isBlocklisted(wildcard), true, name);
+    assert.equal(await repo.isBlocklisted(keyFor('social', '*', 'social:502')), false, name);
+    assert.equal(await repo.isBlocklisted(keyFor('chat', '*', 'social:501')), false, name);
+  }
+});
+
 test('listing is ordered by extension id, channel key, then author identity and filters by extension and channel', async (t) => {
   for (const backend of backends(t)) {
     const { repo, name } = backend;
@@ -249,4 +277,194 @@ test('an entry needs no silo account to exist and survives changes to the accoun
   }
   const reopened = storage.open(clock);
   assert.deepEqual(await reopened.listBlocklistEntries(), [entry]);
+});
+
+test('admission membership matches an extension-wide entry in every channel of that extension while exact membership stays exact', async (t) => {
+  for (const backend of backends(t)) {
+    const { repo, name } = backend;
+    const wildcard = keyFor('chat', '*', 'chat:501');
+    const saved = await repo.addBlocklistEntry(wildcard);
+    assert.equal(saved.created, true, name);
+    assert.deepEqual(
+      saved.entry.scope,
+      { extensionId: 'chat', channelKey: '*' },
+      `${name}: the extension-wide entry keeps the ordinary row shape`,
+    );
+
+    // Exact membership still reports only the stored tuple itself.
+    assert.equal(await repo.isBlocklisted(wildcard), true, name);
+    const channelOne = keyFor('chat', 'channel:-1001111', 'chat:501');
+    const channelTwo = keyFor('chat', 'channel:-1005555', 'chat:501');
+    assert.equal(
+      await repo.isBlocklisted(channelOne),
+      false,
+      `${name}: an exact lookup does not widen to the extension`,
+    );
+
+    // Admission membership consults the author's channel scope and the
+    // extension-wide entry for the same extension.
+    assert.equal(await repo.isBlocklistedIncludingExtensionWide(channelOne), true, name);
+    assert.equal(await repo.isBlocklistedIncludingExtensionWide(channelTwo), true, name);
+    assert.equal(
+      await repo.isBlocklistedIncludingExtensionWide(
+        keyFor('chat', 'channel:-1001111', 'chat:502'),
+      ),
+      false,
+      `${name}: another author is unaffected`,
+    );
+    assert.equal(
+      await repo.isBlocklistedIncludingExtensionWide(
+        keyFor('fake', 'channel:-1001111', 'chat:501'),
+      ),
+      false,
+      `${name}: another extension with the same author identity is unaffected`,
+    );
+    assert.equal(
+      await repo.isBlocklistedIncludingExtensionWide(
+        keyFor('chat', 'channel:-1001111', 'Chat:501'),
+      ),
+      false,
+      `${name}: the author identity compare stays exact and case-sensitive`,
+    );
+
+    // A per-channel entry is matched through the admission lookup only in its
+    // own channel and never in another channel or extension.
+    const exact = keyFor('chat', 'channel:-1002222', 'chat:502');
+    await repo.addBlocklistEntry(exact);
+    assert.equal(await repo.isBlocklistedIncludingExtensionWide(exact), true, name);
+    assert.equal(
+      await repo.isBlocklistedIncludingExtensionWide(
+        keyFor('chat', 'channel:-1001111', 'chat:502'),
+      ),
+      false,
+      `${name}: a per-channel entry covers only its own channel`,
+    );
+    assert.equal(
+      await repo.isBlocklistedIncludingExtensionWide(
+        keyFor('chat-work', 'channel:-1002222', 'chat:502'),
+      ),
+      false,
+      `${name}: an alias extension id is a different extension`,
+    );
+    assert.equal(
+      await repo.isBlocklistedIncludingExtensionWide(
+        keyFor('chat', '*', 'chat:502'),
+      ),
+      false,
+      `${name}: a wildcard lookup does not match a per-channel entry`,
+    );
+  }
+});
+
+test('an extension-wide entry survives closing and reopening SQLite and still gates admission', async (t) => {
+  const storage = sqliteStorage(t);
+  const clock = new FakeClock('2026-03-04T05:06:07.000Z');
+  const first = storage.open(clock);
+  const wildcard = keyFor('chat', '*', 'chat:501');
+  const saved = (await first.addBlocklistEntry(wildcard)).entry;
+  await first.close();
+
+  const reopened = storage.open(clock);
+  assert.deepEqual(await reopened.listBlocklistEntries(), [saved]);
+  assert.deepEqual(await reopened.listBlocklistEntries({ channelKey: '*' }), [saved]);
+  assert.equal(
+    await reopened.isBlocklistedIncludingExtensionWide(
+      keyFor('chat', 'channel:-1001111', 'chat:501'),
+    ),
+    true,
+  );
+  await reopened.close();
+});
+
+test('removing all entries for one extension author deletes its wildcard and every per-channel row in one operation and leaves every other tuple untouched', async (t) => {
+  for (const backend of backends(t)) {
+    const { repo, name } = backend;
+    const removed = [
+      keyFor('chat', '*', 'chat:501'),
+      keyFor('chat', 'channel:-1001111', 'chat:501'),
+      keyFor('chat', 'channel:-1005555', 'chat:501'),
+      keyFor('chat', 'some:other:key', 'chat:501'),
+    ];
+    const untouched = [
+      keyFor('chat', '*', 'chat:502'),
+      keyFor('chat', '*', 'Chat:501'),
+      keyFor('chat', 'channel:-1001111', 'chat:502'),
+      keyFor('chat', 'channel:-1001111', 'chat:5010'),
+      keyFor('social', '*', 'chat:501'),
+      keyFor('social', 'channel:-1001111', 'chat:501'),
+      keyFor('chat-work', '*', 'chat:501'),
+    ];
+    for (const key of [...removed, ...untouched]) await repo.addBlocklistEntry(key);
+
+    const deleted = await repo.removeAllBlocklistEntriesForExtensionAuthor('chat', 'chat:501');
+    assert.deepEqual(
+      deleted.map(
+        (entry) =>
+          `${entry.scope.extensionId}:${entry.scope.channelKey}#${entry.authorIdentity}`,
+      ),
+      [
+        'chat:*#chat:501',
+        'chat:channel:-1001111#chat:501',
+        'chat:channel:-1005555#chat:501',
+        'chat:some:other:key#chat:501',
+      ],
+      `${name}: every matching row is returned in listing order`,
+    );
+    for (const entry of deleted) {
+      assert.equal(
+        await repo.isBlocklisted({
+          scope: entry.scope,
+          authorIdentity: entry.authorIdentity,
+        }),
+        false,
+        `${name}: the removed tuple is gone`,
+      );
+    }
+    assert.deepEqual(
+      (await repo.listBlocklistEntries()).map(
+        (entry) =>
+          `${entry.scope.extensionId}:${entry.scope.channelKey}#${entry.authorIdentity}`,
+      ),
+      [
+        'chat:*#Chat:501',
+        'chat:*#chat:502',
+        'chat:channel:-1001111#chat:5010',
+        'chat:channel:-1001111#chat:502',
+        'chat-work:*#chat:501',
+        'social:*#chat:501',
+        'social:channel:-1001111#chat:501',
+      ],
+      `${name}: other authors, identities, extensions and extensions' own wildcard stay`,
+    );
+    assert.deepEqual(
+      await repo.removeAllBlocklistEntriesForExtensionAuthor('chat', 'chat:501'),
+      [],
+      `${name}: removing again is a no-op with no rows to report`,
+    );
+    assert.equal((await repo.listBlocklistEntries()).length, untouched.length, name);
+  }
+});
+
+test('a bulk extension-author removal is durable across closing and reopening SQLite', async (t) => {
+  const storage = sqliteStorage(t);
+  const clock = new FakeClock('2026-03-04T05:06:07.000Z');
+  const first = storage.open(clock);
+  await first.addBlocklistEntry(keyFor('chat', '*', 'chat:501'));
+  await first.addBlocklistEntry(keyFor('chat', 'channel:-1001111', 'chat:501'));
+  await first.addBlocklistEntry(keyFor('chat', 'channel:-1001111', 'chat:502'));
+  assert.equal(
+    (await first.removeAllBlocklistEntriesForExtensionAuthor('chat', 'chat:501')).length,
+    2,
+  );
+  await first.close();
+
+  const reopened = storage.open(clock);
+  assert.deepEqual(
+    (await reopened.listBlocklistEntries()).map(
+      (entry) =>
+        `${entry.scope.extensionId}:${entry.scope.channelKey}#${entry.authorIdentity}`,
+    ),
+    ['chat:channel:-1001111#chat:502'],
+  );
+  await reopened.close();
 });

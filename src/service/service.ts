@@ -502,6 +502,11 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       });
     }
 
+    // Awaited before startService returns so registrations for existing
+    // connections are observable immediately and never depend on a first poll.
+    // Registration failures are logged and do not fail startup.
+    await pipeline.reconcileExtensionRegistrations();
+
     scheduler.start();
     deliveryLoop.start();
     discoveryLoop.start();

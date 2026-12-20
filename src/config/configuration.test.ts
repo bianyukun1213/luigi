@@ -5,6 +5,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
+import {
+  REQUIRED_COMMAND_MESSAGES,
+  REQUIRED_EXTENSION_ID,
+} from '../extensions/command-message-fixtures.ts';
 import { TEST_ENCRYPTION_KEY } from '../fixtures/harness.ts';
 import type { Configuration } from './configuration.ts';
 import {
@@ -28,6 +32,9 @@ function valid(overrides: Record<string, unknown> = {}): string {
     dataDir: 'data',
     listen: '127.0.0.1:3000',
     adminToken: 'management-secret',
+    extensions: {
+      [REQUIRED_EXTENSION_ID]: { commandMessages: REQUIRED_COMMAND_MESSAGES },
+    },
     ...overrides,
   });
 }
@@ -179,6 +186,7 @@ test('an invalid publicUrl, dataDir, or adminToken names that setting', () => {
 
 test('optional per-extension settings are carried verbatim under their registry ids', () => {
   const extensions = {
+    [REQUIRED_EXTENSION_ID]: { commandMessages: REQUIRED_COMMAND_MESSAGES },
     'some-extension': {
       instanceUrl: 'https://instance.example',
       clientId: 'client-id',
@@ -186,7 +194,9 @@ test('optional per-extension settings are carried verbatim under their registry 
     },
   };
   assert.deepEqual(validConfig({ extensions }).extensions, extensions);
-  assert.equal(validConfig().extensions, undefined);
+  assert.deepEqual(validConfig().extensions, {
+    [REQUIRED_EXTENSION_ID]: { commandMessages: REQUIRED_COMMAND_MESSAGES },
+  });
   const error = parseError(valid({ extensions: ['not', 'an', 'object'] }));
   assert.equal(error.setting, 'extensions');
   assert.match(error.message, /extensions/);

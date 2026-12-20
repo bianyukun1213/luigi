@@ -4,6 +4,7 @@ import type { ExaminedItem } from '../core/pipeline.ts';
 import type { LossWindow, SiloIdentity } from '../extension/interface.ts';
 import {
   BLOCKLIST_AUTHOR_EXAMPLE,
+  BLOCKLIST_EXTENSION_WIDE_SCOPE_EXAMPLE,
   BLOCKLIST_SCOPE_EXAMPLE,
 } from '../extensions/blocklist-examples.ts';
 import type {
@@ -406,8 +407,13 @@ export function renderBlocklistPage(
     '<h1>Account blocklist</h1>' +
       '<p class="intro">The account blocklist is empty by default, which gives the default ' +
       'allow-all: every public interaction is allowed unless its author is listed ' +
-      'for the interaction&#39;s channel scope. Matching is exact and case-sensitive against the ' +
-      'canonical author identity. The connected account&#39;s own author identity is an ordinary ' +
+      'for the interaction&#39;s channel scope or in an extension-wide entry for the ' +
+      'interaction&#39;s extension. Matching is exact and case-sensitive against the ' +
+      'canonical author identity. The extension-wide scope ' +
+      `<code>${escapeHtml(BLOCKLIST_EXTENSION_WIDE_SCOPE_EXAMPLE)}</code> ` +
+      '(native channel key <code>*</code>) is accepted only where the extension declares ' +
+      'extension-wide blocklist support; it covers every channel of that extension, while ' +
+      'each per-channel entry stays independent. The connected account&#39;s own author identity is an ordinary ' +
       'entry: add it or remove it with the same forms to suppress or admit your own new ' +
       'interactions. Entries apply only to newly observed interactions; existing ' +
       'interactions, source pages, targets, and deliveries stay untouched. Blocked observations ' +

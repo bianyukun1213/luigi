@@ -29,6 +29,7 @@ import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { RESPONSE_TRUNCATED_HEADER } from '../delivery/extension-fetch.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { REQUIRED_EXTENSIONS } from './command-message-fixtures.ts';
 import {
   FakeClock,
   CollectingLogger,
@@ -150,6 +151,11 @@ test('the Mastodon extension declares a read-only redirect flow, its capabilitie
   assert.deepEqual(extension.capabilities, MASTODON_CAPABILITIES);
   assert.equal(extension.capabilities.canEnumerateReactions, true);
   assert.equal(extension.capabilities.supportsSingleItemFetch, true);
+  assert.equal(
+    extension.capabilities.supportsExtensionWideBlocklist,
+    false,
+    'Mastodon accepts no extension-wide blocklist wildcard scope',
+  );
   assert.deepEqual(extension.pollBounds, MASTODON_POLL_BOUNDS);
   assert.ok(MASTODON_POLL_BOUNDS.minMs < MASTODON_POLL_BOUNDS.maxMs);
 });
@@ -1359,10 +1365,11 @@ test('Mastodon reads every page of favourites and boosts on an own post', async 
 });
 
 test('the shipped registry registers Mastodon and applies its optional configured instance', () => {
-  const shipped = createExtensionRegistry();
+  const shipped = createExtensionRegistry(REQUIRED_EXTENSIONS);
   assert.ok(shipped.get('mastodon') !== undefined);
   assert.deepEqual(shipped.ids(), ['mastodon', 'telegram']);
   const configured = createExtensionRegistry({
+    ...REQUIRED_EXTENSIONS,
     mastodon: {
       instanceUrl: 'https://configured.example',
       clientId: 'configured-client',
@@ -1379,6 +1386,7 @@ test('the shipped registry registers Mastodon and applies its optional configure
   assert.deepEqual(ext.credentialFlow.scopes, [...MASTODON_SCOPES]);
 
   const multiple = createExtensionRegistry({
+    ...REQUIRED_EXTENSIONS,
     mastodon: {
       instanceUrl: 'https://personal.example',
       clientId: 'personal-client',
@@ -2255,6 +2263,7 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
         dataDir: dataDirectory,
         listen: '127.0.0.1:0',
         adminToken,
+        extensions: REQUIRED_EXTENSIONS,
       }),
     ),
     credentialCipher: testCredentialCipher(),
@@ -2276,6 +2285,7 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
       adminToken,
+      extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
   );

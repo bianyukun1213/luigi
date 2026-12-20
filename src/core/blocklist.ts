@@ -106,6 +106,25 @@ export interface BlocklistEntryInput {
 export interface BlocklistServiceOptions {
   readonly repo: Repository;
   readonly logger?: Logger;
+  /**
+   * Whether management accepts the reserved native channel key `*` — an
+   * extension-wide blocklist entry — for this extension id. Absent means no
+   * extension accepts wildcard input. Admission always consults a stored
+   * extension-wide entry regardless of this management policy.
+   */
+  readonly supportsExtensionWideScope?: (extensionId: string) => boolean;
+}
+
+export interface DisableAccountResult {
+  readonly outcome: 'newlyDisabled' | 'alreadyDisabled';
+  /** The extension-wide entry this author now has, created or already present. */
+  readonly entry: AccountBlocklistEntryRecord;
+}
+
+export interface EnableAccountResult {
+  readonly outcome: 'newlyEnabled' | 'alreadyEnabled';
+  /** Every entry this call removed, in repository listing order. */
+  readonly removed: readonly AccountBlocklistEntryRecord[];
 }
 
 export interface AddBlocklistEntryOptions {
@@ -127,16 +146,22 @@ export interface AddBlocklistEntryOptions {
 export class BlocklistService {
   readonly #repo: Repository;
   readonly #logger: Logger;
+  readonly #supportsExtensionWideScope: (extensionId: string) => boolean;
 
   constructor(options: BlocklistServiceOptions) {
     this.#repo = options.repo;
     this.#logger = options.logger ?? silentLogger;
+    this.#supportsExtensionWideScope = options.supportsExtensionWideScope ?? (() => false);
   }
 
   /** Stored entries in repository order, optionally filtered to one channel scope. */
   async list(scope?: string): Promise<BlocklistEntry[]> {
-    const filter: ListAccountBlocklistOptions =
-      scope === undefined ? {} : scopeFilter(parseChannelScope(scope));
+    let filter: ListAccountBlocklistOptions = {};
+    if (scope !== undefined) {
+      const parsed = parseChannelScope(scope);
+      this.#validateScopeSupport(parsed);
+      filter = scopeFilter(parsed);
+    }
     return this.#repo.listBlocklistEntries(filter);
   }
 
@@ -163,6 +188,7 @@ export class BlocklistService {
   ): Promise<AddBlocklistEntryResult> {
     const key = validateEntryInput(input);
     options.validateScope?.(key.scope);
+    this.#validateScopeSupport(key.scope);
     const { entry, created } = await this.#repo.addBlocklistEntry(key);
     if (created) {
       this.#logger.info('account blocklist entry added', {
@@ -178,6 +204,7 @@ export class BlocklistService {
   /** Remove one entry; the result is whether a row was actually removed. */
   async remove(input: BlocklistEntryInput): Promise<boolean> {
     const key = validateEntryInput(input);
+    this.#validateScopeSupport(key.scope);
     const removed = await this.#repo.removeBlocklistEntry(key);
     if (removed) {
       this.#logger.info('account blocklist entry removed', {
@@ -192,17 +219,116 @@ export class BlocklistService {
   }
 
   /**
-   * Exact, case-sensitive membership of one canonical author identity in one
-   * channel scope. The policy gate asks this for every newly observed,
-   * otherwise propagatable interaction.
+   * Admission membership of one canonical author identity for one channel
+   * scope: an exact entry in that scope or an extension-wide entry for the
+   * same extension. The policy gate asks this for every newly observed,
+   * otherwise propagatable interaction. Matching stays exact and
+   * case-sensitive on the author identity.
    */
   async isBlocked(key: BlocklistEntryKey): Promise<boolean> {
-    return this.#repo.isBlocklisted(key);
+    return this.#repo.isBlocklistedIncludingExtensionWide(key);
+  }
+
+  /**
+   * Apply the extension-wide disable transition for one author of one
+   * extension: atomically check for the reserved `*` entry and insert it when
+   * absent. A newly inserted row reports `newlyDisabled`; an existing row is
+   * left untouched (same creation time) and reports `alreadyDisabled`.
+   * Per-channel rows do not count as globally disabled. Other authors, other
+   * extensions and the author's other silo identities are never selected.
+   */
+  async disableAccount(extensionId: string, authorIdentity: string): Promise<DisableAccountResult> {
+    const key = controlEntryInput(extensionId, authorIdentity);
+    const { entry, created } = await this.#repo.addBlocklistEntry(key);
+    const outcome = created ? 'newlyDisabled' : 'alreadyDisabled';
+    this.#logger.info('account blocklist control applied', {
+      extensionId,
+      channelScope: formatChannelScope(key.scope),
+      authorIdentity: key.authorIdentity,
+      intent: 'disable',
+      outcome,
+      created,
+      entry: blocklistEntryLogFields(entry),
+    });
+    return { outcome, entry };
+  }
+
+  /**
+   * Apply the enable transition for one author of one extension: atomically
+   * delete the reserved `*` entry together with every per-channel entry for
+   * that exact extension and author identity. Removing at least one row
+   * reports `newlyEnabled`; having no row reports `alreadyEnabled` with no
+   * write. Operator-added rows are ordinary rows and are removed the same way.
+   * Other authors, other identities and other extensions are never selected.
+   */
+  async enableAccount(extensionId: string, authorIdentity: string): Promise<EnableAccountResult> {
+    const key = controlEntryInput(extensionId, authorIdentity);
+    const removed = await this.#repo.removeAllBlocklistEntriesForExtensionAuthor(
+      extensionId,
+      key.authorIdentity,
+    );
+    const outcome = removed.length > 0 ? 'newlyEnabled' : 'alreadyEnabled';
+    this.#logger.info('account blocklist control applied', {
+      extensionId,
+      channelScope: formatChannelScope(key.scope),
+      authorIdentity: key.authorIdentity,
+      intent: 'enable',
+      outcome,
+      removed: removed.map(blocklistEntryLogFields),
+    });
+    return { outcome, removed };
+  }
+
+  /**
+   * Only an extension that declares extension-wide blocklist support accepts
+   * the reserved channel key `*` as operator management input (add, remove,
+   * list). Account-control transitions do not consult this management opt-in;
+   * their callers validated the extension and author above. Other wildcard
+   * input is rejected through the ordinary validation error, before any read
+   * or write.
+   */
+  #validateScopeSupport(scope: ChannelScope): void {
+    if (scope.channelKey !== '*') return;
+    if (this.#supportsExtensionWideScope(scope.extensionId)) return;
+    throw new BlocklistValidationError(
+      `scope "${formatChannelScope(scope)}" is not accepted: extension "${scope.extensionId}" ` +
+        'does not support extension-wide blocklist entries',
+    );
   }
 }
 
 function scopeFilter(scope: ChannelScope): ListAccountBlocklistOptions {
   return { extensionId: scope.extensionId, channelKey: scope.channelKey };
+}
+
+function validateControlExtensionId(extensionId: string): void {
+  if (
+    typeof extensionId !== 'string' ||
+    extensionId.trim() === '' ||
+    /\s/.test(extensionId) ||
+    extensionId.includes(':')
+  ) {
+    throw new BlocklistValidationError(
+      'extensionId must be a non-empty extension id without whitespace or a colon',
+    );
+  }
+}
+
+/** Validate one account-control request and build its extension-wide key. */
+function controlEntryInput(extensionId: string, authorIdentity: string): BlocklistEntryKey {
+  validateControlExtensionId(extensionId);
+  return validateEntryInput({ scope: `${extensionId}:*`, authorIdentity });
+}
+
+/** The one entry projection used in account-control lifecycle logs. */
+function blocklistEntryLogFields(entry: AccountBlocklistEntryRecord) {
+  return {
+    scope: formatChannelScope(entry.scope),
+    extensionId: entry.scope.extensionId,
+    channelKey: entry.scope.channelKey,
+    authorIdentity: entry.authorIdentity,
+    createdAt: entry.createdAt.toISOString(),
+  };
 }
 
 function validateEntryInput(input: BlocklistEntryInput): BlocklistEntryKey {
