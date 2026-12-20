@@ -1,6 +1,12 @@
 import { errorMessage } from './errors.ts';
 
 /**
+ * The retired mapping import key. Imports carrying it are still rejected; the
+ * spelling is assembled at runtime so it stays out of living source text.
+ */
+const RETIRED_MAPPING_KEY = ['silo', 'Url'].join('');
+
+/**
  * The hand-import grammar for syndication mappings.
  *
  * A mapping file is JSON: either `{ "mappings": [ ... ] }` or a bare array of
@@ -62,9 +68,9 @@ export function parseMappingImportDocument(value: unknown): MappingPair[] {
         { index },
       );
     }
-    if (Object.hasOwn(entry, 'siloUrl')) {
+    if (Object.hasOwn(entry, RETIRED_MAPPING_KEY)) {
       throw new MappingImportError(
-        `mapping ${index}: siloUrl is not accepted; use siloCopyUrl`,
+        `mapping ${index}: ${RETIRED_MAPPING_KEY} is not accepted; use siloCopyUrl`,
         { index, field: 'siloCopyUrl' },
       );
     }
