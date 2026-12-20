@@ -46,7 +46,10 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
     "telegram": {
       "commandMessages": {
         "default": {
-          "menuDescription": "Use /webmention off or /webmention on to control Webmentions for your comments.",
+          "menuDescriptions": {
+            "webmentionOff": "Stop sending Webmentions for your comments.",
+            "webmentionOn": "Start sending Webmentions for your comments again."
+          },
           "replies": {
             "webmentionDisabled": "Webmentions are now off for your comments.",
             "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
@@ -55,7 +58,10 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
           }
         },
         "zh": {
-          "menuDescription": "发送 /webmention off 或 /webmention on，控制你的评论是否发送 Webmention。",
+          "menuDescriptions": {
+            "webmentionOff": "停止为你的评论发送 Webmention。",
+            "webmentionOn": "重新为你的评论开启 Webmention。"
+          },
           "replies": {
             "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
             "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",
@@ -73,21 +79,23 @@ The `extensions.telegram.commandMessages.default` block is required by every
 `luigi serve` configuration, even when no Telegram account is connected. Beside
 it, you can add optional dedicated blocks keyed by two-letter lowercase ISO
 639-1 language codes such as `zh` or `en`. Every configured block contains all
-five values: `menuDescription` and the four replies. A missing, partial, blank,
-wrongly typed, unknown or overlong value fails startup naming the complete
-setting path, including the language code and field. A sender's confirmation
-uses the block selected from Telegram's `from.language_code` (lowercased
-primary subtag, so `zh-hans` uses `zh`); missing, unconfigured or unrecognized
-tags use `default`. Commands stay `/webmention off` and `/webmention on` in
-every language.
+ six values: `menuDescriptions.webmentionOff`, `menuDescriptions.webmentionOn`
+ and the four replies. The old singular `menuDescription` field is rejected.
+ A missing, partial, blank, wrongly typed, unknown or overlong value fails
+ startup naming the complete setting path, including the language code and
+ field. A sender's confirmation uses the block selected from Telegram's
+ `from.language_code` (lowercased primary subtag, so `zh-hans` uses `zh`);
+ missing, unconfigured or unrecognized tags use `default`. Commands stay
+ `/webmention_off` and `/webmention_on` in every language.
 
-For every connected Telegram bot, luigi registers the private-chat
-`/webmention` menu for `default` and each configured language block through
-`setMyCommands`. This replaces operator-configured private-chat command lists
-in those managed scopes and languages; group menus, other scopes and operator
-lists for unmanaged languages stay untouched. Registration runs at service
-startup and after connect, reconnect or token replacement, and a transient
-failure is retried on later polls.
+ For every connected Telegram bot, luigi registers the private-chat
+ `webmention_off` then `webmention_on` menu for `default` and each configured
+ language block through `setMyCommands`, with that block's two descriptions.
+ This replaces operator-configured private-chat command lists, including an
+ old `/webmention` entry, in those managed scopes and languages; group menus,
+ other scopes and operator lists for unmanaged languages stay untouched.
+ Registration runs at service startup and after connect, reconnect or token
+ replacement, and a transient failure is retried on later polls.
 
 luigi durably records in the repository which dedicated two-letter languages it
 successfully registered for each bot, keyed by the bot's stable Telegram
@@ -178,15 +186,17 @@ standard input. The derived identity is stored on the silo account; the token is
 encrypted like every other silo credential. For a self-hosted Bot API server,
 set `extensions.telegram.apiBaseUrl`.
 
-An author can send `/webmention off` in a newly sent, non-forwarded private
-message to the bot to turn off Webmentions for their own future comments, and
-`/webmention on` to restore them. `/webmention off` adds the extension-wide
-`telegram:*` entry; `/webmention on` removes that entry together with every
-per-channel Telegram entry for the same author identity, including entries an
-operator added through the Blocklist page, API or CLI. The bot replies with the
-matching configured reply from the language block selected by the sender's
-Telegram language tag, falling back to `default` (now off, already off, now on,
-or already on). Other private text stays silent. See
+An author can tap the private-chat menu or send `/webmention_off` in a newly
+sent, non-forwarded private message to the bot to turn off Webmentions for
+their own future comments, and `/webmention_on` to restore them.
+`/webmention_off` adds the extension-wide `telegram:*` entry; `/webmention_on`
+removes that entry together with every per-channel Telegram entry for the
+same author identity, including entries an operator added through the
+Blocklist page, API or CLI. The bot replies with the matching configured reply
+from the language block selected by the sender's Telegram language tag,
+falling back to `default` (now off, already off, now on, or already on). The
+old two-token `/webmention off`, `/webmention on` and bare `/webmention`
+forms are silent and change nothing. Other private text stays silent. See
 [Telegram private-chat commands](docs/deployment.md#telegram-private-chat-commands)
 for the exact grammar, localization, menu ownership and failure behavior.
 

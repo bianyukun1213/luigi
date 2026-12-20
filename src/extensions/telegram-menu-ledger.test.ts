@@ -46,7 +46,10 @@ const NOW = '2026-01-01T00:00:00.000Z';
 const BOT_IDENTITY = 'telegram:900';
 
 const DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
-  menuDescription: 'DEFAULT menu: /webmention off or /webmention on.',
+  menuDescriptions: {
+    webmentionOff: 'DEFAULT menu: turn Webmentions off.',
+    webmentionOn: 'DEFAULT menu: turn Webmentions on.',
+  },
   replies: {
     webmentionDisabled: 'DEFAULT disabled.',
     webmentionAlreadyDisabled: 'DEFAULT already disabled.',
@@ -55,7 +58,10 @@ const DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
   },
 };
 const ZH_BLOCK: TelegramCommandMessages['default'] = {
-  menuDescription: '中文菜单：发送 /webmention off 或 /webmention on。',
+  menuDescriptions: {
+    webmentionOff: '中文菜单：关闭 Webmention。',
+    webmentionOn: '中文菜单：开启 Webmention。',
+  },
   replies: {
     webmentionDisabled: '中文：已关闭。\n第二行',
     webmentionAlreadyDisabled: '中文：本来已关闭。',
@@ -64,7 +70,10 @@ const ZH_BLOCK: TelegramCommandMessages['default'] = {
   },
 };
 const EN_BLOCK: TelegramCommandMessages['default'] = {
-  menuDescription: 'English menu: /webmention off or /webmention on.',
+  menuDescriptions: {
+    webmentionOff: 'English menu: turn Webmentions off.',
+    webmentionOn: 'English menu: turn Webmentions on.',
+  },
   replies: {
     webmentionDisabled: 'English disabled.',
     webmentionAlreadyDisabled: 'English already disabled.',
@@ -112,6 +121,13 @@ function runningTelegramService(
       }),
     }),
   });
+}
+
+function commandsFor(block: TelegramCommandMessages['default']) {
+  return [
+    { command: 'webmention_off', description: block.menuDescriptions.webmentionOff },
+    { command: 'webmention_on', description: block.menuDescriptions.webmentionOn },
+  ];
 }
 
 async function ledgerKeys(repository: SqliteRepository): Promise<string[]> {
@@ -259,18 +275,20 @@ test('successful dedicated menu registrations are recorded per stable bot identi
     ),
     [`telegram ${BOT_IDENTITY} en`],
   );
-  assert.deepEqual(api.menuState.get(TOKEN, { type: 'all_private_chats' }), [
-    { command: 'webmention', description: DEFAULT_BLOCK.menuDescription },
-  ]);
-  assert.deepEqual(api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'en'), [
-    { command: 'webmention', description: EN_BLOCK.menuDescription },
-  ]);
+  assert.deepEqual(
+    api.menuState.get(TOKEN, { type: 'all_private_chats' }),
+    commandsFor(DEFAULT_BLOCK),
+  );
+  assert.deepEqual(
+    api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'en'),
+    commandsFor(EN_BLOCK),
+  );
   assert.equal(api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'), undefined);
 
   await started.service.pipeline.recordPoll(account.id);
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'),
-    [{ command: 'webmention', description: ZH_BLOCK.menuDescription }],
+    commandsFor(ZH_BLOCK),
   );
   assert.deepEqual(await ledgerKeys(started.service.repository), ['en', 'zh']);
   assert.equal(
@@ -310,7 +328,10 @@ test('the ledger persists through SQLite close/reopen and restart reasserts chan
 
   const updatedDefault = {
     ...DEFAULT_BLOCK,
-    menuDescription: 'Updated default menu after restart.',
+    menuDescriptions: {
+      webmentionOff: 'Updated default off menu after restart.',
+      webmentionOn: 'Updated default on menu after restart.',
+    },
   };
   messages = { default: updatedDefault, zh: ZH_BLOCK, en: EN_BLOCK };
   const callsBeforeRestart = api.calls.length;
@@ -328,25 +349,23 @@ test('the ledger persists through SQLite close/reopen and restart reasserts chan
       [
         'setMyCommands',
         null,
-        JSON.stringify([
-          { command: 'webmention', description: updatedDefault.menuDescription },
-        ]),
+        JSON.stringify(commandsFor(updatedDefault)),
       ],
       [
         'setMyCommands',
         'zh',
-        JSON.stringify([{ command: 'webmention', description: ZH_BLOCK.menuDescription }]),
+        JSON.stringify(commandsFor(ZH_BLOCK)),
       ],
       [
         'setMyCommands',
         'en',
-        JSON.stringify([{ command: 'webmention', description: EN_BLOCK.menuDescription }]),
+        JSON.stringify(commandsFor(EN_BLOCK)),
       ],
     ],
   );
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }),
-    [{ command: 'webmention', description: updatedDefault.menuDescription }],
+    commandsFor(updatedDefault),
   );
   assert.deepEqual(
     await allLedgerEntries(second.service.repository),
@@ -413,11 +432,11 @@ test('transient and rate-limited delete failures retry only the failed language 
       assert.deepEqual(await ledgerKeys(started.service.repository), ['en', 'zh']);
       assert.deepEqual(
         api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'en'),
-        [{ command: 'webmention', description: EN_BLOCK.menuDescription }],
+        commandsFor(EN_BLOCK),
       );
       assert.deepEqual(
         api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'),
-        [{ command: 'webmention', description: ZH_BLOCK.menuDescription }],
+        commandsFor(ZH_BLOCK),
         'the configured-only sibling stays while the failed zh menu is still there',
       );
       let stored = await started.service.repository.getSiloAccount(account.id);
@@ -429,7 +448,7 @@ test('transient and rate-limited delete failures retry only the failed language 
       api.push({
         message: directComment(post, 501, BOB, 'Bob comments while menu cleanup retries'),
       });
-      api.push({ message: privateMessage(BOB, '/webmention off', 9_002) });
+      api.push({ message: privateMessage(BOB, '/webmention_off', 9_002) });
       const requestsBefore = started.transport.requests.length;
       const sendBefore = api.calls.filter((call) => call.method === 'sendMessage').length;
       const firstPoll = await started.service.pipeline.recordPoll(account.id);
@@ -459,7 +478,7 @@ test('transient and rate-limited delete failures retry only the failed language 
       );
       assert.deepEqual(
         api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'),
-        [{ command: 'webmention', description: ZH_BLOCK.menuDescription }],
+        commandsFor(ZH_BLOCK),
       );
       stored = await started.service.repository.getSiloAccount(account.id);
       assert.equal(stored?.disabledAt, undefined);
@@ -479,7 +498,7 @@ test('transient and rate-limited delete failures retry only the failed language 
       );
       assert.deepEqual(
         api.menuState.get(TOKEN, { type: 'all_private_chats' }),
-        [{ command: 'webmention', description: DEFAULT_BLOCK.menuDescription }],
+        commandsFor(DEFAULT_BLOCK),
       );
       const attempts = () =>
         api.calls
@@ -561,12 +580,12 @@ test('a permanent delete failure stays recorded and logged once, is skipped by l
       assert.equal(api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'en'), undefined);
       assert.deepEqual(
         api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'),
-        [{ command: 'webmention', description: ZH_BLOCK.menuDescription }],
+        commandsFor(ZH_BLOCK),
         'the permanently failed zh menu is still there for a later retry',
       );
       assert.deepEqual(
         api.menuState.get(TOKEN, { type: 'all_private_chats' }),
-        [{ command: 'webmention', description: DEFAULT_BLOCK.menuDescription }],
+        commandsFor(DEFAULT_BLOCK),
       );
       let stored = await started.service.repository.getSiloAccount(account.id);
       assert.equal(stored?.disabledAt, undefined, 'a menu 403 never disables the account');
@@ -648,7 +667,7 @@ test('a permanent delete failure stays recorded and logged once, is skipped by l
         );
         assert.deepEqual(
           api.menuState.get(ROTATED_TOKEN, { type: 'all_private_chats' }),
-          [{ command: 'webmention', description: DEFAULT_BLOCK.menuDescription }],
+          commandsFor(DEFAULT_BLOCK),
         );
         await started.service.pipeline.recordPoll(account.id);
         assert.equal(
@@ -700,11 +719,11 @@ test('a disconnected bot keeps its ledger rows, issues no cleanup while disconne
   assert.deepEqual(await ledgerKeys(second.service.repository), ['en', 'zh']);
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'),
-    [{ command: 'webmention', description: ZH_BLOCK.menuDescription }],
+    commandsFor(ZH_BLOCK),
   );
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'en'),
-    [{ command: 'webmention', description: EN_BLOCK.menuDescription }],
+    commandsFor(EN_BLOCK),
   );
 
   const callsBeforeReconnect = api.calls.length;
@@ -734,7 +753,7 @@ test('a disconnected bot keeps its ledger rows, issues no cleanup while disconne
   assert.equal(api.menuState.get(ROTATED_TOKEN, { type: 'all_private_chats' }, 'en'), undefined);
   assert.deepEqual(
     api.menuState.get(ROTATED_TOKEN, { type: 'all_private_chats' }),
-    [{ command: 'webmention', description: DEFAULT_BLOCK.menuDescription }],
+    commandsFor(DEFAULT_BLOCK),
   );
   const deleteCountBeforePoll = api.calls.filter((call) => call.method === 'deleteMyCommands').length;
   await second.service.pipeline.recordPoll(account.id);
@@ -829,7 +848,7 @@ test('cleanup deletes only recorded dedicated languages in the private-chat scop
   );
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }),
-    [{ command: 'webmention', description: DEFAULT_BLOCK.menuDescription }],
+    commandsFor(DEFAULT_BLOCK),
     'default stays registered by its language-less call',
   );
   assert.equal(api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'), undefined);
@@ -851,12 +870,12 @@ test('a ledger write failure after setMyCommands succeeds leaves the registratio
     assert.deepEqual(await ledgerKeys(started.service.repository), []);
     assert.deepEqual(
       api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'),
-      [{ command: 'webmention', description: ZH_BLOCK.menuDescription }],
+      commandsFor(ZH_BLOCK),
       'the Bot API call already succeeded even though the ledger write failed',
     );
     assert.deepEqual(
       api.menuState.get(TOKEN, { type: 'all_private_chats' }),
-      [{ command: 'webmention', description: DEFAULT_BLOCK.menuDescription }],
+      commandsFor(DEFAULT_BLOCK),
     );
     const setAttempts = () =>
       api.calls.filter((call) => call.method === 'setMyCommands');
@@ -947,7 +966,7 @@ test('a ledger prune failure after deleteMyCommands succeeds keeps the removal p
     assert.equal(api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'en'), undefined);
     assert.deepEqual(
       api.menuState.get(TOKEN, { type: 'all_private_chats' }),
-      [{ command: 'webmention', description: DEFAULT_BLOCK.menuDescription }],
+      commandsFor(DEFAULT_BLOCK),
     );
     assert.ok(
       started.logger.entries.some(
@@ -1028,7 +1047,7 @@ test('a lost ledger write after a committed set is repaired by replaying the ide
   );
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'),
-    [{ command: 'webmention', description: ZH_BLOCK.menuDescription }],
+    commandsFor(ZH_BLOCK),
   );
 
   const callsBeforeRestart = api.calls.length;
@@ -1044,7 +1063,7 @@ test('a lost ledger write after a committed set is repaired by replaying the ide
   assert.deepEqual(await ledgerKeys(second.service.repository), ['zh']);
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'),
-    [{ command: 'webmention', description: ZH_BLOCK.menuDescription }],
+    commandsFor(ZH_BLOCK),
     'the replayed set left the same idempotent menu state',
   );
   const totalZhSets = api.calls.filter(

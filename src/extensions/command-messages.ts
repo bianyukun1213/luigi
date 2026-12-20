@@ -20,6 +20,19 @@ export const TELEGRAM_COMMAND_REPLY_KEYS = [
 
 export type TelegramCommandReplyKey = (typeof TELEGRAM_COMMAND_REPLY_KEYS)[number];
 
+export const TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS = [
+  'webmentionOff',
+  'webmentionOn',
+] as const;
+
+export type TelegramCommandMenuDescriptionKey =
+  (typeof TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS)[number];
+
+export interface TelegramCommandMenuDescriptions {
+  readonly webmentionOff: string;
+  readonly webmentionOn: string;
+}
+
 export interface TelegramCommandReplies {
   readonly webmentionDisabled: string;
   readonly webmentionAlreadyDisabled: string;
@@ -28,7 +41,7 @@ export interface TelegramCommandReplies {
 }
 
 export interface TelegramCommandLanguageBlock {
-  readonly menuDescription: string;
+  readonly menuDescriptions: TelegramCommandMenuDescriptions;
   readonly replies: TelegramCommandReplies;
 }
 
@@ -136,24 +149,44 @@ function parseLanguageBlock(
   if (!isPlainObject(value)) {
     throw new TelegramCommandMessagesError(
       path,
-      `${path} must be an object with menuDescription and replies`,
+      `${path} must be an object with menuDescriptions and replies`,
     );
   }
   for (const key of Object.keys(value)) {
-    if (key !== 'menuDescription' && key !== 'replies') {
+    if (key !== 'menuDescriptions' && key !== 'replies') {
       const setting = `${path}.${key}`;
       throw new TelegramCommandMessagesError(
         setting,
-        `${setting} is not a recognized command message setting; allowed settings are menuDescription, replies`,
+        `${setting} is not a recognized command message setting; allowed settings are menuDescriptions, replies`,
       );
     }
   }
-  const menuDescription = parseBoundedText(
-    value['menuDescription'],
-    `${path}.menuDescription`,
-    3,
-    256,
-  );
+  const menuDescriptionsValue = value['menuDescriptions'];
+  const menuDescriptionsPath = `${path}.menuDescriptions`;
+  if (!isPlainObject(menuDescriptionsValue)) {
+    throw new TelegramCommandMessagesError(
+      menuDescriptionsPath,
+      `${menuDescriptionsPath} must be an object with the two command descriptions`,
+    );
+  }
+  for (const key of Object.keys(menuDescriptionsValue)) {
+    if (!(TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS as readonly string[]).includes(key)) {
+      const setting = `${menuDescriptionsPath}.${key}`;
+      throw new TelegramCommandMessagesError(
+        setting,
+        `${setting} is not a recognized menu description key; allowed keys are ${TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS.join(', ')}`,
+      );
+    }
+  }
+  const menuDescriptions = {} as Record<TelegramCommandMenuDescriptionKey, string>;
+  for (const key of TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS) {
+    menuDescriptions[key] = parseBoundedText(
+      menuDescriptionsValue[key],
+      `${menuDescriptionsPath}.${key}`,
+      3,
+      256,
+    );
+  }
   const repliesValue = value['replies'];
   const repliesPath = `${path}.replies`;
   if (!isPlainObject(repliesValue)) {
@@ -176,7 +209,10 @@ function parseLanguageBlock(
     replies[key] = parseBoundedText(repliesValue[key], `${repliesPath}.${key}`, 1, 4096);
   }
   return {
-    menuDescription,
+    menuDescriptions: {
+      webmentionOff: menuDescriptions.webmentionOff,
+      webmentionOn: menuDescriptions.webmentionOn,
+    },
     replies: {
       webmentionDisabled: replies.webmentionDisabled,
       webmentionAlreadyDisabled: replies.webmentionAlreadyDisabled,

@@ -71,7 +71,7 @@ _Avoid_: username, display name, author profile
 **account blocklist**: The sole author-level admission rule: a public interaction is admitted unless its canonical **author identity** is listed in its **channel scope** or in an **extension-wide blocklist entry** for its extension. Telegram authors add and remove their own entries through private-chat commands, sharing this one list with the operator.
 _Avoid_: ban list, denylist, mute list, filter
 
-**Telegram blocklist command**: A newly sent private-chat instruction from a real Telegram user, `/webmention off` or `/webmention on`, that adds or removes that author's own Telegram **account blocklist** entries. Its fixed vocabulary is independent of the language used for menu descriptions and replies.
+**Telegram blocklist command**: A newly sent private-chat instruction from a real Telegram user, `/webmention_off` or `/webmention_on`, that adds or removes that author's own Telegram **account blocklist** entries. Each is a complete fixed command token that operators can make clickable by registering it in the managed private-chat command menu; every configured language block supplies `menuDescriptions.webmentionOff` and `menuDescriptions.webmentionOn` for those two entries. Its fixed vocabulary is independent of the language used for menu descriptions and replies. The old two-token `/webmention off` and `/webmention on` forms and bare `/webmention` are no longer commands.
 _Avoid_: preference command, settings command
 
 **author profile**: The presentation data an extension supplies for an author: optional display name, handle, profile URL and avatar. An author record holds the latest observed profile; each **interaction** keeps the profile snapshot its source page renders.

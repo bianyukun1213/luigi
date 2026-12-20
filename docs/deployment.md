@@ -144,7 +144,7 @@ fail startup with an error naming the config file or setting to fix; an invalid
 `outboundProxy` does the same, and an invalid `logging` field names its setting
 path (for example `logging.maxSize`). An invalid Telegram command message names
 its complete setting path, for example
-`extensions.telegram.commandMessages.default.replies.webmentionDisabled`. A
+`extensions.telegram.commandMessages.zh.menuDescriptions.webmentionOn`. A
 config change affects the next start.
 
 ### Telegram command messages
@@ -153,8 +153,8 @@ Every parsed configuration carries an `extensions` object with a
 `telegram.commandMessages` object. It must contain the `default` language
 block. Beside `default`, you may add any dedicated block keyed by a two-letter
 lowercase ISO 639-1 language code such as `zh` or `en`. Every block, including
-each optional one, has one `menuDescription` and a `replies` object with all
-four outcome keys:
+each optional one, has a `menuDescriptions` object and a `replies` object with
+all four outcome keys:
 
 ```json
 {
@@ -162,7 +162,10 @@ four outcome keys:
     "telegram": {
       "commandMessages": {
         "default": {
-          "menuDescription": "Use /webmention off or /webmention on to control Webmentions for your comments.",
+          "menuDescriptions": {
+            "webmentionOff": "Stop sending Webmentions for your comments.",
+            "webmentionOn": "Start sending Webmentions for your comments again."
+          },
           "replies": {
             "webmentionDisabled": "Webmentions are now off for your comments.",
             "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
@@ -171,7 +174,10 @@ four outcome keys:
           }
         },
         "zh": {
-          "menuDescription": "发送 /webmention off 或 /webmention on，控制你的评论是否发送 Webmention。",
+          "menuDescriptions": {
+            "webmentionOff": "停止为你的评论发送 Webmention。",
+            "webmentionOn": "重新为你的评论开启 Webmention。"
+          },
           "replies": {
             "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
             "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",
@@ -192,12 +198,22 @@ two-letter code such as `xx` fail startup. Each configured language block is
 all-or-nothing: missing, partial, blank, wrong-typed, unknown or overlong
 fields fail startup with a `ConfigurationError` naming the complete path,
 including the language code and field (for example
-`extensions.telegram.commandMessages.zh.menuDescription`). Fields in one
+`extensions.telegram.commandMessages.zh.menuDescriptions.webmentionOn`). Fields in one
 language block never fall back independently to another block.
 
-`menuDescription` must contain at least one non-whitespace character and be
-3–256 characters long. Each reply must contain at least one non-whitespace
-character and fit Telegram's 4096-character message limit.
+`menuDescriptions` is a required object with exactly the two keys
+`webmentionOff` (for `/webmention_off`) and `webmentionOn` (for
+`/webmention_on`). Each description must contain at least one non-whitespace
+character and be 3–256 characters long, and is stored and sent verbatim.
+Missing, blank, wrong-typed, unknown or overlong description fields name the
+complete path, such as
+`extensions.telegram.commandMessages.zh.menuDescriptions.webmentionOff` or
+`extensions.telegram.commandMessages.default.menuDescriptions.extra`. Upgrade
+every language block from the old singular `menuDescription` to
+`menuDescriptions`; the old field is rejected as an unknown setting naming its
+complete path, such as `extensions.telegram.commandMessages.default.menuDescription`.
+Each reply must contain at least one non-whitespace character and fit
+Telegram's 4096-character message limit.
 `webmentionDisabled`, `webmentionAlreadyDisabled`, `webmentionEnabled` and
 `webmentionAlreadyEnabled` mean: this command added `telegram:*`; `telegram:*`
 already existed; this command removed at least one Telegram entry; and this
@@ -212,19 +228,20 @@ message, lowercases it and takes its primary subtag before `-` or `_`, so
 `zh-hans` uses the configured `zh` block and `en-GB` uses `en`. A missing,
 unconfigured or unrecognized value uses `default`, including when `default` is
 not English. Language is read fresh for every command and never stored for an
-author. The syntax stays fixed in every language: `/webmention`, `off` and
-`on` accept no translated aliases.
+author. The syntax stays fixed in every language: `/webmention_off` and
+`/webmention_on` accept no translated aliases or hyphen spellings.
 
-For every connected Telegram bot account, luigi registers exactly one
-`all_private_chats` command, `webmention`, with `setMyCommands`: once without
-`language_code` using the `default` `menuDescription`, and once per configured
-dedicated code with that `language_code` and its block's description. Each
-call sets a complete one-entry command list. This **replaces
-operator-configured private-chat command lists in those managed languages and
-scopes**; there is no read-and-merge of existing commands. Group scopes, other
-scopes and dedicated operator lists for languages luigi has never managed stay
-untouched. Telegram itself falls back to the `default` menu for unconfigured
-languages.
+For every connected Telegram bot account, luigi registers exactly two
+`all_private_chats` commands with one `setMyCommands` call per language:
+first `webmention_off` with that block's `menuDescriptions.webmentionOff`, then
+`webmention_on` with its `menuDescriptions.webmentionOn`. The call for
+`default` omits `language_code`; each configured dedicated code is sent with
+its own `language_code`. Each call sets a complete two-entry command list.
+This **replaces operator-configured private-chat command lists, including an
+old `/webmention` menu, in those managed languages and scopes**; there is no
+read-and-merge of existing commands. Group scopes, other scopes and dedicated
+operator lists for languages luigi has never managed stay untouched. Telegram
+itself falls back to the `default` menu for unconfigured languages.
 
 Registration runs at service startup for every connected account and after a
 successful connect, reconnect or token replacement, using the account's
@@ -608,19 +625,19 @@ problem.
 ### Telegram private-chat commands
 
 A real Telegram user can send the bot a newly sent, non-forwarded private
-message containing `/webmention off` or `/webmention on`. Both commands use the
-sender's own canonical author identity (`telegram:<numeric user id>`) and
-operate the same account blocklist as the admin page, API and CLI; no separate
-author preference is stored. An operator can use the commands for their own
-Telegram author identity. `/webmention off` adds the extension-wide
-`telegram:*` entry when it is absent and leaves existing per-channel entries in
-place; when only per-channel entries exist it still adds the wildcard and
-reports newly disabled. `/webmention on` removes the author's `telegram:*` row
-and every per-channel Telegram row with the same exact author identity in one
-atomic transition. Operator-added entries are ordinary rows with no origin or
-provenance, so `/webmention on` removes them exactly like command-added ones.
-Other authors, other extensions such as Mastodon, and the sender's other or
-differently-cased identities are untouched.
+message containing `/webmention_off` or `/webmention_on`, or tap the matching
+private-chat menu entry. Both commands use the sender's own canonical author
+identity (`telegram:<numeric user id>`) and operate the same account blocklist
+as the admin page, API and CLI; no separate author preference is stored. An
+operator can use the commands for their own Telegram author identity.
+`/webmention_off` adds the extension-wide `telegram:*` entry when it is absent
+and leaves existing per-channel entries in place; when only per-channel entries
+exist it still adds the wildcard and reports newly disabled. `/webmention_on`
+removes the author's `telegram:*` row and every per-channel Telegram row with
+the same exact author identity in one atomic transition. Operator-added entries
+are ordinary rows with no origin or provenance, so `/webmention_on` removes
+them exactly like command-added ones. Other authors, other extensions such as
+Mastodon, and the sender's other or differently-cased identities are untouched.
 
 Only a `message` in a private chat from a real, non-bot `from` user and not
 forwarded is eligible. `edited_message`, group and channel messages,
@@ -630,27 +647,31 @@ ordinary comment path, and a channel post whose text looks like the command
 stays an ordinary own post.
 
 The grammar is fixed English tokens in every language. Trim surrounding
-whitespace and split on whitespace; exactly two tokens are required. The first
-is `/webmention`, optionally with Telegram's attached bot suffix
-`/webmention@<username>`; the suffix must match the username returned by this
-bot's `getMe` call, ASCII case-insensitively, and a bot without a username
-accepts only the bare form. The second token is `off` or `on`, also ASCII
-case-insensitively. Surrounding whitespace and repeated separators are
-tolerated. Wrong bot suffixes, a suffix on the argument, extra tokens,
-punctuation, abbreviations, translated verbs and every other private text are
-invalid: they are consumed silently with no reply and no state change. There is
-no help, usage or error message. Commands keep this fixed English syntax in
-every configured language; only the menu descriptions and confirmation replies
-are localized. See [Language selection and menus](#language-selection-and-menus)
-for how the reply block is selected and how luigi registers the private-chat
-`/webmention` menu.
+whitespace and split on whitespace; exactly one token is required. That token
+is `/webmention_off` or `/webmention_on`, ASCII case-insensitively, optionally
+with Telegram's attached bot suffix `@<username>` immediately after the command
+token. A bare command always targets the bot it is sent to. A suffixed command
+is accepted only when the suffix matches the username returned by this bot's
+`getMe` call, ASCII case-insensitively; a bot without a username accepts only
+the bare form. Wrong bot suffixes, a suffix after an argument, extra tokens,
+arguments, punctuation, abbreviations, hyphen spellings, translated verbs, the
+old two-token `/webmention off` and `/webmention on` forms, bare
+`/webmention`, and every other private text are invalid: they are consumed
+silently with no reply and no state change. Invalid private text may still
+follow the pre-existing ordinary comment path where it resolves a tracked
+channel post; recognized commands never become comments. Commands keep this
+fixed English syntax in every configured language; only the menu descriptions
+and confirmation replies are localized. See
+[Language selection and menus](#language-selection-and-menus) for how the
+reply block is selected and how luigi registers the private-chat
+`/webmention_off` and `/webmention_on` menu.
 
 The core applies each transition in Telegram `update_id` order as it consumes
-the poll's ordered stream. `/webmention off` atomically checks for the sender's
+the poll's ordered stream. `/webmention_off` atomically checks for the sender's
 own `telegram:*` row and inserts it when absent. Creating the row returns
 `newlyDisabled`; an existing `telegram:*` row returns `alreadyDisabled` without
 rewriting it, preserving its original creation time. Per-channel entries do not
-count as globally disabled. `/webmention on` atomically deletes the sender's
+count as globally disabled. `/webmention_on` atomically deletes the sender's
 `telegram:*` row and every per-channel row under Telegram with the exact same
 author identity. Removing at least one row returns `newlyEnabled`; having no
 Telegram row returns `alreadyEnabled` with no write. The existence check and
@@ -659,9 +680,10 @@ partial result. Other authors, other extensions and the sender's other
 identities are untouched, and entries cover every Telegram bot connection and
 every channel tracked by this instance. Within one poll, a comment that
 precedes a command is evaluated under the old state and may be admitted; a
-comment after that command sees its effect. A batch containing `/webmention
-off` then `/webmention on` applies both in order: a comment before `off` can be
-admitted, one between the commands is refused, and one after `on` is admitted.
+comment after that command sees its effect. A batch containing
+`/webmention_off` then `/webmention_on` applies both in order: a comment before
+the disable command can be admitted, one between the commands is refused, and
+one after the enable command is admitted.
 A later command never retroactively affects an earlier item, and the final
 state of a batch is never applied retroactively to earlier comments.
 
@@ -697,7 +719,7 @@ author record, avatar job or Webmention. Re-enabling admits only newly
 observed comments: comments refused while the author was off are not
 backfilled, and Telegram updates already consumed are not replayed. Entries
 and their removal survive disconnection, reconnection, token replacement and
-service restart, and `/webmention off` covers Telegram channels tracked later.
+service restart, and `/webmention_off` covers Telegram channels tracked later.
 
 Structured logs may name the author identity, outcome, scope and affected or
 removed entries, but never the raw private-message text, configured
@@ -1025,7 +1047,10 @@ the optional base:
       "apiBaseUrl": "http://127.0.0.1:8081",
       "commandMessages": {
         "default": {
-          "menuDescription": "Use /webmention off or /webmention on to control Webmentions for your comments.",
+          "menuDescriptions": {
+            "webmentionOff": "Stop sending Webmentions for your comments.",
+            "webmentionOn": "Start sending Webmentions for your comments again."
+          },
           "replies": {
             "webmentionDisabled": "Webmentions are now off for your comments.",
             "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
