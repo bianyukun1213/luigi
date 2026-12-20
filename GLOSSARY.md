@@ -12,7 +12,7 @@ _Avoid_: pingback, mention
 **source**: The URL a Webmention is sent *from*. A user's account on another application is a **silo account**.
 _Avoid_: origin, sender URL, account
 
-**source page**: The document served at a **source** URL, linked to its **target** by an exact-match link. `luigi` publishes source pages itself.
+**source page**: The document served at a **source** URL, linked to its **target** by an exact-match link. `luigi` publishes source pages itself. An **interaction** is recorded first; its source page is created when the interaction first has a **target**, and its URL stays permanent from then on.
 _Avoid_: landing page, source document
 
 **target**: The URL a Webmention is sent *to*. Always a URL on one of the **user**'s **own sites**.
@@ -52,6 +52,12 @@ _Avoid_: original post, home post, site post
 
 **interaction**: One thing someone did on a silo that concerns one of the user's **silo posts**, such as a reply, like, boost, or quote. The unit that becomes at most one Webmention.
 _Avoid_: response, activity, reaction, event
+
+**targetless interaction**: A recorded **interaction** that has no **target** yet. It has no source page and waits for a later link or active **syndication mapping** to produce one.
+_Avoid_: orphan interaction, pending page
+
+**gone interaction**: A **targetless interaction** whose silo subject was found deleted before any target appeared. It never receives a source page.
+_Avoid_: dead interaction, deleted interaction
 
 **direct comment**: A comment whose immediate parent on its silo is one of the user's **silo posts**. A direct comment can become an interaction.
 _Avoid_: top-level reply, direct mention

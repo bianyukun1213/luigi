@@ -5,7 +5,9 @@
 Accepted. Amended by ADR-0025: a live source page identifies itself with the
 interaction's **silo permalink** when one is usable and navigates browser
 visitors there with an HTML `meta refresh`. `luigi` continues to own and serve
-the page, and a Webmention's `source` remains that `luigi` URL.
+the page, and a Webmention's `source` remains that `luigi` URL. Further amended
+by ADR-0030: an interaction is recorded as targetless first, and its permanent
+source page is created when its first own-site target appears.
 
 ## Context
 
