@@ -418,7 +418,13 @@ test('target-bearing interactions keep their details and resend control and stay
   const afterResendHtml = await afterResend.text();
   assert.ok(afterResendHtml.includes('<span class="source-state">(live)</span>'));
   assert.match(afterResendHtml, /<tr class="target"[\s\S]*?<span class="delivery-state">sent<\/span>/);
-  assert.equal(/<form\b/i.test(afterResendHtml), false);
+  assert.ok(
+    afterResendHtml.includes(
+      `<form class="resend" method="post" action="/admin/targets/${failed.id}/resend">` +
+        '<button type="submit">Re-send anyway</button></form>',
+    ),
+    'a sent target offers the separately labelled Re-send anyway form',
+  );
 
   extension.setItems([targetBearingItem([link(`${FRIEND}/post/3`, 'in-body')]), waitingItem]);
   const edited = await started.service.pipeline.recordPoll(account.id);

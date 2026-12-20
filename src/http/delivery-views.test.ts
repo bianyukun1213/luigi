@@ -310,7 +310,13 @@ test('a failed target can be resent with the browser cookie and is attempted imm
 
   const after = await getHtml(base, `/admin/interactions/${interaction.id}`, cookie);
   assert.match(after, /<tr class="target"[\s\S]*?sent[\s\S]*?attempts">2</);
-  assert.equal(/<form\b/i.test(after), false, 'a delivered target offers no resend');
+  assert.ok(
+    after.includes(
+      `<form class="resend" method="post" action="/admin/targets/${encodeURIComponent(failed.id)}/resend">` +
+        '<button type="submit">Re-send anyway</button></form>',
+    ),
+    'a delivered target offers the separately labelled Re-send anyway form',
+  );
 });
 
 test('an errored target is resent without waiting for its retry time', async (t) => {
@@ -465,27 +471,55 @@ test('a resend request without the cookie is rejected and changes nothing', asyn
   assert.equal((await fetch(`${base}${action}`)).status, 401);
 });
 
-test('only failed or errored targets can be resent, and the read-only views offer no other write', async (t) => {
+test('a sent target offers Re-send anyway, skipped targets stay non-resendable, and the read-only views offer no other write', async (t) => {
   const { w, base, cookie, transport } = await viewsFixture(t, {
     items: [
       item({
         id: 'sent-1',
         classified: 'like-of',
-        links: [link('https://own.example/post/sent')],
+        links: [
+          link('https://own.example/post/sent'),
+          link('https://own.example/post/skipped'),
+        ],
       }),
     ],
-    script: () => ({ kind: 'sent', endpoint: 'https://own.example/webmention', statusCode: 200 }),
+    script: (request) =>
+      request.target.endsWith('/skipped')
+        ? skippedOutcome('no-endpoint')
+        : { kind: 'sent', endpoint: 'https://own.example/webmention', statusCode: 200 },
   });
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
   assert.ok(interaction !== undefined);
   const page = await w.repo.findSourcePageByInteraction(interaction.id);
   assert.ok(page !== undefined);
-  const [sent] = await w.repo.listTargets(page.id);
-  assert.ok(sent !== undefined);
-  const before = structuredClone(sent);
+  const targets = await w.repo.listTargets(page.id);
+  const sent = targets.find((target) => target.targetUrl.endsWith('/sent'));
+  const skipped = targets.find((target) => target.targetUrl.endsWith('/skipped'));
+  assert.ok(sent !== undefined && skipped !== undefined);
+  assert.equal(sent.state, 'sent');
+  assert.equal(skipped.state, 'skipped');
+  const skippedBefore = structuredClone(skipped);
+  assert.equal(transport.requests.length, 2);
 
   const detail = await getHtml(base, `/admin/interactions/${interaction.id}`, cookie);
-  assert.equal(/<form\b/i.test(detail), false, 'a sent target has no resend form');
+  assert.ok(
+    detail.includes(
+      `<form class="resend" method="post" action="/admin/targets/${encodeURIComponent(sent.id)}/resend">` +
+        '<button type="submit">Re-send anyway</button></form>',
+    ),
+    'a sent target has a separately labelled Re-send anyway form',
+  );
+  const skippedRow = new RegExp(
+    `<tr class="target" data-target-id="${skipped.id}">[\\s\\S]*?</tr>`,
+  ).exec(detail);
+  assert.ok(skippedRow !== null, 'the skipped target has a row');
+  assert.equal(
+    /<form\b|<button\b/i.test(skippedRow[0]),
+    false,
+    'a skipped target shows no resend control',
+  );
+  assert.equal(skippedRow[0].includes('/resend'), false, 'a skipped target shows no resend action');
+  assert.equal(detail.match(/<form\b/g)?.length, 1, 'only the sent target offers a resend form');
   assert.equal(detail.includes(ADMIN_TOKEN), false);
 
   const response = await fetch(`${base}/admin/targets/${encodeURIComponent(sent.id)}/resend`, {
@@ -493,9 +527,21 @@ test('only failed or errored targets can be resent, and the read-only views offe
     headers: { cookie },
     redirect: 'manual',
   });
-  assert.equal(response.status, 409);
-  assert.deepEqual(await w.repo.getTarget(sent.id), before);
-  assert.equal(transport.requests.length, 1);
+  assert.equal(response.status, 303);
+  assert.equal(response.headers.get('location'), `/admin/interactions/${interaction.id}`);
+  const resent = await w.repo.getTarget(sent.id);
+  assert.equal(resent?.state, 'sent');
+  assert.equal(resent?.attempts, 2);
+  assert.equal(transport.requests.length, 3);
+
+  const refused = await fetch(`${base}/admin/targets/${encodeURIComponent(skipped.id)}/resend`, {
+    method: 'POST',
+    headers: { cookie },
+    redirect: 'manual',
+  });
+  assert.equal(refused.status, 409, 'a skipped target stays non-resendable');
+  assert.deepEqual(await w.repo.getTarget(skipped.id), skippedBefore);
+  assert.equal(transport.requests.length, 3);
   assert.equal(
     (
       await fetch(`${base}/admin/targets/${encodeURIComponent(sent.id)}/resend`, {
