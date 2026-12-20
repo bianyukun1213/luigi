@@ -445,7 +445,7 @@ export class Pipeline implements AuthorAvatarObserver {
         claim: 'manual',
       });
     }
-    await this.#recalculateTargetsForRecordedInteractions();
+    await this.recalculateTargetsForRecordedInteractions();
     await this.deliverPending();
     return saved;
   }
@@ -481,7 +481,7 @@ export class Pipeline implements AuthorAvatarObserver {
         state: update.siloCopyUrls.length === 0 ? 'retracted' : 'active',
       });
     }
-    await this.#recalculateTargetsForRecordedInteractions();
+    await this.recalculateTargetsForRecordedInteractions();
     await this.deliverPending();
   }
 
@@ -1787,15 +1787,17 @@ export class Pipeline implements AuthorAvatarObserver {
   }
 
   /**
-   * After the mapping table changes, create any target row the new active
-   * mappings reach from an interaction on record. A page-less interaction whose
-   * target set becomes non-empty is promoted through the same atomic
-   * page-plus-first-targets write as a fresh observation. Existing target rows
-   * are left alone: they are the record of what was previously notified, and a
-   * mapping that disappeared must not delete them. Every newly created target
-   * row is `unsent` and is delivered by the caller's pending run.
+   * Recompute every recorded interaction's targets against the current own-site
+   * configuration and active mappings. Mapping import and discovery call this
+   * when the mapping table changes; the service calls it once at startup after
+   * configuration is loaded. A page-less interaction whose target set becomes
+   * non-empty is promoted through the shared atomic page-plus-first-targets
+   * write. Existing live pages gain missing target rows, and existing target
+   * rows are left alone: they are the record of what was previously notified,
+   * and a mapping that disappeared must not delete them. Every newly created
+   * target row is `unsent` and is delivered by the normal pending run.
    */
-  async #recalculateTargetsForRecordedInteractions(): Promise<void> {
+  async recalculateTargetsForRecordedInteractions(): Promise<void> {
     const mappings = await this.#repo.listSyndicationMappings({ activeOnly: true });
     for (const account of await this.#repo.listSiloAccounts()) {
       const canonicalizeSiloUrl = this.#canonicalizeFor(account);
@@ -1823,8 +1825,8 @@ export class Pipeline implements AuthorAvatarObserver {
 
   /**
    * Give a recorded targetless interaction its first source page and complete
-   * first target batch in one repository write. Used by mapping recalculation
-   * now and reusable for a configuration-driven recalculation later.
+   * first target batch in one repository write. Shared by mapping-driven and
+   * configuration-driven recalculation.
    */
   async #promoteTargetlessInteraction(
     account: SiloAccountRecord,

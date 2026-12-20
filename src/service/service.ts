@@ -507,6 +507,12 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
     // Registration failures are logged and do not fail startup.
     await pipeline.reconcileExtensionRegistrations();
 
+    // Configuration and persisted mappings are loaded. Recalculate every
+    // recorded interaction once before the loops start, so a changed own-site
+    // set promotes newly targetable interactions and fills missing targets on
+    // existing pages; the pending-delivery loop sends what it created.
+    await pipeline.recalculateTargetsForRecordedInteractions();
+
     scheduler.start();
     deliveryLoop.start();
     discoveryLoop.start();
