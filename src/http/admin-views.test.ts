@@ -245,6 +245,11 @@ test('Interactions keeps the interaction list and examined window, Mappings keep
   const detail = await viewHtml(base, `/admin/interactions/${interaction.id}`, cookie);
   assert.match(detail, /<h1>Interaction /);
   assert.ok(detail.includes('like-1'));
+  assert.ok(
+    detail.includes('<dt>Silo permalink</dt><dd><code>https://fake.example/@bob/1</code></dd>'),
+    'the interaction detail labels the silo address as Silo permalink',
+  );
+  assert.equal(detail.includes('Silo URL'), false);
 
   const mappings = await viewHtml(base, '/admin/mappings', cookie);
   assert.ok(mappings.includes('data-mapping-id'), 'the mapping rows are rendered');

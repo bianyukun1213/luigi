@@ -7,7 +7,7 @@ import type {
   Fetched,
   FetchResult,
   ItemAvailability,
-  NormalizedInteraction,
+  NormalizedItem,
   PollBounds,
   SiloExtension,
   SiloIdentity,
@@ -101,11 +101,11 @@ export function referenceClassify(item: ReferenceItem, identity: SiloIdentity): 
 export function referenceNormalize(
   item: ReferenceItem,
   _identity: SiloIdentity,
-): NormalizedInteraction {
+): NormalizedItem {
   return {
     authorIdentity: item.actor,
     body: item.body,
-    siloUrl: item.permalink,
+    siloPermalink: item.permalink,
     publishedAt: new Date(item.publishedAt),
     links:
       item.subject === undefined

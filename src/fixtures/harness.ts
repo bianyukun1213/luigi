@@ -143,7 +143,7 @@ export interface ItemSpec {
   /** Extension-supplied stable author native id; absent keeps per-interaction behaviour. */
   readonly nativeId?: string;
   readonly body?: string;
-  readonly siloUrl?: string;
+  readonly siloPermalink?: string;
   readonly publishedAt?: Date | string;
   readonly links?: readonly LinkRef[];
   readonly isPublic?: boolean;
@@ -163,7 +163,7 @@ export function item(spec: ItemSpec = {}): FakeItem {
       authorIdentity: spec.author ?? '@bob@fake.example',
       ...(spec.nativeId === undefined ? {} : { authorNativeId: spec.nativeId }),
       body: spec.body ?? 'What a lovely post.',
-      siloUrl: spec.siloUrl ?? 'https://fake.example/@bob/1',
+      siloPermalink: spec.siloPermalink ?? 'https://fake.example/@bob/1',
       publishedAt: new Date(spec.publishedAt ?? '2026-01-01T00:00:00.000Z'),
       links: spec.links ?? [],
       isPublic: spec.isPublic ?? true,

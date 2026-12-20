@@ -254,7 +254,7 @@ test('the reference fixture maps recorded API items with pure classify and norma
   assert.deepEqual(first, second, 'the same recorded response always normalizes the same way');
   assert.equal(first.authorIdentity, '@bob@reference.example');
   assert.equal(first.body, recorded.body);
-  assert.equal(first.siloUrl, recorded.permalink);
+  assert.equal(first.siloPermalink, recorded.permalink);
   assert.equal(first.publishedAt.toISOString(), recorded.publishedAt);
   assert.deepEqual(first.links, [{ url: `${OWN}/posts/1`, role: 'reply-to' }]);
   assert.equal(first.isPublic, true);
@@ -466,7 +466,7 @@ test('the reference fixture poll runs through the shared pipeline with the decry
   for (const id of ['reply-1', 'like-1', 'reshare-1', 'bookmark-1', 'mention-1', 'rsvp-1']) {
     const record = await world.repo.findInteractionBySiloItem(account.id, id);
     assert.ok(record !== undefined);
-    kinds.set(id, record.kind);
+    kinds.set(id, record.type);
   }
   assert.deepEqual([...kinds.values()], [
     'in-reply-to',
@@ -479,7 +479,7 @@ test('the reference fixture poll runs through the shared pipeline with the decry
 
   const interaction = await world.repo.findInteractionBySiloItem(account.id, 'reply-1');
   assert.ok(interaction !== undefined);
-  assert.equal(interaction.kind, 'in-reply-to');
+  assert.equal(interaction.type, 'in-reply-to');
   assert.equal(interaction.body, recordedItem().body);
   assert.deepEqual(interaction.links, [{ url: `${OWN}/posts/1`, role: 'reply-to' }]);
   const page = await world.repo.findSourcePageByInteraction(interaction.id);
@@ -663,7 +663,7 @@ test('the hostile fixture cannot skip shared post-processing; its interaction is
 
   const interaction = await w.repo.findInteractionBySiloItem(w.account.id, bypass.id);
   assert.ok(interaction !== undefined);
-  assert.equal(interaction.kind, 'in-reply-to');
+  assert.equal(interaction.type, 'in-reply-to');
   assert.equal(interaction.body, bypass.normalized.body);
   const page = await w.repo.findSourcePageByInteraction(interaction.id);
   assert.ok(page !== undefined);

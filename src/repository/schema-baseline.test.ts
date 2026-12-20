@@ -705,10 +705,10 @@ test('reopening a current version 16 database is idempotent and keeps every reco
     const interaction = await first.createInteraction({
       siloAccountId: account.id,
       siloItemId: 'like-1',
-      kind: 'like-of',
+      type: 'like-of',
       authorIdentity: '@bob@fake.example',
       body: 'A like.',
-      siloUrl: 'https://fake.example/@bob/1',
+      siloPermalink: 'https://fake.example/@bob/1',
       publishedAt: new Date('2026-01-01T00:00:00.000Z'),
       links: [{ url: 'https://own.example/post/1', role: 'in-body' }],
       contentHash: 'hash-like',
@@ -743,8 +743,8 @@ test('reopening a current version 16 database is idempotent and keeps every reco
     assert.equal(siloPost?.body, 'A silo post.');
     assert.equal(siloPost?.siloPermalink, 'https://fake.example/@alice/1');
     const interaction = await reopened.getInteraction(interactionId);
-    assert.equal(interaction?.siloUrl, 'https://fake.example/@bob/1');
-    assert.equal(interaction?.kind, 'like-of');
+    assert.equal(interaction?.siloPermalink, 'https://fake.example/@bob/1');
+    assert.equal(interaction?.type, 'like-of');
     assert.equal((await reopened.listInteractions(accountId)).length, 1);
     assert.equal((await reopened.listSiloPosts(accountId)).length, 1);
     const mappings = await reopened.listSyndicationMappings();

@@ -104,7 +104,10 @@ test('a poll logs its totals and explains every item that produced no Webmention
   assert.equal(siloPost.level, 'info');
   assert.equal(fields(siloPost)['siloItemId'], 'my-post');
   assert.equal(fields(siloPost)['siloAccountId'], w.account.id);
-  assert.equal(fields(siloPost)['kind'], 'silo-post');
+  assert.equal(fields(siloPost)['type'], 'silo-post');
+  assert.equal(fields(siloPost)['siloPermalink'], 'https://fake.example/@bob/1');
+  assert.equal(Object.hasOwn(fields(siloPost), 'kind'), false);
+  assert.equal(Object.hasOwn(fields(siloPost), 'siloUrl'), false);
   assert.equal(
     fields(siloPost)['reason'],
     'a silo post is the subject interactions are found on',
@@ -120,7 +123,10 @@ test('a poll logs its totals and explains every item that produced no Webmention
   assert.equal(fields(refused)['siloItemId'], 'private-like');
   assert.equal(fields(refused)['siloAccountId'], w.account.id);
   assert.equal(fields(refused)['extensionId'], 'fake');
-  assert.equal(fields(refused)['kind'], 'like-of');
+  assert.equal(fields(refused)['type'], 'like-of');
+  assert.equal(fields(refused)['siloPermalink'], 'https://fake.example/@bob/1');
+  assert.equal(Object.hasOwn(fields(refused), 'kind'), false);
+  assert.equal(Object.hasOwn(fields(refused), 'siloUrl'), false);
   assert.equal(fields(refused)['reason'], 'not public on the silo');
 
   const noTargets = one(entries, 'interaction produced no targets');
@@ -134,6 +140,13 @@ test('a poll logs its totals and explains every item that produced no Webmention
   assert.equal(fields(targetCreated)['targetUrl'], 'https://own.example/post/1');
   assert.equal(fields(targetCreated)['state'], 'unsent');
   assert.equal(entriesFor(entries, 'interaction created').length, 2);
+  const created = entriesFor(entries, 'interaction created')[0];
+  assert.ok(created !== undefined);
+  assert.equal(fields(created)['type'], 'like-of');
+  assert.equal(fields(created)['siloPermalink'], 'https://fake.example/@bob/1');
+  assert.equal(Object.hasOwn(fields(created), 'kind'), false);
+  assert.equal(Object.hasOwn(fields(created), 'siloUrl'), false);
+  assert.equal(Object.hasOwn(fields(created), 'previousKind'), false);
 
   assert.equal(
     JSON.stringify(entries).includes('a-credential'),

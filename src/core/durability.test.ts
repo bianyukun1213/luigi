@@ -258,7 +258,7 @@ const account = await repo.createSiloAccount({
 const interaction = await repo.createInteraction({
   siloAccountId: account.id,
   siloItemId: 'like-child',
-  kind: 'like-of',
+  type: 'like-of',
   authorIdentity: '@bob@fake.example',
   body: 'Written by a process that never exited cleanly.',
   publishedAt: new Date(),

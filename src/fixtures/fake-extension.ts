@@ -17,7 +17,7 @@ import type {
   SiloItemId,
 } from '../extension/interface.ts';
 import { siloItemId } from '../extension/interface.ts';
-import type { NormalizedInteraction } from '../extension/interface.ts';
+import type { NormalizedItem } from '../extension/interface.ts';
 import { collectStrings, RecordingLog } from './recording-log.ts';
 
 /**
@@ -36,7 +36,7 @@ export interface FakeItem {
    * the core does not know, and the core is expected to refuse it (ticket 09).
    */
   readonly classification: Classification | string;
-  readonly normalized: NormalizedInteraction;
+  readonly normalized: NormalizedItem;
 }
 
 export interface FakeExtensionOptions {
@@ -230,7 +230,7 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
       return item.classification as Classification;
     },
 
-    normalize(item, who): NormalizedInteraction {
+    normalize(item, who): NormalizedItem {
       log.record('normalize', [item.id, who.accountId]);
       return item.normalized;
     },

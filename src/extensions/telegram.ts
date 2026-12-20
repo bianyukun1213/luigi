@@ -19,7 +19,7 @@ import type {
   ItemAvailability,
   LinkRef,
   LossWindow,
-  NormalizedInteraction,
+  NormalizedItem,
   PollBounds,
   PollContext,
   SiloExtension,
@@ -842,7 +842,7 @@ export function telegramClassify(
 export function telegramNormalize(
   item: TelegramItem,
   identity: SiloIdentity,
-): NormalizedInteraction {
+): NormalizedItem {
   void identity;
   if (item.kind === 'channel-post') {
     const post = item.post;
@@ -850,7 +850,7 @@ export function telegramNormalize(
       authorIdentity: `telegram:channel:${post.channelChatId}`,
       channelKey: `channel:${post.channelChatId}`,
       body: contentText(post),
-      siloUrl: channelPostUrl(post),
+      siloPermalink: channelPostUrl(post),
       publishedAt: new Date(post.date * 1_000),
       links: postLinks(post),
       isPublic: telegramInteractionIsPublic(),
@@ -887,7 +887,7 @@ export function telegramNormalize(
         }
       : {}),
     body: contentText(message),
-    siloUrl: messageUrl(message),
+    siloPermalink: messageUrl(message),
     publishedAt: new Date(message.date * 1_000),
     links,
     isPublic: telegramInteractionIsPublic(),

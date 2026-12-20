@@ -40,7 +40,7 @@ export interface TargetOptions {
    * Where the interaction happened on the silo. For a like or a boost this is
    * the copied post, so a mapping from it adds the own-site post it syndicates.
    */
-  readonly siloUrl?: string;
+  readonly siloPermalink?: string;
   /** The active syndication mappings to consult. */
   readonly mappings?: readonly TargetMapping[];
   /**
@@ -54,7 +54,7 @@ export interface TargetOptions {
 /**
  * The URLs a Webmention will be sent to: every link that lands on one of the
  * user's own sites and every own-site post an active syndication mapping
- * reaches from the interaction's silo URL or from a subject link (a reply-to
+ * reaches from the interaction's silo permalink or from a subject link (a reply-to
  * or quoted-post). One entry per distinct URL, ordered so the interaction's
  * subject comes first.
  *
@@ -95,8 +95,8 @@ export function computeTargets(
         triggerRoleByKey.set(key, role);
       }
     };
-    if (options.siloUrl !== undefined) {
-      noteTrigger(options.siloUrl, 'reply-to');
+    if (options.siloPermalink !== undefined) {
+      noteTrigger(options.siloPermalink, 'reply-to');
     }
     for (const link of links) {
       noteTrigger(link.url, link.role);

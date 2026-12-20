@@ -65,7 +65,7 @@ test('a poll records five interactions, one silo post, and stores the unclassifi
   assert.equal(poll.siloPosts, 1, 'siloPosts counts the silo post');
   assert.equal(interactions.length, 5, 'five interactions');
   assert.deepEqual(
-    interactions.map((record) => record.kind).sort(),
+    interactions.map((record) => record.type).sort(),
     ['bookmark-of', 'in-reply-to', 'like-of', 'mention-of', 'repost-of'],
   );
   assert.equal(siloPosts.length, 1, 'the silo post is stored in its own table');
@@ -478,7 +478,7 @@ test('a public interaction by the connected identity is recorded and delivered l
   assert.equal(poll.targetsCreated.length, 1);
   const stored = await w.repo.findInteractionBySiloItem(w.account.id, 'like-1');
   assert.ok(stored !== undefined);
-  assert.equal(stored.kind, 'like-of');
+  assert.equal(stored.type, 'like-of');
   assert.equal(stored.authorIdentity, '@alice@fake.example');
   const author = await w.repo.findAuthorByNativeId('fake', 'fake-alice');
   assert.ok(author !== undefined);

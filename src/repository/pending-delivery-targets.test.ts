@@ -57,7 +57,7 @@ async function createSourcePage(repo: Repository): Promise<string> {
   const interaction = await repo.createInteraction({
     siloAccountId: account.id,
     siloItemId: 'item-1',
-    kind: 'like-of',
+    type: 'like-of',
     authorIdentity: '@bob@fake.example',
     authorDisplayName: 'Bob B.',
     body: 'What a lovely post.',

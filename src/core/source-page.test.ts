@@ -46,7 +46,7 @@ test('each interaction type renders as its matching microformats2 property', () 
 
   for (const type of INTERACTION_TYPES) {
     const properties = propertiesOf(
-      renderSourcePage(view({ kind: type, targetUrls: ['https://own.example/post/1'] })),
+      renderSourcePage(view({ type, targetUrls: ['https://own.example/post/1'] })),
     );
 
     assert.deepEqual(
@@ -61,7 +61,7 @@ test('the page links every target, the second as a mention', () => {
   const properties = propertiesOf(
     renderSourcePage(
       view({
-        kind: 'like-of',
+        type: 'like-of',
         targetUrls: ['https://own.example/liked', 'https://own.example/also-mentioned'],
       }),
     ),
@@ -118,16 +118,16 @@ test('a tombstoned page reports gone and links no target', () => {
 });
 
 test('a live page with a usable silo permalink identifies and refreshes to it', () => {
-  const siloUrl = 'https://fake.example/@bob/123';
-  const html = renderSourcePage(view({ siloUrl }));
+  const siloPermalink = 'https://fake.example/@bob/123';
+  const html = renderSourcePage(view({ siloPermalink }));
   const properties = propertiesOf(html);
 
-  assert.deepEqual(properties.url, [siloUrl], 'the entry-level u-url is the silo permalink');
-  assert.equal(canonicalOf(html), siloUrl, 'canonical names the same preferred address');
-  assert.equal(refreshContentOf(html), `0;url=${siloUrl}`, 'the refresh has zero delay');
-  assert.equal(refreshDestinationOf(html), siloUrl);
+  assert.deepEqual(properties.url, [siloPermalink], 'the entry-level u-url is the silo permalink');
+  assert.equal(canonicalOf(html), siloPermalink, 'canonical names the same preferred address');
+  assert.equal(refreshContentOf(html), `0;url=${siloPermalink}`, 'the refresh has zero delay');
+  assert.equal(refreshDestinationOf(html), siloPermalink);
   assert.deepEqual(entryUrlAnchors(html), [
-    { href: siloUrl, rel: 'nofollow', text: 'fake.example' },
+    { href: siloPermalink, rel: 'nofollow', text: 'fake.example' },
   ]);
   assert.ok(html.includes('<meta name="robots" content="noindex">'));
 });
@@ -139,7 +139,7 @@ test('a usable silo permalink may be HTTP or HTTPS, is trimmed, and keeps its pa
     '  https://unreachable.invalid/@bob/123?x=1&y=%20+2#frag  ',
   ]) {
     const trimmedUrl = stored.trim();
-    const html = renderSourcePage(view({ siloUrl: stored }));
+    const html = renderSourcePage(view({ siloPermalink: stored }));
 
     assert.deepEqual(propertiesOf(html).url, [trimmedUrl], stored);
     assert.equal(canonicalOf(html), trimmedUrl, stored);
@@ -156,7 +156,7 @@ test('a stored destination that routes back to the same source page never refres
   const sourceUrl = 'https://luigi.example/blog/i/abc';
   const fallback = renderSourcePage(view({ sourceUrl }));
 
-  for (const siloUrl of [
+  for (const siloPermalink of [
     sourceUrl,
     `${sourceUrl}?x=1#frag`,
     'https://luigi.example/i/abc',
@@ -166,10 +166,10 @@ test('a stored destination that routes back to the same source page never refres
     'https://luigi.example/blog/i/%61bc',
     'https://luigi.example/i/a%62c',
   ]) {
-    const html = renderSourcePage(view({ sourceUrl, siloUrl }));
-    assert.equal(html, fallback, JSON.stringify(siloUrl));
-    assert.equal(refreshContentOf(html), undefined, JSON.stringify(siloUrl));
-    assert.equal(canonicalOf(html), sourceUrl, JSON.stringify(siloUrl));
+    const html = renderSourcePage(view({ sourceUrl, siloPermalink }));
+    assert.equal(html, fallback, JSON.stringify(siloPermalink));
+    assert.equal(refreshContentOf(html), undefined, JSON.stringify(siloPermalink));
+    assert.equal(canonicalOf(html), sourceUrl, JSON.stringify(siloPermalink));
   }
 });
 
@@ -177,13 +177,13 @@ test('percent-encoded opaque-id routes are the same source page', () => {
   const sourceUrl = 'https://luigi.example/i/abc';
   const fallback = renderSourcePage(view({ sourceUrl }));
 
-  for (const siloUrl of [
+  for (const siloPermalink of [
     'https://luigi.example/i/%61bc',
     'https://luigi.example/i/a%62c',
     'https://luigi.example/i/%61%62%63',
     'https://luigi.example/i/%61bc?x=1#frag',
   ]) {
-    assert.equal(renderSourcePage(view({ sourceUrl, siloUrl })), fallback, siloUrl);
+    assert.equal(renderSourcePage(view({ sourceUrl, siloPermalink })), fallback, siloPermalink);
   }
 });
 
@@ -199,64 +199,64 @@ test('ambiguous stored addresses whose browser resolution differs from standalon
     [rootSource, 'https:/i/other'],
   ];
 
-  for (const [sourceUrl, siloUrl] of cases) {
-    const html = renderSourcePage(view({ sourceUrl, siloUrl }));
-    assert.equal(html, renderSourcePage(view({ sourceUrl })), `${siloUrl} against ${sourceUrl}`);
-    assert.equal(refreshContentOf(html), undefined, `${siloUrl} against ${sourceUrl}`);
+  for (const [sourceUrl, siloPermalink] of cases) {
+    const html = renderSourcePage(view({ sourceUrl, siloPermalink }));
+    assert.equal(html, renderSourcePage(view({ sourceUrl })), `${siloPermalink} against ${sourceUrl}`);
+    assert.equal(refreshContentOf(html), undefined, `${siloPermalink} against ${sourceUrl}`);
   }
 });
 
 test('third-party and other-page destinations that happen to resemble the source route stay usable', () => {
   const sourceUrl = 'https://luigi.example/blog/i/abc';
 
-  for (const siloUrl of [
+  for (const siloPermalink of [
     'https://fake.example/i/abc',
     'https://luigi.example/i/other',
     'https://luigi.example/blog/i/other',
     'https://luigi.example/other/i/abc',
     'https://luigi.example/@bob/1',
   ]) {
-    const html = renderSourcePage(view({ sourceUrl, siloUrl }));
-    assert.equal(refreshDestinationOf(html), siloUrl, siloUrl);
-    assert.equal(canonicalOf(html), siloUrl, siloUrl);
-    assert.deepEqual(propertiesOf(html).url, [siloUrl], siloUrl);
+    const html = renderSourcePage(view({ sourceUrl, siloPermalink }));
+    assert.equal(refreshDestinationOf(html), siloPermalink, siloPermalink);
+    assert.equal(canonicalOf(html), siloPermalink, siloPermalink);
+    assert.deepEqual(propertiesOf(html).url, [siloPermalink], siloPermalink);
   }
 });
 
 test('a same-host destination on another port or scheme is usable when its path matches the source route', () => {
   const sourceUrl = 'https://luigi.example/i/abc';
 
-  for (const siloUrl of [
+  for (const siloPermalink of [
     'http://luigi.example/i/abc',
     'https://luigi.example:8443/i/abc',
     'http://luigi.example:8443/i/abc',
   ]) {
-    const html = renderSourcePage(view({ sourceUrl, siloUrl }));
-    assert.equal(canonicalOf(html), siloUrl, siloUrl);
-    assert.equal(refreshDestinationOf(html), siloUrl, siloUrl);
+    const html = renderSourcePage(view({ sourceUrl, siloPermalink }));
+    assert.equal(canonicalOf(html), siloPermalink, siloPermalink);
+    assert.equal(refreshDestinationOf(html), siloPermalink, siloPermalink);
     assert.deepEqual(entryUrlAnchors(html), [
-      { href: siloUrl, rel: 'nofollow', text: new URL(siloUrl).host },
-    ], siloUrl);
+      { href: siloPermalink, rel: 'nofollow', text: new URL(siloPermalink).host },
+    ], siloPermalink);
   }
 });
 
 test('a silo permalink is escaped in link, canonical, and refresh contexts without changing the value a parser reads back', () => {
-  const siloUrl = 'https://fake.example/@bob/1?q="><script>alert(1)</script>&x=1';
-  const escaped = siloUrl
+  const siloPermalink = 'https://fake.example/@bob/1?q="><script>alert(1)</script>&x=1';
+  const escaped = siloPermalink
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
-  const html = renderSourcePage(view({ siloUrl }));
+  const html = renderSourcePage(view({ siloPermalink }));
 
   assert.equal(html.includes('<script>'), false, 'no silo-controlled string becomes markup');
-  assert.equal(canonicalOf(html), siloUrl);
-  assert.equal(refreshDestinationOf(html), siloUrl);
+  assert.equal(canonicalOf(html), siloPermalink);
+  assert.equal(refreshDestinationOf(html), siloPermalink);
   assert.ok(html.includes(`<link rel="canonical" href="${escaped}">`));
   assert.ok(html.includes(`<meta http-equiv="refresh" content="0;url=${escaped}">`));
   assert.ok(html.includes(`href="${escaped}" rel="nofollow">fake.example</a>`));
   assert.deepEqual(entryUrlAnchors(html), [
-    { href: siloUrl, rel: 'nofollow', text: 'fake.example' },
+    { href: siloPermalink, rel: 'nofollow', text: 'fake.example' },
   ]);
 });
 
@@ -284,44 +284,44 @@ test('a missing or unusable stored silo address falls back to the self-identifyi
     'https://luigi.example:443/i/7fK2pQ9vLmZ0aB1cD3eF4g',
   ];
 
-  for (const siloUrl of unusable) {
-    const html = renderSourcePage(view({ siloUrl }));
-    assert.equal(html, fallback, JSON.stringify(siloUrl));
-    assert.equal(refreshContentOf(html), undefined, JSON.stringify(siloUrl));
-    assert.equal(canonicalOf(html), SOURCE_URL, JSON.stringify(siloUrl));
-    assert.deepEqual(propertiesOf(html).url, [SOURCE_URL], JSON.stringify(siloUrl));
+  for (const siloPermalink of unusable) {
+    const html = renderSourcePage(view({ siloPermalink }));
+    assert.equal(html, fallback, JSON.stringify(siloPermalink));
+    assert.equal(refreshContentOf(html), undefined, JSON.stringify(siloPermalink));
+    assert.equal(canonicalOf(html), SOURCE_URL, JSON.stringify(siloPermalink));
+    assert.deepEqual(propertiesOf(html).url, [SOURCE_URL], JSON.stringify(siloPermalink));
     assert.deepEqual(
       entryUrlAnchors(html),
       [{ href: SOURCE_URL, rel: undefined, text: 'luigi.example' }],
-      JSON.stringify(siloUrl),
+      JSON.stringify(siloPermalink),
     );
-    assert.equal(html.includes('Happened on'), false, JSON.stringify(siloUrl));
+    assert.equal(html.includes('Happened on'), false, JSON.stringify(siloPermalink));
   }
 });
 
 test('every interaction type and a targetless live page identify and refresh to the silo permalink', () => {
-  const siloUrl = 'https://fake.example/@bob/77?x=1#frag';
-  const cases: { kind: InteractionType; targetUrls: string[] }[] = [
-    ...INTERACTION_TYPES.map((kind) => ({ kind, targetUrls: ['https://own.example/post/1'] })),
-    { kind: 'in-reply-to', targetUrls: [] },
+  const siloPermalink = 'https://fake.example/@bob/77?x=1#frag';
+  const cases: { type: InteractionType; targetUrls: string[] }[] = [
+    ...INTERACTION_TYPES.map((type) => ({ type, targetUrls: ['https://own.example/post/1'] })),
+    { type: 'in-reply-to', targetUrls: [] },
   ];
 
-  for (const { kind, targetUrls } of cases) {
-    const html = renderSourcePage(view({ kind, targetUrls, siloUrl }));
+  for (const { type, targetUrls } of cases) {
+    const html = renderSourcePage(view({ type, targetUrls, siloPermalink }));
     const properties = propertiesOf(html);
-    assert.deepEqual(properties.url, [siloUrl], kind);
-    assert.equal(canonicalOf(html), siloUrl, kind);
-    assert.equal(refreshDestinationOf(html), siloUrl, kind);
+    assert.deepEqual(properties.url, [siloPermalink], type);
+    assert.equal(canonicalOf(html), siloPermalink, type);
+    assert.equal(refreshDestinationOf(html), siloPermalink, type);
     if (targetUrls.length === 0) {
-      assert.equal(properties['in-reply-to'], undefined, kind);
-      assert.ok(html.includes('This interaction names no page on your own sites.'), kind);
+      assert.equal(properties['in-reply-to'], undefined, type);
+      assert.ok(html.includes('This interaction names no page on your own sites.'), type);
     }
   }
 });
 
 test('a tombstone never refreshes to or links a usable stored silo permalink', () => {
-  const siloUrl = 'https://fake.example/@bob/123';
-  const tombstone = renderSourcePage(view({ state: 'tombstone', siloUrl }));
+  const siloPermalink = 'https://fake.example/@bob/123';
+  const tombstone = renderSourcePage(view({ state: 'tombstone', siloPermalink }));
 
   assert.equal(
     tombstone,
@@ -331,7 +331,7 @@ test('a tombstone never refreshes to or links a usable stored silo permalink', (
   assert.equal(refreshContentOf(tombstone), undefined);
   assert.equal(canonicalOf(tombstone), SOURCE_URL);
   assert.deepEqual(propertiesOf(tombstone).url, [SOURCE_URL]);
-  assert.equal(tombstone.includes(siloUrl), false, 'no silo link or host text appears');
+  assert.equal(tombstone.includes(siloPermalink), false, 'no silo link or host text appears');
   assert.equal(tombstone.includes('@bob/123'), false);
   assert.deepEqual(entryUrlAnchors(tombstone), [
     { href: SOURCE_URL, rel: undefined, text: 'luigi.example' },
@@ -515,20 +515,20 @@ test('a profile change produces a different ETag over the exact rendered bytes',
 
 test('exact target links and existing h-entry properties survive a profile', () => {
   const awkward = 'https://own.example/a?x=1&y=%20+2#frag';
-  const siloUrl = 'https://fake.example/@bob/123';
+  const siloPermalink = 'https://fake.example/@bob/123';
   const html = renderSourcePage(
     view({
       authorDisplayName: 'Bob',
       authorHandle: '@bob',
       authorProfileUrl: 'https://fake.example/@bob',
       targetUrls: [awkward],
-      siloUrl,
+      siloPermalink,
     }),
   );
   const properties = propertiesOf(html);
 
   assert.deepEqual(properties['in-reply-to'], [awkward]);
-  assert.deepEqual(properties.url, [siloUrl]);
+  assert.deepEqual(properties.url, [siloPermalink]);
   assert.deepEqual(properties.published, ['2026-02-03T04:05:06.000Z']);
   assert.deepEqual(authorPropertiesOf(html).url, ['https://fake.example/@bob']);
   assert.equal(titleOf(html), 'Interaction from Bob');
@@ -542,9 +542,9 @@ test('exact target links and existing h-entry properties survive a profile', () 
 
 test('the ETag follows the final bytes when the stored silo address changes the page form', () => {
   const fallback = renderSourcePage(view());
-  const firstSilo = renderSourcePage(view({ siloUrl: 'https://fake.example/@bob/1' }));
-  const secondSilo = renderSourcePage(view({ siloUrl: 'https://fake.example/@bob/2' }));
-  const sameTrimmed = renderSourcePage(view({ siloUrl: '  https://fake.example/@bob/1  ' }));
+  const firstSilo = renderSourcePage(view({ siloPermalink: 'https://fake.example/@bob/1' }));
+  const secondSilo = renderSourcePage(view({ siloPermalink: 'https://fake.example/@bob/2' }));
+  const sameTrimmed = renderSourcePage(view({ siloPermalink: '  https://fake.example/@bob/1  ' }));
 
   assert.notEqual(firstSilo, fallback);
   assert.notEqual(sourcePageEtag(firstSilo), sourcePageEtag(fallback));

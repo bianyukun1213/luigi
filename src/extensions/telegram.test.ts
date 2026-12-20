@@ -927,7 +927,7 @@ test('a direct comment normalizes as a reply to the channel post links while nes
   assert.ok(channelPost !== undefined);
   assert.equal(extension.classify(channelPost.item, identity), 'silo-post');
   assert.equal(
-    extension.normalize(channelPost.item, identity).siloUrl,
+    extension.normalize(channelPost.item, identity).siloPermalink,
     'https://t.me/own_channel/10',
   );
 
@@ -1671,9 +1671,9 @@ test('a mixed Telegram poll records and delivers direct comments by any author w
   const interaction = interactions.find((entry) => entry.siloItemId === 'comment:-1002222:501');
   const botInteraction = interactions.find((entry) => entry.siloItemId === 'comment:-1002222:503');
   assert.ok(interaction !== undefined && botInteraction !== undefined);
-  assert.equal(interaction.kind, 'in-reply-to');
+  assert.equal(interaction.type, 'in-reply-to');
   assert.equal(interaction.authorIdentity, 'telegram:501');
-  assert.equal(botInteraction.kind, 'in-reply-to');
+  assert.equal(botInteraction.type, 'in-reply-to');
   assert.equal(botInteraction.authorIdentity, 'telegram:900');
   assert.equal(botInteraction.body, 'A direct reply written by the bot itself.');
   const humanAuthor = await repo.findAuthorByNativeId('telegram', '501');
@@ -1814,7 +1814,7 @@ test('Telegram admits direct bot-authored comments with text, caption or no cont
     ['comment:-1002222:508', ''],
   ]);
   for (const interaction of interactions) {
-    assert.equal(interaction.kind, 'in-reply-to');
+    assert.equal(interaction.type, 'in-reply-to');
     assert.equal(interaction.authorIdentity, 'telegram:900');
     assert.equal(interaction.authorId, author.id);
     assert.equal(interaction.body, expectedBodies.get(interaction.siloItemId));
@@ -1899,7 +1899,7 @@ test('a bot-authored Telegram direct comment resolves the bot avatar through the
     ['comment:-1002222:503', 'comment:-1002222:504', 'comment:-1002222:508'],
   );
   for (const interaction of interactions) {
-    assert.equal(interaction.kind, 'in-reply-to');
+    assert.equal(interaction.type, 'in-reply-to');
     assert.equal(interaction.authorIdentity, 'telegram:900');
     assert.equal(interaction.authorId, botAuthor.id);
   }
@@ -1998,7 +1998,7 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
   const secondChannelBot = admissions.find((entry) => entry.siloItemId === 'comment:-1002222:520');
   assert.ok(secondChannelBot !== undefined);
   assert.equal(secondChannelBot.authorIdentity, 'telegram:900');
-  assert.equal(secondChannelBot.kind, 'in-reply-to');
+  assert.equal(secondChannelBot.type, 'in-reply-to');
   const secondChannelBotPage = await repo.findSourcePageByInteraction(secondChannelBot.id);
   assert.ok(secondChannelBotPage !== undefined);
   assert.deepEqual(
@@ -4549,7 +4549,7 @@ test('a Telegram image-only comment becomes an in-reply-to interaction with an e
     'comment:-1002222:610',
   );
   assert.ok(interaction !== undefined);
-  assert.equal(interaction.kind, 'in-reply-to');
+  assert.equal(interaction.type, 'in-reply-to');
   assert.equal(interaction.body, '');
   assert.deepEqual(interaction.links, [
     { url: 'https://t.me/own_channel/10', role: 'reply-to' },
@@ -4590,7 +4590,7 @@ test('a Telegram image-only comment becomes an in-reply-to interaction with an e
   );
   assert.ok(updated !== undefined);
   assert.equal(updated.id, interaction.id);
-  assert.equal(updated.kind, 'in-reply-to');
+  assert.equal(updated.type, 'in-reply-to');
   assert.equal(updated.body, editedText);
   assert.deepEqual(updated.links, [
     { url: 'https://t.me/own_channel/10', role: 'reply-to' },
@@ -4656,7 +4656,7 @@ test('polling a Telegram photo-only comment records an in-reply-to interaction w
 
   const interaction = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:601');
   assert.ok(interaction !== undefined);
-  assert.equal(interaction.kind, 'in-reply-to');
+  assert.equal(interaction.type, 'in-reply-to');
   assert.equal(interaction.body, '');
   assert.deepEqual(interaction.links, [
     { url: 'https://t.me/own_channel/11', role: 'reply-to' },
@@ -4720,7 +4720,7 @@ test('a captioned Telegram photo comment renders its caption as the source page 
   assert.equal(poll.suppressed, 0);
   const interaction = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:601');
   assert.ok(interaction !== undefined);
-  assert.equal(interaction.kind, 'in-reply-to');
+  assert.equal(interaction.type, 'in-reply-to');
   assert.equal(interaction.body, caption);
   assert.deepEqual(interaction.links, [
     { url: 'https://t.me/own_channel/10', role: 'reply-to' },
@@ -4854,7 +4854,7 @@ test('a Telegram image-only comment becomes an interaction while nested and thre
     'comment:-1002222:601',
   );
   assert.ok(imageInteraction !== undefined);
-  assert.equal(imageInteraction.kind, 'in-reply-to');
+  assert.equal(imageInteraction.type, 'in-reply-to');
   assert.equal(imageInteraction.body, '');
   const dropLogs = logger.entries.filter(
     (entry) => entry.message === 'item classified as nothing',

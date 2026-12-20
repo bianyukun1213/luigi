@@ -19,7 +19,7 @@ import type {
   FetchResult,
   ItemAvailability,
   LinkRef,
-  NormalizedInteraction,
+  NormalizedItem,
   PollBounds,
   RedirectAuthorization,
   SiloExtension,
@@ -628,7 +628,7 @@ function isAvatarCandidate(item: MastodonItem, identity: SiloIdentity): boolean 
 export function mastodonNormalize(
   item: MastodonItem,
   identity: SiloIdentity,
-): NormalizedInteraction {
+): NormalizedItem {
   const accountHost = hostFromIdentity(identity, 'localhost');
   const instanceBase = baseFromIdentity(identity, accountHost);
   if (item.kind === 'favourite' || item.kind === 'reblog') {
@@ -637,7 +637,7 @@ export function mastodonNormalize(
       authorNativeId: mastodonAuthorNativeId(item.actor, accountHost),
       authorProfile: withAvatar(mastodonAuthorProfile(item.actor, accountHost), item.avatar),
       body: '',
-      siloUrl: statusUrl(item.status, instanceBase),
+      siloPermalink: statusUrl(item.status, instanceBase),
       publishedAt: new Date(item.status.created_at),
       links: statusLinks(item.status, 'in-body'),
       isPublic: isPublicStatus(item.status),
@@ -668,7 +668,7 @@ export function mastodonNormalize(
       item.avatar,
     ),
     body: statusText(item.status),
-    siloUrl: statusUrl(item.status, instanceBase),
+    siloPermalink: statusUrl(item.status, instanceBase),
     publishedAt: new Date(item.status.created_at),
     links,
     isPublic: isPublicStatus(item.status),

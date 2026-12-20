@@ -10,7 +10,7 @@ import { sameAuthorProfileValues } from '../core/author-profile.ts';
 import type { AuthorProfileValues } from '../core/author-profile.ts';
 import { normalizedAuthorRefreshState } from '../core/author-refresh.ts';
 import type { AuthorRefreshState } from '../core/author-refresh.ts';
-import { INTERACTION_KINDS } from '../core/interaction-types.ts';
+import { INTERACTION_TYPES } from '../core/interaction-types.ts';
 import { parseLossWindow } from '../core/loss-windows.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
@@ -541,7 +541,7 @@ export class SqliteRepository implements Repository {
             id,
             interaction.siloAccountId,
             interaction.siloItemId,
-            interaction.kind,
+            interaction.type,
             interaction.authorIdentity,
             bindText(interaction.authorId),
             bindText(interaction.authorDisplayName),
@@ -550,7 +550,7 @@ export class SqliteRepository implements Repository {
             bindText(interaction.authorAvatarUrl),
             interaction.avatarVersion ?? 0,
             interaction.body,
-            bindText(interaction.siloUrl),
+            bindText(interaction.siloPermalink),
             toEpoch(interaction.publishedAt),
             bindJson(interaction.links),
             interaction.contentHash,
@@ -611,7 +611,7 @@ export class SqliteRepository implements Repository {
         .run(
           interaction.siloAccountId,
           interaction.siloItemId,
-          interaction.kind,
+          interaction.type,
           interaction.authorIdentity,
           bindText(interaction.authorId),
           bindText(interaction.authorDisplayName),
@@ -620,7 +620,7 @@ export class SqliteRepository implements Repository {
           bindText(interaction.authorAvatarUrl),
           interaction.avatarVersion,
           interaction.body,
-          bindText(interaction.siloUrl),
+          bindText(interaction.siloPermalink),
           toEpoch(interaction.publishedAt),
           bindJson(interaction.links),
           interaction.contentHash,
@@ -1508,7 +1508,7 @@ function toInteraction(row: Row): InteractionRecord {
     id: textAt(row, 'id'),
     siloAccountId: textAt(row, 'silo_account_id'),
     siloItemId: textAt(row, 'silo_item_id'),
-    kind: oneOfAt(row, 'type', INTERACTION_KINDS),
+    type: oneOfAt(row, 'type', INTERACTION_TYPES),
     authorIdentity: textAt(row, 'author_identity'),
     ...(authorId === undefined ? {} : { authorId }),
     ...(authorDisplayName === undefined ? {} : { authorDisplayName }),
@@ -1517,7 +1517,7 @@ function toInteraction(row: Row): InteractionRecord {
     ...(authorAvatarUrl === undefined ? {} : { authorAvatarUrl }),
     avatarVersion: integerAt(row, 'avatar_version'),
     body: textAt(row, 'body'),
-    siloUrl: optionalTextAt(row, 'silo_permalink'),
+    siloPermalink: optionalTextAt(row, 'silo_permalink'),
     publishedAt: instantAt(row, 'published_at'),
     links: jsonAt<LinkRef[]>(row, 'links_json'),
     contentHash: textAt(row, 'content_hash'),

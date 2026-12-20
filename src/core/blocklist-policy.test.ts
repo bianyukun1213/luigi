@@ -100,7 +100,7 @@ test('a blocked author in a blocked channel produces no interaction, source page
   assert.equal(fields(refused)['authorIdentity'], BOB);
   assert.equal(fields(refused)['channelScope'], 'fake:channel:ops');
   assert.equal(fields(refused)['reason'], 'author is blocklisted for this channel');
-  assert.equal(fields(refused)['kind'], 'like-of');
+  assert.equal(fields(refused)['type'], 'like-of');
 });
 
 test('the same author still propagates in another channel scope or another extension scope', async () => {

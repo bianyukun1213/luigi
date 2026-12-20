@@ -147,7 +147,7 @@ test('a feed discovered through rel=feed fills the mapping store, and an existin
 
   const w = await walkthrough({ ownSites: ['localhost'] });
   w.extension.setItems([
-    item({ id: 'like-1', classified: 'like-of', siloUrl: COPY_1, links: [] }),
+    item({ id: 'like-1', classified: 'like-of', siloPermalink: COPY_1, links: [] }),
   ]);
   const before = await w.pipeline.recordPoll(w.account.id);
   assert.equal(before.targetsCreated.length, 0, 'the like carries no link to the own site');
@@ -519,7 +519,7 @@ test('a changed permalink mapping is updated, and a mapping that disappears stop
   await crawler.run();
 
   w.extension.setItems([
-    item({ id: 'like-1', classified: 'like-of', siloUrl: COPY_1, links: [] }),
+    item({ id: 'like-1', classified: 'like-of', siloPermalink: COPY_1, links: [] }),
   ]);
   await w.pipeline.recordPoll(w.account.id);
   const [interactionBefore] = await w.repo.listInteractions(w.account.id);

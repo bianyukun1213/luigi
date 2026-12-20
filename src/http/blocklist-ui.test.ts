@@ -867,7 +867,7 @@ test('the existing add and remove forms block the connected account own author i
   const recorded = await started.service.repository.listInteractions(account.id);
   assert.equal(recorded.length, 1);
   assert.equal(recorded[0]?.authorIdentity, selfAuthor);
-  assert.equal(recorded[0]?.kind, 'in-reply-to');
+  assert.equal(recorded[0]?.type, 'in-reply-to');
   assert.equal(
     started.service.pipeline.examinedWithoutWebmention().some((entry) => entry.siloItemId === 'self-reply-2'),
     false,

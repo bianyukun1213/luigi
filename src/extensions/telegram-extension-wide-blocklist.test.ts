@@ -522,8 +522,10 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
   const refusalLogs = first.logger.entries.filter(
     (entry) => entry.message === 'interaction produces no Webmention',
   );
-  const refusedLogFor = (siloUrl: string) =>
-    refusalLogs.find((entry) => String(fields(entry)['siloUrl'] ?? '').endsWith(siloUrl));
+  const refusedLogFor = (siloPermalink: string) =>
+    refusalLogs.find((entry) =>
+      String(fields(entry)['siloPermalink'] ?? '').endsWith(siloPermalink),
+    );
   const bobInARefusalLog = refusedLogFor('/503');
   assert.ok(bobInARefusalLog !== undefined, 'a refusal log for BOB in channel A');
   assert.equal(fields(bobInARefusalLog)['channelScope'], SCOPE_A);

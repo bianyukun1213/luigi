@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { countingIds } from '../fixtures/harness.ts';
-import { INTERACTION_KINDS } from '../core/interaction-types.ts';
+import { INTERACTION_TYPES } from '../core/interaction-types.ts';
 import type { InteractionRecord, Repository } from './interface.ts';
 import { DELIVERY_STATES } from './interface.ts';
 import { InMemoryRepository } from './memory.ts';
@@ -233,21 +233,21 @@ test('the schema accepts every interaction type and delivery state the core decl
   // The schema spells these out; this is what keeps the schema and the core's
   // closed vocabularies from drifting apart.
   const recorded: InteractionRecord[] = [];
-  for (const kind of INTERACTION_KINDS) {
+  for (const type of INTERACTION_TYPES) {
     recorded.push(
       await repo.createInteraction({
         siloAccountId: account.id,
-        siloItemId: `item-${kind}`,
-        kind,
+        siloItemId: `item-${type}`,
+        type,
         authorIdentity: '@bob@fake.example',
-        body: `A ${kind}.`,
+        body: `A ${type}.`,
         publishedAt: new Date('2026-01-01T00:00:00.000Z'),
         links: [],
-        contentHash: `hash-${kind}`,
+        contentHash: `hash-${type}`,
       }),
     );
   }
-  assert.equal((await repo.listInteractions(account.id)).length, INTERACTION_KINDS.length);
+  assert.equal((await repo.listInteractions(account.id)).length, INTERACTION_TYPES.length);
 
   const first = recorded[0];
   assert.ok(first !== undefined);
@@ -321,7 +321,7 @@ async function refusals(repo: Repository): Promise<string[]> {
   };
   const interactionFields = {
     siloItemId: 'like-1',
-    kind: 'like-of',
+    type: 'like-of',
     authorIdentity: '@bob@fake.example',
     body: 'What a lovely post.',
     publishedAt: now,
@@ -405,7 +405,7 @@ test('two writes issued at the same time both commit', async (t) => {
       await repo.createInteraction({
         siloAccountId: account.id,
         siloItemId: 'reply-1',
-        kind: 'in-reply-to',
+        type: 'in-reply-to',
         authorIdentity: '@bob@fake.example',
         body: 'I disagree, slightly.',
         publishedAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -491,7 +491,7 @@ test('both implementations round-trip the nullable author profile and clear it w
     const created = await repo.createInteraction({
       siloAccountId: account.id,
       siloItemId: 'reply-1',
-      kind: 'in-reply-to',
+      type: 'in-reply-to',
       authorIdentity: '@bob@fake.example',
       body: 'A reply.',
       publishedAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -540,7 +540,7 @@ test('a profile snapshot survives closing and reopening a real database', async 
   const created = await first.createInteraction({
     siloAccountId: account.id,
     siloItemId: 'reply-1',
-    kind: 'in-reply-to',
+    type: 'in-reply-to',
     authorIdentity: '@bob@fake.example',
     body: 'A reply.',
     publishedAt: new Date('2026-01-01T00:00:00.000Z'),

@@ -74,7 +74,7 @@ async function createInteraction(
   const interaction = await backend.repo.createInteraction({
     siloAccountId,
     siloItemId: itemId,
-    kind: 'in-reply-to',
+    type: 'in-reply-to',
     authorIdentity: authorId === undefined ? '@bob@fake.example' : 'fake:instance.example:2',
     ...(authorId === undefined ? {} : { authorId }),
     authorDisplayName: 'Bob B.',
