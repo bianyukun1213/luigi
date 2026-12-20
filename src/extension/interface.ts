@@ -682,6 +682,17 @@ export interface SiloExtension<Item> {
   /** URL to the silo's own stable id. Returns null when the URL is not this silo's. */
   canonicalizeSiloUrl(url: string, identity: SiloIdentity): SiloItemId | null;
 
+  /**
+   * Optional link wrapper expansion (ADR-0033). Pure, synchronous and
+   * network-free: return the link destination for a silo-published URL this
+   * silo recognizes as a link wrapper, or `null` for every other URL. The core
+   * binds the connected account's identity and calls this for every `LinkRef`
+   * before own-site matching. An absent method and a `null` return both use the
+   * published URL unchanged. Stored links and mapping trigger comparison keep
+   * the published URL; only the direct own-site candidate uses the destination.
+   */
+  expandLinkUrl?(url: string, identity: SiloIdentity): string | null;
+
   /** Map a silo HTTP status onto a lifecycle verb. */
   classifyError(error: unknown): ErrorDisposition;
 }
