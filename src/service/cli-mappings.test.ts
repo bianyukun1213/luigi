@@ -111,9 +111,9 @@ test('import-mappings reads a local batch file and writes the mappings through t
     file,
     JSON.stringify({
       mappings: [
-        { siloUrl: COPY, ownSiteUrl: OWN_POST },
-        { siloUrl: COPY, ownSiteUrl: OWN_POST },
-        { siloUrl: OTHER_COPY, ownSiteUrl: OWN_POST },
+        { siloCopyUrl: COPY, ownSiteUrl: OWN_POST },
+        { siloCopyUrl: COPY, ownSiteUrl: OWN_POST },
+        { siloCopyUrl: OTHER_COPY, ownSiteUrl: OWN_POST },
       ],
     }),
     'utf8',
@@ -128,7 +128,7 @@ test('import-mappings reads a local batch file and writes the mappings through t
   let mappings = await service.repository.listSyndicationMappings({ activeOnly: true });
   assert.equal(mappings.length, 2, 'the repeated pair resolved to one mapping');
   assert.deepEqual(
-    mappings.map((mapping) => mapping.siloUrl).sort(),
+    mappings.map((mapping) => mapping.siloCopyUrl).sort(),
     [COPY, OTHER_COPY].sort(),
   );
   assert.ok(mappings.every((mapping) => mapping.manual && mapping.ownSiteUrl === OWN_POST));
@@ -146,7 +146,7 @@ test('a malformed mapping import is reported with the offending field and import
   const { service, clientConfigPath, directory } = await startConfigured(t);
   // Start with one good mapping so "nothing" really means unchanged.
   const goodFile = join(directory, 'good.json');
-  writeFileSync(goodFile, JSON.stringify([{ siloUrl: COPY, ownSiteUrl: OWN_POST }]), 'utf8');
+  writeFileSync(goodFile, JSON.stringify([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]), 'utf8');
   const good = await cli(['import-mappings', goodFile, '--config', clientConfigPath], {
     cwd: directory,
   });
@@ -157,8 +157,8 @@ test('a malformed mapping import is reported with the offending field and import
     badFile,
     JSON.stringify({
       mappings: [
-        { siloUrl: OTHER_COPY, ownSiteUrl: OWN_POST },
-        { siloUrl: OTHER_COPY, ownSiteUrl: 'not a url' },
+        { siloCopyUrl: OTHER_COPY, ownSiteUrl: OWN_POST },
+        { siloCopyUrl: OTHER_COPY, ownSiteUrl: 'not a url' },
       ],
     }),
     'utf8',
@@ -171,7 +171,7 @@ test('a malformed mapping import is reported with the offending field and import
   assert.match(goodPairInserted.stderr, /mapping 2[\s\S]*ownSiteUrl/);
   let mappings = await service.repository.listSyndicationMappings();
   assert.equal(mappings.length, 1, 'no valid-looking prefix of the malformed batch was imported');
-  assert.equal(mappings[0]?.siloUrl, COPY, 'the earlier good mapping is the only one present');
+  assert.equal(mappings[0]?.siloCopyUrl, COPY, 'the earlier good mapping is the only one present');
 
   const notJson = join(directory, 'not-json.json');
   writeFileSync(notJson, '{ nope', 'utf8');
@@ -188,7 +188,7 @@ test('the admin import route validates the whole batch and rejects an unauthenti
   const { service } = await startConfigured(t);
   const base = `http://127.0.0.1:${service.address.port}`;
   const route = `${base}/admin/api/mappings/import`;
-  const validBody = { mappings: [{ siloUrl: COPY, ownSiteUrl: OWN_POST }] };
+  const validBody = { mappings: [{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }] };
 
   const unauthenticated = await fetch(route, {
     method: 'POST',
@@ -206,8 +206,8 @@ test('the admin import route validates the whole batch and rejects an unauthenti
     },
     body: JSON.stringify({
       mappings: [
-        { siloUrl: OTHER_COPY, ownSiteUrl: OWN_POST },
-        { siloUrl: OTHER_COPY, ownSiteUrl: 'mailto:alice@own.example' },
+        { siloCopyUrl: OTHER_COPY, ownSiteUrl: OWN_POST },
+        { siloCopyUrl: OTHER_COPY, ownSiteUrl: 'mailto:alice@own.example' },
       ],
     }),
   });
@@ -229,6 +229,64 @@ test('the admin import route validates the whole batch and rejects an unauthenti
   });
   assert.equal(accepted.status, 200);
   assert.equal((await service.repository.listSyndicationMappings()).length, 1);
+});
+
+test('the mappings admin API returns siloCopyUrl and rejects the retired siloUrl import key', async (t) => {
+  const { service } = await startConfigured(t);
+  const base = `http://127.0.0.1:${service.address.port}`;
+  const auth = {
+    authorization: `Bearer ${ADMIN_TOKEN}`,
+    'content-type': 'application/json',
+  };
+  const imported = await fetch(`${base}/admin/api/mappings/import`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ mappings: [{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }] }),
+  });
+  assert.equal(imported.status, 200);
+
+  const listed = await fetch(`${base}/admin/api/mappings`, {
+    headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+  });
+  assert.equal(listed.status, 200);
+  const body = (await listed.json()) as { mappings: Array<Record<string, unknown>> };
+  assert.equal(body.mappings.length, 1);
+  assert.equal(body.mappings[0]?.['siloCopyUrl'], COPY);
+  assert.equal(body.mappings[0]?.['ownSiteUrl'], OWN_POST);
+  assert.equal(Object.hasOwn(body.mappings[0] ?? {}, 'siloUrl'), false);
+
+  const bare = await fetch(`${base}/admin/api/mappings/import`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify([{ siloCopyUrl: OTHER_COPY, ownSiteUrl: OWN_POST }]),
+  });
+  assert.equal(bare.status, 200, 'a bare array of mapping pairs is accepted');
+  assert.equal((await service.repository.listSyndicationMappings()).length, 2);
+
+  const legacy = await fetch(`${base}/admin/api/mappings/import`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify([{ siloUrl: OTHER_COPY, ownSiteUrl: OWN_POST }]),
+  });
+  assert.equal(legacy.status, 400);
+  const failure = (await legacy.json()) as { error: string };
+  assert.match(failure.error, /mapping 1/);
+  assert.match(failure.error, /siloCopyUrl/);
+  assert.equal((await service.repository.listSyndicationMappings()).length, 2);
+  assert.deepEqual(
+    (await service.repository.listSyndicationMappings()).map((mapping) => mapping.siloCopyUrl).sort(),
+    [COPY, OTHER_COPY].sort(),
+    'the rejected legacy batch wrote nothing',
+  );
+});
+
+test('the CLI help names the mapping import fields siloCopyUrl and ownSiteUrl', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-help-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const result = await cli(['--help'], { cwd: directory });
+  assert.equal(result.code, 0, result.stderr);
+  assert.ok(result.stdout.includes('{siloCopyUrl, ownSiteUrl}'), result.stdout);
+  assert.equal(result.stdout.includes('{siloUrl, ownSiteUrl}'), false);
 });
 
 test('import-mappings with the service not running exits non-zero and names the service', async (t) => {
@@ -257,7 +315,7 @@ test('import-mappings with the service not running exits non-zero and names the 
     'utf8',
   );
   const file = join(directory, 'mappings.json');
-  writeFileSync(file, JSON.stringify({ mappings: [{ siloUrl: COPY, ownSiteUrl: OWN_POST }] }), 'utf8');
+  writeFileSync(file, JSON.stringify({ mappings: [{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }] }), 'utf8');
 
   const result = await cli(['import-mappings', file, '--config', configPath], { cwd: directory });
   assert.equal(result.code, 1);

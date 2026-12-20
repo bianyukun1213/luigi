@@ -89,7 +89,7 @@ const HELP = [
   '  link [--config <path>]              print the management link for the web UI',
   '  import-mappings <file> [--config <path>]',
   '                                      import a local JSON batch of',
-  '                                      {siloUrl, ownSiteUrl} syndication mappings',
+  '                                      {siloCopyUrl, ownSiteUrl} syndication mappings',
   '  blocklist add <scope> <authorIdentity> [--config <path>]',
   '                                      block one author in one channel scope;',
   '                                      scopes are <extensionId>:<channelKey>',

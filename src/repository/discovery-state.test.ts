@@ -110,18 +110,18 @@ test('discovery state and crawled page readings survive a SQLite reopen', async 
 test('a batch of discovered readings retracts only the previous discovered claims of each own-site post', async () => {
   const repo = new InMemoryRepository({ newId: countingIds('batch') });
   await repo.upsertSyndicationMapping({
-    siloUrl: 'https://silo.example/copy/manual',
+    siloCopyUrl: 'https://silo.example/copy/manual',
     ownSiteUrl: 'https://own.example/posts/one',
     manual: true,
   });
   await repo.syncDiscoveredSyndicationMappingsBatch([
     {
       ownSiteUrl: 'https://own.example/posts/one',
-      siloUrls: ['https://silo.example/copy/one', 'https://silo.example/copy/two'],
+      siloCopyUrls: ['https://silo.example/copy/one', 'https://silo.example/copy/two'],
     },
     {
       ownSiteUrl: 'https://own.example/posts/two',
-      siloUrls: ['https://silo.example/copy/three'],
+      siloCopyUrls: ['https://silo.example/copy/three'],
     },
   ]);
 
@@ -130,7 +130,7 @@ test('a batch of discovered readings retracts only the previous discovered claim
   assert.deepEqual(
     mappings
       .filter((mapping) => mapping.discovered)
-      .map((mapping) => mapping.siloUrl)
+      .map((mapping) => mapping.siloCopyUrl)
       .sort(),
     [
       'https://silo.example/copy/one',
@@ -139,22 +139,22 @@ test('a batch of discovered readings retracts only the previous discovered claim
     ],
   );
   assert.equal(
-    mappings.find((mapping) => mapping.siloUrl.endsWith('/manual'))?.manual,
+    mappings.find((mapping) => mapping.siloCopyUrl.endsWith('/manual'))?.manual,
     true,
   );
 
   await repo.syncDiscoveredSyndicationMappingsBatch([
     {
       ownSiteUrl: 'https://own.example/posts/one',
-      siloUrls: ['https://silo.example/copy/two'],
+      siloCopyUrls: ['https://silo.example/copy/two'],
     },
-    { ownSiteUrl: 'https://own.example/posts/two', siloUrls: [] },
+    { ownSiteUrl: 'https://own.example/posts/two', siloCopyUrls: [] },
   ]);
   mappings = await repo.listSyndicationMappings();
   assert.equal(mappings.length, 4, 'existing records are not deleted');
   const active = await repo.listSyndicationMappings({ activeOnly: true });
   assert.deepEqual(
-    active.map((mapping) => mapping.siloUrl).sort(),
+    active.map((mapping) => mapping.siloCopyUrl).sort(),
     ['https://silo.example/copy/manual', 'https://silo.example/copy/two'].sort(),
   );
 });

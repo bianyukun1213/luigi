@@ -2258,7 +2258,7 @@ test('a comment reaches the own-site post mapped from its channel-post URL even 
 
   await pipeline.importSyndicationMappings([
     {
-      siloUrl: 'https://t.me/own_channel/10',
+      siloCopyUrl: 'https://t.me/own_channel/10',
       ownSiteUrl: 'https://own.example/posts/mapped',
     },
   ]);

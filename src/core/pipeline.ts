@@ -412,7 +412,7 @@ export class Pipeline implements AuthorAvatarObserver {
 
   /**
    * Import syndication mappings by hand: one manual claim per distinct
-   * `(siloUrl, ownSiteUrl)` pair. A pair already claimed by discovery stays
+   * `(siloCopyUrl, ownSiteUrl)` pair. A pair already claimed by discovery stays
    * the one mapping row, now with a manual claim too. Existing interactions
    * are re-targeted against the new mapping set, so a mapping imported after
    * an interaction was recorded still reaches it.
@@ -423,12 +423,12 @@ export class Pipeline implements AuthorAvatarObserver {
     const seen = new Set<string>();
     const saved: SyndicationMappingRecord[] = [];
     for (const pair of pairs) {
-      const key = `${pair.siloUrl}\u0000${pair.ownSiteUrl}`;
+      const key = `${pair.siloCopyUrl}\u0000${pair.ownSiteUrl}`;
       if (seen.has(key)) continue;
       seen.add(key);
       saved.push(
         await this.#repo.upsertSyndicationMapping({
-          siloUrl: pair.siloUrl,
+          siloCopyUrl: pair.siloCopyUrl,
           ownSiteUrl: pair.ownSiteUrl,
           manual: true,
         }),
@@ -437,7 +437,7 @@ export class Pipeline implements AuthorAvatarObserver {
     for (const mapping of saved) {
       this.#logger.info('syndication mapping claimed', {
         mappingId: mapping.id,
-        siloUrl: mapping.siloUrl,
+        siloCopyUrl: mapping.siloCopyUrl,
         ownSiteUrl: mapping.ownSiteUrl,
         claim: 'manual',
       });
@@ -455,9 +455,9 @@ export class Pipeline implements AuthorAvatarObserver {
    */
   async syncDiscoveredSyndicationMappings(
     ownSiteUrl: string,
-    siloUrls: readonly string[],
+    siloCopyUrls: readonly string[],
   ): Promise<void> {
-    await this.syncDiscoveredSyndicationMappingsBatch([{ ownSiteUrl, siloUrls }]);
+    await this.syncDiscoveredSyndicationMappingsBatch([{ ownSiteUrl, siloCopyUrls }]);
   }
 
   /**
@@ -473,9 +473,9 @@ export class Pipeline implements AuthorAvatarObserver {
     for (const update of updates) {
       this.#logger.info('syndication mapping reading applied', {
         ownSiteUrl: update.ownSiteUrl,
-        siloUrls: [...update.siloUrls],
+        siloCopyUrls: [...update.siloCopyUrls],
         claim: 'discovered',
-        state: update.siloUrls.length === 0 ? 'retracted' : 'active',
+        state: update.siloCopyUrls.length === 0 ? 'retracted' : 'active',
       });
     }
     await this.#refreshTargetsForExistingInteractions();

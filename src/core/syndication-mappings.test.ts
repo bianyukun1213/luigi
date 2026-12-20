@@ -11,7 +11,7 @@ const COPY = 'https://social.example/@alice/copy-1';
 const OWN_POST = 'https://own.example/posts/1';
 
 test('a mapping import reads an object with a mappings array and a bare array', () => {
-  const expected = [{ siloUrl: COPY, ownSiteUrl: OWN_POST }];
+  const expected = [{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }];
   assert.deepEqual(parseMappingImportDocument({ mappings: expected }), expected);
   assert.deepEqual(parseMappingImportDocument(expected), expected);
   assert.deepEqual(parseMappingImportText(JSON.stringify({ mappings: expected })), expected);
@@ -21,9 +21,9 @@ test('a mapping import trims surrounding whitespace and keeps the URL text other
   const awkward = 'https://own.example/posts/%40alice?x=1&y=%20+2#frag';
   assert.deepEqual(
     parseMappingImportDocument({
-      mappings: [{ siloUrl: `  ${COPY}  `, ownSiteUrl: ` ${awkward}\n` }],
+      mappings: [{ siloCopyUrl: `  ${COPY}  `, ownSiteUrl: ` ${awkward}\n` }],
     }),
-    [{ siloUrl: COPY, ownSiteUrl: awkward }],
+    [{ siloCopyUrl: COPY, ownSiteUrl: awkward }],
   );
 });
 
@@ -47,16 +47,19 @@ test('a missing or non-array mappings list is reported naming the setting', () =
 
 test('a malformed entry is reported with its position and the field to fix', () => {
   const cases: readonly [unknown, RegExp][] = [
-    [{ mappings: [{ siloUrl: COPY }] }, /mapping 1[\s\S]*ownSiteUrl/],
-    [{ mappings: [{ ownSiteUrl: OWN_POST }] }, /mapping 1[\s\S]*siloUrl/],
-    [{ mappings: [{ siloUrl: '', ownSiteUrl: OWN_POST }] }, /mapping 1[\s\S]*siloUrl/],
-    [{ mappings: [{ siloUrl: 'not a url', ownSiteUrl: OWN_POST }] }, /mapping 1[\s\S]*siloUrl/],
-    [{ mappings: [{ siloUrl: 'ftp://social.example/x', ownSiteUrl: OWN_POST }] }, /mapping 1[\s\S]*siloUrl/],
+    [{ mappings: [{ siloCopyUrl: COPY }] }, /mapping 1[\s\S]*ownSiteUrl/],
+    [{ mappings: [{ ownSiteUrl: OWN_POST }] }, /mapping 1[\s\S]*siloCopyUrl/],
+    [{ mappings: [{ siloCopyUrl: '', ownSiteUrl: OWN_POST }] }, /mapping 1[\s\S]*siloCopyUrl/],
+    [{ mappings: [{ siloCopyUrl: 'not a url', ownSiteUrl: OWN_POST }] }, /mapping 1[\s\S]*siloCopyUrl/],
+    [
+      { mappings: [{ siloCopyUrl: 'ftp://social.example/x', ownSiteUrl: OWN_POST }] },
+      /mapping 1[\s\S]*siloCopyUrl/,
+    ],
     [
       {
         mappings: [
-          { siloUrl: COPY, ownSiteUrl: OWN_POST },
-          { siloUrl: COPY, ownSiteUrl: 'mailto:alice@own.example' },
+          { siloCopyUrl: COPY, ownSiteUrl: OWN_POST },
+          { siloCopyUrl: COPY, ownSiteUrl: 'mailto:alice@own.example' },
         ],
       },
       /mapping 2[\s\S]*ownSiteUrl/,
@@ -71,13 +74,32 @@ test('a malformed entry is reported with its position and the field to fix', () 
   }
 });
 
+test('the retired siloUrl import key is rejected with an error naming siloCopyUrl', () => {
+  const cases: readonly unknown[] = [
+    { mappings: [{ siloUrl: COPY, ownSiteUrl: OWN_POST }] },
+    [{ siloUrl: COPY, ownSiteUrl: OWN_POST }],
+    { mappings: [{ siloCopyUrl: COPY, siloUrl: COPY, ownSiteUrl: OWN_POST }] },
+  ];
+  for (const input of cases) {
+    assert.throws(
+      () => parseMappingImportDocument(input),
+      (error: unknown) =>
+        error instanceof MappingImportError &&
+        /mapping 1/.test(error.message) &&
+        /siloUrl/.test(error.message) &&
+        /siloCopyUrl/.test(error.message) &&
+        error.field === 'siloCopyUrl',
+    );
+  }
+});
+
 test('a mapping whose own-site URL is outside the configured own sites is still a structurally valid import', () => {
   // The configured own-site set lives in configuration, not the import file.
   // Target computation refuses such a mapping, so the import itself can store it.
   assert.deepEqual(
     parseMappingImportDocument({
-      mappings: [{ siloUrl: COPY, ownSiteUrl: 'https://stranger.example/post' }],
+      mappings: [{ siloCopyUrl: COPY, ownSiteUrl: 'https://stranger.example/post' }],
     }),
-    [{ siloUrl: COPY, ownSiteUrl: 'https://stranger.example/post' }],
+    [{ siloCopyUrl: COPY, ownSiteUrl: 'https://stranger.example/post' }],
   );
 });

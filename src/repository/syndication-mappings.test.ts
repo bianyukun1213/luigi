@@ -50,7 +50,7 @@ test('a manually imported mapping persists across a SQLite reopen and re-importi
   const storage = sqliteStorage(t);
   const first = storage.open();
   const saved = await first.upsertSyndicationMapping({
-    siloUrl: COPY,
+    siloCopyUrl: COPY,
     ownSiteUrl: OWN_POST,
     manual: true,
   });
@@ -63,11 +63,11 @@ test('a manually imported mapping persists across a SQLite reopen and re-importi
   const listed = await reopened.listSyndicationMappings();
   assert.equal(listed.length, 1);
   assert.equal(listed[0]?.id, saved.id);
-  assert.equal(listed[0]?.siloUrl, COPY);
+  assert.equal(listed[0]?.siloCopyUrl, COPY);
   assert.equal(listed[0]?.ownSiteUrl, OWN_POST);
 
   const again = await reopened.upsertSyndicationMapping({
-    siloUrl: COPY,
+    siloCopyUrl: COPY,
     ownSiteUrl: OWN_POST,
     manual: true,
   });
@@ -87,7 +87,7 @@ test('manual and discovered claims for the same pair resolve to one mapping in b
 
   for (const repo of repositories) {
     const manual = await repo.upsertSyndicationMapping({
-      siloUrl: COPY,
+      siloCopyUrl: COPY,
       ownSiteUrl: OWN_POST,
       manual: true,
     });
@@ -130,14 +130,14 @@ test('a discovered mapping that disappears stops being active, stays listed, and
 
   for (const repo of repositories) {
     const manual = await repo.upsertSyndicationMapping({
-      siloUrl: COPY,
+      siloCopyUrl: COPY,
       ownSiteUrl: OWN_POST,
       manual: true,
     });
     await repo.syncDiscoveredSyndicationMappings(OWN_POST, [OTHER_COPY]);
     let all = await repo.listSyndicationMappings();
     assert.equal(all.length, 2);
-    const discovered = all.find((mapping) => mapping.siloUrl === OTHER_COPY);
+    const discovered = all.find((mapping) => mapping.siloCopyUrl === OTHER_COPY);
     assert.ok(discovered !== undefined);
     assert.equal(discovered.manual, false);
     assert.equal(discovered.discovered, true);
@@ -147,7 +147,7 @@ test('a discovered mapping that disappears stops being active, stays listed, and
     await repo.syncDiscoveredSyndicationMappings(OWN_POST, []);
     all = await repo.listSyndicationMappings();
     assert.equal(all.length, 2, 'existing mapping records are not destroyed');
-    const retracted = all.find((mapping) => mapping.siloUrl === OTHER_COPY);
+    const retracted = all.find((mapping) => mapping.siloCopyUrl === OTHER_COPY);
     assert.ok(retracted !== undefined);
     assert.equal(retracted.id, discovered.id);
     assert.equal(retracted.discovered, false);
@@ -156,7 +156,7 @@ test('a discovered mapping that disappears stops being active, stays listed, and
 
     const active = await repo.listSyndicationMappings({ activeOnly: true });
     assert.deepEqual(
-      active.map((mapping) => mapping.siloUrl),
+      active.map((mapping) => mapping.siloCopyUrl),
       [COPY],
       'the retracted discovered mapping stops being used while the manual one stays active',
     );
