@@ -130,7 +130,7 @@ test('the running service runs discovery on its own schedule and reports mapping
     const state = await service.repository.getDiscoveryState();
     return (
       mappings.length === 1 &&
-      mappings[0]?.siloUrl === COPY &&
+      mappings[0]?.siloCopyUrl === COPY &&
       mappings[0]?.ownSiteUrl === OWN_POST &&
       state.lastRunAt !== undefined
     );

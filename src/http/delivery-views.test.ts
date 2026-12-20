@@ -112,9 +112,7 @@ test('an interaction view lists each target with state, attempts, last reason or
     },
   });
   assert.equal(poll.sourcePagesMinted.length, 3);
-  const [rejected, temporary, noEndpoint] = (await w.repo.listInteractions(w.account.id)).filter(
-    (record) => record.kind !== 'own-post',
-  );
+  const [rejected, temporary, noEndpoint] = await w.repo.listInteractions(w.account.id);
   assert.ok(rejected !== undefined && temporary !== undefined && noEndpoint !== undefined);
 
   const list = await getHtml(base, '/admin/interactions', cookie);
@@ -190,7 +188,7 @@ test('an interaction that was examined and produced no Webmention has a visible 
     connectedLike !== undefined,
     'the public interaction by the connected identity is recorded like any other author',
   );
-  assert.equal(connectedLike.kind, 'like-of');
+  assert.equal(connectedLike.type, 'like-of');
   assert.equal(connectedLike.authorIdentity, '@alice@fake.example');
   const connectedLikePage = await w.repo.findSourcePageByInteraction(connectedLike.id);
   assert.ok(connectedLikePage !== undefined);

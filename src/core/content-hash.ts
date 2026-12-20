@@ -8,7 +8,7 @@ export interface HashedInteraction {
   readonly kind: Classification;
   readonly authorIdentity: string;
   readonly body: string;
-  readonly siloUrl?: string;
+  readonly siloPermalink?: string;
   readonly publishedAt: Date;
   readonly links: readonly LinkRef[];
 }
@@ -29,7 +29,7 @@ export function contentHash(input: HashedInteraction): string {
     input.kind,
     input.authorIdentity,
     input.body,
-    input.siloUrl ?? null,
+    input.siloPermalink ?? null,
     input.publishedAt.toISOString(),
     links,
   ]);

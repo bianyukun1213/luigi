@@ -19,7 +19,7 @@ import type {
   ItemAvailability,
   LinkRef,
   LossWindow,
-  NormalizedInteraction,
+  NormalizedItem,
   PollBounds,
   PollContext,
   SiloExtension,
@@ -816,7 +816,7 @@ export function telegramExtension(
 }
 
 /**
- * Pure classification: channel posts are the account's own posts, regardless
+ * Pure classification: channel posts are the account's silo posts, regardless
  * of their content. Only direct comments — comments whose immediate parent is
  * the tracked channel post — are replies; text and caption content play no
  * part. Everything else — nested replies and comments without reliable
@@ -827,7 +827,7 @@ export function telegramClassify(
   identity: SiloIdentity,
 ): Classification {
   void identity;
-  if (item.kind === 'channel-post') return 'own-post';
+  if (item.kind === 'channel-post') return 'silo-post';
   if (item.kind === 'comment' && item.direct) return 'in-reply-to';
   return null;
 }
@@ -842,7 +842,7 @@ export function telegramClassify(
 export function telegramNormalize(
   item: TelegramItem,
   identity: SiloIdentity,
-): NormalizedInteraction {
+): NormalizedItem {
   void identity;
   if (item.kind === 'channel-post') {
     const post = item.post;
@@ -850,7 +850,7 @@ export function telegramNormalize(
       authorIdentity: `telegram:channel:${post.channelChatId}`,
       channelKey: `channel:${post.channelChatId}`,
       body: contentText(post),
-      siloUrl: channelPostUrl(post),
+      siloPermalink: channelPostUrl(post),
       publishedAt: new Date(post.date * 1_000),
       links: postLinks(post),
       isPublic: telegramInteractionIsPublic(),
@@ -887,7 +887,7 @@ export function telegramNormalize(
         }
       : {}),
     body: contentText(message),
-    siloUrl: messageUrl(message),
+    siloPermalink: messageUrl(message),
     publishedAt: new Date(message.date * 1_000),
     links,
     isPublic: telegramInteractionIsPublic(),

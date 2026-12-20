@@ -178,7 +178,7 @@ test('the landing page is the Accounts tab and carries no interaction, examined,
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
   assert.ok(interaction !== undefined);
   await w.repo.upsertSyndicationMapping({
-    siloUrl: 'https://fake.example/@bob/1',
+    siloCopyUrl: 'https://fake.example/@bob/1',
     ownSiteUrl: 'https://own.example/post/1',
     manual: true,
   });
@@ -224,7 +224,7 @@ test('Interactions keeps the interaction list and examined window, Mappings keep
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
   assert.ok(interaction !== undefined);
   await w.repo.upsertSyndicationMapping({
-    siloUrl: 'https://fake.example/@bob/1',
+    siloCopyUrl: 'https://fake.example/@bob/1',
     ownSiteUrl: 'https://own.example/post/1',
     manual: true,
   });
@@ -245,6 +245,11 @@ test('Interactions keeps the interaction list and examined window, Mappings keep
   const detail = await viewHtml(base, `/admin/interactions/${interaction.id}`, cookie);
   assert.match(detail, /<h1>Interaction /);
   assert.ok(detail.includes('like-1'));
+  assert.ok(
+    detail.includes('<dt>Silo permalink</dt><dd><code>https://fake.example/@bob/1</code></dd>'),
+    'the interaction detail labels the silo address as Silo permalink',
+  );
+  assert.equal(detail.includes('Silo URL'), false);
 
   const mappings = await viewHtml(base, '/admin/mappings', cookie);
   assert.ok(mappings.includes('data-mapping-id'), 'the mapping rows are rendered');

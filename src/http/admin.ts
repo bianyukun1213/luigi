@@ -429,7 +429,7 @@ export class AdminSurface {
       }
       const id = decodePathPart(interactionRoute[1]);
       const interaction = await this.#repository.getInteraction(id);
-      if (interaction === undefined || interaction.kind === 'own-post') {
+      if (interaction === undefined) {
         throw new HttpRequestError(404, `no such interaction: ${id}`);
       }
       sendHtml(
@@ -477,7 +477,7 @@ export class AdminSurface {
         methodNotAllowed(response, method, 'POST');
         return;
       }
-      const body = await readJsonBody(request);
+      const body = await readJsonValue(request);
       let mappings;
       try {
         mappings = parseMappingImportDocument(body);
@@ -982,7 +982,6 @@ export class AdminSurface {
     const views: AdminInteractionView[] = [];
     for (const account of await this.#repository.listSiloAccounts()) {
       for (const interaction of await this.#repository.listInteractions(account.id)) {
-        if (interaction.kind === 'own-post') continue;
         views.push(await this.#interactionView(interaction, account));
       }
     }
@@ -1144,17 +1143,20 @@ async function readBodyText(request: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJsonValue(request: IncomingMessage): Promise<unknown> {
   const text = await readBodyText(request);
   if (text.trim() === '') {
     return {};
   }
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    return JSON.parse(text) as unknown;
   } catch {
     throw new HttpRequestError(400, 'request body must be JSON');
   }
+}
+
+async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const parsed = await readJsonValue(request);
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new HttpRequestError(400, 'request body must be a JSON object');
   }

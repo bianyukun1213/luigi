@@ -258,7 +258,7 @@ const account = await repo.createSiloAccount({
 const interaction = await repo.createInteraction({
   siloAccountId: account.id,
   siloItemId: 'like-child',
-  kind: 'like-of',
+  type: 'like-of',
   authorIdentity: '@bob@fake.example',
   body: 'Written by a process that never exited cleanly.',
   publishedAt: new Date(),
@@ -550,7 +550,7 @@ test('the pipeline reaches the same state over SQLite and over the in-memory rep
 
 /**
  * The fixture of the equivalence test: an interaction whose edit drops a link,
- * an own post, and an item classified as nothing.
+ * a silo post, and an item classified as nothing.
  */
 function checklist(): FakeItem[] {
   return [
@@ -570,7 +570,7 @@ function checklist(): FakeItem[] {
       links: [link(`${OWN}/post/1`)],
       profile: { displayName: '   ', handle: '' },
     }),
-    item({ id: 'own-post-1', classified: 'own-post', author: '@alice@fake.example' }),
+    item({ id: 'silo-post-1', classified: 'silo-post', author: '@alice@fake.example' }),
     item({ id: 'noise-1', classified: null }),
   ];
 }
@@ -599,7 +599,7 @@ async function observe(repo: Repository, clock: Clock, items: readonly FakeItem[
     // parts compared here are the values, not their shape.
     summary: {
       fetched: poll.fetched,
-      ownPosts: poll.ownPosts,
+      siloPosts: poll.siloPosts,
       created: poll.created,
       updated: poll.updated,
       unchanged: poll.unchanged,
@@ -611,6 +611,7 @@ async function observe(repo: Repository, clock: Clock, items: readonly FakeItem[
     },
     ownSites: [...DEFAULT_OWN_DOMAINS],
     interactions: await repo.listInteractions(started.account.id),
+    siloPosts: await repo.listSiloPosts(started.account.id),
     pages,
     targets: await targetsOf(repo, started.account.id),
     rendered,

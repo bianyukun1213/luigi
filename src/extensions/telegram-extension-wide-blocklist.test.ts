@@ -301,9 +301,7 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
   });
   const repository = first.service.repository;
   const commentInteractions = async () =>
-    (await repository.listInteractions(telegramAccount.id)).filter(
-      (interaction) => interaction.kind !== 'own-post',
-    );
+    await repository.listInteractions(telegramAccount.id);
 
   let nextUpdateId = 101;
   const pushUpdate = (update: Omit<TelegramUpdate, 'update_id'>): void => {
@@ -524,8 +522,10 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
   const refusalLogs = first.logger.entries.filter(
     (entry) => entry.message === 'interaction produces no Webmention',
   );
-  const refusedLogFor = (siloUrl: string) =>
-    refusalLogs.find((entry) => String(fields(entry)['siloUrl'] ?? '').endsWith(siloUrl));
+  const refusedLogFor = (siloPermalink: string) =>
+    refusalLogs.find((entry) =>
+      String(fields(entry)['siloPermalink'] ?? '').endsWith(siloPermalink),
+    );
   const bobInARefusalLog = refusedLogFor('/503');
   assert.ok(bobInARefusalLog !== undefined, 'a refusal log for BOB in channel A');
   assert.equal(fields(bobInARefusalLog)['channelScope'], SCOPE_A);
@@ -683,7 +683,9 @@ test('telegram:* and per-channel rows survive a SQLite restart and still refuse 
   assert.equal(second.transport.requests.length, 1);
   assert.equal(second.transport.requests[0]?.target, OWN_A);
   const recorded = await second.service.repository.listInteractions(account.id);
-  assert.equal(recorded.length, 5, 'two own-post context records plus the two pre-restart and one new comment');
+  assert.equal(recorded.length, 3, 'the two pre-restart interactions and the one new comment');
+  const siloPosts = await second.service.repository.listSiloPosts(account.id);
+  assert.equal(siloPosts.length, 2, 'the two channel posts are silo posts');
   assert.equal(
     recorded.some(
       (interaction) =>

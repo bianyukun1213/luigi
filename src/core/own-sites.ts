@@ -17,7 +17,7 @@
  * Target computation compares hostnames exactly, so the canonicalization has to
  * happen once when the set is built rather than on every comparison.
  */
-export type OwnDomains = ReadonlySet<string>;
+export type OwnSiteDomains = ReadonlySet<string>;
 
 /** Lowercased hostname of an http(s) URL, or null when it is not one. */
 export function domainOf(url: string): string | null {
@@ -49,7 +49,7 @@ export function canonicalDomain(value: string): string | null {
 }
 
 /** The configured domains, canonicalized. Anything unusable is dropped. */
-export function ownDomainsFrom(domains: Iterable<string>): OwnDomains {
+export function ownSiteDomainsFrom(domains: Iterable<string>): OwnSiteDomains {
   const canonical = new Set<string>();
   for (const domain of domains) {
     const hostname = canonicalDomain(domain);
@@ -61,7 +61,7 @@ export function ownDomainsFrom(domains: Iterable<string>): OwnDomains {
 }
 
 /** Whether `url` sits on one of the user's configured own sites. */
-export function isOwnSiteUrl(url: string, ownDomains: OwnDomains): boolean {
+export function isOwnSiteUrl(url: string, ownSiteDomains: OwnSiteDomains): boolean {
   const domain = domainOf(url);
-  return domain !== null && ownDomains.has(domain);
+  return domain !== null && ownSiteDomains.has(domain);
 }

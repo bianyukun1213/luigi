@@ -21,7 +21,7 @@ import { stubFetch } from '../fixtures/test-doubles.ts';
 const OWN = 'https://own.example';
 const FRIEND = 'https://friend.example';
 
-/** The fixture of the walkthrough: five propagatable items, an own post, and noise. */
+/** The fixture of the walkthrough: five propagatable items, a silo post, and noise. */
 function checklistFixture(): FakeItem[] {
   return [
     item({
@@ -40,8 +40,8 @@ function checklistFixture(): FakeItem[] {
       links: [link(`${OWN}/post/3`, 'in-body')],
     }),
     item({
-      id: 'own-post-1',
-      classified: 'own-post',
+      id: 'silo-post-1',
+      classified: 'silo-post',
       author: '@alice@fake.example',
       links: [link(`${OWN}/post/1`)],
     }),
@@ -55,20 +55,31 @@ async function polledChecklist() {
   return { w, poll };
 }
 
-test('a poll records five interactions, one own post, and stores the unclassifiable item nowhere', async () => {
+test('a poll records five interactions, one silo post, and stores the unclassifiable item nowhere', async () => {
   const { w, poll } = await polledChecklist();
-  const records = await w.repo.listInteractions(w.account.id);
-  const interactions = records.filter((record) => record.kind !== 'own-post');
-  const ownPosts = records.filter((record) => record.kind === 'own-post');
+  const interactions = await w.repo.listInteractions(w.account.id);
+  const siloPosts = await w.repo.listSiloPosts(w.account.id);
 
   assert.equal(poll.fetched, 7);
+  assert.equal(poll.created, 5, 'created counts interactions only');
+  assert.equal(poll.siloPosts, 1, 'siloPosts counts the silo post');
   assert.equal(interactions.length, 5, 'five interactions');
   assert.deepEqual(
-    interactions.map((record) => record.kind).sort(),
+    interactions.map((record) => record.type).sort(),
     ['bookmark-of', 'in-reply-to', 'like-of', 'mention-of', 'repost-of'],
   );
-  assert.equal(ownPosts.length, 1, 'the own post is stored');
-  assert.equal(ownPosts[0]?.siloItemId, 'own-post-1');
+  assert.equal(siloPosts.length, 1, 'the silo post is stored in its own table');
+  assert.equal(siloPosts[0]?.siloItemId, 'silo-post-1');
+  assert.equal(siloPosts[0]?.body, 'What a lovely post.');
+  assert.equal(siloPosts[0]?.siloPermalink, 'https://fake.example/@bob/1');
+  assert.equal(siloPosts[0]?.contentHash.length, 64);
+  assert.equal(
+    await w.repo.findInteractionBySiloItem(w.account.id, 'silo-post-1'),
+    undefined,
+    'a silo post is never returned as an interaction',
+  );
+  assert.deepEqual(await w.repo.listAuthors(), [], 'a silo post creates no shared author record');
+  assert.deepEqual(await w.repo.listAllAvatarJobs(), [], 'a silo post creates no avatar job');
 
   assert.equal(poll.dropped, 1);
   assert.equal(
@@ -93,14 +104,12 @@ test('each propagatable interaction is served at its own permanent source page',
     assert.ok(hasElementWithClass(rendered.html, 'h-entry'));
   }
 
-  const ownPost = (await w.repo.listInteractions(w.account.id)).find(
-    (record) => record.kind === 'own-post',
-  );
-  assert.ok(ownPost !== undefined);
+  const siloPost = await w.repo.findSiloPostBySiloItem(w.account.id, 'silo-post-1');
+  assert.ok(siloPost !== undefined);
   assert.equal(
-    await w.repo.findSourcePageByInteraction(ownPost.id),
+    await w.repo.findSourcePageByInteraction(siloPost.id),
     undefined,
-    'an own post never becomes a source page',
+    'a silo post never becomes a source page',
   );
 });
 
@@ -469,7 +478,7 @@ test('a public interaction by the connected identity is recorded and delivered l
   assert.equal(poll.targetsCreated.length, 1);
   const stored = await w.repo.findInteractionBySiloItem(w.account.id, 'like-1');
   assert.ok(stored !== undefined);
-  assert.equal(stored.kind, 'like-of');
+  assert.equal(stored.type, 'like-of');
   assert.equal(stored.authorIdentity, '@alice@fake.example');
   const author = await w.repo.findAuthorByNativeId('fake', 'fake-alice');
   assert.ok(author !== undefined);
@@ -794,25 +803,97 @@ test('a stored profile survives an unchanged re-poll without rewriting the recor
   assert.deepEqual(await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1'), before);
 });
 
-test('an own post may store its author profile without gaining a source page', async () => {
+test('a silo post may store its author profile without gaining a source page, author record, avatar job or target', async () => {
   const w = await walkthrough({
     items: [
       item({
-        id: 'own-post-1',
-        classified: 'own-post',
+        id: 'silo-post-1',
+        classified: 'silo-post',
         author: '@alice@fake.example',
-        profile: { displayName: 'Alice', handle: '@alice@fake.example' },
+        nativeId: 'alice-native',
+        profile: {
+          displayName: 'Alice',
+          handle: '@alice@fake.example',
+          profileUrl: 'https://fake.example/@alice',
+        },
+        links: [link(`${OWN}/post/1`)],
       }),
     ],
   });
   const poll = await w.pipeline.recordPoll(w.account.id);
-  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.siloPosts, 1);
   assert.equal(poll.created, 0);
-  const own = await w.repo.findInteractionBySiloItem(w.account.id, 'own-post-1');
-  assert.ok(own !== undefined);
-  assert.equal(own.authorDisplayName, 'Alice');
-  assert.equal(own.authorHandle, '@alice@fake.example');
-  assert.equal(await w.repo.findSourcePageByInteraction(own.id), undefined);
+  assert.equal(poll.updated, 0);
+  assert.equal(poll.unchanged, 0);
+  assert.equal(poll.sourcePagesMinted.length, 0);
+  assert.equal(poll.targetsCreated.length, 0);
+  const siloPost = await w.repo.findSiloPostBySiloItem(w.account.id, 'silo-post-1');
+  assert.ok(siloPost !== undefined);
+  assert.equal(siloPost.authorDisplayName, 'Alice');
+  assert.equal(siloPost.authorHandle, '@alice@fake.example');
+  assert.equal(siloPost.authorProfileUrl, 'https://fake.example/@alice');
+  assert.equal(await w.repo.findSourcePageByInteraction(siloPost.id), undefined);
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'silo-post-1'), undefined);
+  assert.deepEqual(await w.repo.listInteractions(w.account.id), []);
+  assert.deepEqual(await w.repo.listAuthors(), [], 'no shared author record is created');
+  assert.deepEqual(await w.repo.listAllAvatarJobs(), [], 'no avatar job is created');
+});
+
+test('a silo post keeps content-hash edit detection across polls and is counted per poll', async () => {
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'silo-post-1',
+        classified: 'silo-post',
+        body: 'First body.',
+        links: [link(`${OWN}/post/1`)],
+      }),
+    ],
+  });
+  const first = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(first.siloPosts, 1);
+  assert.equal(first.created, 0);
+  assert.equal(first.updated, 0);
+  assert.equal(first.unchanged, 0);
+  const created = await w.repo.findSiloPostBySiloItem(w.account.id, 'silo-post-1');
+  assert.ok(created !== undefined);
+  assert.equal(created.body, 'First body.');
+
+  w.clock.advance(1_000);
+  const second = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(second.siloPosts, 1, 'siloPosts counts the item on every poll');
+  assert.equal(
+    second.created + second.updated + second.unchanged,
+    0,
+    'interaction counters ignore silo posts',
+  );
+  assert.deepEqual(
+    await w.repo.findSiloPostBySiloItem(w.account.id, 'silo-post-1'),
+    created,
+    'an unchanged silo post is not rewritten',
+  );
+  assert.equal((await w.repo.listSiloPosts(w.account.id)).length, 1);
+
+  w.extension.setItems([
+    item({
+      id: 'silo-post-1',
+      classified: 'silo-post',
+      body: 'Edited body.',
+      links: [link(`${OWN}/post/1`)],
+    }),
+  ]);
+  w.clock.advance(1_000);
+  const third = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(third.siloPosts, 1);
+  assert.equal(third.updated, 0, 'an edited silo post is not an updated interaction');
+  const edited = await w.repo.getSiloPost(created.id);
+  assert.ok(edited !== undefined);
+  assert.equal(edited.body, 'Edited body.');
+  assert.notEqual(edited.contentHash, created.contentHash);
+  assert.equal(edited.createdAt.getTime(), created.createdAt.getTime());
+  assert.equal(edited.updatedAt.getTime(), w.clock.now().getTime());
+  assert.equal(await w.repo.findSourcePageByInteraction(created.id), undefined);
+  assert.equal((await w.repo.listSiloPosts(w.account.id)).length, 1);
 });
 
 test('a configured-reply stream entry is written back at its stream position, never counts as fetched, and never touches blocklist state', async () => {

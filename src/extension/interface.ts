@@ -369,13 +369,13 @@ export interface AuthorProfile {
 }
 
 /**
- * The normalized interaction.
+ * The normalized item, returned for both interactions and silo posts.
  *
  * Everything here must already be present on the item: `normalize` may not
  * fetch. Expanding a reply chain, resolving a quoted post, and reading a
  * thread are `fetchItems`' job.
  */
-export interface NormalizedInteraction {
+export interface NormalizedItem {
   /**
    * Stable comparable author identity: the core's key for author records,
    * blocklist matching, deduplication and other identity comparisons. Supply
@@ -394,8 +394,12 @@ export interface NormalizedInteraction {
   readonly authorProfile?: AuthorProfile;
   /** Rendered into the source page. */
   readonly body: string;
-  /** Where this interaction happened on the silo, linked from the source page. */
-  readonly siloUrl?: string;
+  /**
+   * The silo permalink: where this interaction happened on the silo, linked
+   * from the source page. For a like or a boost it is the interacted post's
+   * address; for a silo post it is the post's own address.
+   */
+  readonly siloPermalink?: string;
   readonly publishedAt: Date;
   readonly links: readonly LinkRef[];
   /**
@@ -424,7 +428,7 @@ export interface NormalizedInteraction {
  */
 export type Classify<Item> = (item: Item, identity: SiloIdentity) => Classification;
 
-export type Normalize<Item> = (item: Item, identity: SiloIdentity) => NormalizedInteraction;
+export type Normalize<Item> = (item: Item, identity: SiloIdentity) => NormalizedItem;
 
 // ---------------------------------------------------------------------------
 // The extension
@@ -486,7 +490,7 @@ export interface SiloExtension<Item> {
   ): Promise<string>;
 
   /**
-   * Fetch the user's own posts and the interactions on them.
+   * Fetch the user's silo posts and the interactions on them.
    *
    * This is where a silo's thread expansion happens: comments nested under a
    * comment, quoted posts, and reaction lists must all be resolved here, since

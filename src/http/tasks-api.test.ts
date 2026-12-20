@@ -401,19 +401,19 @@ test('running and pending-wake states show up in the API and page, and meta refr
   const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
-  const siloUrl = 'https://silo.example/items';
+  const fetchedUrl = 'https://silo.example/items';
   const gate = deferred();
   let siloCalls = 0;
   const fetchImpl: typeof globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url === siloUrl) {
+    if (url === fetchedUrl) {
       const first = siloCalls === 0;
       siloCalls += 1;
       if (first) await gate.promise;
     }
     return new Response('', { status: 200 });
   };
-  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [fetchedUrl] });
   const { base } = await running.start({
     extension,
     service: {
@@ -834,7 +834,7 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const siloUrl = 'https://silo.example/items';
+  const fetchedUrl = 'https://silo.example/items';
   const gate = deferred();
   let hold = false;
   let siloCalls = 0;
@@ -842,7 +842,7 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
   let maxActivePolls = 0;
   const fetchImpl: typeof globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url === siloUrl) {
+    if (url === fetchedUrl) {
       siloCalls += 1;
       activePolls += 1;
       maxActivePolls = Math.max(maxActivePolls, activePolls);
@@ -854,7 +854,7 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
     }
     return new Response('', { status: 200 });
   };
-  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [fetchedUrl] });
   const { service, base } = await running.start({
     extension,
     service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger },
@@ -1279,14 +1279,14 @@ test('Run now on poll wakes an ordinary pass: the due account is polled and the 
   const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
-  const siloUrl = 'https://silo.example/items';
+  const fetchedUrl = 'https://silo.example/items';
   let siloCalls = 0;
   const fetchImpl: typeof globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url === siloUrl) siloCalls += 1;
+    if (url === fetchedUrl) siloCalls += 1;
     return new Response('', { status: 200 });
   };
-  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [fetchedUrl] });
   const { service, base } = await running.start({
     extension,
     service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl },
@@ -1346,10 +1346,10 @@ test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now 
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const transport = new ScriptedTransport();
-  const ownPost = 'https://own.example/post/1';
+  const ownSitePost = 'https://own.example/post/1';
   const extension = fakeExtension({
     id: 'fake',
-    items: [item({ id: 'like-1', classified: 'like-of', links: [link(ownPost)] })],
+    items: [item({ id: 'like-1', classified: 'like-of', links: [link(ownSitePost)] })],
   });
   const { service, base } = await running.start({
     extension,
@@ -1365,7 +1365,7 @@ test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now 
   assert.equal(connected.status, 200);
   await waitFor(() => transport.requests.length === 1, 'the poll pass to deliver its target once');
   await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
-  assert.equal(transport.requests[0]?.target, ownPost);
+  assert.equal(transport.requests[0]?.target, ownSitePost);
 
   const account = (await service.repository.listSiloAccounts())[0];
   assert.ok(account !== undefined);
@@ -1416,7 +1416,7 @@ test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now 
       task.nextCheckAt !== null
     );
   }, 'the triggered delivery pass to finish');
-  assert.equal(transport.requests[1]?.target, ownPost);
+  assert.equal(transport.requests[1]?.target, ownSitePost);
   assert.equal((await taskOf(base, 'delivery')).lastSummary, '1 attempted, 1 sent, 0 skipped, 0 failed, 0 errored');
   assert.equal((await service.repository.getTarget(target.id))?.state, 'sent');
 });
@@ -1426,12 +1426,12 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const ownPost = (name: string): string => `https://own.example/post/${name}`;
+  const ownSitePost = (name: string): string => `https://own.example/post/${name}`;
   const names = ['unsent', 'future', 'failed', 'skipped', 'sent'] as const;
   type Name = (typeof names)[number];
   let phase: 'initial' | 'forced' = 'initial';
   const transport = new ScriptedTransport((request) => {
-    if (phase === 'forced' && request.target === ownPost('future')) {
+    if (phase === 'forced' && request.target === ownSitePost('future')) {
       return erroredOutcome('server-error');
     }
     return sentOutcome(200);
@@ -1442,7 +1442,7 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
       item({
         id: `item-${name}`,
         classified: 'like-of',
-        links: [link(ownPost(name))],
+        links: [link(ownSitePost(name))],
       }),
     ),
   });
@@ -1462,7 +1462,7 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
   await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
   assert.deepEqual(
     transport.requests.map((request) => request.target),
-    names.map(ownPost),
+    names.map(ownSitePost),
     'the poll delivered every target once in creation order',
   );
 
@@ -1562,7 +1562,7 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
   }, 'the forced delivery pass to finish');
   assert.deepEqual(
     transport.requests.slice(5).map((request) => request.target),
-    [ownPost('unsent'), ownPost('future')],
+    [ownSitePost('unsent'), ownSitePost('future')],
     'the forced pass attempted every unsent and error target in creation order',
   );
   const afterForced = await taskOf(base, 'delivery');
@@ -1685,7 +1685,7 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
       transport.requests.length === 9
     );
   }, 'the HTML-forced delivery pass to finish');
-  assert.equal(transport.requests[8]?.target, ownPost('future'));
+  assert.equal(transport.requests[8]?.target, ownSitePost('future'));
   const afterHtml = await service.repository.getTarget(targetOf('future').id);
   assert.ok(afterHtml !== undefined);
   assert.equal(afterHtml.state, 'error');
@@ -1721,11 +1721,11 @@ test('Run now on discovery wakes an ordinary crawl that keeps the persisted nega
   const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
-  const permalink = 'https://own.example/posts/negative';
+  const ownSiteUrl = 'https://own.example/posts/negative';
   const requests: string[] = [];
   const feed =
     '<!doctype html><html><body><div class="h-feed">' +
-    `<article class="h-entry"><a class="u-url" href="${permalink}">post</a></article>` +
+    `<article class="h-entry"><a class="u-url" href="${ownSiteUrl}">post</a></article>` +
     '</div></body></html>';
   const fetchImpl: typeof globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -1752,7 +1752,7 @@ test('Run now on discovery wakes an ordinary crawl that keeps the persisted nega
     service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl },
   });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  assert.equal(requests.filter((url) => url === permalink).length, 1, 'the startup crawl fetched the permalink once');
+  assert.equal(requests.filter((url) => url === ownSiteUrl).length, 1, 'the startup crawl fetched the own-site page once');
   const startup = await taskOf(base, 'discovery');
   assert.equal(startup.lastSummary, '2 documents fetched, 1 entries examined, 0 mappings seen');
   assert.equal((await service.repository.listSyndicationMappings()).length, 0);
@@ -1773,9 +1773,9 @@ test('Run now on discovery wakes an ordinary crawl that keeps the persisted nega
   assert.equal(after.lastError, null);
   assert.equal(after.lastSummary, '2 documents fetched, 1 entries examined, 0 mappings seen');
   assert.equal(
-    requests.filter((url) => url === permalink).length,
+    requests.filter((url) => url === ownSiteUrl).length,
     1,
-    'the negative result kept the unchanged permalink from being fetched again',
+    'the negative result kept the unchanged own-site page from being fetched again',
   );
   assert.equal(
     requests.filter((url) => url === 'https://own.example/feed').length,
@@ -1785,19 +1785,19 @@ test('Run now on discovery wakes an ordinary crawl that keeps the persisted nega
   assert.equal((await service.repository.listSyndicationMappings()).length, 0);
 });
 
-/** An own site with one feed entry whose fallback permalink starts with no syndication link. */
+/** An own site with one feed entry whose fallback own-site post URL starts with no syndication link. */
 function discoveryForceFixture(): {
-  readonly permalink: string;
+  readonly ownSiteUrl: string;
   readonly requests: readonly string[];
   readonly fetch: typeof globalThis.fetch;
   setPage(html: string): void;
 } {
-  const permalink = 'https://own.example/posts/negative';
+  const ownSiteUrl = 'https://own.example/posts/negative';
   const requests: string[] = [];
-  let permalinkBody = '<!doctype html><html><body>nothing yet</body></html>';
+  let ownSiteUrlBody = '<!doctype html><html><body>nothing yet</body></html>';
   const feed =
     '<!doctype html><html><body><div class="h-feed">' +
-    `<article class="h-entry"><a class="u-url" href="${permalink}">post</a></article>` +
+    `<article class="h-entry"><a class="u-url" href="${ownSiteUrl}">post</a></article>` +
     '</div></body></html>';
   const fetchImpl: typeof globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -1811,7 +1811,7 @@ function discoveryForceFixture(): {
         });
       }
       if (parsed.pathname === '/posts/negative') {
-        return new Response(permalinkBody, {
+        return new Response(ownSiteUrlBody, {
           status: 200,
           headers: { 'content-type': 'text/html; charset=utf-8' },
         });
@@ -1824,16 +1824,16 @@ function discoveryForceFixture(): {
     return new Response('', { status: 200 });
   };
   return {
-    permalink,
+    ownSiteUrl,
     requests,
     fetch: fetchImpl,
     setPage(html: string) {
-      permalinkBody = html;
+      ownSiteUrlBody = html;
     },
   };
 }
 
-function permalinkWithCopy(copy: string): string {
+function ownSitePageWithCopy(copy: string): string {
   return (
     '<!doctype html><html><body><article class="h-entry">' +
     `<a class="u-syndication" href="${copy}">copy</a>` +
@@ -1841,7 +1841,7 @@ function permalinkWithCopy(copy: string): string {
   );
 }
 
-test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-cached permalink and records the run time', async (t) => {
+test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-cached own-site page and records the run time', async (t) => {
   const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
@@ -1851,22 +1851,22 @@ test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-
     service: { clock, waitUntil: waits.waitUntil, fetch: site.fetch, logger },
   });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const permalinkRequests = (): number =>
-    site.requests.filter((url) => url === site.permalink).length;
+  const ownSitePageRequests = (): number =>
+    site.requests.filter((url) => url === site.ownSiteUrl).length;
 
-  assert.equal(permalinkRequests(), 1, 'the startup crawl fetched the permalink once');
-  assert.equal((await service.repository.getCrawledPage(site.permalink))?.hasSyndication, false);
+  assert.equal(ownSitePageRequests(), 1, 'the startup crawl fetched the own-site page once');
+  assert.equal((await service.repository.getCrawledPage(site.ownSiteUrl))?.hasSyndication, false);
   assert.equal(
     (await taskOf(base, 'discovery')).lastSummary,
     '2 documents fetched, 1 entries examined, 0 mappings seen',
   );
 
-  // The permalink now carries a syndication link; the feed entry and its
+  // The own-site page now carries a syndication link; the feed entry and its
   // version are unchanged. An ordinary Run now keeps the cached negative
   // result, while a forced one re-fetches the page.
   clock.advance(1_000);
   const ordinaryBefore = clock.now();
-  site.setPage(permalinkWithCopy(COPY_1));
+  site.setPage(ownSitePageWithCopy(COPY_1));
   const ordinary = await runTask(base, 'discovery');
   assert.equal(ordinary.status, 202);
   await waitFor(async () => {
@@ -1878,7 +1878,7 @@ test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-
       task.lastStartedAt === ordinaryBefore.toISOString()
     );
   }, 'the ordinary discovery pass to finish');
-  assert.equal(permalinkRequests(), 1, 'the ordinary Run now skipped the negative-cached permalink');
+  assert.equal(ownSitePageRequests(), 1, 'the ordinary Run now skipped the negative-cached own-site page');
   assert.equal((await service.repository.listSyndicationMappings({ activeOnly: true })).length, 0);
 
   clock.advance(1_000);
@@ -1900,15 +1900,15 @@ test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-
   const after = await taskOf(base, 'discovery');
   assert.equal(after.lastError, null);
   assert.equal(after.lastSummary, '2 documents fetched, 1 entries examined, 1 mappings seen');
-  assert.equal(permalinkRequests(), 2, 'the forced pass re-fetched the negative-cached permalink');
+  assert.equal(ownSitePageRequests(), 2, 'the forced pass re-fetched the negative-cached own-site page');
   assert.deepEqual(
     (await service.repository.listSyndicationMappings({ activeOnly: true })).map((mapping) => [
       mapping.ownSiteUrl,
-      mapping.siloUrl,
+      mapping.siloCopyUrl,
     ]),
-    [[site.permalink, COPY_1]],
+    [[site.ownSiteUrl, COPY_1]],
   );
-  assert.equal((await service.repository.getCrawledPage(site.permalink))?.hasSyndication, true);
+  assert.equal((await service.repository.getCrawledPage(site.ownSiteUrl))?.hasSyndication, true);
   assert.deepEqual((await service.repository.getDiscoveryState()).lastRunAt, forcedAt);
   assert.equal(after.nextCheckAt, new Date(forcedAt.getTime() + 15 * 60_000).toISOString());
   const triggers = logger.entries.filter(
@@ -1923,7 +1923,7 @@ test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-
   );
 
   // A forced pass whose re-examination finds no link records the new negative
-  // reading; the next ordinary Run now skips the unchanged permalink again.
+  // reading; the next ordinary Run now skips the unchanged own-site page again.
   clock.advance(1_000);
   const secondForcedAt = clock.now();
   site.setPage('<!doctype html><html><body>nothing yet</body></html>');
@@ -1938,9 +1938,9 @@ test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-
       task.lastStartedAt === secondForcedAt.toISOString()
     );
   }, 'the second forced discovery pass to finish');
-  assert.equal(permalinkRequests(), 3);
+  assert.equal(ownSitePageRequests(), 3);
   assert.equal((await service.repository.listSyndicationMappings({ activeOnly: true })).length, 0);
-  const negativeReading = await service.repository.getCrawledPage(site.permalink);
+  const negativeReading = await service.repository.getCrawledPage(site.ownSiteUrl);
   assert.equal(negativeReading?.hasSyndication, false);
   assert.equal(negativeReading?.lastExaminedAt.getTime(), secondForcedAt.getTime());
   assert.deepEqual((await service.repository.getDiscoveryState()).lastRunAt, secondForcedAt);
@@ -1958,7 +1958,7 @@ test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-
       task.lastStartedAt === ordinaryAt.toISOString()
     );
   }, 'the following ordinary discovery pass to finish');
-  assert.equal(permalinkRequests(), 3, 'the ordinary pass kept the new negative reading');
+  assert.equal(ownSitePageRequests(), 3, 'the ordinary pass kept the new negative reading');
   assert.deepEqual((await service.repository.getDiscoveryState()).lastRunAt, ordinaryAt);
   const serialized = JSON.stringify(triggers.map((entry) => entry.data));
   assert.equal(serialized.includes(ADMIN_TOKEN), false);
@@ -1974,8 +1974,8 @@ test('the discovery row force checkbox posts a forced pass through the HTML form
     service: { clock, waitUntil: waits.waitUntil, fetch: site.fetch, logger },
   });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const permalinkRequests = (): number =>
-    site.requests.filter((url) => url === site.permalink).length;
+  const ownSitePageRequests = (): number =>
+    site.requests.filter((url) => url === site.ownSiteUrl).length;
   const pageHtml = async (): Promise<string> =>
     (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
 
@@ -2015,15 +2015,15 @@ test('the discovery row force checkbox posts a forced pass through the HTML form
   assert.equal(ordinary.headers.get('location'), '/admin/tasks');
   assert.equal(await ordinary.text(), '');
   await settled(clock.now().toISOString());
-  assert.equal(permalinkRequests(), 1, 'the ordinary form post kept the negative-result cache');
+  assert.equal(ownSitePageRequests(), 1, 'the ordinary form post kept the negative-result cache');
   assert.equal(
     (await taskOf(base, 'discovery')).lastSummary,
     '2 documents fetched, 1 entries examined, 0 mappings seen',
   );
 
-  // A checked force checkbox posts a forced pass that re-fetches the negative-cached permalink.
+  // A checked force checkbox posts a forced pass that re-fetches the negative-cached own-site page.
   clock.advance(1_000);
-  site.setPage(permalinkWithCopy(COPY_1));
+  site.setPage(ownSitePageWithCopy(COPY_1));
   const forcedAt = clock.now();
   const forced = await postForm('force=on');
   assert.equal(forced.status, 303);
@@ -2033,7 +2033,7 @@ test('the discovery row force checkbox posts a forced pass through the HTML form
   const after = await taskOf(base, 'discovery');
   assert.equal(after.lastError, null);
   assert.equal(after.lastSummary, '2 documents fetched, 1 entries examined, 1 mappings seen');
-  assert.equal(permalinkRequests(), 2);
+  assert.equal(ownSitePageRequests(), 2);
   assert.equal((await service.repository.listSyndicationMappings({ activeOnly: true })).length, 1);
   const rendered = await pageHtml();
   const discoveryActions = cell(taskRows(rendered).get('discovery') ?? '', 'task-actions');
@@ -2590,14 +2590,14 @@ test('POST /admin/api/tasks/poll/run with force true polls a not-due account thr
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const siloUrl = 'https://silo.example/items';
+  const fetchedUrl = 'https://silo.example/items';
   let siloCalls = 0;
   const fetchImpl: typeof globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url === siloUrl) siloCalls += 1;
+    if (url === fetchedUrl) siloCalls += 1;
     return new Response('', { status: 200 });
   };
-  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [fetchedUrl] });
   const { service, base } = await running.start({
     extension,
     service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger },
@@ -2690,14 +2690,14 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const siloUrl = 'https://silo.example/items';
+  const fetchedUrl = 'https://silo.example/items';
   let siloCalls = 0;
   const fetchImpl: typeof globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url === siloUrl) siloCalls += 1;
+    if (url === fetchedUrl) siloCalls += 1;
     return new Response('', { status: 200 });
   };
-  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [fetchedUrl] });
   const { base } = await running.start({
     extension,
     service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger },

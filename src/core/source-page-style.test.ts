@@ -146,7 +146,7 @@ function contrastRatio(first: Rgb, second: Rgb): number {
 test('every public source page state shares one inline stylesheet and responsive viewport', () => {
   const states: Record<string, string> = {
     'live with a silo permalink': renderSourcePage(
-      view({ siloUrl: 'https://fake.example/@bob/123' }),
+      view({ siloPermalink: 'https://fake.example/@bob/123' }),
     ),
     'live fallback': renderSourcePage(view()),
     tombstone: renderSourcePage(view({ state: 'tombstone' })),
@@ -278,7 +278,7 @@ test('the shared stylesheet uses local system typography, quieter metadata, blue
 });
 
 test('a dark-mode media query automatically switches shared colour variables with readable contrast', () => {
-  const html = renderSourcePage(view({ siloUrl: 'https://fake.example/@bob/123' }));
+  const html = renderSourcePage(view({ siloPermalink: 'https://fake.example/@bob/123' }));
   const css = styleTextOf(html);
   const rules = parseStyleRules(css);
   const darkRules = rules.filter(
@@ -477,7 +477,7 @@ test('presentational wrappers preserve the visible wording and order of every pu
   const cases: { name: string; html: string; text: string }[] = [
     {
       name: 'live with a silo permalink',
-      html: renderSourcePage(view({ siloUrl: 'https://fake.example/@bob/123' })),
+      html: renderSourcePage(view({ siloPermalink: 'https://fake.example/@bob/123' })),
       text: `${timestamp} @bob@fake.example What a lovely post. Happened on fake.example. own.example`,
     },
     {

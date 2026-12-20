@@ -8,9 +8,9 @@ import {
 } from '../fixtures/harness.ts';
 
 /**
- * Ticket 02 at the pipeline seam: recording a non-own-post interaction with an
+ * Ticket 02 at the pipeline seam: recording an interaction with an
  * extension-supplied author native id creates or attaches to one shared author
- * record on the same observation, while own posts and refused observations
+ * record on the same observation, while silo posts and refused observations
  * create none. The author-profile fan-out storage invariants live in
  * `src/repository/author-profile.test.ts`; core consumer wiring tests live in
  * `src/core/author-profile-fan-out.test.ts` and `src/core/author-refresh.test.ts`.
@@ -25,7 +25,7 @@ const PROFILE = {
   profileUrl: 'https://instance.example/@bob',
 };
 
-test('recorded non-own interactions share one author across interactions and silo accounts of the extension', async () => {
+test('recorded interactions share one author across interactions and silo accounts of the extension', async () => {
   const w = await walkthrough({
     items: [
       item({
@@ -116,12 +116,12 @@ test('recorded non-own interactions share one author across interactions and sil
   );
 });
 
-test('own posts and refused observations create no author record; an admitted connected-author interaction does', async () => {
+test('silo posts and refused observations create no author record; an admitted connected-author interaction does', async () => {
   const w = await walkthrough({
     items: [
       item({
-        id: 'own-post-1',
-        classified: 'own-post',
+        id: 'silo-post-1',
+        classified: 'silo-post',
         nativeId: 'own-native',
         author: '@alice@fake.example',
         profile: { displayName: 'Alice', handle: '@alice@fake.example' },
@@ -163,7 +163,7 @@ test('own posts and refused observations create no author record; an admitted co
   });
 
   const poll = await w.pipeline.recordPoll(w.account.id);
-  assert.equal(poll.ownPosts, 1);
+  assert.equal(poll.siloPosts, 1);
   assert.equal(poll.suppressed, 2, 'private observation and blocklist refusal');
   assert.equal(poll.created, 2, 'the connected author and the interaction without a native id are recorded');
   const authors = await w.repo.listAuthors();
@@ -178,10 +178,14 @@ test('own posts and refused observations create no author record; an admitted co
   assert.equal(selfLike.authorId, selfAuthor.id);
   assert.equal(selfLike.authorIdentity, '@alice@fake.example');
 
-  const own = await w.repo.findInteractionBySiloItem(w.account.id, 'own-post-1');
-  assert.ok(own !== undefined);
-  assert.equal(own.authorId, undefined);
-  assert.equal(own.authorDisplayName, 'Alice', 'the own post keeps its snapshot fields');
+  const siloPost = await w.repo.findSiloPostBySiloItem(w.account.id, 'silo-post-1');
+  assert.ok(siloPost !== undefined);
+  assert.equal(siloPost.authorDisplayName, 'Alice', 'the silo post keeps its snapshot fields');
+  assert.equal(
+    await w.repo.findInteractionBySiloItem(w.account.id, 'silo-post-1'),
+    undefined,
+    'the silo post is not an interaction',
+  );
   for (const id of ['private-reply', 'blocked-reply']) {
     assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, id), undefined);
   }

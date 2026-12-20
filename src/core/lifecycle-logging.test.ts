@@ -14,6 +14,12 @@ import { item, link, walkthrough } from '../fixtures/harness.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 import type { LogEntry } from '../fixtures/test-doubles.ts';
+import {
+  RETIRED_COUNT_FIELD,
+  RETIRED_LINK_FIELDS,
+  RETIRED_LINK_FIELD,
+  RETIRED_POST_PHRASE,
+} from './retired-vocabulary.ts';
 
 /**
  * Ticket 13: the operational log is the durable answer to "what happened, and
@@ -29,7 +35,7 @@ test('a poll logs its totals and explains every item that produced no Webmention
   const w = await walkthrough({
     items: [
       item({ id: 'good-like', links: [link('https://own.example/post/1')] }),
-      item({ id: 'my-post', classified: 'own-post', links: [] }),
+      item({ id: 'my-post', classified: 'silo-post', links: [] }),
       item({
         id: 'private-like',
         classified: 'like-of',
@@ -62,7 +68,7 @@ test('a poll logs its totals and explains every item that produced no Webmention
       siloAccountId: fields(finished)['siloAccountId'],
       extensionId: fields(finished)['extensionId'],
       fetched: fields(finished)['fetched'],
-      ownPosts: fields(finished)['ownPosts'],
+      siloPosts: fields(finished)['siloPosts'],
       created: fields(finished)['created'],
       updated: fields(finished)['updated'],
       unchanged: fields(finished)['unchanged'],
@@ -73,13 +79,18 @@ test('a poll logs its totals and explains every item that produced no Webmention
       siloAccountId: w.account.id,
       extensionId: 'fake',
       fetched: 5,
-      ownPosts: 1,
+      siloPosts: 1,
       created: 2,
       updated: 0,
       unchanged: 0,
       dropped: 1,
       suppressed: 1,
     },
+  );
+  assert.equal(
+    Object.hasOwn(fields(finished), RETIRED_COUNT_FIELD),
+    false,
+    'the retired count field is gone from the log payload',
   );
   assert.deepEqual(fields(finished)['delivery'], {
     attempted: 1,
@@ -95,17 +106,33 @@ test('a poll logs its totals and explains every item that produced no Webmention
   assert.equal(fields(noise)['siloAccountId'], w.account.id);
   assert.equal(fields(noise)['extensionId'], 'fake');
 
-  const ownPost = one(entries, 'item is an own post and produces no Webmention');
-  assert.equal(ownPost.level, 'info');
-  assert.equal(fields(ownPost)['siloItemId'], 'my-post');
-  assert.equal(fields(ownPost)['siloAccountId'], w.account.id);
+  const siloPost = one(entries, 'item is a silo post and produces no Webmention');
+  assert.equal(siloPost.level, 'info');
+  assert.equal(fields(siloPost)['siloItemId'], 'my-post');
+  assert.equal(fields(siloPost)['siloAccountId'], w.account.id);
+  assert.equal(fields(siloPost)['type'], 'silo-post');
+  assert.equal(fields(siloPost)['siloPermalink'], 'https://fake.example/@bob/1');
+  assert.equal(Object.hasOwn(fields(siloPost), 'kind'), false);
+  assert.equal(Object.hasOwn(fields(siloPost), RETIRED_LINK_FIELD), false);
+  assert.equal(
+    fields(siloPost)['reason'],
+    'a silo post is the subject interactions are found on',
+  );
+  assert.equal(
+    entries.some((entry) => entry.message.includes(RETIRED_POST_PHRASE)),
+    false,
+    'no log prose uses the retired term for a silo post',
+  );
 
   const refused = one(entries, 'interaction produces no Webmention');
   assert.equal(refused.level, 'info');
   assert.equal(fields(refused)['siloItemId'], 'private-like');
   assert.equal(fields(refused)['siloAccountId'], w.account.id);
   assert.equal(fields(refused)['extensionId'], 'fake');
-  assert.equal(fields(refused)['kind'], 'like-of');
+  assert.equal(fields(refused)['type'], 'like-of');
+  assert.equal(fields(refused)['siloPermalink'], 'https://fake.example/@bob/1');
+  assert.equal(Object.hasOwn(fields(refused), 'kind'), false);
+  assert.equal(Object.hasOwn(fields(refused), RETIRED_LINK_FIELD), false);
   assert.equal(fields(refused)['reason'], 'not public on the silo');
 
   const noTargets = one(entries, 'interaction produced no targets');
@@ -119,6 +146,13 @@ test('a poll logs its totals and explains every item that produced no Webmention
   assert.equal(fields(targetCreated)['targetUrl'], 'https://own.example/post/1');
   assert.equal(fields(targetCreated)['state'], 'unsent');
   assert.equal(entriesFor(entries, 'interaction created').length, 2);
+  const created = entriesFor(entries, 'interaction created')[0];
+  assert.ok(created !== undefined);
+  assert.equal(fields(created)['type'], 'like-of');
+  assert.equal(fields(created)['siloPermalink'], 'https://fake.example/@bob/1');
+  assert.equal(Object.hasOwn(fields(created), 'kind'), false);
+  assert.equal(Object.hasOwn(fields(created), RETIRED_LINK_FIELD), false);
+  assert.equal(Object.hasOwn(fields(created), 'previousKind'), false);
 
   assert.equal(
     JSON.stringify(entries).includes('a-credential'),
@@ -299,13 +333,14 @@ test('manual and discovered syndication mapping changes log their claim and retr
   const w = await walkthrough();
   await w.pipeline.importSyndicationMappings([
     {
-      siloUrl: 'https://fake.example/@bob/1',
+      siloCopyUrl: 'https://fake.example/@bob/1',
       ownSiteUrl: 'https://own.example/post/1',
     },
   ]);
   const claimed = one(w.logger.entries, 'syndication mapping claimed');
   assert.equal(claimed.level, 'info');
-  assert.equal(fields(claimed)['siloUrl'], 'https://fake.example/@bob/1');
+  assert.equal(fields(claimed)['siloCopyUrl'], 'https://fake.example/@bob/1');
+  assert.equal(Object.hasOwn(fields(claimed), RETIRED_LINK_FIELD), false);
   assert.equal(fields(claimed)['ownSiteUrl'], 'https://own.example/post/1');
   assert.equal(fields(claimed)['claim'], 'manual');
 
@@ -315,7 +350,8 @@ test('manual and discovered syndication mapping changes log their claim and retr
   const active = entriesFor(w.logger.entries, 'syndication mapping reading applied').at(-1);
   assert.ok(active !== undefined);
   assert.equal(fields(active)['ownSiteUrl'], 'https://own.example/post/2');
-  assert.deepEqual(fields(active)['siloUrls'], ['https://fake.example/@bob/2']);
+  assert.deepEqual(fields(active)['siloCopyUrls'], ['https://fake.example/@bob/2']);
+  assert.equal(Object.hasOwn(fields(active), RETIRED_LINK_FIELDS), false);
   assert.equal(fields(active)['claim'], 'discovered');
   assert.equal(fields(active)['state'], 'active');
 

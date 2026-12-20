@@ -6,14 +6,14 @@ The worked example is [`reference-extension.ts`](../src/fixtures/reference-exten
 
 ## 1. Model raw items and write pure rules
 
-Choose an `Item` type that holds only data an API response already contains. `classify(item, identity)` returns one of the six interaction types, `own-post`, or `null`. `normalize(item, identity)` returns the author identity, body, publication time, silo URL, links, the public flag, and optionally a stable native channel key. Both functions are synchronous and network-free; put thread expansion, quoted-post resolution, and reaction enumeration in `fetchItems`.
+Choose an `Item` type that holds only data an API response already contains. `classify(item, identity)` returns one of the six interaction types, `'silo-post'`, or `null`. `normalize(item, identity)` returns a `NormalizedItem` with the author identity, body, publication time, `siloPermalink`, links, the public flag, and optionally a stable native channel key. Both functions are synchronous and network-free; put thread expansion, quoted-post resolution, and reaction enumeration in `fetchItems`.
 
-In the reference fixture, the application's relation words map into the core table in `referenceClassify`, and `referenceNormalize` turns one recorded response into a `NormalizedInteraction`:
+In the reference fixture, the application's relation words map into the core table in `referenceClassify`, and `referenceNormalize` turns one recorded response into a `NormalizedItem`:
 
 ```ts
 export function referenceClassify(item: ReferenceItem, identity: SiloIdentity): Classification {
   switch (item.kind) {
-    case 'post': return item.actor === identity.accountId ? 'own-post' : null;
+    case 'post': return item.actor === identity.accountId ? 'silo-post' : null;
     case 'reply': return 'in-reply-to';
     case 'like': return 'like-of';
     // ...
@@ -24,7 +24,7 @@ export function referenceClassify(item: ReferenceItem, identity: SiloIdentity): 
 
 The core rejects any value outside the closed table with `InvalidClassificationError` and renders nothing. The hostile fixture declares `quote-of`; the test shows that the rejection leaves no record and sends nothing. Return `null` for items with nothing to propagate, and let the core decide what `isPublic` implies.
 
-`own-post` is the structural classification for a top-level post fetched as a discussion subject: it is stored as context and never becomes a source page. It is not an author-admission rule. Report a public interaction authored by the connected account or bot exactly as you report any other author's; the core's account blocklist is the only author-level refusal, and extensions do not apply their own author filter.
+`silo-post` is the structural classification for a top-level post fetched as a discussion subject: it is stored as a silo post and never becomes a source page. It is not an author-admission rule. Report a public interaction authored by the connected account or bot exactly as you report any other author's; the core's account blocklist is the only author-level refusal, and extensions do not apply their own author filter.
 
 Exercised by: “the reference fixture maps recorded API items with pure classify and normalize” and “the hostile fixture type outside the closed vocabulary is rejected before rendering”.
 
@@ -131,7 +131,7 @@ An extension that owns external registrations derived from its own configuration
 
 After `applyRegistration(..., key, true, ...)` succeeds for a non-default key, the core records the key in a durable repository ledger keyed by the extension id and the extension's stable `identity.accountId` (for Telegram, the bot's `telegram:<user id>` identity). The record is independent of the account row, update cursor and credential, so it survives restart, disconnect, reconnect and token replacement. When a recorded key is no longer returned by `desiredRegistrations`, the core calls `applyRegistration(ctx, identity, key, false, credential)` for it until the call succeeds, then prunes the ledger row; the row is never removed on configuration change alone. Both reassertion and cleanup use the current credential; a disconnected account keeps its ledger rows and finishes pending removals when it reconnects. The core never records or removes `'default'`, never asks for removal of a key it never recorded, and never removes anything for an account whose extension lacks the lifecycle pair. A failed ledger write after a successful set or delete keeps the work pending and a later poll repeats the idempotent call, so extensions must tolerate repeating a successful set or delete and must make `desired` false safe when the external registration is already absent. Ledger failures never fail the account, poll, startup or connect.
 
-Extensions do not read or write blocklists, do not filter their own items by author, and receive no blocklist capability. Report the connected identity's public interactions exactly as any other author's, and leave author admission to the core: keep only the silo's structural rules, such as classifying a top-level own post as `own-post` and a direct comment as `in-reply-to`. Keep reporting `isPublic` as the silo sees it: classification, non-public refusal and Telegram direct-comment eligibility are separate gates, and the core then refuses a blocked author's newly observed interaction before creating any record, source page, author record, avatar job, or target. Existing recorded interactions stay untouched by a later block, and adding or removing an entry never alters an existing page, ETag, target or delivery.
+Extensions do not read or write blocklists, do not filter their own items by author, and receive no blocklist capability. Report the connected identity's public interactions exactly as any other author's, and leave author admission to the core: keep only the silo's structural rules, such as classifying a top-level post as `silo-post` and a direct comment as `in-reply-to`. Keep reporting `isPublic` as the silo sees it: classification, non-public refusal and Telegram direct-comment eligibility are separate gates, and the core then refuses a blocked author's newly observed interaction before creating any record, source page, author record, avatar job, or target. Existing recorded interactions stay untouched by a later block, and adding or removing an entry never alters an existing page, ETag, target or delivery.
 
 ## 4. Register it
 
@@ -153,7 +153,7 @@ Exercised by: “no application name appears in the source tree outside the exte
 After registration, exercise the application through the core's public seams:
 
 1. Connect an account and confirm `deriveIdentity` stored the declared identity and that the credential is encrypted at rest.
-2. Poll once and observe interactions of every supported type, an own post stored without a source page, and unclassifiable items dropped.
+2. Poll once and observe interactions of every supported type, a silo post stored without a source page, and unclassifiable items dropped.
 3. Fetch a source page and confirm the microformats2 property matches the interaction type, the target comes from the configured own sites, and delivery records its outcome. The poll test covers all six supported types end to end.
 4. Rendering a live page calls `fetchItem` when `supportsSingleItemFetch` is true; an edit updates the same permanent URL and a deletion reports 410.
 5. Advance the scheduler across its floor and ceiling and confirm `classifyError` changes the cadence as declared: a conflict grows the interval, a rate-limit status honours `Retry-After`, and a permanent refusal reaches the ceiling.

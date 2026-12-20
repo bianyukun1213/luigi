@@ -652,13 +652,13 @@ test('a tombstone deletes pending work, keeps the last card and avatar, and reje
   assert.equal(deliveries(w), 2, 'the tombstone redelivered once; never because of avatar work');
 });
 
-test('own posts ignore avatar bytes even when avatar storage is configured', async () => {
+test('silo posts ignore avatar bytes even when avatar storage is configured', async () => {
   const uploader = new FakeUploader();
   const w = await walkthrough({
     items: [
       item({
-        id: 'own-post-1',
-        classified: 'own-post',
+        id: 'silo-post-1',
+        classified: 'silo-post',
         author: '@alice@fake.example',
         profile: profile(bytesAvatar(jpegBytes(1))),
       }),
@@ -666,10 +666,12 @@ test('own posts ignore avatar bytes even when avatar storage is configured', asy
     avatarStorage: uploader,
   });
   const poll = await w.pipeline.recordPoll(w.account.id);
-  assert.equal(poll.ownPosts, 1);
-  const interaction = await interactionOf(w, 'own-post-1');
-  assert.equal(interaction.avatarVersion, 0);
-  assert.deepEqual(await w.repo.listAuthors(), [], 'an own post creates no author record');
+  assert.equal(poll.siloPosts, 1);
+  const siloPost = await w.repo.findSiloPostBySiloItem(w.account.id, 'silo-post-1');
+  assert.ok(siloPost !== undefined);
+  assert.equal(siloPost.authorDisplayName, 'Bob B.', 'the silo post keeps its profile snapshot');
+  assert.equal(await w.repo.findInteractionBySiloItem(w.account.id, 'silo-post-1'), undefined);
+  assert.deepEqual(await w.repo.listAuthors(), [], 'a silo post creates no author record');
   assert.deepEqual(await w.repo.listDueAvatarJobs(w.clock.now()), []);
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.attempted, 0);

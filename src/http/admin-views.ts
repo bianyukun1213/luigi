@@ -171,7 +171,7 @@ export function renderMappingsPage(
   return page(
     'Syndication mappings',
     '<h1>Syndication mappings</h1>' +
-      '<p class="intro">Each mapping pairs a copied post on a silo with the own-site post it ' +
+      '<p class="intro">Each mapping pairs a silo copy with the own-site post it ' +
       'syndicates. The crawler maintains the discovered claims on its own schedule; a manual ' +
       'import stays active alongside them.</p>' +
       mappingsSummaryLine(mappings.length, active, lastDiscoveryAt) +
@@ -201,7 +201,7 @@ function renderMappingRow(mapping: SyndicationMappingRecord): string {
   return (
     `<tr class="mapping" data-mapping-id="${escapeHtml(mapping.id)}">` +
     `<td class="own-site-url"><code>${escapeHtml(mapping.ownSiteUrl)}</code></td>` +
-    `<td class="silo-url"><code>${escapeHtml(mapping.siloUrl)}</code></td>` +
+    `<td class="silo-copy-url"><code>${escapeHtml(mapping.siloCopyUrl)}</code></td>` +
     `<td class="manual-claim">${mapping.manual ? 'yes' : 'no'}</td>` +
     `<td class="discovered-claim">${mapping.discovered ? 'yes' : 'no'}</td>` +
     `<td class="updated">${timestamp(mapping.updatedAt, 'unknown')}</td>` +
@@ -585,15 +585,15 @@ export function renderInteractionPage(
 
   return page(
     'Interaction',
-    `<h1>Interaction <code>${escapeHtml(interaction.kind)}</code></h1>` +
+    `<h1>Interaction <code>${escapeHtml(interaction.type)}</code></h1>` +
       '<dl class="interaction-meta">' +
       `<dt>Author</dt><dd>${escapeHtml(interaction.authorIdentity)}</dd>` +
       `<dt>Account</dt><dd>${account}</dd>` +
       `<dt>Silo item</dt><dd><code>${escapeHtml(interaction.siloItemId)}</code></dd>` +
       `<dt>Published</dt><dd>${timestamp(interaction.publishedAt, 'unknown')}</dd>` +
-      (interaction.siloUrl === undefined
+      (interaction.siloPermalink === undefined
         ? ''
-        : `<dt>Silo URL</dt><dd><code>${escapeHtml(interaction.siloUrl)}</code></dd>`) +
+        : `<dt>Silo permalink</dt><dd><code>${escapeHtml(interaction.siloPermalink)}</code></dd>`) +
       `<dt>Body</dt><dd class="body">${escapeHtml(interaction.body)}</dd>` +
       `<dt>Links</dt><dd>${links}</dd>` +
       '</dl>' +
@@ -685,7 +685,7 @@ function renderInteractionRow(view: AdminInteractionView, adminRoot: string): st
   return (
     `<tr class="interaction" data-interaction-id="${escapeHtml(interaction.id)}">` +
     `<td class="interaction"><a href="${escapeHtml(interactionPath(interaction.id, adminRoot))}">` +
-    `<code>${escapeHtml(interaction.kind)}</code></a>` +
+    `<code>${escapeHtml(interaction.type)}</code></a>` +
     `<div class="body">${escapeHtml(excerpt(interaction.body))}</div>` +
     `<code class="silo-item-id">${escapeHtml(interaction.siloItemId)}</code></td>` +
     `<td class="author">${author}</td>` +
@@ -710,7 +710,7 @@ function renderExaminedRow(view: AdminExaminedView): string {
   } else {
     account = '<span class="never">unknown account</span>';
   }
-  const classification = `<code>${escapeHtml(item.kind)}</code>`;
+  const classification = `<code>${escapeHtml(item.type)}</code>`;
   return (
     `<tr class="examined-item" data-silo-item-id="${escapeHtml(item.siloItemId)}">` +
     `<td class="kind">${classification}</td>` +

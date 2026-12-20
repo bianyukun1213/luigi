@@ -2,7 +2,7 @@ import type { LinkRef, LossWindow, SiloIdentity } from '../extension/interface.t
 import type { AvatarMediaType } from '../core/avatar.ts';
 import type { AuthorProfileValues } from '../core/author-profile.ts';
 import type { AuthorRefreshState } from '../core/author-refresh.ts';
-import type { InteractionKind } from '../core/interaction-types.ts';
+import type { InteractionType } from '../core/interaction-types.ts';
 
 /**
  * All persistence goes through this interface (ADR-0004).
@@ -79,9 +79,10 @@ export interface InteractionRecord {
   readonly siloAccountId: string;
   /** The extension's stable id for the silo item. Unique with the account. */
   readonly siloItemId: string;
-  /** One of the six interaction types, or `own-post`. Never null: an item
-   * classified as nothing gets no record at all (ADR-0008). */
-  readonly kind: InteractionKind;
+  /** One of the six interaction types. Never null: an item classified as
+   * nothing gets no record at all (ADR-0008), and a silo post has its own
+   * record in `silo_posts`. */
+  readonly type: InteractionType;
   readonly authorIdentity: string;
   /**
    * The shared author record this interaction belongs to, when the extension
@@ -101,11 +102,33 @@ export interface InteractionRecord {
    */
   readonly avatarVersion: number;
   readonly body: string;
-  readonly siloUrl?: string;
+  readonly siloPermalink?: string;
   readonly publishedAt: Date;
   /** The links as the silo currently reports them. Drives rendering and targets. */
   readonly links: readonly LinkRef[];
   /** Over the fields that matter for re-sending. Drives resend. */
+  readonly contentHash: string;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+/**
+ * One of the user's posts on a silo, fetched because interactions on it can
+ * become Webmentions. A silo post never has a source page, a shared author
+ * record, an avatar job or a target.
+ */
+export interface SiloPostRecord {
+  readonly id: string;
+  readonly siloAccountId: string;
+  readonly siloItemId: string;
+  readonly authorIdentity: string;
+  readonly authorDisplayName?: string;
+  readonly authorHandle?: string;
+  readonly authorProfileUrl?: string;
+  readonly body: string;
+  readonly siloPermalink?: string;
+  readonly publishedAt: Date;
+  readonly links: readonly LinkRef[];
   readonly contentHash: string;
   readonly createdAt: Date;
   readonly updatedAt: Date;
@@ -240,8 +263,8 @@ export interface TargetRecord {
 }
 
 /**
- * A syndication mapping: one copied post on a silo and the user's own-site
- * post it syndicates.
+ * A syndication mapping: one silo copy and the user's own-site post it
+ * syndicates.
  *
  * A mapping is active while at least one claim says so. `manual` is the
  * operator's hand import and stays until the operator changes it; `discovered`
@@ -252,8 +275,8 @@ export interface TargetRecord {
  */
 export interface SyndicationMappingRecord {
   readonly id: string;
-  /** The URL of the copied post on the silo, byte-identical to what was stored. */
-  readonly siloUrl: string;
+  /** The URL of the silo copy, byte-identical to what was stored. */
+  readonly siloCopyUrl: string;
   /** The URL of the user's own-site post the copy syndicates, byte-identical. */
   readonly ownSiteUrl: string;
   readonly manual: boolean;
@@ -264,7 +287,7 @@ export interface SyndicationMappingRecord {
 
 /** One claim on a mapping. At least one of `manual` and `discovered` is true. */
 export interface NewSyndicationMapping {
-  readonly siloUrl: string;
+  readonly siloCopyUrl: string;
   readonly ownSiteUrl: string;
   readonly manual?: boolean;
   readonly discovered?: boolean;
@@ -389,12 +412,12 @@ export interface ListSyndicationMappingsOptions {
 }
 
 /**
- * One discovery reading for one own-site post. Passing an empty `siloUrls`
+ * One discovery reading for one own-site post. Passing an empty `siloCopyUrls`
  * retracts the post's discovered claims; manual claims are untouched.
  */
 export interface DiscoveredSyndicationUpdate {
   readonly ownSiteUrl: string;
-  readonly siloUrls: readonly string[];
+  readonly siloCopyUrls: readonly string[];
 }
 
 /**
@@ -470,6 +493,7 @@ export type NewInteraction = Omit<
   InteractionRecord,
   'id' | 'createdAt' | 'updatedAt' | 'avatarVersion'
 > & { readonly avatarVersion?: number };
+export type NewSiloPost = Omit<SiloPostRecord, 'id' | 'createdAt' | 'updatedAt'>;
 export type NewSourcePage = Omit<SourcePageRecord, 'id' | 'createdAt' | 'updatedAt'>;
 export type NewTarget = Omit<TargetRecord, 'id' | 'createdAt' | 'updatedAt'>;
 
@@ -497,7 +521,8 @@ export interface Repository {
   listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]>;
   /**
    * Whether this author has at least one live source page for a recorded
-   * interaction. Own posts and tombstoned source pages do not count.
+   * interaction. Only interactions have source pages, so tombstoned pages are
+   * the only exclusion.
    */
   authorHasLiveSourcePage(authorId: string): Promise<boolean>;
   /**
@@ -567,6 +592,16 @@ export interface Repository {
   listInteractions(siloAccountId: string): Promise<InteractionRecord[]>;
   updateInteraction(interaction: InteractionRecord): Promise<void>;
 
+  // Silo posts.
+  createSiloPost(siloPost: NewSiloPost): Promise<SiloPostRecord>;
+  getSiloPost(id: string): Promise<SiloPostRecord | undefined>;
+  findSiloPostBySiloItem(
+    siloAccountId: string,
+    siloItemId: string,
+  ): Promise<SiloPostRecord | undefined>;
+  listSiloPosts(siloAccountId: string): Promise<SiloPostRecord[]>;
+  updateSiloPost(siloPost: SiloPostRecord): Promise<void>;
+
   // Avatar jobs.
   /** Remove any existing job for the author and insert this one with a new id. */
   replaceAvatarJob(job: NewAvatarJob): Promise<AvatarJobRecord>;
@@ -616,7 +651,7 @@ export interface Repository {
 
   // Syndication mappings.
   /**
-   * Record a claim on `(siloUrl, ownSiteUrl)`. The pair is unique: a second
+   * Record a claim on `(siloCopyUrl, ownSiteUrl)`. The pair is unique: a second
    * claim (from either route) updates the one row by adding its claim, never a
    * second row. A retracted mapping is reactivated by a fresh claim.
    */
@@ -625,14 +660,14 @@ export interface Repository {
     options?: ListSyndicationMappingsOptions,
   ): Promise<SyndicationMappingRecord[]>;
   /**
-   * Replace the discovered claims for one own-site post with `siloUrls`: each
-   * listed copy is an active discovered mapping, and a previously discovered
-   * mapping for this post that is no longer listed loses only its discovered
-   * claim. Records (and manual claims) are never deleted by this.
+   * Replace the discovered claims for one own-site post with `siloCopyUrls`:
+   * each listed copy is an active discovered mapping, and a previously
+   * discovered mapping for this post that is no longer listed loses only its
+   * discovered claim. Records (and manual claims) are never deleted by this.
    */
   syncDiscoveredSyndicationMappings(
     ownSiteUrl: string,
-    siloUrls: readonly string[],
+    siloCopyUrls: readonly string[],
   ): Promise<void>;
   /** The batch form, applied atomically by one write transaction in SQLite. */
   syncDiscoveredSyndicationMappingsBatch(

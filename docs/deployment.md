@@ -374,8 +374,8 @@ per extension request, so the proxy must accept CONNECT to the silo host and
 port. Mastodon API calls and OAuth code exchange and Telegram Bot API calls use
 this path. The proxy resolves the silo hostname; for HTTPS targets, TLS runs end
 to end between `luigi` and the silo with the silo hostname as SNI, and the
-normal certificate check still applies. A plain-HTTP silo URL is tunnelled in
-the clear between the proxy and its target.
+normal certificate check still applies. A plain-HTTP silo request is tunnelled
+in the clear between the proxy and its target.
 
 This path changes where the network-safety boundary sits. Direct requests
 resolve the target locally, require every answer to pass `isAddressAllowed`, and
@@ -469,7 +469,7 @@ account of the extension shares the record, and the record remains after all of
 its source pages are tombstoned. It holds the latest display name, handle and
 profile URL (absent when the latest observation omitted them), the latest
 uploaded `avatarUrl` and `avatarVersion`, and refresh bookkeeping; no alias
-history is stored. Own posts, refused observations and extensions without a
+history is stored. Silo posts, refused observations and extensions without a
 native id create no author record. Interactions keep rendering their own
 profile snapshot. Polls, source-page refetches and author refreshes fan changed
 profile text out to every live interaction snapshot of that author; tombstoned
@@ -621,7 +621,7 @@ blocklist entry**, stored in the same `account_blocklist` table under the
 reserved native channel key `*` and written `<extensionId>:*`. The account
 blocklist is the only author-level admission rule: every public interaction is
 allowed unless its author is listed in the interaction's channel scope or in an
-extension-wide entry for the interaction's extension. Own posts remain subjects
+extension-wide entry for the interaction's extension. Silo posts remain subjects
 and never become source pages; non-public refusal and Telegram direct-comment
 eligibility (a verified immediate parent) remain separate gates ahead of the
 blocklist. The blocklist is empty by default, and no entries are
@@ -706,7 +706,7 @@ forwarded is eligible. `edited_message`, group and channel messages,
 forwarded copies, channel posts and other update kinds never become control
 requests or help requests. A group message whose text looks like the command stays on the
 ordinary comment path, and a channel post whose text looks like the command
-stays an ordinary own post.
+stays an ordinary silo post.
 
 The grammar is fixed English tokens in every language. Trim surrounding
 whitespace and split on whitespace; exactly one token is required. That token
@@ -817,7 +817,7 @@ redaction for Bot API diagnostics.
 
 The connected account's own **author identity** is an ordinary entry: add or
 remove it through the Blocklist tab, the admin API or the CLI like any other
-author. No entries are added automatically on upgrade. Own posts, visibility
+author. No entries are added automatically on upgrade. Silo posts, visibility
 and Telegram direct-comment eligibility stay separate gates ahead of the
 blocklist.
 
@@ -830,7 +830,7 @@ blocklist.
   `mastodon-work:mastodon:instance.example:123` with the same author identity.
   One entry covers the account's future public self-replies, self-favourites
   and self-boosts in that scope. A top-level post by the same account remains
-  an `own-post` subject either way.
+  classified as `silo-post` either way.
 - **Telegram.** The connected identity is the bot, whose author identity is
   `telegram:<bot user id>`. Your personal account is a different author,
   `telegram:<personal user id>`; blocking one never blocks the other. The scope
@@ -1053,7 +1053,7 @@ routes.
 
 The Mastodon extension turns only a direct comment into an `in-reply-to`
 interaction: the reply's immediate parent (`in_reply_to_id`) must be one of
-your tracked own posts. A reply to another comment stays in the poll but is
+your tracked silo posts. A reply to another comment stays in the poll but is
 classified as nothing, so it counts in the poll's `dropped` total and creates
 no interaction, source page, target, avatar job or delivery. This rule applies
 to polls and single-item page refreshes. Favourites and boosts remain `like-of`
@@ -1065,8 +1065,8 @@ avatars and pending work unchanged.
 Your own public replies, favourites and boosts under your tracked posts are
 considered like any other author's public interaction: they propagate and get
 source pages unless your stable Mastodon author identity is listed in the
-account blocklist. Own top-level posts remain `own-post` subjects and never get
-a source page.
+account blocklist. Top-level posts by your account are still classified as
+`silo-post` and never get a source page.
 
 ### Telegram
 
@@ -1107,7 +1107,7 @@ attachment is not archived or displayed. Body selection uses `text` when the
 field is present, otherwise `caption`, otherwise an empty string, preserving
 the selected field's content. Every comment still registers in the extension's
 routing state, so nested and thread-only replies under a contentless direct
-comment continue to resolve to the channel's own post. Comments classified as
+comment continue to resolve to the channel post itself. Comments classified as
 nothing count in the poll's `dropped` total and are recorded
 by the existing `item classified as nothing` log entry; they create no
 interaction, source page, target, avatar job, or delivery. A direct comment
@@ -1214,7 +1214,7 @@ token.
 
 ## Syndication mappings
 
-A syndication mapping pairs a copied post on a silo (`siloUrl`) with the
+A syndication mapping pairs a silo copy (`siloCopyUrl`) with the
 own-site post it syndicates (`ownSiteUrl`). Target computation uses the active
 mappings, so a like or boost on a mapped copy becomes a Webmention to the
 mapped own-site post even when the interaction itself links nowhere on your own
@@ -1222,14 +1222,14 @@ sites. A mapping whose `ownSiteUrl` is not on a configured own site is stored
 but never becomes a target.
 
 A manual import is a local JSON file, either an object with a `mappings` array
-or a bare array of `{ "siloUrl": "...", "ownSiteUrl": "..." }` entries; both
+or a bare array of `{ "siloCopyUrl": "...", "ownSiteUrl": "..." }` entries; both
 URLs must be absolute `http(s)` URLs:
 
 ```json
 {
   "mappings": [
     {
-      "siloUrl": "https://mastodon.example/@you/123",
+      "siloCopyUrl": "https://mastodon.example/@you/123",
       "ownSiteUrl": "https://example.com/posts/hello/"
     }
   ]
@@ -1258,13 +1258,13 @@ thread and processed before the next page is fetched.
 
 Entries are ordered by update time, then publication time. A syndication link
 on the feed copy (`u-syndication` or `<link rel="syndication">`) is used without
-fetching the permalink; when the feed copy has none, the crawler fetches the
-permalink and reads both its `rel="syndication"` links and its h-entry
-`u-syndication` links. Examined permalinks and their readings are persisted: a
-page found to have no syndication link is not fetched again while its feed entry
-is unchanged, and a changed feed update stamp re-checks it. A removed link
-retracts its discovered claim, a post that disappears from the feed is
-re-checked, and existing mapping, interaction, source-page, and target rows
+fetching the own-site post URL; when the feed copy has none, the crawler fetches
+that URL and reads both its `rel="syndication"` links and its h-entry
+`u-syndication` links. Examined own-site post pages and their readings are
+persisted: a page found to have no syndication link is not fetched again while
+its feed entry is unchanged, and a changed feed update stamp re-checks it. A
+removed link retracts its discovered claim, a post that disappears from the feed
+is re-checked, and existing mapping, interaction, source-page, and target rows
 survive.
 
 The admin home page reports the mapping count and the time of the last
@@ -1358,7 +1358,7 @@ The operational events are:
 
 - **Polls.** `poll finished` is an `info` event for each successful poll. It
   carries `siloAccountId`, `extensionId`, `identity`, the counts `fetched`,
-  `ownPosts`, `created`, `updated`, `unchanged`, `dropped`, `suppressed`, the
+  `siloPosts`, `created`, `updated`, `unchanged`, `dropped`, `suppressed`, the
   minted source-page opaque ids, created target URLs, the delivery summary, and
   `cursorChanged`. `poll scheduled` records the new `intervalMs`, previous
   interval, `nextPollAt`, and cadence outcome. `poll failed`, `silo account
@@ -1371,25 +1371,26 @@ The operational events are:
   during an outage, and replaying the same window logs nothing new.
 - **Why an interaction produced nothing.** `item classified as nothing` identifies
   the account, extension, and `siloItemId` for an item the extension says has
-  nothing to propagate. `item is an own post and produces no Webmention` names an
-  own post. `interaction produces no Webmention` names a refused item and its
+  nothing to propagate. `item is a silo post and produces no Webmention` names a
+  silo post. `interaction produces no Webmention` names a refused item and its
   `reason` (for example, `not public on the silo` or
-  `author is blocklisted for this channel`), along with `kind`, `authorIdentity`,
-  and silo URL. A blocklist refusal additionally carries `channelScope`; the
+  `author is blocklisted for this channel`), along with `type`, `authorIdentity`,
+  and `siloPermalink`. A blocklist refusal additionally carries `channelScope`; the
   non-public refusal carries no `channelScope`. A refusal caused by an
   extension-wide entry still reports the interaction's own channel scope
   (`telegram:channel:<channelChatId>`); the wildcard is the stored management
   scope, not a separate refusal reason or examined scope.
   `interaction produced no targets` records a
   propagatable interaction whose links and active mappings reach no configured
-  own site, with `siloAccountId`, `extensionId`, `siloItemId`, `siloUrl`, and
+  own site, with `siloAccountId`, `extensionId`, `siloItemId`, `siloPermalink`, and
   counts of remaining and previously notified targets. The admin UI's
   `Examined` explanation is process-local; the log is the record that survives a
   restart.
 - **State transitions.** Account lifecycle logs are `silo account connected`,
   `silo account reconnected`, and `silo account disconnected`. An interaction
   log is `interaction created` or `interaction updated`, with its id, account,
-  extension, kind, author, silo URL, source page, and target counts. A source
+  extension, `type`, author identity, `siloPermalink`, source page, and target
+  counts. A source
   page logs `source page minted` and `source page tombstoned`, with the
   interaction, opaque id, public `sourceUrl`, and previous/current state. A new
   target logs `target created`; a target made due again logs `target queued for
@@ -1429,10 +1430,11 @@ The operational events are:
   Transport warnings (`no endpoint advertised`, `webmention accepted`, and so on)
   add the discovery and receiver detail around that outcome.
 - **Discovery and maintenance.** `discovery run complete` records the run time
-  and counts. `syndication mapping claimed` records a manual mapping, and
-  `syndication mapping reading applied` records discovery's active or retracted
-  claims for one own-site post. `initialized database schema` records creation
-  of the fresh schema at startup.
+  and counts. `syndication mapping claimed` records a manual mapping with
+  `mappingId`, `siloCopyUrl`, `ownSiteUrl`, and `claim`. `syndication mapping
+  reading applied` records discovery's `ownSiteUrl`, `siloCopyUrls`, `claim`,
+  and `state` for one own-site post. `initialized database schema` records
+  creation of the fresh version 16 schema at startup.
   Avatar work logs `avatar job enqueued`, `avatar download attempted` /
   `failed` / `recovered`, `avatar upload attempted` / `failed` / `recovered`,
   and `avatar permanently discarded`, with job, interaction, account, mode,
@@ -1484,21 +1486,20 @@ node --test src/demo/local-demo.test.ts src/service/deployment.test.ts src/servi
 
 ## Data lifetime
 
-Schema version 15 is the current schema version; version 14 is the migration
-baseline. An empty data directory is initialized directly at the current
-single-user schema, including the `extension_registration_ledger` table that
-stores the per-bot language codes luigi registered. Opening a populated
-version 14 database applies the explicit transactional forward migration to
-version 15 in place, creating that table and preserving every stored account,
-encrypted credential, interaction, source page, target, mapping, account
-blocklist entry, avatar job and delivery row. From version 14 onward, every
-schema change must increment the version and ship an explicit forward migration
-script; startup applies pending migrations inside a transaction. See
-[ADR-0026](adr/0026-schema-migrations-from-version-14.md).
+Schema version 16 is the current schema version and the migration baseline. An
+empty data directory is initialized directly at the current single-user schema,
+including the `silo_posts` table and the `extension_registration_ledger` table
+that stores the per-bot language codes luigi registered. There is no v15
+upgrade path and no data migration: a version 15 database, any database older
+than version 16, and any database newer than the running build (version 16) are
+refused without modification.
 
-A database older than version 14 or newer than the running build (currently
-version 15) is refused without modification. Recovering pre-baseline data
-means stopping the service, deleting that data directory, starting the service
-again, and connecting the silo accounts again. Keep `LUIGI_ENCRYPTION_KEY`
-available if a copy of the data directory is kept; the same key is required to
-read its stored account credentials.
+Recovering such a database means stopping the service, deleting the data
+directory, starting the service again, and connecting the silo accounts again.
+Keep `LUIGI_ENCRYPTION_KEY` available if a copy of the data directory is kept;
+the same key is required to read its stored account credentials.
+
+From version 16 onward, every schema change must increment the version and ship
+an explicit forward migration script; startup applies pending migrations inside
+a transaction. See [ADR-0029](adr/0029-silo-post-vocabulary-and-schema-baseline.md)
+and [ADR-0026](adr/0026-schema-migrations-from-version-14.md).

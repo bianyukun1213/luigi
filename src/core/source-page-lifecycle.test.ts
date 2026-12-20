@@ -77,7 +77,7 @@ test('a live page follows the stored silo permalink on each render with no deliv
       item({
         id: 'reply-1',
         classified: 'in-reply-to',
-        siloUrl: 'https://fake.example/@bob/original',
+        siloPermalink: 'https://fake.example/@bob/original',
         links: [link(`${OWN}/post/1`)],
       }),
     ],
@@ -114,7 +114,7 @@ test('a live page follows the stored silo permalink on each render with no deliv
   assert.deepEqual(await w.repo.getInteraction(interaction.id), interactionBefore);
 
   const moved = '  https://fake.example/@bob/moved?x=1&y=2#frag  ';
-  await w.repo.updateInteraction({ ...interactionBefore, siloUrl: moved });
+  await w.repo.updateInteraction({ ...interactionBefore, siloPermalink: moved });
   const storedAfterUpdate = await w.repo.getInteraction(interaction.id);
 
   const second = await w.pipeline.renderSourcePage(page.opaqueId);
