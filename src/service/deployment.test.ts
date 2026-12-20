@@ -9,13 +9,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { parseConfiguration } from '../config/configuration.ts';
-import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { isLoopbackAddress } from '../core/address-guard.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
+import { extensionClientSecretEnvName } from '../extensions/environment.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { TEST_ENCRYPTION_KEY, countingIds, item, link, testCredentialCipher } from '../fixtures/harness.ts';
+import {
+  adminEnvironment,
+  countingIds,
+  item,
+  link,
+  serviceEnvironment,
+  testCredentialCipher,
+} from '../fixtures/harness.ts';
 import { CollectingLogger, ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
 import { runCli } from '../cli.ts';
@@ -30,12 +37,26 @@ import { startService } from './service.ts';
 
 const APP = join(import.meta.dirname, '..', 'cli.ts');
 const REPO = join(import.meta.dirname, '..', '..');
+
+// Every extension in the sample that names an application client id needs its
+// client secret in the environment (ADR-0028).
+const SAMPLE = JSON.parse(
+  readFileSync(join(REPO, 'luigi.config.example.json'), 'utf8'),
+) as { extensions?: Record<string, unknown> };
+const SAMPLE_SECRET_ENV: Record<string, string> = {};
+for (const [id, value] of Object.entries(SAMPLE.extensions ?? {})) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
+  if (!('clientId' in value)) continue;
+  SAMPLE_SECRET_ENV[extensionClientSecretEnvName(id)] = 'deployment-extension-client-secret';
+}
+
 const KEY_ENV = {
-  [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY,
+  ...serviceEnvironment('deployment-management-token'),
   // The sample enables optional avatarStorage; its credentials come from the
   // environment and startup never probes the configured endpoint.
   AWS_ACCESS_KEY_ID: 'AKIADEPLOYMENTEXAMPLE',
   AWS_SECRET_ACCESS_KEY: 'SECRETDEPLOYMENTEXAMPLE',
+  ...SAMPLE_SECRET_ENV,
 };
 
 interface ServeProcess {
@@ -142,12 +163,18 @@ test('the sample, default config path, and fresh-directory procedure start the r
       'publicUrl',
       'dataDir',
       'listen',
-      'adminToken',
+      'extensions',
       'outboundProxy',
       'avatarStorage',
       'logging',
     ]) {
       assert.ok(setting in sample, `the complete sample names ${setting}`);
+    }
+    assert.equal('adminToken' in sample, false, 'the sample leaves the management token to the environment');
+    for (const [id, value] of Object.entries(sample['extensions'] as Record<string, unknown>)) {
+      assert.equal(typeof value, 'object', `the sample names extension ${id}`);
+      assert.equal((value as Record<string, unknown>)['clientSecret'], undefined,
+        `the sample leaves environment-only secrets out of extension ${id}`);
     }
     const port = await freeLoopbackPort();
     const configPath = join(directory, 'luigi.config.json');
@@ -160,7 +187,6 @@ test('the sample, default config path, and fresh-directory procedure start the r
           publicUrl: `http://127.0.0.1:${port}`,
           dataDir: './data',
           listen: `127.0.0.1:${port}`,
-          adminToken: 'deployment-management-token',
         },
         null,
         2,
@@ -293,9 +319,9 @@ function deploymentConfig(dataDirectory: string) {
       publicUrl: 'https://public.example',
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
-      adminToken: 'deployment-management-token',
       extensions: REQUIRED_EXTENSIONS,
     }),
+    { env: adminEnvironment('deployment-management-token') },
   );
 }
 
@@ -314,7 +340,6 @@ test('a second process on a live data directory is refused and a restart does no
         publicUrl: 'https://public.example',
         dataDir: dataDirectory,
         listen: '127.0.0.1:0',
-        adminToken: 'deployment-management-token',
         extensions: REQUIRED_EXTENSIONS,
       }),
       'utf8',

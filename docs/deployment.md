@@ -25,8 +25,11 @@ temporary directory.
    ```
 
    Edit `luigi.config.json` for the real public base (origin and optional
-   subdirectory), own-site domains, data directory, listener address, and a
-   long random management token. Keep the required
+   subdirectory), own-site domains, data directory, and listener address.
+   The `extensions.mastodon` block carries the instance origin and the
+   registered OAuth application's public `clientId`; point it at your instance
+   and application. The configuration file holds no secrets (ADR-0028). Keep
+   the required
    `extensions.telegram.commandMessages.default` block and replace its sample
    wording with the menu descriptions, help text and confirmation text you
    approve; add optional two-letter
@@ -34,19 +37,24 @@ temporary directory.
    default config path is `./luigi.config.json`; pass `--config <path>` (or
    `-c <path>`) to `serve` and to every client command to use another file.
 
-3. Generate the two secrets separately. This prints 32 random bytes as 64 hex
-   characters for `LUIGI_ENCRYPTION_KEY`, and a 48-character token for
-   `adminToken`:
+3. Generate the two `luigi` secrets separately. This prints 32 random bytes as
+   64 hex characters for `LUIGI_ENCRYPTION_KEY`, and a 48-character token for
+   `LUIGI_ADMIN_TOKEN`:
 
    ```sh
    node -p "require('node:crypto').randomBytes(32).toString('hex')"
    node -p "require('node:crypto').randomBytes(24).toString('hex')"
    ```
 
-   Keep the encryption key in the process environment and outside the config
-   file. For example, in a POSIX shell use `export
-   LUIGI_ENCRYPTION_KEY=<64 hex characters>`; in PowerShell use `$env:LUIGI_ENCRYPTION_KEY =
-   "<64 hex characters>"`. Put the admin token in `adminToken` in the config.
+   Put both in the process environment. For example, in a POSIX shell use
+   `export LUIGI_ENCRYPTION_KEY=<64 hex characters>` and
+   `export LUIGI_ADMIN_TOKEN=<48-character token>`; in PowerShell use
+   `$env:LUIGI_ENCRYPTION_KEY = "<64 hex characters>"` and
+   `$env:LUIGI_ADMIN_TOKEN = "<48-character token>"`. The service and every CLI
+   client command read `LUIGI_ADMIN_TOKEN` from their environment. Set
+   `LUIGI_MASTODON_CLIENT_SECRET` for the Mastodon OAuth application when its
+   extension is configured, and the `AWS_*` variables when `avatarStorage` is
+   configured; see [Deployment secrets and environment variables](#deployment-secrets-and-environment-variables).
 
 4. Start the single service process:
 
@@ -73,8 +81,9 @@ temporary directory.
    node src/cli.ts link --config ./luigi.config.json
    ```
 
-   The command reads `listen` and `adminToken` from the same config file and
-   confirms the service is reachable before printing the management link. For
+   The command reads `listen` from the same config file and the management
+   token from `LUIGI_ADMIN_TOKEN` in its environment, and confirms the service
+   is reachable before printing the management link. For
    the example loopback listener it prints
    `http://127.0.0.1:8731/admin?token=…` for a root deployment, or
    `http://127.0.0.1:8731/luigi/admin?token=…` for
@@ -105,8 +114,10 @@ temporary directory.
    `http://127.0.0.1:8731/admin/oauth/callback`, and a
    `publicUrl = https://example.com/luigi` deployment registers
    `http://127.0.0.1:8731/luigi/admin/oauth/callback`. Put its instance origin,
-   client id, and client secret under `extensions.mastodon`. Additional Mastodon
-   instances use ids such as `mastodon-work` under `extensions`. The Telegram
+   client id under `extensions.mastodon`, and set the application client secret
+   in the environment as `LUIGI_MASTODON_CLIENT_SECRET`. Additional Mastodon
+   instances use ids such as `mastodon-work` under `extensions` and read their
+   secrets from their own derived variables. The Telegram
    flow prints the bot's group membership and administrator requirements before
    prompting for the bot token. See the [README](../README.md#connecting-telegram)
    for those account-specific instructions.
@@ -133,21 +144,49 @@ top-level settings are read once at startup.
 | `publicUrl` | Yes | Absolute `http(s)` base used to build permanent source-page URLs: `<publicUrl>/i/<opaqueId>`. It may include a subdirectory, for example `https://example.com/luigi` or `https://luigi.example.com`; trailing slashes are removed. The same normalized pathname prefixes the admin root as `<pathname>/admin`. A query string, fragment, credentials, or a raw semicolon in the pathname fail startup naming `publicUrl`; write a semicolon as `%3B`. |
 | `dataDir` | Yes | Non-empty directory path holding the SQLite database. A relative path is resolved against the config file's directory. It is created if absent. One process at a time may hold this directory. |
 | `listen` | Yes | `host:port` for the single HTTP listener. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the unspecified wildcard `0.0.0.0` / `::`. Only the `host:port` syntax and port range are validated. Port `0` asks the operating system for a free port and is useful in tests. A wildcard bind accepts loopback connections; local management links and the OAuth callback use `127.0.0.1` or `::1`. The deployment's firewall, security group, or container network controls which networks can reach the listener. |
-| `adminToken` | Yes | Non-empty management token used verbatim. The CLI sends it in `Authorization: Bearer`; the browser enters with `<admin root>?token=…` (`/admin` or `/luigi/admin`), receives an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
-| `extensions` | Yes | JSON object keyed by registered extension id. It must contain `telegram.commandMessages` with the required `default` block and any optional two-letter language blocks, even when no Telegram account is connected; see [Telegram command messages](#telegram-command-messages). `telegram` also reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint). `mastodon` and `mastodon-<name>` read `instanceUrl`, `clientId`, and `clientSecret`. |
+| `extensions` | Yes | JSON object keyed by registered extension id. It must contain `telegram.commandMessages` with the required `default` block and any optional two-letter language blocks, even when no Telegram account is connected; see [Telegram command messages](#telegram-command-messages). `telegram` also reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint). `mastodon` and `mastodon-<name>` read `instanceUrl` and `clientId`; the matching OAuth application client secret comes from the environment, as described under [Deployment secrets and environment variables](#deployment-secrets-and-environment-variables). |
 | `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`; omit it or set it to `null` to keep direct connections, as the starter sample does. Port defaults to `80`. Credentials, a path, query, fragment, any other scheme, and port `0` fail startup naming `outboundProxy`. It carries extension traffic and configured avatar uploads; see [Outbound proxy for silo traffic](#outbound-proxy-for-silo-traffic). |
 | `avatarStorage` | No | Optional S3-compatible store for immutable, content-addressed avatars. Requires `endpoint`, `bucket`, and `publicBaseUrl`; `region` defaults to `auto`, `keyPrefix` to `avatars/`, and `forcePathStyle` to `false`. Credentials come only from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with optional `AWS_SESSION_TOKEN`. Omit the block to disable avatar work while profile text still renders. See [Avatar storage](#avatar-storage-optional). |
 | `logging` | No | Optional object controlling the `serve` log files. Every field is optional: `directory` defaults to `<dataDir>/logs` (relative values resolve against the config file's directory, absolute paths are kept), `fileName` to `luigi-%DATE%.log` (a plain file name containing `%DATE%`), `level` to `info` (`debug`, `info`, `warn`, or `error`), `maxSize` to `20m`, `maxFiles` to `14d`, and `zippedArchive` to `true`. Omitting `logging` uses all defaults. See [Logs and diagnosis](#logs-and-diagnosis). |
 
 Invalid JSON, a missing required setting, an empty `ownSites`, malformed
-`listen` syntax, and an invalid `publicUrl`, `dataDir`, or `adminToken` each
-fail startup with an error naming the config file or setting to fix; an invalid
+`listen` syntax, and an invalid `publicUrl` or `dataDir` each fail startup with
+an error naming the config file or setting to fix; an invalid
 `outboundProxy` does the same, and an invalid `logging` field names its setting
 path (for example `logging.maxSize`). An invalid Telegram command message names
 its complete setting path, for example
 `extensions.telegram.commandMessages.zh.menuDescriptions.webmentionOn` or
 `extensions.telegram.commandMessages.zh.helpText`. A
 config change affects the next start.
+
+### Deployment secrets and environment variables
+
+Deployment secrets are read only from the process environment (ADR-0028); the
+JSON configuration file holds the non-secret structure above.
+
+| Environment variable | Required when | Purpose |
+| --- | --- | --- |
+| `LUIGI_ADMIN_TOKEN` | Always, for `serve` and every CLI client command | Management token. The CLI sends it in `Authorization: Bearer`; the browser enters with `<admin root>?token=…` (`/admin` or `/luigi/admin`), receives an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
+| `LUIGI_ENCRYPTION_KEY` | Always, for `serve` | The single AES-256-GCM key as exactly 64 hexadecimal characters (32 bytes) that encrypts stored silo-account credentials. |
+| `LUIGI_MASTODON_CLIENT_SECRET` | `serve` with the `extensions.mastodon` block present | OAuth application client secret for that Mastodon extension. |
+| `LUIGI_<EXTENSION_ID>_CLIENT_SECRET` | `serve` with an alias block such as `extensions.mastodon-work` present | OAuth application client secret for the alias. The variable name is the extension id uppercased with every character outside `A`–`Z` and `0`–`9` replaced by `_`, so `mastodon-work` reads `LUIGI_MASTODON_WORK_CLIENT_SECRET`. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | `avatarStorage` is present | S3-compatible storage credentials for avatar uploads. |
+| `AWS_SESSION_TOKEN` | Optional with avatar storage | Temporary session token for the storage credentials. |
+
+The environment is read at startup together with the configuration file; a
+change takes effect on the next start. A required variable that is missing or
+blank fails startup (or the CLI command that reads it) with an error naming
+that variable, and values are never written to errors or logs. `adminToken`
+and extension `clientSecret` are not configuration settings; if a JSON file
+contains them they are ignored like any other unknown field, and the
+environment value is used. `LUIGI_ADMIN_TOKEN` is read by `serve` and every
+CLI client command. Extension client secrets and `LUIGI_ENCRYPTION_KEY` are
+read only by `serve`. The `AWS_*` variables are read whenever `avatarStorage`
+is configured, including by CLI client commands that load that configuration.
+
+Silo account credentials are separate: those issued by `luigi connect` (a
+Mastodon access token or a Telegram bot token) are stored encrypted in SQLite
+under `LUIGI_ENCRYPTION_KEY`; no environment variable holds them.
 
 ### Telegram command messages
 
@@ -309,8 +348,8 @@ targets languages luigi recorded; unmanaged dedicated languages, group scopes
 and other scopes are never deleted or modified. Text, language or
 menu-description changes take effect after restart.
 
-The one required environment variable is `LUIGI_ENCRYPTION_KEY`. It holds the
-single AES-256-GCM key as exactly 64 hexadecimal characters (32 bytes). A
+`LUIGI_ENCRYPTION_KEY` is always required. It holds the single
+AES-256-GCM key as exactly 64 hexadecimal characters (32 bytes). A
 missing, malformed, or wrong-length value fails startup immediately with a
 message naming `LUIGI_ENCRYPTION_KEY`. Silo credentials are stored as ciphertext
 with no key version, keyring, or rotation job. Changing the key makes existing
@@ -439,7 +478,8 @@ redelivery. An author with no live source page is skipped by automatic refresh,
 manual refresh and avatar work.
 
 All routes sit under the configured admin root and use the existing
-`adminToken` header or browser-cookie authentication; missing or invalid
+`Authorization: Bearer` management-token header or browser-cookie
+authentication; missing or invalid
 authentication answers `401` with `{"error":"unauthorized"}`. No new admin web
 page exists.
 
@@ -812,8 +852,8 @@ already consumed are not replayed.
 ### Management API
 
 All routes sit under the configured admin root and use the existing
-`adminToken` header or cookie authentication; a missing or invalid token gets
-`401`. The Blocklist tab at `<admin root>/blocklist` lists, filters, adds and
+`Authorization: Bearer` management-token header or cookie authentication; a
+missing or invalid token gets `401`. The Blocklist tab at `<admin root>/blocklist` lists, filters, adds and
 removes the same entries through server-rendered forms. The routes below serve
 JSON clients and the CLI.
 
@@ -869,10 +909,11 @@ nothing existed, and exits `0` either way because removal is idempotent.
 An invalid scope spelling, blank author identity, unknown extension id or
 other API error makes the CLI exit non-zero with the service's message naming
 the problem, and stores nothing. The commands share the existing admin client
-behavior for `--config` / `-c`, `adminToken`, the subdirectory base path from
-`publicUrl`, and the service-not-running error, and they never open SQLite
-directly. Writes take effect for subsequent observations immediately, with no
-restart. A new interaction from a blocked author in that scope, including the
+behavior for `--config` / `-c`, the subdirectory base path from `publicUrl`,
+the management token from `LUIGI_ADMIN_TOKEN`, and the service-not-running
+error, and they never open SQLite directly. Writes take effect for subsequent
+observations immediately, with no restart. A new interaction from a blocked
+author in that scope, including the
 connected account's own author identity, produces no interaction record, source
 page, target, author record, avatar job or Webmention: it is counted in the
 poll's `suppressed` total, appears in the process-local `Examined` window with
@@ -930,9 +971,9 @@ The reverse proxy controls only requests sent to it. Clients can connect
 directly to the listener whenever the network permits it, regardless of the
 proxy's `/i/` rule. A loopback `listen` keeps the admin surface on the machine
 running `luigi`. Any other listener also serves the admin routes wherever that
-address is reachable, still guarded by `adminToken`; keep admin paths out of
-the public proxy and limit who can reach the listener port. The admin token and
-cookie cross a non-loopback network over plain HTTP, so restrict it to a
+address is reachable, still guarded by `LUIGI_ADMIN_TOKEN`; keep admin paths out
+of the public proxy and limit who can reach the listener port. The admin token
+and cookie cross a non-loopback network over plain HTTP, so restrict it to a
 trusted or isolated network. A reverse proxy on the same host can keep using
 `127.0.0.1:8731`.
 

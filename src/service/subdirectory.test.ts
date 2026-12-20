@@ -9,7 +9,7 @@ import { parseConfiguration } from '../config/configuration.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { item, link, testCredentialCipher } from '../fixtures/harness.ts';
+import { adminEnvironment, item, link, testCredentialCipher } from '../fixtures/harness.ts';
 import { CollectingLogger, ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
 import { startService } from './service.ts';
 
@@ -33,11 +33,11 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
     publicUrl: 'https://public.example/luigi/',
     dataDir: join(directory, 'data'),
     listen: '127.0.0.1:0',
-    adminToken: 'subdirectory-token',
     extensions: REQUIRED_EXTENSIONS,
   };
   const config = parseConfiguration(
     JSON.stringify(settings),
+    { env: adminEnvironment('subdirectory-token') },
   );
   const registry = new ExtensionRegistry();
   registry.register(
@@ -121,6 +121,7 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   let linkedOutput = '';
   const linked = await runCli(['link', '--config', clientConfigPath], {
     cwd: directory,
+    env: adminEnvironment('subdirectory-token'),
     stdout: (text) => (linkedOutput += text),
     stderr: () => {},
   });

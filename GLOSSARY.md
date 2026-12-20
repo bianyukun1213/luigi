@@ -124,6 +124,14 @@ _Avoid_: cron job, timer, worker
 **force full run**: An operator-requested pass of a **scheduled task** that sets aside normal time gates, backoff, remembered negative results and `unavailable` marks. Eligibility rules, terminal delivery states and silo rate limits still apply.
 _Avoid_: force sync, hard refresh
 
+## Deployment terms
+
+**deployment secret**: A value the operator supplies so the deployment can run: the management token, the credential-encryption key, an object-storage access key, or a silo's OAuth application client secret. It belongs to the deployment and exists before any **silo account** is connected.
+_Avoid_: API key, config credential
+
+**silo credential**: The bearer credential a silo issues for one connected **silo account**, such as a Mastodon access token or a Telegram bot token. It belongs to that account and is stored encrypted at rest.
+_Avoid_: token, access key
+
 ## Terms pinned against prior-art overload
 
 Each of these was overloaded in the prior art this project draws on. The middle column is the only permitted meaning.

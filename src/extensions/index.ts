@@ -1,6 +1,12 @@
 import { ExtensionRegistry } from '../extension/registry.ts';
-import { MASTODON_DISPLAY_NAME, mastodonExtension } from './mastodon.ts';
+import {
+  MASTODON_DISPLAY_NAME,
+  MASTODON_EXTENSION_ID,
+  isMastodonExtensionId,
+  mastodonExtension,
+} from './mastodon.ts';
 import type { MastodonExtensionOptions } from './mastodon.ts';
+import { settingsRecord } from './configuration.ts';
 import { telegramExtension } from './telegram.ts';
 import type { TelegramExtensionOptions } from './telegram.ts';
 import { parseTelegramCommandMessages } from './command-messages.ts';
@@ -17,13 +23,15 @@ export function createExtensionRegistry(
   settings: Readonly<Record<string, unknown>> = {},
 ): ExtensionRegistry {
   const registry = new ExtensionRegistry();
-  const ids = ['mastodon', ...Object.keys(settings).filter((id) => id.startsWith('mastodon-'))];
+  const ids = [
+    ...new Set([MASTODON_EXTENSION_ID, ...Object.keys(settings).filter(isMastodonExtensionId)]),
+  ];
   for (const id of ids) {
     const options = mastodonSettings(settings[id]);
     const displayName =
-      id === 'mastodon'
+      id === MASTODON_EXTENSION_ID
         ? MASTODON_DISPLAY_NAME
-        : `${MASTODON_DISPLAY_NAME} (${id.slice('mastodon-'.length)})`;
+        : `${MASTODON_DISPLAY_NAME} (${id.slice(MASTODON_EXTENSION_ID.length + 1)})`;
     registry.register(mastodonExtension({ ...options, id, displayName }));
   }
   registry.register(telegramExtension(telegramSettings(settings['telegram'])));
@@ -31,10 +39,7 @@ export function createExtensionRegistry(
 }
 
 function mastodonSettings(value: unknown): MastodonExtensionOptions {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return {};
-  }
-  const record = value as Record<string, unknown>;
+  const record = settingsRecord(value);
   const string = (name: string): string | undefined =>
     typeof record[name] === 'string' ? record[name] : undefined;
   return {
@@ -45,10 +50,7 @@ function mastodonSettings(value: unknown): MastodonExtensionOptions {
 }
 
 function telegramSettings(value: unknown): TelegramExtensionOptions {
-  const record =
-    typeof value === 'object' && value !== null && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : {};
+  const record = settingsRecord(value);
   const string = (name: string): string | undefined =>
     typeof record[name] === 'string' ? record[name] : undefined;
   return {

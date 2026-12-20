@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import type { ServerResponse } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,7 +16,12 @@ import {
 } from '../fixtures/html-dom.ts';
 import type { ExtensionContext, SiloIdentity } from '../extension/interface.ts';
 import { runCli } from '../cli.ts';
-import { parseConfiguration } from '../config/configuration.ts';
+import {
+  ConfigurationError,
+  loadConfiguration,
+  loadServiceSettings,
+  parseConfiguration,
+} from '../config/configuration.ts';
 import { AVATAR_MAX_BYTES } from '../core/avatar.ts';
 import type { AvatarUploader, AvatarUploadInput } from '../core/avatar-storage.ts';
 import {
@@ -25,7 +30,6 @@ import {
   resolveChannelScope,
 } from '../core/blocklist.ts';
 import { contentHash } from '../core/content-hash.ts';
-import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { RESPONSE_TRUNCATED_HEADER } from '../delivery/extension-fetch.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
@@ -38,8 +42,9 @@ import {
   one,
 } from '../fixtures/test-doubles.ts';
 import {
+  adminEnvironment,
   countingIds,
-  TEST_ENCRYPTION_KEY,
+  serviceEnvironment,
   testCredentialCipher,
 } from '../fixtures/harness.ts';
 import { startServer } from '../fixtures/local-server.ts';
@@ -1364,49 +1369,166 @@ test('Mastodon reads every page of favourites and boosts on an own post', async 
   );
 });
 
-test('the shipped registry registers Mastodon and applies its optional configured instance', () => {
-  const shipped = createExtensionRegistry(REQUIRED_EXTENSIONS);
-  assert.ok(shipped.get('mastodon') !== undefined);
-  assert.deepEqual(shipped.ids(), ['mastodon', 'telegram']);
-  const configured = createExtensionRegistry({
-    ...REQUIRED_EXTENSIONS,
-    mastodon: {
+test('the shipped registry registers Mastodon from service configuration with each client secret read from the environment', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-mastodon-settings-'));
+  const configPath = join(directory, 'luigi.config.json');
+  const writeConfig = (extensions: Readonly<Record<string, unknown>>): string => {
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        ownSites: ['own.example'],
+        publicUrl: 'https://public.example',
+        dataDir: join(directory, 'data'),
+        listen: '127.0.0.1:0',
+        extensions,
+      }),
+      'utf8',
+    );
+    return configPath;
+  };
+  const loadServiceConfig = (
+    extensions: Readonly<Record<string, unknown>>,
+    env: Readonly<Record<string, string | undefined>> = {},
+  ) =>
+    loadServiceSettings(writeConfig(extensions), { ...serviceEnvironment(), ...env }).config;
+  const configErrorFor = (
+    extensions: Readonly<Record<string, unknown>>,
+    env: Readonly<Record<string, string | undefined>>,
+  ): ConfigurationError => {
+    try {
+      loadServiceConfig(extensions, env);
+    } catch (error) {
+      assert.ok(error instanceof ConfigurationError, `expected ConfigurationError, got ${String(error)}`);
+      return error;
+    }
+    assert.fail('expected service settings validation to fail');
+  };
+
+  try {
+    const shipped = createExtensionRegistry({ ...REQUIRED_EXTENSIONS });
+    assert.ok(shipped.get('mastodon') !== undefined);
+    assert.deepEqual(shipped.ids(), ['mastodon', 'telegram']);
+
+    const mastodonSettings = {
       instanceUrl: 'https://configured.example',
       clientId: 'configured-client',
-      clientSecret: 'configured-secret',
-    },
-  });
-  const ext = configured.get('mastodon');
-  assert.ok(ext !== undefined);
-  assert.equal(ext.credentialFlow.kind, 'redirect');
-  if (ext.credentialFlow.kind !== 'redirect') return;
-  const url = new URL(ext.credentialFlow.startUrl);
-  assert.equal(url.origin + url.pathname, 'https://configured.example/oauth/authorize');
-  assert.equal(url.searchParams.get('client_id'), 'configured-client');
-  assert.deepEqual(ext.credentialFlow.scopes, [...MASTODON_SCOPES]);
+    };
+    const plainConfig = { ...REQUIRED_EXTENSIONS, mastodon: mastodonSettings };
+    const legacyConfig = {
+      ...REQUIRED_EXTENSIONS,
+      mastodon: { ...mastodonSettings, clientSecret: 'config-secret' },
+    };
 
-  const multiple = createExtensionRegistry({
-    ...REQUIRED_EXTENSIONS,
-    mastodon: {
-      instanceUrl: 'https://personal.example',
-      clientId: 'personal-client',
-      clientSecret: 'personal-secret',
-    },
-    'mastodon-work': {
-      instanceUrl: 'https://work.example',
-      clientId: 'work-client',
-      clientSecret: 'work-secret',
-    },
-  });
-  assert.deepEqual(multiple.ids(), ['mastodon', 'mastodon-work', 'telegram']);
-  const work = multiple.get('mastodon-work');
-  assert.ok(work !== undefined);
-  assert.equal(work.displayName, 'Mastodon (work)');
-  assert.equal(work.credentialFlow.kind, 'redirect');
-  if (work.credentialFlow.kind !== 'redirect') return;
-  const workUrl = new URL(work.credentialFlow.startUrl);
-  assert.equal(workUrl.origin + workUrl.pathname, 'https://work.example/oauth/authorize');
-  assert.equal(workUrl.searchParams.get('client_id'), 'work-client');
+    // A read-only CLI command parses the same file with only LUIGI_ADMIN_TOKEN.
+    const clientConfig = loadConfiguration(writeConfig(plainConfig), adminEnvironment());
+    assert.deepEqual(clientConfig.extensions, plainConfig);
+
+    const missing = configErrorFor(plainConfig, {});
+    assert.equal(missing.setting, 'LUIGI_MASTODON_CLIENT_SECRET');
+    assert.match(missing.message, /LUIGI_MASTODON_CLIENT_SECRET/);
+    assert.equal(
+      configErrorFor(legacyConfig, { LUIGI_MASTODON_CLIENT_SECRET: '   ' }).setting,
+      'LUIGI_MASTODON_CLIENT_SECRET',
+    );
+
+    const configuredConfig = loadServiceConfig(legacyConfig, {
+      LUIGI_MASTODON_CLIENT_SECRET: '  environment-secret  ',
+    });
+    assert.equal(
+      (configuredConfig.extensions?.['mastodon'] as Record<string, unknown>)['clientSecret'],
+      '  environment-secret  ',
+    );
+    const configured = createExtensionRegistry(configuredConfig.extensions);
+    const ext = configured.get('mastodon');
+    assert.ok(ext !== undefined);
+    assert.equal(ext.credentialFlow.kind, 'redirect');
+    if (ext.credentialFlow.kind !== 'redirect') return;
+    const url = new URL(ext.credentialFlow.startUrl);
+    assert.equal(url.origin + url.pathname, 'https://configured.example/oauth/authorize');
+    assert.equal(url.searchParams.get('client_id'), 'configured-client');
+    assert.deepEqual(ext.credentialFlow.scopes, [...MASTODON_SCOPES]);
+    let submitted: URLSearchParams | undefined;
+    const fetchStub: typeof globalThis.fetch = async (_input, init) => {
+      submitted = init?.body as URLSearchParams;
+      return new Response(JSON.stringify({ access_token: 'exchanged-token' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    assert.ok(ext.exchangeAuthorizationCode !== undefined);
+    assert.equal(
+      await ext.exchangeAuthorizationCode(context(fetchStub), {
+        code: 'one-time-code',
+        state: 'state-1',
+        redirectUri: 'http://127.0.0.1:9999/admin/oauth/callback',
+      }),
+      'exchanged-token',
+    );
+    assert.equal(submitted?.get('client_secret'), '  environment-secret  ');
+    assert.equal(submitted?.get('client_id'), 'configured-client');
+
+    const multipleSettings = {
+      ...REQUIRED_EXTENSIONS,
+      mastodon: {
+        instanceUrl: 'https://personal.example',
+        clientId: 'personal-client',
+        clientSecret: 'config-personal-secret',
+      },
+      'mastodon-work': {
+        instanceUrl: 'https://work.example',
+        clientId: 'work-client',
+        clientSecret: 'config-work-secret',
+      },
+    };
+    const missingAlias = configErrorFor(multipleSettings, {
+      LUIGI_MASTODON_CLIENT_SECRET: 'personal-secret',
+    });
+    assert.equal(missingAlias.setting, 'LUIGI_MASTODON_WORK_CLIENT_SECRET');
+    assert.match(missingAlias.message, /LUIGI_MASTODON_WORK_CLIENT_SECRET/);
+    const multipleConfig = loadServiceConfig(multipleSettings, {
+      LUIGI_MASTODON_CLIENT_SECRET: 'personal-secret',
+      LUIGI_MASTODON_WORK_CLIENT_SECRET: 'work-secret',
+    });
+    const multiple = createExtensionRegistry(multipleConfig.extensions);
+    assert.deepEqual(multiple.ids(), ['mastodon', 'mastodon-work', 'telegram']);
+    const work = multiple.get('mastodon-work');
+    assert.ok(work !== undefined);
+    assert.equal(work.displayName, 'Mastodon (work)');
+    assert.equal(work.credentialFlow.kind, 'redirect');
+    if (work.credentialFlow.kind !== 'redirect') return;
+    const workUrl = new URL(work.credentialFlow.startUrl);
+    assert.equal(workUrl.origin + workUrl.pathname, 'https://work.example/oauth/authorize');
+    assert.equal(workUrl.searchParams.get('client_id'), 'work-client');
+    const workSubmitted: URLSearchParams[] = [];
+    const workFetch: typeof globalThis.fetch = async (_input, init) => {
+      workSubmitted.push(init?.body as URLSearchParams);
+      return new Response(JSON.stringify({ access_token: 'work-token' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    assert.ok(work.exchangeAuthorizationCode !== undefined);
+    await work.exchangeAuthorizationCode(context(workFetch), {
+      code: 'work-code',
+      state: 'state-2',
+      redirectUri: 'http://127.0.0.1:9999/admin/oauth/callback',
+    });
+    assert.equal(workSubmitted[0]?.get('client_secret'), 'work-secret');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('the example configuration names the Mastodon instance and client id, with no secret in the JSON file', () => {
+  const sample = JSON.parse(
+    readFileSync(join(import.meta.dirname, '..', '..', 'luigi.config.example.json'), 'utf8'),
+  ) as { adminToken?: unknown; extensions?: Record<string, Record<string, unknown>> };
+  assert.equal(sample.adminToken, undefined);
+  const mastodon = sample.extensions?.['mastodon'];
+  assert.ok(mastodon !== undefined);
+  assert.match(String(mastodon['instanceUrl']), /^https:\/\//);
+  assert.equal(typeof mastodon['clientId'], 'string');
+  assert.equal(mastodon['clientSecret'], undefined);
 });
 
 test('Mastodon interactions reach the own site through the pipeline: a like, a boost, and only the direct comment', async (t) => {
@@ -2262,9 +2384,9 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
         publicUrl: 'https://luigi.example',
         dataDir: dataDirectory,
         listen: '127.0.0.1:0',
-        adminToken,
         extensions: REQUIRED_EXTENSIONS,
       }),
+      { env: adminEnvironment(adminToken) },
     ),
     credentialCipher: testCredentialCipher(),
     registry,
@@ -2284,7 +2406,6 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
       publicUrl: 'https://luigi.example',
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
-      adminToken,
       extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
@@ -2294,7 +2415,7 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
   let stderr = '';
   const codePromise = runCli(['connect', 'mastodon', '--config', clientConfigPath], {
     cwd: directory,
-    env: { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY },
+    env: serviceEnvironment(adminToken),
     stdout: (text) => {
       stdout += text;
     },

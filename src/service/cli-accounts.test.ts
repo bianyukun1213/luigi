@@ -8,14 +8,17 @@ import { join } from 'node:path';
 import { parseConfiguration } from '../config/configuration.ts';
 import type { Configuration } from '../config/configuration.ts';
 import { runCli } from '../cli.ts';
-import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import type { CredentialFlow, SiloIdentity } from '../extension/interface.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension } from '../fixtures/fake-extension.ts';
-import { TEST_ENCRYPTION_KEY, testCredentialCipher } from '../fixtures/harness.ts';
+import {
+  adminEnvironment,
+  serviceEnvironment,
+  testCredentialCipher,
+} from '../fixtures/harness.ts';
 import { startServer } from '../fixtures/local-server.ts';
 import type { RecordedRequest } from '../fixtures/local-server.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
@@ -31,7 +34,7 @@ import type { ConfiguredService } from './service.ts';
  * authorization callback completing an account.
  */
 
-const KEY_ENV = { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY };
+const KEY_ENV = serviceEnvironment();
 const ADMIN_TOKEN = 'management-secret';
 
 function tempDir(t: TestContext, prefix = 'luigi-cli-'): string {
@@ -47,10 +50,10 @@ function configuration(dataDirectory: string, overrides: Record<string, unknown>
       publicUrl: 'https://public.example',
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
-      adminToken: ADMIN_TOKEN,
       extensions: REQUIRED_EXTENSIONS,
       ...overrides,
     }),
+    { env: adminEnvironment(ADMIN_TOKEN) },
   );
 }
 
@@ -129,7 +132,6 @@ async function startConfigured(
       publicUrl,
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
-      adminToken: ADMIN_TOKEN,
       extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
@@ -264,7 +266,6 @@ test('with the service not running, CLI commands exit non-zero with a clear mess
       publicUrl: 'https://public.example',
       dataDir: join(directory, 'data'),
       listen: `127.0.0.1:${port}`,
-      adminToken: ADMIN_TOKEN,
       extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
@@ -339,7 +340,6 @@ test('every admin request the CLI makes carries the management token in its Auth
       publicUrl: 'https://public.example',
       dataDir: join(directory, 'data'),
       listen: `127.0.0.1:${port}`,
-      adminToken: ADMIN_TOKEN,
       extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',

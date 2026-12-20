@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-import { parseConfiguration } from '../config/configuration.ts';
+import { ADMIN_TOKEN_ENV, parseConfiguration } from '../config/configuration.ts';
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
@@ -16,9 +16,11 @@ import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import {
   TEST_ENCRYPTION_KEY,
+  adminEnvironment,
   countingIds,
   item,
   link,
+  serviceEnvironment,
   testCredentialCipher,
 } from '../fixtures/harness.ts';
 import {
@@ -43,7 +45,7 @@ import { startConfiguredService, startService } from './service.ts';
  */
 
 const APP = join(import.meta.dirname, '..', 'cli.ts');
-const KEY_ENV = { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY };
+const KEY_ENV = serviceEnvironment();
 
 /**
  * A temporary root. The caller removes it in a final `t.after`, after every
@@ -65,10 +67,10 @@ function configuration(dataDirectory: string, overrides: Record<string, unknown>
       publicUrl: 'https://public.example',
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
-      adminToken: 'management-secret',
       extensions: REQUIRED_EXTENSIONS,
       ...overrides,
     }),
+    { env: adminEnvironment() },
   );
 }
 
@@ -184,7 +186,6 @@ test('a wildcard listener serves LAN clients and gives local clients a loopback 
       publicUrl: 'https://public.example',
       dataDir: dataDirectory,
       listen: `0.0.0.0:${port}`,
-      adminToken: 'management-secret',
       extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
@@ -192,6 +193,7 @@ test('a wildcard listener serves LAN clients and gives local clients a loopback 
   let stdout = '';
   const linked = await runCli(['link', '--config', configPath], {
     cwd: directory,
+    env: adminEnvironment(),
     stdout: (text) => (stdout += text),
     stderr: () => {},
   });
@@ -348,7 +350,6 @@ test('editing the configuration file changes nothing until the next start', asyn
       publicUrl: 'https://old-public.example',
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
-      adminToken: 'old-token',
       extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
@@ -360,7 +361,7 @@ test('editing the configuration file changes nothing until the next start', asyn
     pollBounds: { minMs: 60, maxMs: 160 },
   });
   const transport = new ScriptedTransport();
-  const env = { ...KEY_ENV };
+  const env = serviceEnvironment('old-token');
   const logger = new CollectingLogger();
 
   const first = await startConfiguredService({
@@ -391,7 +392,6 @@ test('editing the configuration file changes nothing until the next start', asyn
         publicUrl: 'https://new-public.example',
         dataDir: join(directory, 'different-data'),
         listen: '127.0.0.1:0',
-        adminToken: 'new-token',
         extensions: REQUIRED_EXTENSIONS,
       }),
       'utf8',
@@ -445,7 +445,6 @@ test('editing the configuration file changes nothing until the next start', asyn
       publicUrl: 'https://new-public.example',
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
-      adminToken: 'new-token',
       extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
@@ -505,7 +504,6 @@ test('startup configuration failures name the setting and never start the proces
     publicUrl: 'https://public.example',
     dataDir: join(directory, 'data'),
     listen: '127.0.0.1:0',
-    adminToken: 'management-secret',
     extensions: REQUIRED_EXTENSIONS,
   };
   const cases: { text: string; env: Record<string, string | undefined>; expected: RegExp }[] = [
@@ -521,15 +519,24 @@ test('startup configuration failures name the setting and never start the proces
       env: KEY_ENV,
       expected: /listen/,
     },
-    { text: JSON.stringify(valid), env: {}, expected: new RegExp(ENCRYPTION_KEY_ENV) },
     {
       text: JSON.stringify(valid),
-      env: { [ENCRYPTION_KEY_ENV]: 'xyz' },
+      env: { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY },
+      expected: new RegExp(ADMIN_TOKEN_ENV),
+    },
+    {
+      text: JSON.stringify(valid),
+      env: adminEnvironment(),
       expected: new RegExp(ENCRYPTION_KEY_ENV),
     },
     {
       text: JSON.stringify(valid),
-      env: { [ENCRYPTION_KEY_ENV]: 'abcd' },
+      env: { ...adminEnvironment(), [ENCRYPTION_KEY_ENV]: 'xyz' },
+      expected: new RegExp(ENCRYPTION_KEY_ENV),
+    },
+    {
+      text: JSON.stringify(valid),
+      env: { ...adminEnvironment(), [ENCRYPTION_KEY_ENV]: 'abcd' },
       expected: new RegExp(ENCRYPTION_KEY_ENV),
     },
   ];
@@ -638,7 +645,6 @@ test('a second process on the same data directory exits non-zero with "in use", 
       publicUrl: 'https://public.example',
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
-      adminToken: 'management-secret',
       extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',

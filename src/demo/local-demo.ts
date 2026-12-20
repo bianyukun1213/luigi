@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { consoleLogger, runCli } from '../cli.ts';
+import { ADMIN_TOKEN_ENV } from '../config/configuration.ts';
 import { isLoopbackAddress } from '../core/address-guard.ts';
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { errorMessage } from '../core/errors.ts';
@@ -262,6 +263,7 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
   const serviceUrl = `http://127.0.0.1:${servicePort}`;
   const adminToken = randomBytes(24).toString('hex');
   const encryptionKey = randomBytes(32).toString('hex');
+  const env = { [ADMIN_TOKEN_ENV]: adminToken, [ENCRYPTION_KEY_ENV]: encryptionKey };
   const receiver = await startDemoReceiver();
   const receiverPort = new URL(receiver.origin).port;
   const ownSiteUrl = 'http://own.example';
@@ -281,7 +283,6 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
           publicUrl: serviceUrl,
           dataDir,
           listen: `127.0.0.1:${servicePort}`,
-          adminToken,
           extensions: EXAMPLE_EXTENSION_SETTINGS,
         },
         null,
@@ -291,7 +292,7 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
     );
     service = await startConfiguredService({
       configPath,
-      env: { [ENCRYPTION_KEY_ENV]: encryptionKey },
+      env,
       registry,
       logger: log.logger,
       isAddressAllowed: isLoopbackAddress,
@@ -336,6 +337,7 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
     };
     const connected = await runCli(['connect', extension.id, '--config', configPath], {
       cwd: directory,
+      env,
       stdin: 'demo-token\n',
       stdout: captureOut,
       stderr: captureErr,
@@ -426,6 +428,7 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
     const linkStderr: string[] = [];
     const linked = await runCli(['link', '--config', configPath], {
       cwd: directory,
+      env,
       stdout: (text) => linkStdout.push(text),
       stderr: (text) => linkStderr.push(text),
     });

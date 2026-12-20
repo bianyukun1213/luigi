@@ -12,7 +12,7 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
-import { item, link, testCredentialCipher } from '../fixtures/harness.ts';
+import { adminEnvironment, item, link, testCredentialCipher } from '../fixtures/harness.ts';
 import {
   CollectingLogger,
   ControllableWait,
@@ -58,9 +58,9 @@ function configuration(dataDirectory: string): Configuration {
       publicUrl: 'https://public.example',
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
-      adminToken: 'management-secret',
       extensions: REQUIRED_EXTENSIONS,
     }),
+    { env: adminEnvironment() },
   );
 }
 

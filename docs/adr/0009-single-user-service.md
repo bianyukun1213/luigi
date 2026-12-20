@@ -4,6 +4,10 @@
 
 Accepted. Supersedes ADR-0001 and the login half of ADR-0005.
 
+Amended by ADR-0028: deployment secrets, including the management token and
+silo-application client secrets, come from environment variables, and the JSON
+configuration file holds non-secret settings only.
+
 ## Context
 
 The first direction made `luigi` a multi-user service from the first version: a user table, an owner on every persisted record, IndieAuth login with its own authorization and token endpoints, sessions, and per-user domain verification. That direction was chosen to avoid retrofitting a login later.
@@ -21,7 +25,7 @@ One user may connect several silo accounts, on the same silo or on different one
 - `UserRecord`, every `userId` field, the `users` table, and all IndieAuth endpoints and session material disappear.
 - Own-site domains come from configuration, not from a login: see ADR-0010.
 - Credentials are still encrypted at rest, with a single key: see ADR-0011.
-- Configuration is one hand-written JSON file: `ownSites`, `publicUrl`, `dataDir`, the loopback listen address, and the management token. It is read once at startup; an invalid file, a missing required setting, or an empty `ownSites` fails startup naming the setting, and a change takes a restart. The encryption key is the only environment variable, `LUIGI_ENCRYPTION_KEY`. There is no `init` command.
+- Configuration is one hand-written JSON file holding non-secret settings: `ownSites`, `publicUrl`, `dataDir`, the listen address, and extension and storage structure; deployment secrets come from environment variables (ADR-0028). It is read once at startup; an invalid file, a missing required setting, or an empty `ownSites` fails startup naming the setting, and a change takes a restart. There is no `init` command.
 - Administration is a CLI (connect and disconnect accounts, start the service) plus a loopback web UI served by the same process (read-only views of accounts, interactions, deliveries, loss windows, and manual resend). The CLI is a client of the running service: see ADR-0012.
 - The pre-release SQLite schema is rewritten as a new initial migration. There is no upgrade path from the multi-user schema.
 

@@ -9,9 +9,10 @@ import {
   REQUIRED_COMMAND_MESSAGES,
   REQUIRED_EXTENSION_ID,
 } from '../extensions/command-message-fixtures.ts';
-import { TEST_ENCRYPTION_KEY } from '../fixtures/harness.ts';
+import { TEST_ENCRYPTION_KEY, adminEnvironment } from '../fixtures/harness.ts';
 import type { Configuration } from './configuration.ts';
 import {
+  ADMIN_TOKEN_ENV,
   DEFAULT_CONFIG_PATH,
   ConfigurationError,
   formatClientListenAddress,
@@ -19,6 +20,8 @@ import {
   loadServiceSettings,
   parseConfiguration,
 } from './configuration.ts';
+
+const ADMIN_ENV = adminEnvironment();
 
 /**
  * Ticket 03's configuration seam. Everything here is pure: JSON text in, a
@@ -31,7 +34,6 @@ function valid(overrides: Record<string, unknown> = {}): string {
     publicUrl: 'https://luigi.example',
     dataDir: 'data',
     listen: '127.0.0.1:3000',
-    adminToken: 'management-secret',
     extensions: {
       [REQUIRED_EXTENSION_ID]: { commandMessages: REQUIRED_COMMAND_MESSAGES },
     },
@@ -41,7 +43,7 @@ function valid(overrides: Record<string, unknown> = {}): string {
 
 function parseError(text: string, options?: Parameters<typeof parseConfiguration>[1]): ConfigurationError {
   try {
-    parseConfiguration(text, options);
+    parseConfiguration(text, { env: ADMIN_ENV, ...options });
   } catch (error) {
     assert.ok(error instanceof ConfigurationError, `expected ConfigurationError, got ${String(error)}`);
     return error;
@@ -50,7 +52,7 @@ function parseError(text: string, options?: Parameters<typeof parseConfiguration
 }
 
 function validConfig(overrides: Record<string, unknown> = {}): Configuration {
-  return parseConfiguration(valid(overrides), { baseDir: '/base' });
+  return parseConfiguration(valid(overrides), { baseDir: '/base', env: ADMIN_ENV });
 }
 
 test('a complete configuration is validated and canonicalized', () => {
@@ -119,7 +121,7 @@ test('the document must be a JSON object', () => {
 });
 
 test('each missing required setting is named in the error', () => {
-  for (const setting of ['ownSites', 'publicUrl', 'dataDir', 'listen', 'adminToken']) {
+  for (const setting of ['ownSites', 'publicUrl', 'dataDir', 'listen']) {
     const without = JSON.parse(valid()) as Record<string, unknown>;
     delete without[setting];
     const error = parseError(JSON.stringify(without));
@@ -177,11 +179,29 @@ test('a malformed listen address fails naming listen', () => {
   }
 });
 
-test('an invalid publicUrl, dataDir, or adminToken names that setting', () => {
+test('an invalid publicUrl or dataDir names that setting', () => {
   assert.match(parseError(valid({ publicUrl: 'not a url' })).message, /publicUrl/);
   assert.match(parseError(valid({ publicUrl: 'ftp://own.example' })).message, /publicUrl/);
   assert.match(parseError(valid({ dataDir: '  ' })).message, /dataDir/);
-  assert.match(parseError(valid({ adminToken: '' })).message, /adminToken/);
+});
+
+test('the management token comes only from LUIGI_ADMIN_TOKEN in the environment', () => {
+  const config = parseConfiguration(valid(), {
+    baseDir: '/base',
+    env: { [ADMIN_TOKEN_ENV]: '  environment-secret  ' },
+  });
+  assert.equal(config.adminToken, '  environment-secret  ');
+
+  for (const env of [{}, { [ADMIN_TOKEN_ENV]: '' }, { [ADMIN_TOKEN_ENV]: '   ' }]) {
+    const error = parseError(valid(), { env });
+    assert.equal(error.setting, ADMIN_TOKEN_ENV);
+    assert.match(error.message, /LUIGI_ADMIN_TOKEN/);
+  }
+});
+
+test('a JSON adminToken field is ignored in favour of the environment', () => {
+  const config = parseConfiguration(valid({ adminToken: 'from-json' }), { env: ADMIN_ENV });
+  assert.equal(config.adminToken, 'management-secret');
 });
 
 test('optional per-extension settings are carried verbatim under their registry ids', () => {
@@ -190,7 +210,6 @@ test('optional per-extension settings are carried verbatim under their registry 
     'some-extension': {
       instanceUrl: 'https://instance.example',
       clientId: 'client-id',
-      clientSecret: 'client-secret',
     },
   };
   assert.deepEqual(validConfig({ extensions }).extensions, extensions);
@@ -370,7 +389,7 @@ test('the file is read once, and a missing file is a startup error', () => {
   try {
     const path = join(directory, 'custom.json');
     writeFileSync(path, valid({ dataDir: 'inside' }), 'utf8');
-    const config = loadConfiguration(path);
+    const config = loadConfiguration(path, ADMIN_ENV);
     assert.equal(config.dataDir, join(directory, 'inside'));
     assert.equal(config.listen.port, 3000);
 
@@ -395,14 +414,17 @@ test('service startup settings validate the key after the configuration', () => 
     const path = join(directory, 'luigi.config.json');
     writeFileSync(path, valid(), 'utf8');
 
-    const settings = loadServiceSettings(path, { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY });
+    const settings = loadServiceSettings(path, {
+      ...ADMIN_ENV,
+      [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY,
+    });
     assert.equal(settings.config.adminToken, 'management-secret');
     assert.equal(settings.credentialCipher.decrypt(settings.credentialCipher.encrypt('x')), 'x');
 
     for (const env of [
-      {},
-      { [ENCRYPTION_KEY_ENV]: 'not-hex' },
-      { [ENCRYPTION_KEY_ENV]: 'abcd' },
+      ADMIN_ENV,
+      { ...ADMIN_ENV, [ENCRYPTION_KEY_ENV]: 'not-hex' },
+      { ...ADMIN_ENV, [ENCRYPTION_KEY_ENV]: 'abcd' },
     ]) {
       assert.throws(
         () => loadServiceSettings(path, env),

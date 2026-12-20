@@ -13,7 +13,6 @@ import { isLoopbackAddress } from '../core/address-guard.ts';
 import { AVATAR_MAX_BYTES, inspectAvatarImage } from '../core/avatar.ts';
 import type { AvatarUploader, AvatarUploadInput } from '../core/avatar-storage.ts';
 import { formatChannelScope, resolveChannelScope } from '../core/blocklist.ts';
-import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { SiloError, siloItemId } from '../extension/interface.ts';
 import type { ExtensionContext, SiloIdentity } from '../extension/interface.ts';
@@ -22,8 +21,9 @@ import { jpegBytes, pngBytes } from '../fixtures/avatar-images.ts';
 import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import { CollectingLogger, FakeClock, ScriptedTransport } from '../fixtures/test-doubles.ts';
 import {
+  adminEnvironment,
   countingIds,
-  TEST_ENCRYPTION_KEY,
+  serviceEnvironment,
   testCredentialCipher,
 } from '../fixtures/harness.ts';
 import { startServer } from '../fixtures/local-server.ts';
@@ -105,7 +105,9 @@ const GROUP: TelegramChat = {
 const OWN_POST_URL = 'https://own.example/posts/1';
 const LOGGER = { debug(): void {}, warn(): void {} };
 const ROTATED_TOKEN = '654321:ROTATED-bot-token';
+const TELEGRAM_AUTHOR_ADMIN_TOKEN = 'telegram-author-refresh-admin-token';
 const AWS_ENV = {
+  ...adminEnvironment(TELEGRAM_AUTHOR_ADMIN_TOKEN),
   AWS_ACCESS_KEY_ID: 'AKIATESTEXAMPLE',
   AWS_SECRET_ACCESS_KEY: 'SECRETTESTEXAMPLE',
   AWS_SESSION_TOKEN: 'TOKEN-TEST-EXAMPLE-VALUE',
@@ -2511,10 +2513,9 @@ test('the CLI connects a Telegram bot through the declared paste-bot-token flow 
         publicUrl: 'https://luigi.example',
         dataDir: dataDirectory,
         listen: '127.0.0.1:0',
-        adminToken,
         extensions: REQUIRED_EXTENSIONS,
       }),
-      { baseDir: directory },
+      { baseDir: directory, env: adminEnvironment(adminToken) },
     ),
     credentialCipher: testCredentialCipher(),
     registry,
@@ -2534,7 +2535,6 @@ test('the CLI connects a Telegram bot through the declared paste-bot-token flow 
       publicUrl: 'https://luigi.example',
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
-      adminToken,
       extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
@@ -2544,7 +2544,7 @@ test('the CLI connects a Telegram bot through the declared paste-bot-token flow 
   let stderr = '';
   const code = await runCli(['connect', 'telegram', '--config', clientConfigPath], {
     cwd: directory,
-    env: { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY },
+    env: serviceEnvironment(adminToken),
     stdin: `${TOKEN}\n`,
     stdout: (text) => {
       stdout += text;
@@ -5173,8 +5173,6 @@ function dormantLoopWait(): WaitUntil {
     });
 }
 
-const TELEGRAM_AUTHOR_ADMIN_TOKEN = 'telegram-author-refresh-admin-token';
-
 async function startTelegramAuthorService(
   t: TestContext,
   fake: FakeTelegram,
@@ -5193,7 +5191,6 @@ async function startTelegramAuthorService(
       publicUrl: 'https://luigi.example',
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
-      adminToken: TELEGRAM_AUTHOR_ADMIN_TOKEN,
       extensions: REQUIRED_EXTENSIONS,
       avatarStorage: {
         endpoint: s3.server.origin,
@@ -5241,7 +5238,6 @@ async function startTelegramAuthorService(
       publicUrl: 'https://luigi.example',
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
-      adminToken: TELEGRAM_AUTHOR_ADMIN_TOKEN,
       extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
@@ -5615,7 +5611,7 @@ test('luigi authors refresh updates a Telegram user author through the running s
   let stderr = '';
   const code = await runCli(['authors', 'refresh', 'telegram', '501', '--config', configPath], {
     cwd: directory,
-    env: { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY },
+    env: serviceEnvironment(TELEGRAM_AUTHOR_ADMIN_TOKEN),
     stdout: (text) => {
       stdout += text;
     },

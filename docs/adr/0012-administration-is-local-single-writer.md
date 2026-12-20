@@ -5,6 +5,8 @@
 Accepted. Amends the consequence in ADR-0007 that no lock is needed. Amended by
 ADR-0015: admin routes follow the configured base path. Amended by ADR-0016
 and ADR-0017: the listener may bind any configured network address.
+Amended by ADR-0028: the management token comes from `LUIGI_ADMIN_TOKEN` in
+the environment, and the CLI reads it from the same variable.
 
 ## Context
 
@@ -19,9 +21,9 @@ Source pages must be publicly fetchable, while nothing else should be.
 The service process is the only process that opens the database for writing.
 
 - The service listens on the loopback interface only. One HTTP listener serves the source pages, the web UI, and the JSON admin API. A reverse proxy in front of it is the public face and forwards only the source-page routes; admin routes are reachable from the local machine alone.
-- Admin routes require a management token configured in the service's JSON configuration file. The CLI sends it in an `Authorization` header on every request.
+- Admin routes require a management token configured in the service's environment as `LUIGI_ADMIN_TOKEN` (ADR-0028). The CLI sends it in an `Authorization` header on every request.
 - The browser enters through a management link the CLI prints, with the token as the `/admin?token=…` query parameter. A valid first visit sets an `HttpOnly`, `SameSite=Strict` cookie and redirects to the same address without the token. Every later browser request carries that cookie. There is no login page and no session store; the cookie value is the token.
-- The CLI is a local client of the running service. It reaches the service on the loopback admin routes and every command it issues is executed inside the service process. It reads the token from the same configuration file.
+- The CLI is a local client of the running service. It reaches the service on the loopback admin routes and every command it issues is executed inside the service process. It reads the token from `LUIGI_ADMIN_TOKEN` in its own environment.
 - At startup the service takes an exclusive lock on its data directory. A second service process fails fast with a message saying the data directory is already in use.
 
 ## Consequences

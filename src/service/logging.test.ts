@@ -18,17 +18,16 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 
 import { runCli } from '../cli.ts';
 import { parseConfiguration } from '../config/configuration.ts';
-import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { NoopTransport } from '../delivery/noop-transport.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import {
-  TEST_ENCRYPTION_KEY,
   countingIds,
   item,
   link,
+  serviceEnvironment,
   testCredentialCipher,
 } from '../fixtures/harness.ts';
 import { ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
@@ -42,7 +41,7 @@ import { createServeLogger } from './serve-logger.ts';
  * sink and abort signal. Assertions read only operator-visible artifacts.
  */
 
-const KEY_ENV = { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY };
+const KEY_ENV = serviceEnvironment();
 const TIMESTAMPED_LINE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[(debug|info|warn|error)\] /;
 
@@ -85,7 +84,6 @@ function writeConfig(directory: string, extra: Record<string, unknown> = {}): st
         publicUrl: 'https://public.example',
         dataDir: 'data',
         listen: '127.0.0.1:0',
-        adminToken: 'management-secret',
         extensions: REQUIRED_EXTENSIONS,
         ...extra,
       },
@@ -899,11 +897,10 @@ function directConfig(directory: string, logging: Record<string, unknown>) {
       publicUrl: 'https://public.example',
       dataDir: 'data',
       listen: '127.0.0.1:0',
-      adminToken: 'management-secret',
       extensions: REQUIRED_EXTENSIONS,
       logging,
     }),
-    { baseDir: directory },
+    { baseDir: directory, env: KEY_ENV },
   );
 }
 

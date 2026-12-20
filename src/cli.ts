@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import {
+  ADMIN_TOKEN_ENV,
   DEFAULT_CONFIG_PATH,
   formatClientListenAddress,
   loadConfiguration,
@@ -27,9 +28,10 @@ import type { CredentialFlow } from './extension/interface.ts';
  * The `luigi` command.
  *
  * `serve` is the one long-running process. Every other command is a client of
- * that process over the local admin API: it reads the management token and
- * listener address from the same hand-written configuration file, sends the
- * token in the Authorization header, and lets the service process do the work.
+ * that process over the local admin API: it reads the listener address from
+ * the hand-written configuration file and the management token from
+ * `LUIGI_ADMIN_TOKEN`, sends the token in the Authorization header, and lets
+ * the service process do the work.
  */
 
 export interface CliDependencies {
@@ -105,7 +107,7 @@ const HELP = [
   '                                      author identity or current stored handle',
   '',
   `  --config, -c defaults to ./${DEFAULT_CONFIG_PATH}`,
-  `The single required environment variable for serve is ${ENCRYPTION_KEY_ENV}.`,
+  `Required environment variables for serve: ${ADMIN_TOKEN_ENV} and ${ENCRYPTION_KEY_ENV}.`,
   '',
 ].join('\n');
 
@@ -465,7 +467,7 @@ async function requireService(context: AdminClientContext): Promise<void> {
     if (error instanceof AdminHttpError) {
       throw new Error(
         `the service at ${context.baseUrl} rejected the request (${error.status} ${error.message}); ` +
-          'check adminToken in the configuration file',
+          `check ${ADMIN_TOKEN_ENV} in the environment`,
       );
     }
     throw error;

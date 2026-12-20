@@ -5,6 +5,7 @@ import type { DefaultTreeAdapterTypes } from 'parse5';
 
 import { SiloError, siloItemId, walkHtmlElements } from '../extension/interface.ts';
 import { errorText, fetchAvatarBytes, retryAfterMs, trimmedText } from './avatar-download.ts';
+import { extensionClientSecretEnvName } from './environment.ts';
 import type {
   AuthorAvatar,
   AuthorProfile,
@@ -40,6 +41,14 @@ import type {
 export const MASTODON_EXTENSION_ID = 'mastodon';
 export const MASTODON_DISPLAY_NAME = 'Mastodon';
 export const MASTODON_SCOPES = ['read:accounts', 'read:statuses'] as const;
+
+/** Whether a registry id names the default Mastodon extension or one of its aliases. */
+export function isMastodonExtensionId(extensionId: string): boolean {
+  return (
+    extensionId === MASTODON_EXTENSION_ID || extensionId.startsWith(`${MASTODON_EXTENSION_ID}-`)
+  );
+}
+
 export const MASTODON_POLL_BOUNDS: PollBounds = {
   minMs: 60_000,
   maxMs: 60 * 60 * 1_000,
@@ -231,7 +240,8 @@ export function mastodonExtension(
     ): Promise<string> {
       if (clientId === '' || clientSecret === '') {
         throw new Error(
-          'Mastodon OAuth client is not configured; set clientId and clientSecret for this extension',
+          'Mastodon OAuth client is not configured; set clientId for this extension ' +
+            `and ${extensionClientSecretEnvName(id)} in the environment`,
         );
       }
       const form = new URLSearchParams({

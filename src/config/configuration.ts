@@ -12,7 +12,10 @@ import { normalizeBasePath } from '../core/opaque-id.ts';
 export type { AvatarStorageCredentials } from '../core/avatar-storage.ts';
 import { canonicalDomain } from '../core/own-sites.ts';
 import type { OutboundProxy } from '../delivery/guarded-fetch.ts';
-import { validateExtensionSettings } from '../extensions/configuration.ts';
+import {
+  resolveExtensionSecrets,
+  validateExtensionSettings,
+} from '../extensions/configuration.ts';
 
 /**
  * The one hand-written JSON configuration file (ADR-0009).
@@ -25,6 +28,9 @@ import { validateExtensionSettings } from '../extensions/configuration.ts';
 
 /** The documented default location, relative to the working directory. */
 export const DEFAULT_CONFIG_PATH = 'luigi.config.json';
+
+/** The environment variable carrying the management token (ADR-0028). */
+export const ADMIN_TOKEN_ENV = 'LUIGI_ADMIN_TOKEN';
 
 export interface ListenAddress {
   readonly host: string;
@@ -79,6 +85,10 @@ export interface Configuration {
   /** Absolute path of the data directory. */
   readonly dataDir: string;
   readonly listen: ListenAddress;
+  /**
+   * Management token read verbatim from `LUIGI_ADMIN_TOKEN` (ADR-0028). Used
+   * in the Authorization header and the admin browser link.
+   */
   readonly adminToken: string;
   /** Parsed, always present; only `serve` builds file transports from it. */
   readonly logging: LoggingSettings;
@@ -116,8 +126,9 @@ export interface ParseConfigurationOptions {
   /** Base for resolving a relative `dataDir`. Defaults to the config file's directory or cwd. */
   readonly baseDir?: string;
   /**
-   * Environment used to read the storage credentials when `avatarStorage` is
-   * present. Defaults to `process.env`.
+   * Environment used to read deployment secrets: the management token and,
+   * when `avatarStorage` is present, the storage credentials. Defaults to
+   * `process.env`.
    */
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
@@ -125,9 +136,10 @@ export interface ParseConfigurationOptions {
 /**
  * Validate one configuration document.
  *
- * Every message names the setting an operator has to edit; invalid JSON names
- * the file. Nothing is trimmed from the management token, because it is used
- * verbatim in the Authorization header and the cookie.
+ * Every message names the setting or environment variable an operator has to
+ * fix; invalid JSON names the file. Deployment secrets come only from the
+ * environment (ADR-0028); the management token is read from
+ * `LUIGI_ADMIN_TOKEN`.
  */
 export function parseConfiguration(
   text: string,
@@ -152,13 +164,11 @@ export function parseConfiguration(
   const publicUrl = parsePublicUrl(object['publicUrl']);
   const dataDirValue = requireNonEmptyString(object, 'dataDir');
   const listen = parseListen(object['listen']);
-  const adminToken = parseAdminToken(object['adminToken']);
+  const env = options.env ?? process.env;
+  const adminToken = parseAdminToken(env);
   const extensions = parseExtensions(object['extensions']);
   const outboundProxy = parseOutboundProxy(object['outboundProxy']);
-  const avatarStorage = parseAvatarStorage(
-    object['avatarStorage'],
-    options.env ?? process.env,
-  );
+  const avatarStorage = parseAvatarStorage(object['avatarStorage'], env);
 
   const baseDir =
     options.baseDir ??
@@ -199,22 +209,35 @@ export function loadConfiguration(
   return parseConfiguration(text, { configPath: resolved, env });
 }
 
-/** The validated non-secret settings together with the one credential cipher. */
+/**
+ * The validated configuration (including environment-backed deployment
+ * secrets) together with the one credential cipher.
+ */
 export interface ServiceSettings {
   readonly config: Configuration;
   readonly credentialCipher: CredentialCipher;
 }
 
 /**
- * Startup's validation seam: read the file once, then validate the one
- * environment variable. Configuration is checked first so a bad file names its
- * setting before a missing key is reported.
+ * Startup's validation seam: read the file once together with the deployment
+ * secrets it uses, then validate the credential-encryption key. Configuration
+ * is checked first so a bad file names its setting before a missing key is
+ * reported.
  */
 export function loadServiceSettings(
   configPath: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ServiceSettings {
-  const config = loadConfiguration(configPath, env);
+  const loaded = loadConfiguration(configPath, env);
+  const extensions =
+    loaded.extensions === undefined
+      ? undefined
+      : resolveExtensionSecrets(
+          loaded.extensions,
+          env,
+          (setting, message) => new ConfigurationError(setting, message),
+        );
+  const config = extensions === undefined ? loaded : { ...loaded, extensions };
   const credentialCipher = Cipher.fromEnv(env);
   return { config, credentialCipher };
 }
@@ -327,11 +350,14 @@ function parsePublicUrl(value: unknown): string {
   return `${parsed.origin}${normalizeBasePath(parsed.pathname)}`;
 }
 
-function parseAdminToken(value: unknown): string {
+function parseAdminToken(
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  const value = env[ADMIN_TOKEN_ENV];
   if (typeof value !== 'string' || value.trim() === '') {
     throw new ConfigurationError(
-      'adminToken',
-      'adminToken is required in the configuration and must be a non-empty string',
+      ADMIN_TOKEN_ENV,
+      `${ADMIN_TOKEN_ENV} is required in the environment and must be a non-empty string`,
     );
   }
   return value;

@@ -10,7 +10,7 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { startConnectProxy } from '../fixtures/connect-proxy.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { testCredentialCipher } from '../fixtures/harness.ts';
+import { adminEnvironment, testCredentialCipher } from '../fixtures/harness.ts';
 import { always, startServer, withDeadline } from '../fixtures/local-server.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { startService } from './service.ts';
@@ -64,10 +64,10 @@ test('a configured outbound proxy carries extension HTTP calls', async (t: TestC
       publicUrl: 'https://public.example',
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
-      adminToken: ADMIN_TOKEN,
       outboundProxy: proxy.url,
       extensions: REQUIRED_EXTENSIONS,
     }),
+    { env: adminEnvironment(ADMIN_TOKEN) },
   );
   service = await startService({
     config,

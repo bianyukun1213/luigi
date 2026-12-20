@@ -12,7 +12,7 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension } from '../fixtures/fake-extension.ts';
-import { item, link, testCredentialCipher, walkthrough } from '../fixtures/harness.ts';
+import { adminEnvironment, item, link, testCredentialCipher, walkthrough } from '../fixtures/harness.ts';
 import type { Walkthrough } from '../fixtures/harness.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
@@ -513,9 +513,9 @@ test('the running service serves the configured ownSites in the own-sites view',
       publicUrl: 'https://public.example',
       dataDir: join(directory, 'data'),
       listen: '127.0.0.1:0',
-      adminToken: ADMIN_TOKEN,
       extensions: REQUIRED_EXTENSIONS,
     }),
+    { env: adminEnvironment(ADMIN_TOKEN) },
   );
   const registry = new ExtensionRegistry();
   registry.register(fakeExtension());

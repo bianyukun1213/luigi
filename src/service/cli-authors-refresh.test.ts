@@ -8,7 +8,7 @@ import type { AuthorProfileResult, ExtensionContext, SiloIdentity } from '../ext
 import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { jpegBytes } from '../fixtures/avatar-images.ts';
-import { item, link } from '../fixtures/harness.ts';
+import { adminEnvironment, item, link } from '../fixtures/harness.ts';
 import { startServer } from '../fixtures/local-server.ts';
 import type { LocalServer, RecordedRequest } from '../fixtures/local-server.ts';
 import {
@@ -445,17 +445,17 @@ test('authors refresh reports usage errors, a wrong token and an unreachable ser
   assert.ok(helpOut.includes('authors refresh <extension> <author> [--config <path>]'));
   assert.ok(helpOut.includes('authors list [--extension <id>] [--config <path>]'));
 
-  const wrongTokenConfig = rewriteClientConfig(started.configPath, 'wrong-token.json', {
-    adminToken: 'not-the-token',
-  });
   const wrongToken = await cli(
-    ['authors', 'refresh', 'fake', 'bob-native', '--config', wrongTokenConfig],
-    running.directory,
+    ['authors', 'refresh', 'fake', 'bob-native', '--config', started.configPath],
+    {
+      cwd: running.directory,
+      env: adminEnvironment('not-the-token'),
+    },
   );
   assert.equal(wrongToken.code, 1);
   assert.equal(wrongToken.stdout, '');
   assert.match(wrongToken.stderr, /rejected the request \(401/i);
-  assert.match(wrongToken.stderr, /adminToken/);
+  assert.match(wrongToken.stderr, /LUIGI_ADMIN_TOKEN/);
 
   const port = await closedLoopbackPort();
   const stoppedConfig = rewriteClientConfig(started.configPath, 'stopped.json', {

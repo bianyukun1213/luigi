@@ -4,7 +4,7 @@ import type { TestContext } from 'node:test';
 
 import { runCli } from '../cli.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { item, link } from '../fixtures/harness.ts';
+import { adminEnvironment, item, link } from '../fixtures/harness.ts';
 import {
   closedLoopbackPort,
   rewriteClientConfig,
@@ -168,16 +168,14 @@ test('authors list reports usage errors, a wrong token and an unreachable servic
     assert.match(result.stderr, pattern, argv.join(' '));
   }
 
-  const wrongTokenConfig = rewriteClientConfig(started.configPath, 'wrong-token.json', {
-    adminToken: 'not-the-token',
+  const wrongToken = await cli(['authors', 'list', '--config', started.configPath], {
+    cwd: running.directory,
+    env: adminEnvironment('not-the-token'),
   });
-  const wrongToken = await cli(
-    ['authors', 'list', '--config', wrongTokenConfig],
-    running.directory,
-  );
   assert.equal(wrongToken.code, 1);
+  assert.equal(wrongToken.stdout, '');
   assert.match(wrongToken.stderr, /rejected the request \(401/i);
-  assert.match(wrongToken.stderr, /adminToken/);
+  assert.match(wrongToken.stderr, /LUIGI_ADMIN_TOKEN/);
 
   const port = await closedLoopbackPort();
   const stoppedConfig = rewriteClientConfig(started.configPath, 'stopped.json', {

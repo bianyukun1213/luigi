@@ -11,7 +11,11 @@ import { runCli } from '../cli.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { TEST_ENCRYPTION_KEY, testCredentialCipher } from '../fixtures/harness.ts';
+import {
+  adminEnvironment,
+  serviceEnvironment,
+  testCredentialCipher,
+} from '../fixtures/harness.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { startService } from './service.ts';
 import type { ConfiguredService } from './service.ts';
@@ -34,10 +38,10 @@ function configuration(dataDirectory: string, overrides: Record<string, unknown>
       publicUrl: 'https://public.example',
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
-      adminToken: ADMIN_TOKEN,
       extensions: REQUIRED_EXTENSIONS,
       ...overrides,
     }),
+    { env: adminEnvironment(ADMIN_TOKEN) },
   );
 }
 
@@ -67,7 +71,6 @@ async function startConfigured(
       publicUrl: 'https://public.example',
       dataDir: dataDirectory,
       listen: `127.0.0.1:${service.address.port}`,
-      adminToken: ADMIN_TOKEN,
       extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',
@@ -89,7 +92,7 @@ async function cli(
   let stderr = '';
   const code = await runCli(argv, {
     cwd: options.cwd,
-    env: { LUIGI_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY },
+    env: serviceEnvironment(ADMIN_TOKEN),
     stdout: (text) => {
       stdout += text;
     },
@@ -249,7 +252,6 @@ test('import-mappings with the service not running exits non-zero and names the 
       publicUrl: 'https://public.example',
       dataDir: join(directory, 'data'),
       listen: `127.0.0.1:${port}`,
-      adminToken: ADMIN_TOKEN,
       extensions: REQUIRED_EXTENSIONS,
     }),
     'utf8',

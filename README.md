@@ -41,8 +41,11 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
   "publicUrl": "https://luigi.example.com",
   "dataDir": "./data",
   "listen": "127.0.0.1:8731",
-  "adminToken": "replace-with-a-long-random-token",
   "extensions": {
+    "mastodon": {
+      "instanceUrl": "https://mastodon.social",
+      "clientId": "replace-with-your-application-client-id"
+    },
     "telegram": {
       "commandMessages": {
         "default": {
@@ -125,14 +128,26 @@ lifetime policy. The deployment guide also carries the complete fresh-machine
 procedure.
 
 ```sh
-LUIGI_ENCRYPTION_KEY=<64 hex characters> node src/cli.ts serve --config ./luigi.config.json
+LUIGI_ADMIN_TOKEN=<management token> \
+LUIGI_ENCRYPTION_KEY=<64 hex characters> \
+LUIGI_MASTODON_CLIENT_SECRET=<Mastodon application client secret> \
+  node src/cli.ts serve --config ./luigi.config.json
 ```
+
+Deployment secrets come only from the environment: `LUIGI_ADMIN_TOKEN` and
+`LUIGI_ENCRYPTION_KEY` are always required. A configured Mastodon extension
+also reads `LUIGI_MASTODON_CLIENT_SECRET` (an alias such as `mastodon-work`
+reads `LUIGI_MASTODON_WORK_CLIENT_SECRET`), and optional avatar storage reads
+`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with optional
+`AWS_SESSION_TOKEN`. The
+[deployment guide](docs/deployment.md#deployment-secrets-and-environment-variables)
+lists every variable and when it is required.
 
 ## Connecting accounts
 
 While the service is running, the other commands are clients of it over the
-local admin API. They read `listen` and `adminToken` from the same configuration
-file:
+local admin API. They read `listen` from the configuration file and the
+management token from `LUIGI_ADMIN_TOKEN` in the environment:
 
 ```sh
 luigi link --config ./luigi.config.json
@@ -154,15 +169,15 @@ access and the redirect URI
 above that is `http://127.0.0.1:8731/admin/oauth/callback`; with
 `"publicUrl": "https://example.com/luigi"` it is
 `http://127.0.0.1:8731/luigi/admin/oauth/callback`. Put the instance origin and
-the registered application's client id and secret in `extensions`:
+the registered application's client id in `extensions`, and set the application
+client secret in the service environment as `LUIGI_MASTODON_CLIENT_SECRET`:
 
 ```json
 {
   "extensions": {
     "mastodon": {
       "instanceUrl": "https://mastodon.social",
-      "clientId": "your-application-client-id",
-      "clientSecret": "your-application-client-secret"
+      "clientId": "your-application-client-id"
     }
   }
 }
@@ -173,7 +188,8 @@ same `extensions` object; the snippet shows only the Mastodon settings.
 Then run `luigi connect mastodon --config ./luigi.config.json`. For accounts on
 additional instances, add entries whose ids begin with `mastodon-` (for example
 `mastodon-work`) and connect that alias. Each alias keeps its own credential and
-schedule.
+schedule, and reads its OAuth application secret from its own variable (for
+`mastodon-work`, `LUIGI_MASTODON_WORK_CLIENT_SECRET`).
 
 ### Connecting Telegram
 

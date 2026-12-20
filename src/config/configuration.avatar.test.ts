@@ -6,14 +6,21 @@ import { join } from 'node:path';
 
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
-import { TEST_ENCRYPTION_KEY } from '../fixtures/harness.ts';
-import { ConfigurationError, loadConfiguration, loadServiceSettings, parseConfiguration } from './configuration.ts';
+import { TEST_ENCRYPTION_KEY, adminEnvironment } from '../fixtures/harness.ts';
+import {
+  ConfigurationError,
+  loadConfiguration,
+  loadServiceSettings,
+  parseConfiguration,
+} from './configuration.ts';
 
+const ADMIN_ENV = adminEnvironment();
 const AWS_ENV = {
   AWS_ACCESS_KEY_ID: 'AKIDTESTEXAMPLE',
   AWS_SECRET_ACCESS_KEY: 'SECRETTESTEXAMPLE',
   AWS_SESSION_TOKEN: 'SESSIONTESTEXAMPLE',
 };
+const ENV = { ...ADMIN_ENV, ...AWS_ENV };
 
 function text(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
@@ -21,7 +28,6 @@ function text(overrides: Record<string, unknown> = {}): string {
     publicUrl: 'https://luigi.example',
     dataDir: 'data',
     listen: '127.0.0.1:3000',
-    adminToken: 'management-secret',
     extensions: REQUIRED_EXTENSIONS,
     ...overrides,
   });
@@ -38,7 +44,7 @@ function validStorage(overrides: Record<string, unknown> = {}): Record<string, u
 
 function parseError(input: string, env: Record<string, string | undefined> = AWS_ENV): ConfigurationError {
   try {
-    parseConfiguration(input, { env });
+    parseConfiguration(input, { env: { ...ADMIN_ENV, ...env } });
   } catch (error) {
     assert.ok(error instanceof ConfigurationError, `expected ConfigurationError, got ${String(error)}`);
     return error;
@@ -47,9 +53,9 @@ function parseError(input: string, env: Record<string, string | undefined> = AWS
 }
 
 test('avatarStorage is absent by default and needs no AWS environment variables', () => {
-  const config = parseConfiguration(text(), { env: {} });
+  const config = parseConfiguration(text(), { env: ADMIN_ENV });
   assert.equal(config.avatarStorage, undefined);
-  const withNull = parseConfiguration(text({ avatarStorage: null }), { env: {} });
+  const withNull = parseConfiguration(text({ avatarStorage: null }), { env: ADMIN_ENV });
   assert.equal(withNull.avatarStorage, undefined);
 });
 
@@ -61,7 +67,7 @@ test('a minimal avatarStorage block validates, fills defaults, normalizes URLs, 
         publicBaseUrl: 'https://avatars.example.com/cdn/avatars///',
       }),
     }),
-    { env: AWS_ENV },
+    { env: ENV },
   );
   assert.deepEqual(config.avatarStorage, {
     endpoint: 'https://account.r2.cloudflarestorage.com',
@@ -87,7 +93,14 @@ test('avatarStorage options override defaults and the session token is optional'
         forcePathStyle: true,
       }),
     }),
-    { env: { AWS_ACCESS_KEY_ID: 'key', AWS_SECRET_ACCESS_KEY: 'secret', AWS_SESSION_TOKEN: '   ' } },
+    {
+      env: {
+        ...ADMIN_ENV,
+        AWS_ACCESS_KEY_ID: 'key',
+        AWS_SECRET_ACCESS_KEY: 'secret',
+        AWS_SESSION_TOKEN: '   ',
+      },
+    },
   );
   assert.equal(config.avatarStorage?.region, 'us-east-1');
   assert.equal(config.avatarStorage?.keyPrefix, 'media/avatars/');
@@ -108,7 +121,7 @@ test('credentials in the JSON document are ignored; the environment is the only 
         secretAccessKey: 'JSONSECRET',
       }),
     }),
-    { env: AWS_ENV },
+    { env: ENV },
   );
   assert.equal(config.avatarStorage?.credentials.accessKeyId, AWS_ENV.AWS_ACCESS_KEY_ID);
   assert.equal(config.avatarStorage?.credentials.secretAccessKey, AWS_ENV.AWS_SECRET_ACCESS_KEY);
@@ -186,24 +199,28 @@ test('loadConfiguration and loadServiceSettings pass env through to avatarStorag
     const path = join(directory, 'luigi.config.json');
     writeFileSync(path, text({ dataDir: join(directory, 'data'), avatarStorage: validStorage() }), 'utf8');
 
-    const loaded = loadConfiguration(path, AWS_ENV);
+    const loaded = loadConfiguration(path, ENV);
     assert.equal(loaded.avatarStorage?.credentials.accessKeyId, AWS_ENV.AWS_ACCESS_KEY_ID);
     assert.equal(loaded.avatarStorage?.publicBaseUrl, 'https://avatars.example.com');
 
-    const env = { ...AWS_ENV, [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY };
+    const env = { ...ENV, [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY };
     const settings = loadServiceSettings(path, env);
     assert.equal(settings.config.avatarStorage?.bucket, 'avatars-bucket');
     assert.equal(settings.credentialCipher.decrypt(settings.credentialCipher.encrypt('x')), 'x');
 
     assert.throws(
-      () => loadServiceSettings(path, { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY }),
+      () =>
+        loadServiceSettings(path, {
+          ...ADMIN_ENV,
+          [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY,
+        }),
       (error: unknown) =>
         error instanceof ConfigurationError &&
         error.setting === 'AWS_ACCESS_KEY_ID' &&
         error.message.includes('AWS_ACCESS_KEY_ID'),
     );
     assert.throws(
-      () => loadConfiguration(path, { AWS_ACCESS_KEY_ID: 'key' }),
+      () => loadConfiguration(path, { ...ADMIN_ENV, AWS_ACCESS_KEY_ID: 'key' }),
       (error: unknown) =>
         error instanceof ConfigurationError &&
         error.setting === 'AWS_SECRET_ACCESS_KEY',

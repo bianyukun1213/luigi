@@ -7,12 +7,11 @@ import { join } from 'node:path';
 import { runCli } from '../cli.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { item, link } from '../fixtures/harness.ts';
+import { adminEnvironment, item, link } from '../fixtures/harness.ts';
 import {
   ADMIN_TOKEN,
   authHeaders,
   closedLoopbackPort,
-  rewriteClientConfig,
   runCliResult as cli,
   runningService,
 } from '../fixtures/running-service.ts';
@@ -268,15 +267,14 @@ test('invalid scope, identity, usage and API errors exit non-zero with the probl
 
   // A wrong management token fails through the existing admin-client check
   // before any blocklist route is reached.
-  const wrongTokenConfig = rewriteClientConfig(configPath, 'wrong-token.json', {
-    adminToken: 'not-the-token',
-  });
-  const wrongToken = await cli(['blocklist', 'list', '--config', wrongTokenConfig], {
+  const wrongToken = await cli(['blocklist', 'list', '--config', configPath], {
     cwd: running.directory,
+    env: adminEnvironment('not-the-token'),
   });
   assert.equal(wrongToken.code, 1);
+  assert.equal(wrongToken.stdout, '');
   assert.match(wrongToken.stderr, /rejected the request \(401/i);
-  assert.match(wrongToken.stderr, /adminToken/);
+  assert.match(wrongToken.stderr, /LUIGI_ADMIN_TOKEN/);
 });
 
 test('every blocklist subcommand with the service not running exits non-zero like existing client commands', async (t) => {
@@ -290,10 +288,9 @@ test('every blocklist subcommand with the service not running exits non-zero lik
       ownSites: ['own.example'],
       publicUrl: 'https://public.example',
       dataDir: scratch.dataDirectory,
-          listen: `127.0.0.1:${port}`,
-          adminToken: ADMIN_TOKEN,
-          extensions: REQUIRED_EXTENSIONS,
-        }),
+      listen: `127.0.0.1:${port}`,
+      extensions: REQUIRED_EXTENSIONS,
+    }),
     'utf8',
   );
 

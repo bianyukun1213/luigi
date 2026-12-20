@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ConfigurationError, parseConfiguration } from '../config/configuration.ts';
+import {
+  ConfigurationError,
+  parseConfiguration as parseConfigurationBase,
+} from '../config/configuration.ts';
+import { adminEnvironment } from '../fixtures/harness.ts';
 import { REQUIRED_COMMAND_MESSAGES } from './command-message-fixtures.ts';
 
 /**
@@ -12,6 +16,7 @@ import { REQUIRED_COMMAND_MESSAGES } from './command-message-fixtures.ts';
  */
 
 const PATH = 'extensions.telegram.commandMessages';
+const ADMIN_ENV = adminEnvironment();
 const MENU_DESCRIPTION_KEYS = ['webmentionOff', 'webmentionOn', 'help'] as const;
 const REPLY_KEYS = [
   'webmentionDisabled',
@@ -33,6 +38,13 @@ function validMessages(): MessagesShape {
   return JSON.parse(JSON.stringify(REQUIRED_COMMAND_MESSAGES)) as MessagesShape;
 }
 
+function parseConfiguration(
+  text: string,
+  options?: Parameters<typeof parseConfigurationBase>[1],
+) {
+  return parseConfigurationBase(text, { env: ADMIN_ENV, ...options });
+}
+
 function configText(...args: [] | [unknown]): string {
   const extensions: unknown =
     args.length === 0 ? { telegram: { commandMessages: validMessages() } } : args[0];
@@ -41,7 +53,6 @@ function configText(...args: [] | [unknown]): string {
     publicUrl: 'https://luigi.example',
     dataDir: 'data',
     listen: '127.0.0.1:3000',
-    adminToken: 'management-secret',
     ...(extensions === undefined ? {} : { extensions }),
   });
 }

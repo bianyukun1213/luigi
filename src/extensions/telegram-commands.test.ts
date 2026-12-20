@@ -15,6 +15,7 @@ import { REQUIRED_COMMAND_MESSAGES } from './command-message-fixtures.ts';
 import { startFakeTelegramBotApi } from './fake-telegram-bot-api.ts';
 import type { FakeTelegramBotApi } from './fake-telegram-bot-api.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
+import { adminEnvironment } from '../fixtures/harness.ts';
 import { authHeaders, runningService } from '../fixtures/running-service.ts';
 import {
   ScriptedTransport,
@@ -1754,9 +1755,9 @@ test('the shipped registry receives the parsed default commandMessages and the e
       publicUrl: 'https://public.example',
       dataDir: '/tmp/unused-config-data',
       listen: '127.0.0.1:0',
-      adminToken: 'management-secret',
       extensions: { telegram: { apiBaseUrl: api.origin, commandMessages } },
     }),
+    { env: adminEnvironment() },
   );
   const registry = createExtensionRegistry(config.extensions);
   const extension = registry.get('telegram');

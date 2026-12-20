@@ -15,6 +15,9 @@ matching, deduplication and other identity comparisons rather than own-action
 detection, and the connected author's avatar follows the ordinary resolution
 path.
 
+Amended by ADR-0028: the rule that avatar-storage credentials come only from
+the environment is one instance of the general deployment-secret rule.
+
 ## Context
 
 A source page used to show only the extension's internal author identity, so a

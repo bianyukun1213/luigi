@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 
 import { runCli } from '../cli.ts';
-import { parseConfiguration } from '../config/configuration.ts';
+import { ADMIN_TOKEN_ENV, parseConfiguration } from '../config/configuration.ts';
 import { adminRootPath, publicBasePath } from '../core/opaque-id.ts';
 import type { AnyExtension } from '../extension/registry.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
@@ -16,7 +16,7 @@ import type { ServiceOptions } from '../service/service.ts';
 import { startService, type ConfiguredService } from '../service/service.ts';
 import type { FakeExtension, FakeItem } from './fake-extension.ts';
 import { fakeExtension } from './fake-extension.ts';
-import { TEST_ENCRYPTION_KEY, testCredentialCipher } from './harness.ts';
+import { TEST_ADMIN_TOKEN, serviceEnvironment, testCredentialCipher } from './harness.ts';
 import { CollectingLogger, FakeClock, ScriptedTransport, settle } from './test-doubles.ts';
 
 /**
@@ -31,7 +31,7 @@ import { CollectingLogger, FakeClock, ScriptedTransport, settle } from './test-d
  */
 
 /** The admin token the shared fixture uses unless a test names another. */
-export const ADMIN_TOKEN = 'management-secret';
+export const ADMIN_TOKEN = TEST_ADMIN_TOKEN;
 
 const DEFAULT_PUBLIC_URL = 'https://public.example';
 const DEFAULT_NOW = '2026-01-01T00:00:00.000Z';
@@ -177,6 +177,7 @@ export function runningService<E extends object = Record<string, FakeExtension>>
       }
 
       const env = {
+        [ADMIN_TOKEN_ENV]: adminToken,
         ...(avatarStorage?.env ?? {}),
         ...options.env,
         ...override.env,
@@ -186,7 +187,6 @@ export function runningService<E extends object = Record<string, FakeExtension>>
         publicUrl,
         dataDir: dataDirectory,
         listen: '127.0.0.1:0',
-        adminToken,
         extensions: REQUIRED_EXTENSIONS,
         ...(avatarStorage === undefined
           ? {}
@@ -203,12 +203,7 @@ export function runningService<E extends object = Record<string, FakeExtension>>
         ...options.config,
         ...override.config,
       };
-      const envSpecified =
-        avatarStorage?.env !== undefined || options.env !== undefined || override.env !== undefined;
-      const config = parseConfiguration(
-        JSON.stringify(raw),
-        envSpecified ? { env } : {},
-      );
+      const config = parseConfiguration(JSON.stringify(raw), { env });
 
       const service = await startService({
         ...serviceOverrides,
@@ -233,7 +228,6 @@ export function runningService<E extends object = Record<string, FakeExtension>>
           publicUrl,
           dataDir: dataDirectory,
           listen: `127.0.0.1:${service.address.port}`,
-          adminToken,
           extensions: REQUIRED_EXTENSIONS,
         }),
         'utf8',
@@ -279,6 +273,8 @@ export interface CliResult {
 export interface CliInvocation {
   readonly cwd: string;
   readonly stdin?: string;
+  /** Extra environment merged over the service test environment. */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 /** Invoke the real CLI with the test encryption key and capture its streams. */
@@ -286,12 +282,12 @@ export async function runCliResult(
   argv: readonly string[],
   target: string | CliInvocation,
 ): Promise<CliResult> {
-  const { cwd, stdin } = typeof target === 'string' ? { cwd: target } : target;
+  const { cwd, stdin, env } = typeof target === 'string' ? { cwd: target } : target;
   let stdout = '';
   let stderr = '';
   const code = await runCli(argv, {
     cwd,
-    env: { LUIGI_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY },
+    env: { ...serviceEnvironment(ADMIN_TOKEN), ...env },
     stdout: (text) => {
       stdout += text;
     },

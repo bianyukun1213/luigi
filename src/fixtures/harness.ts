@@ -1,5 +1,6 @@
 import type { Classification } from '../core/interaction-types.ts';
 import type { AvatarUploader } from '../core/avatar-storage.ts';
+import { ADMIN_TOKEN_ENV } from '../config/configuration.ts';
 import {
   CredentialCipher,
   ENCRYPTION_KEY_ENV,
@@ -32,6 +33,22 @@ export const DEFAULT_OWN_DOMAINS = ['own.example'];
 /** A valid 32-byte key, fixed for tests so ciphertext is still random but the key is known. */
 export const TEST_ENCRYPTION_KEY =
   '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
+/** The management token most tests put in the environment. */
+export const TEST_ADMIN_TOKEN = 'management-secret';
+
+/** Environment with only the management token, for configuration fixtures. */
+export function adminEnvironment(
+  adminToken: string = TEST_ADMIN_TOKEN,
+): Record<string, string> {
+  return { [ADMIN_TOKEN_ENV]: adminToken };
+}
+
+/** Environment with the management token and the test encryption key, for service fixtures. */
+export function serviceEnvironment(
+  adminToken: string = TEST_ADMIN_TOKEN,
+): Record<string, string> {
+  return { ...adminEnvironment(adminToken), [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY };
+}
 
 /** The one cipher a test pipeline uses unless it is testing a key change. */
 export function testCredentialCipher(keyHex: string = TEST_ENCRYPTION_KEY): CredentialCipher {

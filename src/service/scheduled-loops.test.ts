@@ -8,7 +8,7 @@ import { parseConfiguration } from '../config/configuration.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { testCredentialCipher } from '../fixtures/harness.ts';
+import { adminEnvironment, testCredentialCipher } from '../fixtures/harness.ts';
 import {
   FakeClock,
   ScriptedTransport,
@@ -55,24 +55,21 @@ async function startWith(
     publicUrl: 'https://public.example',
     dataDir: join(directory, 'data'),
     listen: '127.0.0.1:0',
-    adminToken: 'management-secret',
     extensions: REQUIRED_EXTENSIONS,
   };
-  let env: Record<string, string | undefined> | undefined;
+  const env: Record<string, string | undefined> = adminEnvironment();
   if (avatarStorage) {
     config['avatarStorage'] = {
       endpoint: 'http://127.0.0.1:1',
       bucket: 'bucket-name',
       publicBaseUrl: 'https://cdn.example/avatars',
     };
-    env = {
-      AWS_ACCESS_KEY_ID: 'AKIDTESTEXAMPLE',
-      AWS_SECRET_ACCESS_KEY: 'SECRETTESTEXAMPLE',
-    };
+    env['AWS_ACCESS_KEY_ID'] = 'AKIDTESTEXAMPLE';
+    env['AWS_SECRET_ACCESS_KEY'] = 'SECRETTESTEXAMPLE';
   }
   try {
     const service = await startService({
-      config: parseConfiguration(JSON.stringify(config), env === undefined ? {} : { env }),
+      config: parseConfiguration(JSON.stringify(config), { env }),
       credentialCipher: testCredentialCipher(),
       registry,
       transport: new ScriptedTransport(),

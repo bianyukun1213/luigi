@@ -13,17 +13,17 @@ import { isLoopbackAddress } from '../core/address-guard.ts';
 import type { AvatarUploader, AvatarUploadInput } from '../core/avatar-storage.ts';
 import { IMMUTABLE_AVATAR_CACHE_CONTROL } from '../core/avatar-storage.ts';
 import { inspectAvatarImage } from '../core/avatar.ts';
-import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import {
-  TEST_ENCRYPTION_KEY,
+  adminEnvironment,
   countingIds,
   item,
   link,
+  serviceEnvironment,
   testCredentialCipher,
 } from '../fixtures/harness.ts';
 import { jpegBytes, pngBytes } from '../fixtures/avatar-images.ts';
@@ -47,7 +47,7 @@ const AWS_ENV = {
   AWS_SESSION_TOKEN: 'TOKEN-TEST-EXAMPLE-VALUE',
 } as const;
 
-const KEY_ENV = { [ENCRYPTION_KEY_ENV]: TEST_ENCRYPTION_KEY };
+const KEY_ENV = serviceEnvironment();
 const PANEL = 'https://cdn.example/avatars-cdn';
 
 interface HeldResponse {
@@ -101,11 +101,10 @@ function configuration(
       publicUrl: 'https://public.example',
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
-      adminToken: 'management-secret',
       extensions: REQUIRED_EXTENSIONS,
       ...overrides,
     }),
-    { env },
+    { env: { ...adminEnvironment(), ...env } },
   );
 }
 
@@ -758,7 +757,6 @@ test('startConfiguredService passes environment credentials to avatarStorage and
       publicUrl: 'https://public.example',
       dataDir: dataDirectory,
       listen: '127.0.0.1:0',
-      adminToken: 'management-secret',
       extensions: REQUIRED_EXTENSIONS,
       avatarStorage: {
         endpoint: s3.origin,
