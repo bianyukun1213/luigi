@@ -436,6 +436,16 @@ export interface PollBounds {
   readonly maxMs: number;
 }
 
+/**
+ * How the core schedules an account after a successful poll.
+ *
+ * `interval` is the default adaptive cadence: a quiet poll lengthens the wait
+ * toward `maxMs`. `long-poll` keeps the next poll at the floor after every
+ * successful poll, so an API that holds the request open for new work stays
+ * continuously armed. Failures and rate limits still back off for both modes.
+ */
+export type PollingMode = 'interval' | 'long-poll';
+
 /** The code-bearing callback of a `redirect` credential flow. */
 export interface RedirectAuthorization {
   readonly code: string;
@@ -453,6 +463,13 @@ export interface SiloExtension<Item> {
 
   /** Poll cadence bounds. The core owns the policy between them. */
   readonly pollBounds: PollBounds;
+
+  /**
+   * How successful polls are scheduled. Defaults to `interval`. A `long-poll`
+   * extension is re-armed at `pollBounds.minMs` after every successful poll,
+   * even when it found nothing, so new work arrives on its next open request.
+   */
+  readonly pollingMode?: PollingMode;
 
   /** Read the authenticated account's identity. Called once per credential. */
   deriveIdentity(ctx: ExtensionContext, credential: string): Promise<SiloIdentity>;

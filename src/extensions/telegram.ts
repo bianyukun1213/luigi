@@ -372,6 +372,7 @@ export function telegramExtension(
     credentialFlow,
     capabilities: TELEGRAM_CAPABILITIES,
     pollBounds: TELEGRAM_POLL_BOUNDS,
+    pollingMode: 'long-poll',
 
     async deriveIdentity(ctx: ExtensionContext, credential: string): Promise<SiloIdentity> {
       const result = await telegramCall(ctx, apiBase, credential, 'getMe');

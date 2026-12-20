@@ -1071,7 +1071,12 @@ a source page.
 ### Telegram
 
 The extension long-polls the Bot API and persists the update offset, so a
-restart resumes from the last confirmed offset. With avatar storage configured
+restart resumes from the last confirmed offset. Telegram declares the
+`long-poll` polling mode: every successful `getUpdates`, including an empty
+one, re-arms at the extension's two-second floor, which keeps the long poll
+almost continuously open and bounds private-chat reply latency to the short
+gap between requests. Failures and rate limits retain the normal backoff
+instead of retrying at that floor. With avatar storage configured
 it calls `getUserProfilePhotos`, `getChat` (for a `sender_chat`'s ChatFullInfo
 photo), and `getFile`, then downloads the returned file path from the configured
 Bot API base; without avatar storage it makes only the `getMe` and `getUpdates`

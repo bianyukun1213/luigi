@@ -253,7 +253,13 @@ export class PollScheduler {
       });
     }
 
-    const intervalMs = intervalAfter(bounds, account.pollIntervalMs, signal, this.#policy);
+    const intervalMs = intervalAfter(
+      bounds,
+      account.pollIntervalMs,
+      signal,
+      this.#policy,
+      extension.pollingMode,
+    );
     // Measured from the end of the poll when that is later than the moment the
     // pass read the clock, so a poll slower than its own interval does not come
     // back to back with the next one.

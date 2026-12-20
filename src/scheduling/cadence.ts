@@ -1,4 +1,4 @@
-import type { PollBounds } from '../extension/interface.ts';
+import type { PollBounds, PollingMode } from '../extension/interface.ts';
 
 /**
  * The core's poll cadence policy, between the bounds an extension declares
@@ -64,8 +64,15 @@ export function intervalAfter(
   previousMs: number | undefined,
   signal: PollSignal,
   policy: CadencePolicy = defaultCadencePolicy,
+  pollingMode: PollingMode = 'interval',
 ): number {
-  if (signal.kind === 'new-interactions') {
+  // A long poll that returned is ready to listen again. Re-arming at the floor
+  // keeps the next request close without hot-looping if the server returned
+  // immediately. Failures and rate limits still use the ordinary backoff below.
+  if (
+    signal.kind === 'new-interactions' ||
+    (pollingMode === 'long-poll' && signal.kind === 'quiet')
+  ) {
     return bounds.minMs;
   }
   if (signal.kind === 'failed' && !signal.worthRetrying) {

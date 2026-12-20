@@ -36,6 +36,11 @@ items and account-control events, and an extension may implement the optional
 `writeConfiguredReply` operation. The core supplies the originating request and
 never learns the wording, command syntax or message shape.
 
+Amended for long-poll extensions: an extension may declare
+`pollingMode: 'long-poll'`. The core then re-arms every successful poll at the
+floor of the declared bounds, including a quiet poll, while failures and rate
+limits still use the ordinary backoff.
+
 ## Context
 
 ADR-0002 fixed the split — the extension normalizes, the core interprets and delivers. This records the contract's actual shape, which was settled by five follow-on decisions about where individual judgements live.
@@ -73,6 +78,8 @@ Some silos issue a one-time authorization code on a redirect that is useless as 
 ### Poll cadence is a core policy between extension-declared bounds
 
 The extension declares `minMs` and `maxMs`. The core owns the policy inside them: faster for a newly added account, slower after a long silence, backed off when the silo reports a rate limit. The prior art's cadence rules are silo-independent, so putting the whole policy in the extension would make each one rewrite it; putting no bounds in the extension would make the core unable to back off a silo whose limits differ by three orders of magnitude.
+
+An extension may also declare `pollingMode: 'long-poll'` when its fetch holds a request open for new work. A successful poll, quiet or not, then re-arms at `minMs` so the next request stays close to continuously open. The floor limits a server that returns immediately to one request per short interval. Failures, permanent refusals and rate-limit hints keep the interval cadence and retry backoff above.
 
 ### Services are injected, never constructed
 

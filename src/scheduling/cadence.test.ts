@@ -50,6 +50,57 @@ test('a quiet poll lengthens the interval, doubling toward the ceiling and stopp
   );
 });
 
+test('a long-poll extension re-arms at the floor after success and still backs off on failure', () => {
+  assert.equal(
+    intervalAfter(BOUNDS, BOUNDS.maxMs, { kind: 'quiet' }, defaultCadencePolicy, 'long-poll'),
+    BOUNDS.minMs,
+    'an empty long poll returns ready to listen again',
+  );
+  assert.equal(
+    intervalAfter(
+      BOUNDS,
+      BOUNDS.maxMs,
+      { kind: 'new-interactions' },
+      defaultCadencePolicy,
+      'long-poll',
+    ),
+    BOUNDS.minMs,
+  );
+  assert.equal(
+    intervalAfter(
+      BOUNDS,
+      BOUNDS.minMs,
+      { kind: 'failed', worthRetrying: true },
+      defaultCadencePolicy,
+      'long-poll',
+    ),
+    120_000,
+    'a failed long poll uses the ordinary transient backoff',
+  );
+  assert.equal(
+    intervalAfter(
+      BOUNDS,
+      BOUNDS.minMs,
+      { kind: 'failed', worthRetrying: false },
+      defaultCadencePolicy,
+      'long-poll',
+    ),
+    BOUNDS.maxMs,
+    'a permanently refused long poll still reaches the ceiling',
+  );
+  assert.equal(
+    intervalAfter(
+      BOUNDS,
+      BOUNDS.minMs,
+      { kind: 'rate-limited', retryAfterMs: 900_000 },
+      defaultCadencePolicy,
+      'long-poll',
+    ),
+    900_000,
+    'a rate-limited long poll still honors the silo retry hint',
+  );
+});
+
 test('a failed poll backs off like a quiet one, and has nothing to reset it', () => {
   const retrying = { kind: 'failed', worthRetrying: true } as const;
 

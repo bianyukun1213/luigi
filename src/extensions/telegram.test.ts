@@ -815,6 +815,11 @@ test('the Telegram extension declares a paste-bot-token flow with admin instruct
   );
   assert.deepEqual(extension.pollBounds, TELEGRAM_POLL_BOUNDS);
   assert.ok(TELEGRAM_POLL_BOUNDS.minMs < TELEGRAM_POLL_BOUNDS.maxMs);
+  assert.equal(
+    extension.pollingMode,
+    'long-poll',
+    'Telegram keeps a getUpdates long poll re-armed for prompt private-chat replies',
+  );
 
   assert.equal(extension.classifyError(new SiloError('unauthorized', 401)), 'disable');
   assert.equal(extension.classifyError(new SiloError('forbidden', 403)), 'disable');
@@ -2455,9 +2460,13 @@ test('a rate limit backs the Telegram account off and a revoked token disables i
 
   const first = await scheduler.tick(clock.now());
   assert.equal(first.runs[0]?.outcome, 'quiet');
-  const firstInterval = TELEGRAM_POLL_BOUNDS.minMs * 2;
+  const firstInterval = TELEGRAM_POLL_BOUNDS.minMs;
   const afterFirst = await repo.getSiloAccount(account.id);
-  assert.equal(afterFirst?.pollIntervalMs, firstInterval);
+  assert.equal(
+    afterFirst?.pollIntervalMs,
+    firstInterval,
+    'a quiet long poll stays at the floor while it is listening',
+  );
   assert.ok(afterFirst?.nextPollAt !== undefined);
 
   fake.state.forcedError = {
@@ -2491,6 +2500,52 @@ test('a rate limit backs the Telegram account off and a revoked token disables i
   const afterDisabled = await scheduler.tick(clock.now());
   assert.equal(afterDisabled.runs.length, 0);
   assert.equal(fake.calls.length, callsBefore);
+});
+
+test('Telegram long polling re-arms promptly after a quiet poll so a private command is answered', async (t) => {
+  const fake = await startFakeTelegram(t);
+  const clock = new FakeClock('2026-01-04T00:00:00.000Z');
+  const extension = localExtension(fake, () => clock.now());
+  const registry = new ExtensionRegistry();
+  registry.register(extension);
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const transport = new ScriptedTransport();
+  const pipeline = pipelineFor({ repo, clock, transport, registry });
+  const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+  const scheduler = new PollScheduler({
+    repo,
+    registry,
+    clock,
+    poll: (id) => pipeline.recordPoll(id),
+    random: () => 0.5,
+  });
+
+  const quiet = await scheduler.tick(clock.now());
+  assert.equal(quiet.runs[0]?.outcome, 'quiet');
+  const afterQuiet = await repo.getSiloAccount(account.id);
+  assert.ok(afterQuiet?.nextPollAt !== undefined);
+  assert.ok(
+    afterQuiet.nextPollAt.getTime() - clock.now().getTime() <= 2_500,
+    `a quiet Telegram long poll must re-arm within one short gap, scheduler chose ${afterQuiet.nextPollAt?.toISOString()}`,
+  );
+
+  fake.state.updates.push({
+    update_id: 1,
+    message: {
+      message_id: 801,
+      date: 1_100,
+      chat: { id: 501, type: 'private' },
+      from: BOB,
+      text: '/help',
+    },
+  });
+  clock.set(afterQuiet.nextPollAt);
+  const answered = await scheduler.tick(clock.now());
+  assert.equal(answered.runs[0]?.outcome, 'quiet');
+  const sends = fake.calls.filter((call) => call.method === 'sendMessage');
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0]?.params.get('chat_id'), '501');
+  assert.equal(sends[0]?.params.get('text'), REQUIRED_COMMAND_MESSAGES.default.helpText);
 });
 
 test('the CLI connects a Telegram bot through the declared paste-bot-token flow and shows the group/admin instructions before reading the token', async (t) => {
