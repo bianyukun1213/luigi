@@ -31,10 +31,10 @@ import type {
  * The built-in Mastodon extension.
  *
  * Mastodon's API uses local status ids, so the extension's cursor is a local
- * high-water mark together with the reaction counts it last read for each own
+ * high-water mark together with the reaction counts it last read for each silo
  * post. The API has no server-side cursor for the account's statuses endpoint.
  * `classify` and `normalize` are pure: thread expansion, quote expansion, and
- * reaction enumeration all happen in `fetchItems`, which attaches the own post
+ * reaction enumeration all happen in `fetchItems`, which attaches the silo post
  * each interaction belongs to.
  */
 
@@ -100,9 +100,9 @@ export interface MastodonStatus {
 }
 
 /**
- * One fetched item. A status is either one of the account's own posts or a
+ * One fetched item. A status is either one of the account's silo posts or a
  * status found in the discussion below one of them; only a reply whose
- * immediate parent is that own post propagates. A favourite or boost records
+ * immediate parent is that silo post propagates. A favourite or boost records
  * the actor separately because Mastodon returns accounts, not status-shaped
  * actions.
  */
@@ -110,7 +110,7 @@ export type MastodonItem =
   | {
       readonly kind: 'status';
       readonly status: MastodonStatus;
-      /** The discussion's tracked own post. Present on replies, including nested ones. */
+      /** The discussion's tracked silo post. Present on replies, including nested ones. */
       readonly subject?: MastodonStatus;
       /** Avatar candidate fetched during the fetch phase for this author. */
       readonly avatar?: AuthorAvatar;
@@ -456,7 +456,7 @@ export function mastodonExtension(
       }
       const item: MastodonItem = { kind: 'status', status, subject: subjectStatus };
       // Optional avatar resolution follows the same candidate rule as the
-      // poll: classified interactions other than own posts, including
+      // poll: classified interactions other than silo posts, including
       // non-public items that the core refuses later.
       const avatar =
         avatars === undefined || !isAvatarCandidate(item, identity)
@@ -605,7 +605,7 @@ export function mastodonClassify(
   }
   const host = hostFromIdentity(identity, 'localhost');
   if (mastodonAuthorIdentity(item.status.account, host) === identity.accountId.toLowerCase()) {
-    return 'own-post';
+    return 'silo-post';
   }
   return null;
 }
@@ -617,12 +617,12 @@ export function mastodonClassify(
  */
 function isAvatarCandidate(item: MastodonItem, identity: SiloIdentity): boolean {
   const classification = mastodonClassify(item, identity);
-  return classification !== null && classification !== 'own-post';
+  return classification !== null && classification !== 'silo-post';
 }
 
 /**
  * Pure normalization over one fetched Mastodon item. Everything a reply or
- * quote needs (its subject own post and quoted status) was attached by
+ * quote needs (its subject silo post and quoted status) was attached by
  * `fetchItems` or `fetchItem` before this runs.
  */
 export function mastodonNormalize(

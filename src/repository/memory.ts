@@ -31,6 +31,7 @@ import type {
   NewAuthor,
   NewInteraction,
   NewSiloAccount,
+  NewSiloPost,
   NewSourcePage,
   NewSyndicationMapping,
   NewTarget,
@@ -40,6 +41,7 @@ import type {
   RegistrationLedgerEntryRecord,
   RegistrationLedgerKey,
   SiloAccountRecord,
+  SiloPostRecord,
   SourcePageRecord,
   SyndicationMappingRecord,
   TargetRecord,
@@ -85,6 +87,8 @@ export class InMemoryRepository implements Repository {
   readonly #authors = new Map<string, AuthorRecord>();
   readonly #interactions = new Map<string, InteractionRecord>();
   readonly #interactionBySiloItem = new Map<string, string>();
+  readonly #siloPosts = new Map<string, SiloPostRecord>();
+  readonly #siloPostBySiloItem = new Map<string, string>();
   readonly #avatarJobs = new Map<string, AvatarJobRecord>();
   readonly #avatarJobByAuthor = new Map<string, string>();
   readonly #sourcePages = new Map<string, SourcePageRecord>();
@@ -196,7 +200,7 @@ export class InMemoryRepository implements Repository {
 
   async authorHasLiveSourcePage(authorId: string): Promise<boolean> {
     for (const interaction of this.#interactions.values()) {
-      if (interaction.authorId !== authorId || interaction.kind === 'own-post') continue;
+      if (interaction.authorId !== authorId) continue;
       if (this.#isLiveInteraction(interaction.id)) return true;
     }
     return false;
@@ -367,6 +371,51 @@ export class InMemoryRepository implements Repository {
     }
     const record: InteractionRecord = { ...copy(interaction), updatedAt: this.#clock.now() };
     this.#interactions.set(record.id, record);
+  }
+
+  // -- silo posts ------------------------------------------------------------
+
+  async createSiloPost(siloPost: NewSiloPost): Promise<SiloPostRecord> {
+    const key = siloPost.siloAccountId + SEP + siloPost.siloItemId;
+    if (this.#siloPostBySiloItem.has(key)) {
+      throw new UniqueViolationError(
+        'silo post for silo item',
+        `${siloPost.siloAccountId} ${siloPost.siloItemId}`,
+      );
+    }
+    const now = this.#clock.now();
+    const record: SiloPostRecord = {
+      ...copy(siloPost),
+      id: this.#newId(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.#siloPosts.set(record.id, record);
+    this.#siloPostBySiloItem.set(key, record.id);
+    return copy(record);
+  }
+
+  async getSiloPost(id: string): Promise<SiloPostRecord | undefined> {
+    return this.#maybe(this.#siloPosts.get(id));
+  }
+
+  async findSiloPostBySiloItem(
+    siloAccountId: string,
+    siloItemId: string,
+  ): Promise<SiloPostRecord | undefined> {
+    const id = this.#siloPostBySiloItem.get(siloAccountId + SEP + siloItemId);
+    return id === undefined ? undefined : this.#maybe(this.#siloPosts.get(id));
+  }
+
+  async listSiloPosts(siloAccountId: string): Promise<SiloPostRecord[]> {
+    return [...this.#siloPosts.values()]
+      .filter((siloPost) => siloPost.siloAccountId === siloAccountId)
+      .map((siloPost) => copy(siloPost));
+  }
+
+  async updateSiloPost(siloPost: SiloPostRecord): Promise<void> {
+    this.#require(this.#siloPosts, siloPost.id, 'silo post');
+    this.#siloPosts.set(siloPost.id, { ...copy(siloPost), updatedAt: this.#clock.now() });
   }
 
   // -- avatar jobs -----------------------------------------------------------

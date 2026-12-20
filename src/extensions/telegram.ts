@@ -816,7 +816,7 @@ export function telegramExtension(
 }
 
 /**
- * Pure classification: channel posts are the account's own posts, regardless
+ * Pure classification: channel posts are the account's silo posts, regardless
  * of their content. Only direct comments — comments whose immediate parent is
  * the tracked channel post — are replies; text and caption content play no
  * part. Everything else — nested replies and comments without reliable
@@ -827,7 +827,7 @@ export function telegramClassify(
   identity: SiloIdentity,
 ): Classification {
   void identity;
-  if (item.kind === 'channel-post') return 'own-post';
+  if (item.kind === 'channel-post') return 'silo-post';
   if (item.kind === 'comment' && item.direct) return 'in-reply-to';
   return null;
 }

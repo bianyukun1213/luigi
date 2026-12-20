@@ -36,6 +36,7 @@ import type {
   NewAvatarJob,
   NewInteraction,
   NewSiloAccount,
+  NewSiloPost,
   NewSourcePage,
   NewSyndicationMapping,
   NewTarget,
@@ -43,6 +44,7 @@ import type {
   RegistrationLedgerEntryRecord,
   RegistrationLedgerKey,
   SiloAccountRecord,
+  SiloPostRecord,
   SourcePageRecord,
   SyndicationMappingRecord,
   TargetRecord,
@@ -338,7 +340,7 @@ export class SqliteRepository implements Repository {
       `SELECT 1 AS present
          FROM interactions i
          JOIN source_pages p ON p.interaction_id = i.id
-        WHERE i.author_id = ? AND i.kind != 'own-post' AND p.state = 'live'
+        WHERE i.author_id = ? AND p.state = 'live'
         LIMIT 1`,
       authorId,
     );
@@ -529,10 +531,10 @@ export class SqliteRepository implements Repository {
         this.#db
           .prepare(
             `INSERT INTO interactions
-               (id, silo_account_id, silo_item_id, kind, author_identity, author_id,
+               (id, silo_account_id, silo_item_id, type, author_identity, author_id,
                 author_display_name, author_handle, author_profile_url,
                 author_avatar_url, avatar_version, body,
-                silo_url, published_at, links_json, content_hash, created_at, updated_at)
+                silo_permalink, published_at, links_json, content_hash, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
@@ -597,11 +599,11 @@ export class SqliteRepository implements Repository {
         throw new NoSuchRecordError('author', interaction.authorId);
       }
       const result = this.#db
-        .prepare(
+          .prepare(
             `UPDATE interactions SET
-             silo_account_id = ?, silo_item_id = ?, kind = ?, author_identity = ?, author_id = ?,
+             silo_account_id = ?, silo_item_id = ?, type = ?, author_identity = ?, author_id = ?,
              author_display_name = ?, author_handle = ?, author_profile_url = ?,
-             author_avatar_url = ?, avatar_version = ?, body = ?, silo_url = ?,
+             author_avatar_url = ?, avatar_version = ?, body = ?, silo_permalink = ?,
              published_at = ?, links_json = ?, content_hash = ?,
              updated_at = ?
            WHERE id = ?`,
@@ -628,6 +630,104 @@ export class SqliteRepository implements Repository {
           interaction.id,
         );
       requireChanged(result, 'interaction', interaction.id);
+    });
+  }
+
+  // -- silo posts ------------------------------------------------------------
+
+  async createSiloPost(siloPost: NewSiloPost): Promise<SiloPostRecord> {
+    return this.#write(() => {
+      const id = this.#newId();
+      const now = toEpoch(this.#clock.now());
+      try {
+        this.#db
+          .prepare(
+            `INSERT INTO silo_posts
+               (id, silo_account_id, silo_item_id, author_identity,
+                author_display_name, author_handle, author_profile_url, body,
+                silo_permalink, published_at, links_json, content_hash,
+                created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            id,
+            siloPost.siloAccountId,
+            siloPost.siloItemId,
+            siloPost.authorIdentity,
+            bindText(siloPost.authorDisplayName),
+            bindText(siloPost.authorHandle),
+            bindText(siloPost.authorProfileUrl),
+            siloPost.body,
+            bindText(siloPost.siloPermalink),
+            toEpoch(siloPost.publishedAt),
+            bindJson(siloPost.links),
+            siloPost.contentHash,
+            now,
+            now,
+          );
+      } catch (error) {
+        if (!isUniqueViolationOn(error, 'silo_posts.silo_account_id, silo_posts.silo_item_id')) {
+          throw error;
+        }
+        throw new UniqueViolationError(
+          'silo post for silo item',
+          `${siloPost.siloAccountId} ${siloPost.siloItemId}`,
+        );
+      }
+      return this.#must(this.#readSiloPost(id), 'silo post', id);
+    });
+  }
+
+  async getSiloPost(id: string): Promise<SiloPostRecord | undefined> {
+    return this.#readSiloPost(id);
+  }
+
+  async findSiloPostBySiloItem(
+    siloAccountId: string,
+    siloItemId: string,
+  ): Promise<SiloPostRecord | undefined> {
+    const row = this.#one(
+      'SELECT * FROM silo_posts WHERE silo_account_id = ? AND silo_item_id = ?',
+      siloAccountId,
+      siloItemId,
+    );
+    return row === undefined ? undefined : toSiloPost(row);
+  }
+
+  async listSiloPosts(siloAccountId: string): Promise<SiloPostRecord[]> {
+    return this.#all(
+      'SELECT * FROM silo_posts WHERE silo_account_id = ? ORDER BY rowid',
+      siloAccountId,
+    ).map(toSiloPost);
+  }
+
+  async updateSiloPost(siloPost: SiloPostRecord): Promise<void> {
+    await this.#write(() => {
+      const result = this.#db
+        .prepare(
+          `UPDATE silo_posts SET
+             silo_account_id = ?, silo_item_id = ?, author_identity = ?,
+             author_display_name = ?, author_handle = ?, author_profile_url = ?,
+             body = ?, silo_permalink = ?, published_at = ?, links_json = ?,
+             content_hash = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          siloPost.siloAccountId,
+          siloPost.siloItemId,
+          siloPost.authorIdentity,
+          bindText(siloPost.authorDisplayName),
+          bindText(siloPost.authorHandle),
+          bindText(siloPost.authorProfileUrl),
+          siloPost.body,
+          bindText(siloPost.siloPermalink),
+          toEpoch(siloPost.publishedAt),
+          bindJson(siloPost.links),
+          siloPost.contentHash,
+          toEpoch(this.#clock.now()),
+          siloPost.id,
+        );
+      requireChanged(result, 'silo post', siloPost.id);
     });
   }
 
@@ -915,7 +1015,7 @@ export class SqliteRepository implements Repository {
         );
       }
       const existing = this.#one(
-        'SELECT * FROM syndication_mappings WHERE silo_url = ? AND own_site_url = ?',
+        'SELECT * FROM syndication_mappings WHERE silo_copy_url = ? AND own_site_url = ?',
         mapping.siloUrl,
         mapping.ownSiteUrl,
       );
@@ -946,7 +1046,7 @@ export class SqliteRepository implements Repository {
       this.#db
         .prepare(
           `INSERT INTO syndication_mappings
-             (id, silo_url, own_site_url, manual, discovered, created_at, updated_at)
+             (id, silo_copy_url, own_site_url, manual, discovered, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
@@ -1018,7 +1118,7 @@ export class SqliteRepository implements Repository {
       this.#db
         .prepare(
           `INSERT INTO syndication_mappings
-             (id, silo_url, own_site_url, manual, discovered, created_at, updated_at)
+             (id, silo_copy_url, own_site_url, manual, discovered, created_at, updated_at)
            VALUES (?, ?, ?, 0, 1, ?, ?)`,
         )
         .run(this.#newId(), siloUrl, ownSiteUrl, now, now);
@@ -1314,6 +1414,11 @@ export class SqliteRepository implements Repository {
     return row === undefined ? undefined : toInteraction(row);
   }
 
+  #readSiloPost(id: string): SiloPostRecord | undefined {
+    const row = this.#one('SELECT * FROM silo_posts WHERE id = ?', id);
+    return row === undefined ? undefined : toSiloPost(row);
+  }
+
   #readSourcePage(id: string): SourcePageRecord | undefined {
     const row = this.#one('SELECT * FROM source_pages WHERE id = ?', id);
     return row === undefined ? undefined : toSourcePage(row);
@@ -1403,7 +1508,7 @@ function toInteraction(row: Row): InteractionRecord {
     id: textAt(row, 'id'),
     siloAccountId: textAt(row, 'silo_account_id'),
     siloItemId: textAt(row, 'silo_item_id'),
-    kind: oneOfAt(row, 'kind', INTERACTION_KINDS),
+    kind: oneOfAt(row, 'type', INTERACTION_KINDS),
     authorIdentity: textAt(row, 'author_identity'),
     ...(authorId === undefined ? {} : { authorId }),
     ...(authorDisplayName === undefined ? {} : { authorDisplayName }),
@@ -1412,7 +1517,30 @@ function toInteraction(row: Row): InteractionRecord {
     ...(authorAvatarUrl === undefined ? {} : { authorAvatarUrl }),
     avatarVersion: integerAt(row, 'avatar_version'),
     body: textAt(row, 'body'),
-    siloUrl: optionalTextAt(row, 'silo_url'),
+    siloUrl: optionalTextAt(row, 'silo_permalink'),
+    publishedAt: instantAt(row, 'published_at'),
+    links: jsonAt<LinkRef[]>(row, 'links_json'),
+    contentHash: textAt(row, 'content_hash'),
+    createdAt: instantAt(row, 'created_at'),
+    updatedAt: instantAt(row, 'updated_at'),
+  };
+}
+
+function toSiloPost(row: Row): SiloPostRecord {
+  const authorDisplayName = optionalTextAt(row, 'author_display_name');
+  const authorHandle = optionalTextAt(row, 'author_handle');
+  const authorProfileUrl = optionalTextAt(row, 'author_profile_url');
+  const siloPermalink = optionalTextAt(row, 'silo_permalink');
+  return {
+    id: textAt(row, 'id'),
+    siloAccountId: textAt(row, 'silo_account_id'),
+    siloItemId: textAt(row, 'silo_item_id'),
+    authorIdentity: textAt(row, 'author_identity'),
+    ...(authorDisplayName === undefined ? {} : { authorDisplayName }),
+    ...(authorHandle === undefined ? {} : { authorHandle }),
+    ...(authorProfileUrl === undefined ? {} : { authorProfileUrl }),
+    body: textAt(row, 'body'),
+    ...(siloPermalink === undefined ? {} : { siloPermalink }),
     publishedAt: instantAt(row, 'published_at'),
     links: jsonAt<LinkRef[]>(row, 'links_json'),
     contentHash: textAt(row, 'content_hash'),
@@ -1510,7 +1638,7 @@ function toTarget(row: Row): TargetRecord {
 function toSyndicationMapping(row: Row): SyndicationMappingRecord {
   return {
     id: textAt(row, 'id'),
-    siloUrl: textAt(row, 'silo_url'),
+    siloUrl: textAt(row, 'silo_copy_url'),
     ownSiteUrl: textAt(row, 'own_site_url'),
     manual: booleanAt(row, 'manual'),
     discovered: booleanAt(row, 'discovered'),

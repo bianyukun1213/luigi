@@ -22,6 +22,7 @@ import type {
   InteractionRecord,
   Repository,
   SiloAccountRecord,
+  SiloPostRecord,
   SourcePageRecord,
   SyndicationMappingRecord,
   TargetRecord,
@@ -52,7 +53,7 @@ import { contentHash } from './content-hash.ts';
 import type { CredentialCipher } from './credential-cipher.ts';
 import { CredentialDecryptionError } from './credential-cipher.ts';
 import { InvalidClassificationError } from './errors.ts';
-import type { InteractionKind, InteractionType } from './interaction-types.ts';
+import type { InteractionType } from './interaction-types.ts';
 import { isClassification } from './interaction-types.ts';
 import { parseLossWindow } from './loss-windows.ts';
 import type { Logger } from './logger.ts';
@@ -74,11 +75,11 @@ export const HTML_CONTENT_TYPE = 'text/html; charset=utf-8';
 /** What one poll did. Counts are the poll log; the arrays are for tests and the UI. */
 export interface PollResult {
   readonly fetched: number;
-  readonly ownPosts: number;
+  readonly siloPosts: number;
   readonly created: number;
   readonly updated: number;
   readonly unchanged: number;
-  /** Classified as neither an interaction nor an own post: no record at all. */
+  /** Classified as neither an interaction nor a silo post: no record at all. */
   readonly dropped: number;
   /** Looked propagatable but was refused by core policy, so it has no record. */
   readonly suppressed: number;
@@ -511,7 +512,7 @@ export class Pipeline implements AuthorAvatarObserver {
 
     const sourcePagesMinted: SourcePageRecord[] = [];
     const targetsCreated: TargetRecord[] = [];
-    let ownPosts = 0;
+    let siloPosts = 0;
     let created = 0;
     let updated = 0;
     let unchanged = 0;
@@ -552,27 +553,21 @@ export class Pipeline implements AuthorAvatarObserver {
 
       const normalized = extension.normalize(fetchedItem.item, account.identity);
 
-      if (classification === 'own-post') {
+      if (classification === 'silo-post') {
         // Stored so the poll does not re-derive it, but it never becomes a
-        // Webmention: an own post is what interactions are found on.
-        await this.#recordItem(
-          account,
-          fetchedItem.itemId,
-          classification,
-          normalized,
-          targetContext,
-        );
+        // Webmention: a silo post is what interactions are found on.
+        await this.#recordSiloPost(account, fetchedItem.itemId, normalized);
         this.#forgetExamined(account.id, fetchedItem.itemId);
-        this.#logger.info('item is an own post and produces no Webmention', {
+        this.#logger.info('item is a silo post and produces no Webmention', {
           siloAccountId: account.id,
           extensionId: extension.id,
           siloItemId: fetchedItem.itemId,
           kind: classification,
           authorIdentity: normalized.authorIdentity,
           siloUrl: normalized.siloUrl,
-          reason: 'an own post is the subject interactions are found on',
+          reason: 'a silo post is the subject interactions are found on',
         });
-        ownPosts += 1;
+        siloPosts += 1;
         continue;
       }
 
@@ -680,7 +675,7 @@ export class Pipeline implements AuthorAvatarObserver {
     const cursorChanged = (fetched.nextCursor ?? latest.cursor) !== account.cursor;
     const result: PollResult = {
       fetched: fetchedCount,
-      ownPosts,
+      siloPosts,
       created,
       updated,
       unchanged,
@@ -695,7 +690,7 @@ export class Pipeline implements AuthorAvatarObserver {
       extensionId: extension.id,
       identity: account.identity.accountId,
       fetched: result.fetched,
-      ownPosts: result.ownPosts,
+      siloPosts: result.siloPosts,
       created: result.created,
       updated: result.updated,
       unchanged: result.unchanged,
@@ -915,10 +910,6 @@ export class Pipeline implements AuthorAvatarObserver {
     if (interaction === undefined) {
       throw new Error(`source page ${page.id} has no interaction`);
     }
-    if (interaction.kind === 'own-post') {
-      throw new Error(`source page ${page.id} serves an own post, which is never propagatable`);
-    }
-
     const sourceUrl = this.sourceUrl(page.opaqueId);
     const unavailable = (): RenderedSourcePage => ({
       opaqueId: page.opaqueId,
@@ -995,7 +986,7 @@ export class Pipeline implements AuthorAvatarObserver {
             if (!isClassification(classification)) {
               throw new InvalidClassificationError(extension.id, classification);
             }
-            if (classification !== null && classification !== 'own-post') {
+            if (classification !== null && classification !== 'silo-post') {
               const normalized = extension.normalize(availability.item, account.identity);
               if (visibilityRefusal(normalized) === null) {
                 const recorded = await this.#recordItem(
@@ -1114,9 +1105,6 @@ export class Pipeline implements AuthorAvatarObserver {
     interaction: InteractionRecord,
     targetContext: TargetContext,
   ): RenderedSourcePage {
-    if (interaction.kind === 'own-post') {
-      throw new Error(`source page ${page.id} serves an own post, which is never propagatable`);
-    }
     const sourceUrl = this.sourceUrl(page.opaqueId);
     const view: SourcePageView = {
       sourceUrl,
@@ -1149,10 +1137,64 @@ export class Pipeline implements AuthorAvatarObserver {
     };
   }
 
+  /**
+   * Record or update one of the user's silo posts. A silo post has its own
+   * record and lifecycle: it gets no source page, shared author record, avatar
+   * job or target. Its content hash still detects edits across polls.
+   */
+  async #recordSiloPost(
+    account: SiloAccountRecord,
+    siloItemId: string,
+    normalized: NormalizedInteraction,
+  ): Promise<void> {
+    const hash = contentHash({
+      kind: 'silo-post',
+      authorIdentity: normalized.authorIdentity,
+      body: normalized.body,
+      siloUrl: normalized.siloUrl,
+      publishedAt: normalized.publishedAt,
+      links: normalized.links,
+    });
+    const fields = {
+      siloAccountId: account.id,
+      siloItemId,
+      authorIdentity: normalized.authorIdentity,
+      body: normalized.body,
+      ...(normalized.siloUrl === undefined ? {} : { siloPermalink: normalized.siloUrl }),
+      publishedAt: normalized.publishedAt,
+      links: normalized.links,
+      contentHash: hash,
+    };
+    const profileFields = normalizedAuthorProfile(normalized.authorProfile);
+    const existing = await this.#repo.findSiloPostBySiloItem(account.id, siloItemId);
+    if (existing === undefined) {
+      await this.#repo.createSiloPost({ ...fields, ...profileFields });
+      return;
+    }
+    const contentChanged = existing.contentHash !== hash;
+    const profileChanged = !sameAuthorProfileText(existing, profileFields);
+    if (!contentChanged && !profileChanged) {
+      return;
+    }
+    // The previous profile keys are dropped from the base so an absent value
+    // clears them.
+    const { siloPermalink: previousSiloPermalink, ...base } = withoutAuthorProfile(existing);
+    void previousSiloPermalink;
+    const updated: SiloPostRecord = {
+      ...base,
+      ...fields,
+      ...profileFields,
+      id: existing.id,
+      createdAt: existing.createdAt,
+      updatedAt: existing.updatedAt,
+    };
+    await this.#repo.updateSiloPost(updated);
+  }
+
   async #recordItem(
     account: SiloAccountRecord,
     siloItemId: string,
-    kind: InteractionKind,
+    kind: InteractionType,
     normalized: NormalizedInteraction,
     targetContext: TargetContext,
   ): Promise<RecordOutcome> {
@@ -1177,11 +1219,9 @@ export class Pipeline implements AuthorAvatarObserver {
     const values = authorProfileFromSnapshot(profileFields);
     // A recorded interaction with an extension-supplied stable author native id
     // creates or attaches to its one shared author record on this same
-    // observation. Own posts and refused observations never reach this point
-    // with an author.
-    let author =
-      kind === 'own-post' ? undefined : await this.#recordAuthor(account, normalized);
-    if (author === undefined && kind !== 'own-post' && existing?.authorId !== undefined) {
+    // observation. Refused observations never reach this point.
+    let author = await this.#recordAuthor(account, normalized);
+    if (author === undefined && existing?.authorId !== undefined) {
       // An extension that no longer supplies a native id still observes the
       // shared author its interaction already belongs to.
       author = await this.#repo.getAuthor(existing.authorId);
@@ -1261,17 +1301,6 @@ export class Pipeline implements AuthorAvatarObserver {
       // current avatar snapshot for a live page.
       const base = snapshotFrozen ? existing : withoutAvatarSnapshot(existing);
       interaction = { ...base, ...fields };
-    }
-
-    if (kind === 'own-post') {
-      if (existing !== undefined && !unchanged) {
-        await this.#repo.updateInteraction(interaction);
-      }
-      return {
-        outcome: existing === undefined ? 'created' : unchanged ? 'unchanged' : 'updated',
-        targets: [],
-        stagedForRedelivery: false,
-      };
     }
 
     let page = existingPage ?? (await this.#repo.findSourcePageByInteraction(interaction.id));
@@ -1753,7 +1782,6 @@ export class Pipeline implements AuthorAvatarObserver {
     for (const account of await this.#repo.listSiloAccounts()) {
       const canonicalizeSiloUrl = this.#canonicalizeFor(account);
       for (const interaction of await this.#repo.listInteractions(account.id)) {
-        if (interaction.kind === 'own-post') continue;
         const page = await this.#repo.findSourcePageByInteraction(interaction.id);
         if (page === undefined || page.state !== 'live') continue;
         const computed = computeTargets(interaction.links, this.#ownDomains, {

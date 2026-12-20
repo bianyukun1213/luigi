@@ -222,7 +222,7 @@ test('an interaction links to its author, and an unknown author link is refused 
   }
 });
 
-test('both repositories report whether an author has a live non-own source page', async (t) => {
+test('both repositories report whether an author has a live source page, with silo posts outside that judgment', async (t) => {
   for (const backend of backends(t)) {
     const { repo } = backend;
     const account = await repo.createSiloAccount({
@@ -233,7 +233,7 @@ test('both repositories report whether an author has a live non-own source page'
     const author = await repo.createAuthor(authorFields());
     const addInteraction = async (
       siloItemId: string,
-      kind: 'in-reply-to' | 'own-post',
+      kind: 'in-reply-to',
       state?: 'live' | 'tombstone',
     ) => {
       const interaction = await repo.createInteraction({
@@ -261,9 +261,17 @@ test('both repositories report whether an author has a live non-own source page'
     assert.equal(await repo.authorHasLiveSourcePage(author.id), false, `${backend.name}: no interactions`);
     assert.equal(await repo.authorHasLiveSourcePage('no-such-author'), false, backend.name);
 
-    // A live own post never makes an author refreshable.
-    const own = await addInteraction('own-1', 'own-post', 'live');
-    assert.equal(await repo.authorHasLiveSourcePage(author.id), false, `${backend.name}: own posts do not count`);
+    // A silo post lives outside interactions and never creates a source page.
+    await repo.createSiloPost({
+      siloAccountId: account.id,
+      siloItemId: 'silo-1',
+      authorIdentity: author.authorIdentity,
+      body: 'A silo post.',
+      publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+      links: [],
+      contentHash: 'hash-silo-1',
+    });
+    assert.equal(await repo.authorHasLiveSourcePage(author.id), false, `${backend.name}: silo posts do not count`);
 
     const tomb = await addInteraction('gone-1', 'in-reply-to', 'tombstone');
     assert.equal(await repo.authorHasLiveSourcePage(author.id), false, `${backend.name}: tombstones do not count`);
@@ -271,7 +279,7 @@ test('both repositories report whether an author has a live non-own source page'
     const live = await addInteraction('reply-1', 'in-reply-to', 'live');
     assert.equal(await repo.authorHasLiveSourcePage(author.id), true, `${backend.name}: a live source page counts`);
 
-    assert.ok(live.page !== undefined && tomb.page !== undefined && own.page !== undefined);
+    assert.ok(live.page !== undefined && tomb.page !== undefined);
     await repo.updateSourcePage({ ...live.page, state: 'tombstone' });
     assert.equal(
       await repo.authorHasLiveSourcePage(author.id),

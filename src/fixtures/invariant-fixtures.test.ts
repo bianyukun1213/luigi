@@ -241,7 +241,7 @@ test('the reference fixture maps recorded API items with pure classify and norma
       recordedItem({ kind: 'post', actor: REFERENCE_IDENTITY.accountId }),
       REFERENCE_IDENTITY,
     ),
-    'own-post',
+    'silo-post',
   );
   assert.equal(
     referenceClassify(recordedItem({ kind: 'post', actor: '@someone@reference.example' }), REFERENCE_IDENTITY),
@@ -434,10 +434,10 @@ test('the reference fixture poll runs through the shared pipeline with the decry
       recordedItem({ id: 'mention-1', kind: 'mention' }),
       recordedItem({ id: 'rsvp-1', kind: 'rsvp' }),
       recordedItem({
-        id: 'own-post-1',
+        id: 'silo-post-1',
         kind: 'post',
         actor: REFERENCE_IDENTITY.accountId,
-        body: 'My own post',
+        body: 'My silo post',
         subject: undefined,
       }),
       recordedItem({ id: 'noise-1', kind: 'noise', body: 'Not an interaction' }),
@@ -454,10 +454,14 @@ test('the reference fixture poll runs through the shared pipeline with the decry
   const first = await world.pipeline.recordPoll(account.id);
   assert.equal(first.fetched, 8);
   assert.equal(first.created, 6);
-  assert.equal(first.ownPosts, 1);
+  assert.equal(first.siloPosts, 1);
   assert.equal(first.dropped, 1);
   assert.equal(lastAuthorization(world.server, '/api/items'), `Bearer ${state.token}`);
   assert.equal((await world.repo.getSiloAccount(account.id))?.cursor, 'cursor-after-first');
+  assert.equal(await world.repo.findInteractionBySiloItem(account.id, 'silo-post-1'), undefined);
+  const siloPost = await world.repo.findSiloPostBySiloItem(account.id, 'silo-post-1');
+  assert.ok(siloPost !== undefined);
+  assert.equal(siloPost.body, 'My silo post');
   const kinds = new Map<string, string>();
   for (const id of ['reply-1', 'like-1', 'reshare-1', 'bookmark-1', 'mention-1', 'rsvp-1']) {
     const record = await world.repo.findInteractionBySiloItem(account.id, id);

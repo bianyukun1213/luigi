@@ -29,7 +29,7 @@ test('a poll logs its totals and explains every item that produced no Webmention
   const w = await walkthrough({
     items: [
       item({ id: 'good-like', links: [link('https://own.example/post/1')] }),
-      item({ id: 'my-post', classified: 'own-post', links: [] }),
+      item({ id: 'my-post', classified: 'silo-post', links: [] }),
       item({
         id: 'private-like',
         classified: 'like-of',
@@ -62,7 +62,7 @@ test('a poll logs its totals and explains every item that produced no Webmention
       siloAccountId: fields(finished)['siloAccountId'],
       extensionId: fields(finished)['extensionId'],
       fetched: fields(finished)['fetched'],
-      ownPosts: fields(finished)['ownPosts'],
+      siloPosts: fields(finished)['siloPosts'],
       created: fields(finished)['created'],
       updated: fields(finished)['updated'],
       unchanged: fields(finished)['unchanged'],
@@ -73,13 +73,18 @@ test('a poll logs its totals and explains every item that produced no Webmention
       siloAccountId: w.account.id,
       extensionId: 'fake',
       fetched: 5,
-      ownPosts: 1,
+      siloPosts: 1,
       created: 2,
       updated: 0,
       unchanged: 0,
       dropped: 1,
       suppressed: 1,
     },
+  );
+  assert.equal(
+    Object.hasOwn(fields(finished), ['own', 'Posts'].join('')),
+    false,
+    'the retired count field is gone from the log payload',
   );
   assert.deepEqual(fields(finished)['delivery'], {
     attempted: 1,
@@ -95,10 +100,20 @@ test('a poll logs its totals and explains every item that produced no Webmention
   assert.equal(fields(noise)['siloAccountId'], w.account.id);
   assert.equal(fields(noise)['extensionId'], 'fake');
 
-  const ownPost = one(entries, 'item is an own post and produces no Webmention');
-  assert.equal(ownPost.level, 'info');
-  assert.equal(fields(ownPost)['siloItemId'], 'my-post');
-  assert.equal(fields(ownPost)['siloAccountId'], w.account.id);
+  const siloPost = one(entries, 'item is a silo post and produces no Webmention');
+  assert.equal(siloPost.level, 'info');
+  assert.equal(fields(siloPost)['siloItemId'], 'my-post');
+  assert.equal(fields(siloPost)['siloAccountId'], w.account.id);
+  assert.equal(fields(siloPost)['kind'], 'silo-post');
+  assert.equal(
+    fields(siloPost)['reason'],
+    'a silo post is the subject interactions are found on',
+  );
+  assert.equal(
+    entries.some((entry) => entry.message.includes(['own', 'post'].join(' '))),
+    false,
+    'no log prose uses the retired term for a silo post',
+  );
 
   const refused = one(entries, 'interaction produces no Webmention');
   assert.equal(refused.level, 'info');
