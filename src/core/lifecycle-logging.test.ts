@@ -14,10 +14,12 @@ import { item, link, walkthrough } from '../fixtures/harness.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 import type { LogEntry } from '../fixtures/test-doubles.ts';
-
-// Retired log field names, assembled at runtime so the living test never spells them.
-const RETIRED_URL_FIELD = ['silo', 'Url'].join('');
-const RETIRED_URLS_FIELD = ['silo', 'Urls'].join('');
+import {
+  RETIRED_COUNT_FIELD,
+  RETIRED_LINK_FIELDS,
+  RETIRED_LINK_FIELD,
+  RETIRED_POST_PHRASE,
+} from './retired-vocabulary.ts';
 
 /**
  * Ticket 13: the operational log is the durable answer to "what happened, and
@@ -86,7 +88,7 @@ test('a poll logs its totals and explains every item that produced no Webmention
     },
   );
   assert.equal(
-    Object.hasOwn(fields(finished), ['own', 'Posts'].join('')),
+    Object.hasOwn(fields(finished), RETIRED_COUNT_FIELD),
     false,
     'the retired count field is gone from the log payload',
   );
@@ -111,13 +113,13 @@ test('a poll logs its totals and explains every item that produced no Webmention
   assert.equal(fields(siloPost)['type'], 'silo-post');
   assert.equal(fields(siloPost)['siloPermalink'], 'https://fake.example/@bob/1');
   assert.equal(Object.hasOwn(fields(siloPost), 'kind'), false);
-  assert.equal(Object.hasOwn(fields(siloPost), RETIRED_URL_FIELD), false);
+  assert.equal(Object.hasOwn(fields(siloPost), RETIRED_LINK_FIELD), false);
   assert.equal(
     fields(siloPost)['reason'],
     'a silo post is the subject interactions are found on',
   );
   assert.equal(
-    entries.some((entry) => entry.message.includes(['own', 'post'].join(' '))),
+    entries.some((entry) => entry.message.includes(RETIRED_POST_PHRASE)),
     false,
     'no log prose uses the retired term for a silo post',
   );
@@ -130,7 +132,7 @@ test('a poll logs its totals and explains every item that produced no Webmention
   assert.equal(fields(refused)['type'], 'like-of');
   assert.equal(fields(refused)['siloPermalink'], 'https://fake.example/@bob/1');
   assert.equal(Object.hasOwn(fields(refused), 'kind'), false);
-  assert.equal(Object.hasOwn(fields(refused), RETIRED_URL_FIELD), false);
+  assert.equal(Object.hasOwn(fields(refused), RETIRED_LINK_FIELD), false);
   assert.equal(fields(refused)['reason'], 'not public on the silo');
 
   const noTargets = one(entries, 'interaction produced no targets');
@@ -149,7 +151,7 @@ test('a poll logs its totals and explains every item that produced no Webmention
   assert.equal(fields(created)['type'], 'like-of');
   assert.equal(fields(created)['siloPermalink'], 'https://fake.example/@bob/1');
   assert.equal(Object.hasOwn(fields(created), 'kind'), false);
-  assert.equal(Object.hasOwn(fields(created), RETIRED_URL_FIELD), false);
+  assert.equal(Object.hasOwn(fields(created), RETIRED_LINK_FIELD), false);
   assert.equal(Object.hasOwn(fields(created), 'previousKind'), false);
 
   assert.equal(
@@ -338,7 +340,7 @@ test('manual and discovered syndication mapping changes log their claim and retr
   const claimed = one(w.logger.entries, 'syndication mapping claimed');
   assert.equal(claimed.level, 'info');
   assert.equal(fields(claimed)['siloCopyUrl'], 'https://fake.example/@bob/1');
-  assert.equal(Object.hasOwn(fields(claimed), RETIRED_URL_FIELD), false);
+  assert.equal(Object.hasOwn(fields(claimed), RETIRED_LINK_FIELD), false);
   assert.equal(fields(claimed)['ownSiteUrl'], 'https://own.example/post/1');
   assert.equal(fields(claimed)['claim'], 'manual');
 
@@ -349,7 +351,7 @@ test('manual and discovered syndication mapping changes log their claim and retr
   assert.ok(active !== undefined);
   assert.equal(fields(active)['ownSiteUrl'], 'https://own.example/post/2');
   assert.deepEqual(fields(active)['siloCopyUrls'], ['https://fake.example/@bob/2']);
-  assert.equal(Object.hasOwn(fields(active), RETIRED_URLS_FIELD), false);
+  assert.equal(Object.hasOwn(fields(active), RETIRED_LINK_FIELDS), false);
   assert.equal(fields(active)['claim'], 'discovered');
   assert.equal(fields(active)['state'], 'active');
 

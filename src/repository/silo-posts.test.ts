@@ -152,6 +152,74 @@ test('both repositories create, read, find, list and update silo posts with acco
   }
 });
 
+test('both repositories move a silo post key on update so find and list follow it', async (t) => {
+  for (const backend of backends(t)) {
+    const { repo, name } = backend;
+    const first = await repo.createSiloAccount(accountFields());
+    const second = await repo.createSiloAccount(accountFields('@carol@fake.example'));
+    const created = await repo.createSiloPost(siloPostFields(first.id));
+
+    const moved = { ...created, siloAccountId: second.id, siloItemId: 'post-moved' };
+    await repo.updateSiloPost(moved);
+
+    const stored = await repo.getSiloPost(created.id);
+    assert.equal(stored?.siloAccountId, second.id, name);
+    assert.equal(stored?.siloItemId, 'post-moved', name);
+    assert.equal(await repo.findSiloPostBySiloItem(first.id, 'post-1'), undefined, name);
+    assert.deepEqual(await repo.findSiloPostBySiloItem(second.id, 'post-moved'), stored, name);
+    assert.deepEqual(await repo.listSiloPosts(first.id), [], name);
+    assert.deepEqual(await repo.listSiloPosts(second.id), [stored], name);
+
+    // A same-account item-id move follows the same key.
+    assert.ok(stored !== undefined);
+    await repo.updateSiloPost({ ...stored, siloItemId: 'post-renamed' });
+    assert.equal(await repo.findSiloPostBySiloItem(second.id, 'post-moved'), undefined, name);
+    const renamed = await repo.findSiloPostBySiloItem(second.id, 'post-renamed');
+    assert.equal(renamed?.id, created.id, name);
+    assert.deepEqual(await repo.listSiloPosts(second.id), [renamed], name);
+  }
+});
+
+test('both repositories refuse a silo-post update onto another post key without corrupting either record', async (t) => {
+  for (const backend of backends(t)) {
+    const { repo, clock, name } = backend;
+    const first = await repo.createSiloAccount(accountFields());
+    const second = await repo.createSiloAccount(accountFields('@carol@fake.example'));
+    const kept = await repo.createSiloPost(siloPostFields(first.id, { body: 'Kept.' }));
+    const otherAccount = await repo.createSiloPost(
+      siloPostFields(second.id, { body: 'Other account.' }),
+    );
+    const secondInFirst = await repo.createSiloPost(
+      siloPostFields(first.id, { siloItemId: 'post-2', body: 'Second in first.' }),
+    );
+    clock.advance(5_000);
+
+    const isCollision = (error: unknown): boolean =>
+      error instanceof UniqueViolationError &&
+      error.message.startsWith('silo post for silo item already recorded: ');
+
+    await assert.rejects(
+      () => repo.updateSiloPost({ ...otherAccount, siloAccountId: first.id, body: 'Colliding edit.' }),
+      isCollision,
+      name,
+    );
+    await assert.rejects(
+      () => repo.updateSiloPost({ ...secondInFirst, siloItemId: 'post-1', body: 'Colliding edit.' }),
+      isCollision,
+      name,
+    );
+
+    assert.deepEqual(await repo.getSiloPost(kept.id), kept, name);
+    assert.deepEqual(await repo.getSiloPost(otherAccount.id), otherAccount, name);
+    assert.deepEqual(await repo.getSiloPost(secondInFirst.id), secondInFirst, name);
+    assert.deepEqual(await repo.findSiloPostBySiloItem(first.id, 'post-1'), kept, name);
+    assert.deepEqual(await repo.findSiloPostBySiloItem(second.id, 'post-1'), otherAccount, name);
+    assert.deepEqual(await repo.findSiloPostBySiloItem(first.id, 'post-2'), secondInFirst, name);
+    assert.deepEqual(await repo.listSiloPosts(first.id), [kept, secondInFirst], name);
+    assert.deepEqual(await repo.listSiloPosts(second.id), [otherAccount], name);
+  }
+});
+
 test('silo posts and interactions live in separate namespaces in both repositories', async (t) => {
   for (const backend of backends(t)) {
     const { repo, name } = backend;

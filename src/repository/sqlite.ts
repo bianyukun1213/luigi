@@ -703,31 +703,41 @@ export class SqliteRepository implements Repository {
 
   async updateSiloPost(siloPost: SiloPostRecord): Promise<void> {
     await this.#write(() => {
-      const result = this.#db
-        .prepare(
-          `UPDATE silo_posts SET
-             silo_account_id = ?, silo_item_id = ?, author_identity = ?,
-             author_display_name = ?, author_handle = ?, author_profile_url = ?,
-             body = ?, silo_permalink = ?, published_at = ?, links_json = ?,
-             content_hash = ?, updated_at = ?
-           WHERE id = ?`,
-        )
-        .run(
-          siloPost.siloAccountId,
-          siloPost.siloItemId,
-          siloPost.authorIdentity,
-          bindText(siloPost.authorDisplayName),
-          bindText(siloPost.authorHandle),
-          bindText(siloPost.authorProfileUrl),
-          siloPost.body,
-          bindText(siloPost.siloPermalink),
-          toEpoch(siloPost.publishedAt),
-          bindJson(siloPost.links),
-          siloPost.contentHash,
-          toEpoch(this.#clock.now()),
-          siloPost.id,
+      try {
+        const result = this.#db
+          .prepare(
+            `UPDATE silo_posts SET
+               silo_account_id = ?, silo_item_id = ?, author_identity = ?,
+               author_display_name = ?, author_handle = ?, author_profile_url = ?,
+               body = ?, silo_permalink = ?, published_at = ?, links_json = ?,
+               content_hash = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            siloPost.siloAccountId,
+            siloPost.siloItemId,
+            siloPost.authorIdentity,
+            bindText(siloPost.authorDisplayName),
+            bindText(siloPost.authorHandle),
+            bindText(siloPost.authorProfileUrl),
+            siloPost.body,
+            bindText(siloPost.siloPermalink),
+            toEpoch(siloPost.publishedAt),
+            bindJson(siloPost.links),
+            siloPost.contentHash,
+            toEpoch(this.#clock.now()),
+            siloPost.id,
+          );
+        requireChanged(result, 'silo post', siloPost.id);
+      } catch (error) {
+        if (!isUniqueViolationOn(error, 'silo_posts.silo_account_id, silo_posts.silo_item_id')) {
+          throw error;
+        }
+        throw new UniqueViolationError(
+          'silo post for silo item',
+          `${siloPost.siloAccountId} ${siloPost.siloItemId}`,
         );
-      requireChanged(result, 'silo post', siloPost.id);
+      }
     });
   }
 

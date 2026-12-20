@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 
+import { RETIRED_CLASSIFICATION } from '../core/retired-vocabulary.ts';
 import { countingIds } from '../fixtures/harness.ts';
 import { FakeClock } from '../fixtures/test-doubles.ts';
 import { SCHEMA_BASELINE_VERSION, SCHEMA_VERSION } from './schema.ts';
@@ -336,7 +337,7 @@ test('a fresh database is baseline version 16 and has the final silo_posts, inte
             published_at, links_json, content_hash, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      for (const rejected of [['own', 'post'].join('-'), 'silo-post', 'not-a-type']) {
+      for (const rejected of [RETIRED_CLASSIFICATION, 'silo-post', 'not-a-type']) {
         assert.throws(
           () =>
             insertInteraction.run(
@@ -434,7 +435,8 @@ CREATE TABLE interactions (
    silo_item_id        TEXT NOT NULL,
    kind                TEXT NOT NULL CHECK (kind IN (
                          'in-reply-to', 'like-of', 'repost-of',
-                         'bookmark-of', 'mention-of', 'rsvp'
+                         'bookmark-of', 'mention-of', 'rsvp',
+                         '${RETIRED_CLASSIFICATION}'
                        )),
    author_identity     TEXT NOT NULL,
    author_id           TEXT REFERENCES authors(id),
@@ -577,6 +579,20 @@ function writePopulatedV15Database(dataDirectory: string): void {
       published_at: 1_700_000_000_000,
       links_json: '[]',
       content_hash: 'legacy-hash',
+      created_at: 1_700_000_000_000,
+      updated_at: 1_700_000_000_000,
+    });
+    insertRow(db, 'interactions', {
+      id: 'int-legacy-silo-post',
+      silo_account_id: 'acct-legacy',
+      silo_item_id: 'item-legacy-silo-post',
+      kind: RETIRED_CLASSIFICATION,
+      author_identity: '@alice@fake.example',
+      body: 'A legacy silo-post row.',
+      silo_url: 'https://fake.example/@alice/2',
+      published_at: 1_700_000_000_000,
+      links_json: '[]',
+      content_hash: 'legacy-silo-post-hash',
       created_at: 1_700_000_000_000,
       updated_at: 1_700_000_000_000,
     });

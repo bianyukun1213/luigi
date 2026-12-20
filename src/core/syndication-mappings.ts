@@ -1,10 +1,5 @@
 import { errorMessage } from './errors.ts';
-
-/**
- * The retired mapping import key. Imports carrying it are still rejected; the
- * spelling is assembled at runtime so it stays out of living source text.
- */
-const RETIRED_MAPPING_KEY = ['silo', 'Url'].join('');
+import { RETIRED_LINK_FIELD } from './retired-vocabulary.ts';
 
 /**
  * The hand-import grammar for syndication mappings.
@@ -68,9 +63,9 @@ export function parseMappingImportDocument(value: unknown): MappingPair[] {
         { index },
       );
     }
-    if (Object.hasOwn(entry, RETIRED_MAPPING_KEY)) {
+    if (Object.hasOwn(entry, RETIRED_LINK_FIELD)) {
       throw new MappingImportError(
-        `mapping ${index}: ${RETIRED_MAPPING_KEY} is not accepted; use siloCopyUrl`,
+        `mapping ${index}: a retired mapping field is not accepted; use siloCopyUrl`,
         { index, field: 'siloCopyUrl' },
       );
     }

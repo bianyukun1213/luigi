@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { parseConfiguration } from '../config/configuration.ts';
 import type { Configuration } from '../config/configuration.ts';
 import { runCli } from '../cli.ts';
+import { RETIRED_LINK_FIELD } from '../core/retired-vocabulary.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
@@ -30,8 +31,6 @@ const ADMIN_TOKEN = 'management-secret';
 const COPY = 'https://fake.example/@alice/copy-1';
 const OTHER_COPY = 'https://fake.example/@alice/copy-2';
 const OWN_POST = 'https://own.example/posts/1';
-// The retired import key is assembled at runtime so living tests never spell it.
-const RETIRED_IMPORT_KEY = ['silo', 'Url'].join('');
 
 function configuration(dataDirectory: string, overrides: Record<string, unknown> = {}): Configuration {
   return parseConfiguration(
@@ -255,7 +254,7 @@ test('the mappings admin API returns siloCopyUrl and rejects the retired mapping
   assert.equal(body.mappings.length, 1);
   assert.equal(body.mappings[0]?.['siloCopyUrl'], COPY);
   assert.equal(body.mappings[0]?.['ownSiteUrl'], OWN_POST);
-  assert.equal(Object.hasOwn(body.mappings[0] ?? {}, RETIRED_IMPORT_KEY), false);
+  assert.equal(Object.hasOwn(body.mappings[0] ?? {}, RETIRED_LINK_FIELD), false);
 
   const bare = await fetch(`${base}/admin/api/mappings/import`, {
     method: 'POST',
@@ -268,13 +267,13 @@ test('the mappings admin API returns siloCopyUrl and rejects the retired mapping
   const legacy = await fetch(`${base}/admin/api/mappings/import`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify([{ [RETIRED_IMPORT_KEY]: OTHER_COPY, ownSiteUrl: OWN_POST }]),
+    body: JSON.stringify([{ [RETIRED_LINK_FIELD]: OTHER_COPY, ownSiteUrl: OWN_POST }]),
   });
   assert.equal(legacy.status, 400);
   const failure = (await legacy.json()) as { error: string };
   assert.match(failure.error, /mapping 1/);
-  assert.ok(failure.error.includes(RETIRED_IMPORT_KEY));
-  assert.match(failure.error, /siloCopyUrl/);
+  assert.ok(failure.error.includes('a retired mapping field is not accepted; use siloCopyUrl'));
+  assert.equal(failure.error.includes(RETIRED_LINK_FIELD), false);
   assert.equal((await service.repository.listSyndicationMappings()).length, 2);
   assert.deepEqual(
     (await service.repository.listSyndicationMappings()).map((mapping) => mapping.siloCopyUrl).sort(),
@@ -289,7 +288,7 @@ test('the CLI help names the mapping import fields siloCopyUrl and ownSiteUrl', 
   const result = await cli(['--help'], { cwd: directory });
   assert.equal(result.code, 0, result.stderr);
   assert.ok(result.stdout.includes('{siloCopyUrl, ownSiteUrl}'), result.stdout);
-  assert.equal(result.stdout.includes(`{${RETIRED_IMPORT_KEY}, ownSiteUrl}`), false);
+  assert.equal(result.stdout.includes(`{${RETIRED_LINK_FIELD}, ownSiteUrl}`), false);
 });
 
 test('import-mappings with the service not running exits non-zero and names the service', async (t) => {

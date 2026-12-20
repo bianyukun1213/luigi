@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { RETIRED_LINK_FIELD } from './retired-vocabulary.ts';
 import {
   MappingImportError,
   parseMappingImportDocument,
@@ -9,8 +10,6 @@ import {
 
 const COPY = 'https://social.example/@alice/copy-1';
 const OWN_POST = 'https://own.example/posts/1';
-// The retired import key is assembled at runtime so living tests never spell it.
-const RETIRED_KEY = ['silo', 'Url'].join('');
 
 test('a mapping import reads an object with a mappings array and a bare array', () => {
   const expected = [{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }];
@@ -78,13 +77,13 @@ test('a malformed entry is reported with its position and the field to fix', () 
 
 test('a mapping import rejects the retired mapping key with an error naming siloCopyUrl', () => {
   const cases: readonly unknown[] = [
-    { mappings: [{ [RETIRED_KEY]: COPY, ownSiteUrl: OWN_POST }] },
-    [{ [RETIRED_KEY]: COPY, ownSiteUrl: OWN_POST }],
+    { mappings: [{ [RETIRED_LINK_FIELD]: COPY, ownSiteUrl: OWN_POST }] },
+    [{ [RETIRED_LINK_FIELD]: COPY, ownSiteUrl: OWN_POST }],
     {
       mappings: [
         {
           siloCopyUrl: COPY,
-          [RETIRED_KEY]: 'https://social.example/@alice/retired-copy',
+          [RETIRED_LINK_FIELD]: 'https://social.example/@alice/retired-copy',
           ownSiteUrl: OWN_POST,
         },
       ],
@@ -96,8 +95,9 @@ test('a mapping import rejects the retired mapping key with an error naming silo
       (error: unknown) =>
         error instanceof MappingImportError &&
         /mapping 1/.test(error.message) &&
-        error.message.includes(RETIRED_KEY) &&
-        /siloCopyUrl/.test(error.message) &&
+        error.message.includes('siloCopyUrl') &&
+        error.message.includes('a retired mapping field is not accepted') &&
+        !error.message.includes(RETIRED_LINK_FIELD) &&
         error.field === 'siloCopyUrl',
     );
   }
