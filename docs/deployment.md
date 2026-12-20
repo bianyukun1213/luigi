@@ -1173,8 +1173,12 @@ the gap.
 
 Source pages are served from the configured listener at `/i/<opaqueId>` and, when
 `publicUrl` has a subdirectory, at `<subdirectory>/i/<opaqueId>` with no token.
-The URL rendered in each page is built from `publicUrl`. The URL is minted even
-when an interaction has no targets and never changes or redirects.
+The URL rendered in each page is built from `publicUrl`. An admitted interaction
+is recorded first; while it has no own-site target it is targetless, with no
+source page, public URL, target row or delivery. The first target creates the
+live page and all of its first target rows in one atomic write. From then on the
+URL is permanent and never changes or redirects; removing a link or retracting a
+mapping later leaves the page and its target rows in place.
 A served page carries a strong `ETag`; a conditional request with a matching
 validator gets `304`. Editing an interaction updates the page and
 re-notifies every target row it ever had, including a target the edit stopped
@@ -1390,9 +1394,10 @@ The operational events are:
   `silo account reconnected`, and `silo account disconnected`. An interaction
   log is `interaction created` or `interaction updated`, with its id, account,
   extension, `type`, author identity, `siloPermalink`, source page, and target
-  counts. A source
-  page logs `source page minted` and `source page tombstoned`, with the
-  interaction, opaque id, public `sourceUrl`, and previous/current state. A new
+  counts; the source-page fields are `null` while the interaction is targetless.
+  A source page logs `source page minted` when its first target creates it and
+  `source page tombstoned`, with the interaction, opaque id, public `sourceUrl`,
+  and previous/current state. A targetless interaction logs no mint. A new
   target logs `target created`; a target made due again logs `target queued for
   redelivery` with `previousState`, `state: "unsent"`, target id, source page,
   and `cause` (`interaction edited`, `subject deleted`, or `manual resend`).

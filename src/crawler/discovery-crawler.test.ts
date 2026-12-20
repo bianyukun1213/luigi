@@ -135,7 +135,7 @@ function ownSitePageGets(server: LocalServer): string[] {
     .filter((path) => path.startsWith('/posts/'));
 }
 
-test('a feed discovered through rel=feed fills the mapping store, and an existing like is retargeted and delivered', async (t) => {
+test('a feed discovered through rel=feed fills the mapping store, and a later observation promotes the targetless like into a delivered page and target', async (t) => {
   const siteFixture = await site(t);
   siteFixture.page(
     '/',
@@ -165,14 +165,27 @@ test('a feed discovered through rel=feed fills the mapping store, and an existin
 
   const [interaction] = await w.repo.listInteractions(w.account.id);
   assert.ok(interaction !== undefined);
-  const sourcePage = await w.repo.findSourcePageByInteraction(interaction.id);
+  assert.equal(
+    await w.repo.findSourcePageByInteraction(interaction.id),
+    undefined,
+    'mapping discovery alone creates no page for a targetless interaction',
+  );
+  const scripted = w.transport as ScriptedTransport;
+  assert.equal(scripted.requests.length, 0);
+
+  // The next fresh observation recomputes targets with the now-active mapping
+  // and promotes the stored targetless interaction.
+  const after = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(after.updated, 1);
+  assert.equal(after.sourcePagesMinted.length, 1);
+  const sourcePage = after.sourcePagesMinted[0];
   assert.ok(sourcePage !== undefined);
+  assert.deepEqual(after.targetsCreated.map((target) => target.targetUrl), [post]);
   const targets = await w.repo.listTargets(sourcePage.id);
   assert.equal(targets.length, 1);
   assert.equal(targets[0]?.targetUrl, post);
   assert.equal(targets[0]?.state, 'sent');
-  assert.ok(w.transport instanceof ScriptedTransport);
-  assert.deepEqual(w.transport.requests.map((request) => request.target), [post]);
+  assert.deepEqual(scripted.requests.map((request) => request.target), [post]);
 });
 
 test('a feed discovered only through an alternate Atom link is found and used', async (t) => {

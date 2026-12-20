@@ -173,7 +173,7 @@ test('the served page links each target exactly, with no normalization in betwee
   assert.equal(target?.targetUrl, awkward, 'the row holds the URL byte for byte');
 });
 
-test('links that point only at other people sites produce no target and send nothing', async () => {
+test('links that point only at other people sites leave the interaction targetless with no page, target or delivery', async () => {
   const transport = new ScriptedTransport();
   const w = await walkthrough({
     items: [
@@ -191,13 +191,19 @@ test('links that point only at other people sites produce no target and send not
   const poll = await w.pipeline.recordPoll(w.account.id);
 
   assert.equal(poll.created, 1);
+  assert.deepEqual(poll.sourcePagesMinted, []);
   assert.deepEqual(poll.targetsCreated, []);
   assert.equal(transport.requests.length, 0);
   assert.equal(poll.delivery.attempted, 0);
 
-  const page = poll.sourcePagesMinted[0];
-  assert.ok(page !== undefined, 'the page is still minted, so its URL is already fixed');
-  assert.deepEqual(await w.repo.listTargets(page.id), []);
+  const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1');
+  assert.ok(interaction !== undefined, 'the interaction itself is still recorded');
+  assert.equal(await w.repo.findSourcePageByInteraction(interaction.id), undefined);
+  assert.deepEqual(await w.repo.listPendingDeliveryTargets(), []);
+  assert.equal(
+    w.logger.entries.some((entry) => entry.message === 'source page minted'),
+    false,
+  );
 });
 
 test('targets and the rendered page follow the own-site set the pipeline is given', async () => {

@@ -233,6 +233,12 @@ export interface SourcePageRecord {
   readonly updatedAt: Date;
 }
 
+/** A source page together with the complete batch of first targets created with it. */
+export interface SourcePageWithTargets {
+  readonly page: SourcePageRecord;
+  readonly targets: readonly TargetRecord[];
+}
+
 /**
  * The delivery vocabulary, spelled as a list as well as a type for the same
  * reason as the source page's. What each state means for a retry is the
@@ -521,8 +527,8 @@ export interface Repository {
   listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]>;
   /**
    * Whether this author has at least one live source page for a recorded
-   * interaction. Only interactions have source pages, so tombstoned pages are
-   * the only exclusion.
+   * interaction. Targetless interactions have no source page, and tombstoned
+   * pages are not live, so neither counts.
    */
   authorHasLiveSourcePage(authorId: string): Promise<boolean>;
   /**
@@ -625,6 +631,16 @@ export interface Repository {
 
   // Source pages.
   createSourcePage(page: NewSourcePage): Promise<SourcePageRecord>;
+  /**
+   * Atomically create a live source page and its complete first batch of target
+   * rows. Every target starts `unsent` with zero attempts. Target URLs must be
+   * distinct, and the list must not be empty: a source page exists only with at
+   * least one target. A failure leaves neither the page nor any target row.
+   */
+  createSourcePageWithTargets(
+    page: NewSourcePage,
+    targetUrls: readonly string[],
+  ): Promise<SourcePageWithTargets>;
   getSourcePage(id: string): Promise<SourcePageRecord | undefined>;
   findSourcePageByInteraction(interactionId: string): Promise<SourcePageRecord | undefined>;
   findSourcePageByOpaqueId(opaqueId: string): Promise<SourcePageRecord | undefined>;

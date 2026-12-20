@@ -2233,7 +2233,7 @@ test('a replay of the same comment updates nothing and sends nothing twice', asy
   assert.equal(transport.requests.length, 1);
 });
 
-test('a comment reaches the own-site post mapped from its channel-post URL even when the post links nowhere on the own site', async (t) => {
+test('a comment edited after a mapping import reaches the own-site post mapped from its channel-post URL even when the post links nowhere on the own site', async (t) => {
   const plainPost = channelPostMessage(10, {
     text: 'A channel post with no own-site link in it.',
     entities: [],
@@ -2262,6 +2262,27 @@ test('a comment reaches the own-site post mapped from its channel-post URL even 
       ownSiteUrl: 'https://own.example/posts/mapped',
     },
   ]);
+  const beforeEdit = (await repo.listInteractions(account.id))[0];
+  assert.ok(beforeEdit !== undefined);
+  assert.equal(
+    await repo.findSourcePageByInteraction(beforeEdit.id),
+    undefined,
+    'the import alone leaves the targetless interaction without a page',
+  );
+  assert.equal(transport.requests.length, 0);
+
+  fake.state.updates.push({
+    update_id: 103,
+    edited_message: {
+      ...directCommentMessage(),
+      text: 'Edited after the mapping import.',
+      entities: [],
+      date: 1_010,
+    },
+  });
+  const promoted = await pipeline.recordPoll(account.id);
+  assert.equal(promoted.updated, 1);
+  assert.equal(promoted.sourcePagesMinted.length, 1);
   assert.equal(transport.requests.length, 1);
   assert.equal(transport.requests[0]?.target, 'https://own.example/posts/mapped');
   const interaction = (await repo.listInteractions(account.id))[0];
@@ -4644,7 +4665,7 @@ test('polling a Telegram photo-only comment records an in-reply-to interaction w
   assert.equal(poll.unchanged, 0);
   assert.equal(poll.dropped, 0);
   assert.equal(poll.suppressed, 0);
-  assert.equal(poll.sourcePagesMinted.length, 1);
+  assert.equal(poll.sourcePagesMinted.length, 0);
   assert.deepEqual(poll.targetsCreated, []);
   assert.equal(poll.delivery.attempted, 0);
   assert.equal(transport.requests.length, 0);
@@ -4661,14 +4682,11 @@ test('polling a Telegram photo-only comment records an in-reply-to interaction w
   assert.deepEqual(interaction.links, [
     { url: 'https://t.me/own_channel/11', role: 'reply-to' },
   ]);
-  const page = await repo.findSourcePageByInteraction(interaction.id);
-  assert.ok(page !== undefined);
-  assert.equal(page.state, 'live');
-  const html = (await pipeline.renderSourcePage(page.opaqueId))?.html ?? '';
-  assert.ok(html.includes('<div class="e-content"></div>'));
-  assert.ok(html.includes('This interaction names no page on your own sites.'));
-  assert.equal(hasElementWithClass(html, 'u-in-reply-to'), false);
-  assert.equal(html.includes('contentless-photo-601'), false);
+  assert.equal(
+    await repo.findSourcePageByInteraction(interaction.id),
+    undefined,
+    'a targetless interaction has no source page to render',
+  );
   assert.equal(JSON.stringify(interaction).includes('contentless-photo-601'), false);
   assert.deepEqual(
     pipeline.examinedWithoutWebmention(),
