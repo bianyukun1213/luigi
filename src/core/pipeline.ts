@@ -285,7 +285,9 @@ export class Pipeline implements AuthorAvatarObserver {
       signal: this.#signal,
     });
     this.#sourcePageRefreshes = new SourcePageRefreshQueue({
-      run: (work) => this.#refreshSourcePage(work),
+      run: (work, signal) => this.#refreshSourcePage(work, signal),
+      now: () => this.#clock.now().getTime(),
+      signal: this.#signal,
     });
     this.authorRefresh = new AuthorRefreshService({
       repo: options.repo,
@@ -1018,8 +1020,14 @@ export class Pipeline implements AuthorAvatarObserver {
    * recording, tombstone and delivery paths. Structured logs are the only
    * observable refresh state; a failure is consumed here so it can never fail
    * the already-served HTTP response.
+   *
+   * `signal` aborts when the service stops. Cancellation is checked after
+   * every await that precedes a write, a delivery request or the finished
+   * log, so a late result from an aborted extension call changes nothing and
+   * logs no misleading outcome.
    */
-  async #refreshSourcePage(work: SourcePageRefreshWork): Promise<void> {
+  async #refreshSourcePage(work: SourcePageRefreshWork, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
     const page = await this.#repo.findSourcePageByOpaqueId(work.opaqueId);
     const interaction =
       page === undefined ? undefined : await this.#repo.getInteraction(page.interactionId);
@@ -1034,7 +1042,7 @@ export class Pipeline implements AuthorAvatarObserver {
     const extension =
       account === undefined ? undefined : this.#registry.get(account.extensionId);
     const eligible = sourcePageRefreshEligibility(page, account, extension);
-    if (eligible === undefined) return;
+    if (eligible === undefined || signal.aborted) return;
     const livePage = page;
     const currentInteraction = interaction;
     const { account: currentAccount, extension: currentExtension } = eligible;
@@ -1047,24 +1055,29 @@ export class Pipeline implements AuthorAvatarObserver {
     let failure: string | undefined;
     try {
       const credential = await this.#credentialForExtensionCall(currentAccount);
+      if (signal.aborted) return;
       const availability = await currentExtension.fetchItem(
-        this.#extensionContext(),
+        { ...this.#extensionContext(), signal },
         currentAccount.identity,
         siloItemId(currentInteraction.siloItemId),
         credential,
       );
+      // A cancelled refresh's late result must not write state, stage
+      // delivery or log a completion.
+      if (signal.aborted) return;
       if (availability.kind === 'unavailable') {
         outcome = 'unavailable';
       } else if (availability.kind === 'deleted') {
         outcome = 'deleted';
         const becameTombstone = await this.#tombstoneSourcePage(livePage);
-        if (becameTombstone) await this.deliverPending();
+        if (becameTombstone && !signal.aborted) await this.deliverPending();
       } else {
         outcome = 'ok';
         const targetContext: TargetContext = {
           mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
           canonicalizeSiloUrl: this.#canonicalizeFor(currentAccount),
         };
+        if (signal.aborted) return;
         const classification = currentExtension.classify(
           availability.item,
           currentAccount.identity,
@@ -1085,16 +1098,22 @@ export class Pipeline implements AuthorAvatarObserver {
               normalized,
               targetContext,
             );
-            if (recorded.stagedForRedelivery || recorded.targets.length > 0) {
+            if (
+              !signal.aborted &&
+              (recorded.stagedForRedelivery || recorded.targets.length > 0)
+            ) {
               await this.deliverPending();
             }
           }
         }
       }
     } catch (error) {
+      // An abort-triggered rejection is cancellation, not a refresh failure.
+      if (signal.aborted) return;
       outcome = 'failed';
       failure = error instanceof Error ? error.message : String(error);
     }
+    if (signal.aborted) return;
     this.#logger.info('source page refresh finished', {
       opaqueId: livePage.opaqueId,
       interactionId: currentInteraction.id,

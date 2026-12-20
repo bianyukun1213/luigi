@@ -556,17 +556,21 @@ test('the reference fixture single-item capability is honoured when a source pag
   assert.ok(edited.html.includes('The body edited in the application'));
   assert.equal(world.server.seen('GET', '/api/items/reply-1').length >= 1, true);
   assert.equal(world.transport.requests.length, 2, 'the edit re-notified the target');
-  await waitFor(
-    () => world.logger.entries.filter((entry) => entry.message === 'source page refresh finished').length >= 2,
-    'the unchanged refresh to finish before the next change',
+  await settle();
+  assert.equal(
+    world.logger.entries.filter((entry) => entry.message === 'source page refresh finished').length,
+    1,
+    'the read above happened inside the TTL and enqueued no second refresh',
   );
 
+  // The ticket #26 refresh TTL since the edit refresh finished has passed.
+  world.clock.advance(10 * 60 * 1_000);
   state.items = [];
   const triggeringDelete = await world.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(triggeringDelete !== undefined);
   assert.equal(triggeringDelete.statusCode, 200, 'the triggering response is the stored snapshot');
   await waitFor(
-    () => world.logger.entries.filter((entry) => entry.message === 'source page refresh finished').length >= 3,
+    () => world.logger.entries.filter((entry) => entry.message === 'source page refresh finished').length >= 2,
     'the deletion refresh to finish',
   );
   const gone = await world.pipeline.renderSourcePage(page.opaqueId);

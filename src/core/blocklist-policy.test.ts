@@ -258,7 +258,9 @@ test('adding a block leaves an existing interaction updateable, refetchable and 
   assert.match(rendered?.html ?? '', /edited body/);
   await settle();
 
-  // A later deletion of the silo item still tombstones the page.
+  // A later deletion of the silo item still tombstones the page, once the
+  // ticket #26 refresh TTL since the previous refresh has passed.
+  w.clock.advance(10 * 60 * 1_000);
   w.extension.setItems([]);
   const deleting = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.equal(deleting?.statusCode, 200, 'the triggering request serves the stored snapshot');

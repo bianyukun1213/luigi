@@ -247,7 +247,8 @@ test('a source-page refetch fans its changed profile out to every live page of t
   const fetchesBefore = w.log.calls.filter((call) => call.method === 'fetchItem').length;
   const requestsBefore = transport.requests.length;
 
-  w.clock.advance(60_000);
+  // The ticket #26 refresh TTL has passed since the renders above finished.
+  w.clock.advance(10 * 60 * 1_000);
   // The silo now reports the renamed profile. Only reply-1's page is asked
   // for; like-2's stored snapshot must follow through fan-out alone.
   w.extension.setItems([

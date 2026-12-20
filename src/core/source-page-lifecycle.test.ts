@@ -381,7 +381,9 @@ test('deleting the subject tombstones the page and re-notifies every target ever
   assert.equal(transport.requests.length, 4);
   await settle();
 
-  // The silo no longer has the item, which is what fetchItem answers deleted to.
+  // The silo no longer has the item, which is what fetchItem answers deleted
+  // to. The ticket #26 refresh TTL since the render above must have passed.
+  w.clock.advance(10 * 60 * 1_000);
   w.extension.setItems([]);
   const triggering = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(triggering !== undefined);
