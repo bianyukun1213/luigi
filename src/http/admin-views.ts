@@ -125,6 +125,10 @@ const LOCAL_TIME_SCRIPT = [
 export const NO_TARGETS_EXPLANATION =
   'No own-site target yet; no source page has been created.';
 
+/** The explicit wording for a targetless interaction whose silo subject was deleted. */
+export const GONE_EXPLANATION =
+  'Gone: the silo subject was deleted before any source page was created.';
+
 /** The path of one interaction view. */
 export function interactionPath(interactionId: string, adminRoot = '/admin'): string {
   return `${adminRoot}/interactions/${encodeURIComponent(interactionId)}`;
@@ -578,7 +582,12 @@ export function renderInteractionPage(
 
   let sourcePage: string;
   if (view.sourcePage === undefined) {
-    sourcePage = '<p class="source-page">No source page has been minted for this item.</p>';
+    sourcePage =
+      '<p class="source-page">No source page has been minted for this item.' +
+      (interaction.goneAt === undefined
+        ? ''
+        : ` <span class="interaction-state gone">${escapeHtml(GONE_EXPLANATION)}</span>`) +
+      '</p>';
   } else {
     const localPath = `/i/${encodeURIComponent(view.sourcePage.opaqueId)}`;
     const publicUrl = view.sourceUrl;
@@ -592,7 +601,9 @@ export function renderInteractionPage(
 
   let targetRows: string;
   if (view.targets.length === 0) {
-    targetRows = `<tr class="no-targets"><td colspan="9">${escapeHtml(NO_TARGETS_EXPLANATION)}</td></tr>`;
+    const explanation =
+      interaction.goneAt === undefined ? NO_TARGETS_EXPLANATION : GONE_EXPLANATION;
+    targetRows = `<tr class="no-targets"><td colspan="9">${escapeHtml(explanation)}</td></tr>`;
   } else {
     targetRows = view.targets.map((target) => renderTargetRow(target, adminRoot)).join('');
   }
@@ -672,6 +683,7 @@ export function describeTargetReason(target: TargetRecord): string {
 
 function renderInteractionRow(view: AdminInteractionView, adminRoot: string): string {
   const interaction = view.interaction;
+  const gone = interaction.goneAt !== undefined;
   const author = `<span class="author">${escapeHtml(interaction.authorIdentity)}</span>`;
   let account: string;
   if (view.extensionName !== undefined || view.extensionId !== undefined) {
@@ -687,7 +699,9 @@ function renderInteractionRow(view: AdminInteractionView, adminRoot: string): st
   }
   const targetStates =
     view.targets.length === 0
-      ? '<span class="never">no targets</span>'
+      ? gone
+        ? '<span class="never">gone</span>'
+        : '<span class="never">no targets</span>'
       : view.targets
           .map(
             (target) =>
@@ -699,7 +713,9 @@ function renderInteractionRow(view: AdminInteractionView, adminRoot: string): st
           .join('<br>');
   const outcome =
     view.targets.length === 0
-      ? `<span class="no-webmention">${escapeHtml(NO_TARGETS_EXPLANATION)}</span>`
+      ? gone
+        ? `<span class="gone-state">${escapeHtml(GONE_EXPLANATION)}</span>`
+        : `<span class="no-webmention">${escapeHtml(NO_TARGETS_EXPLANATION)}</span>`
       : `<span class="target-count">${view.targets.length} target${view.targets.length === 1 ? '' : 's'}</span>`;
   return (
     `<tr class="interaction" data-interaction-id="${escapeHtml(interaction.id)}">` +

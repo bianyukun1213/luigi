@@ -535,8 +535,9 @@ export class SqliteRepository implements Repository {
                (id, silo_account_id, silo_item_id, type, author_identity, author_id,
                 author_display_name, author_handle, author_profile_url,
                 author_avatar_url, avatar_version, body,
-                silo_permalink, published_at, links_json, content_hash, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                silo_permalink, published_at, links_json, content_hash, created_at, updated_at,
+                gone_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -557,6 +558,7 @@ export class SqliteRepository implements Repository {
             interaction.contentHash,
             now,
             now,
+            interaction.goneAt === undefined ? null : toEpoch(interaction.goneAt),
           );
       } catch (error) {
         if (!isUniqueViolationOn(error, 'interactions.silo_account_id, interactions.silo_item_id')) {
@@ -606,7 +608,7 @@ export class SqliteRepository implements Repository {
              author_display_name = ?, author_handle = ?, author_profile_url = ?,
              author_avatar_url = ?, avatar_version = ?, body = ?, silo_permalink = ?,
              published_at = ?, links_json = ?, content_hash = ?,
-             updated_at = ?
+             updated_at = ?, gone_at = ?
            WHERE id = ?`,
         )
         .run(
@@ -628,6 +630,7 @@ export class SqliteRepository implements Repository {
           // The record's own `updatedAt` is the repository's to mint, matching
           // the in-memory implementation.
           toEpoch(this.#clock.now()),
+          interaction.goneAt === undefined ? null : toEpoch(interaction.goneAt),
           interaction.id,
         );
       requireChanged(result, 'interaction', interaction.id);
@@ -1592,6 +1595,7 @@ function toInteraction(row: Row): InteractionRecord {
   const authorProfileUrl = optionalTextAt(row, 'author_profile_url');
   const authorAvatarUrl = optionalTextAt(row, 'author_avatar_url');
   const authorId = optionalTextAt(row, 'author_id');
+  const goneAt = optionalInstantAt(row, 'gone_at');
   return {
     id: textAt(row, 'id'),
     siloAccountId: textAt(row, 'silo_account_id'),
@@ -1603,6 +1607,7 @@ function toInteraction(row: Row): InteractionRecord {
     ...(authorHandle === undefined ? {} : { authorHandle }),
     ...(authorProfileUrl === undefined ? {} : { authorProfileUrl }),
     ...(authorAvatarUrl === undefined ? {} : { authorAvatarUrl }),
+    ...(goneAt === undefined ? {} : { goneAt }),
     avatarVersion: integerAt(row, 'avatar_version'),
     body: textAt(row, 'body'),
     siloPermalink: optionalTextAt(row, 'silo_permalink'),

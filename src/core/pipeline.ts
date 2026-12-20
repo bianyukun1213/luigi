@@ -182,6 +182,8 @@ interface RecordOutcome {
   readonly stagedForRedelivery: boolean;
 }
 
+type PromotionAvailability = 'available' | 'deleted' | 'unavailable';
+
 /** Everything target computation needs beyond the interaction itself. */
 interface TargetContext {
   readonly mappings: readonly SyndicationMappingRecord[];
@@ -1307,7 +1309,23 @@ export class Pipeline implements AuthorAvatarObserver {
     let existingTargets: readonly TargetRecord[] = [];
     let targets: TargetRecord[] = [];
     if (page === undefined) {
-      if (computed.length > 0) {
+      if (interaction.goneAt !== undefined) {
+        // A gone interaction never gains a source page, even when a fresh
+        // observation reports it again or supplies a link. The record still
+        // updates, so operator views explain the gone subject.
+        if (computed.length > 0) {
+          this.#logger.info('gone interaction produced no targets', {
+            interactionId: interaction.id,
+            siloAccountId: account.id,
+            extensionId: account.extensionId,
+            siloItemId,
+            siloPermalink: normalized.siloPermalink,
+            reason: 'the interaction is gone and never receives a source page',
+            remainingTargetCount: 0,
+            previouslyNotifiedTargetCount: existingTargets.length,
+          });
+        }
+      } else if (computed.length > 0) {
         // The source page and its complete first target batch are one atomic
         // write. The rows start unsent; the poll's pending-delivery path sends
         // them only after that transaction commits.
@@ -1803,7 +1821,7 @@ export class Pipeline implements AuthorAvatarObserver {
       const canonicalizeSiloUrl = this.#canonicalizeFor(account);
       for (const interaction of await this.#repo.listInteractions(account.id)) {
         const page = await this.#repo.findSourcePageByInteraction(interaction.id);
-        if (page?.state === 'tombstone') continue;
+        if (page?.state === 'tombstone' || interaction.goneAt !== undefined) continue;
         const computed = computeTargets(interaction.links, this.#ownSiteDomains, {
           siloPermalink: interaction.siloPermalink,
           mappings,
@@ -1811,6 +1829,22 @@ export class Pipeline implements AuthorAvatarObserver {
         });
         if (computed.length === 0) continue;
         if (page === undefined) {
+          const availability = await this.#promotionAvailability(account, interaction);
+          if (availability === 'unavailable') {
+            this.#logger.warn('promotion deferred: the silo subject is temporarily unavailable', {
+              interactionId: interaction.id,
+              siloAccountId: account.id,
+              extensionId: account.extensionId,
+              siloItemId: interaction.siloItemId,
+              state: 'targetless',
+              reason: 'the availability result was temporarily unavailable or failed',
+            });
+            continue;
+          }
+          if (availability === 'deleted') {
+            await this.#markInteractionGone(account, interaction);
+            continue;
+          }
           await this.#promoteTargetlessInteraction(account, interaction, computed);
           continue;
         }
@@ -1821,6 +1855,90 @@ export class Pipeline implements AuthorAvatarObserver {
         );
       }
     }
+  }
+
+  /**
+   * Ask a capable extension whether a dormant targetless interaction's subject
+   * still exists before a mapping or startup recalculation gives it a page.
+   * Extensions without single-item fetch, and accounts whose stored snapshot
+   * is all that can be used, proceed optimistically from stored data. A silo
+   * failure defers the promotion to a later recalculation.
+   */
+  async #promotionAvailability(
+    account: SiloAccountRecord,
+    interaction: InteractionRecord,
+  ): Promise<PromotionAvailability> {
+    const extension = this.#registry.get(account.extensionId);
+    if (extension === undefined || extension.capabilities.supportsSingleItemFetch !== true) {
+      return 'available';
+    }
+    if (account.credential === '') {
+      // A disconnected account has no credential to ask its silo; use the
+      // stored interaction data as the source-page snapshot path already does.
+      return 'available';
+    }
+    let credential: string;
+    try {
+      credential = await this.#credentialForExtensionCall(account);
+    } catch (error) {
+      if (!(error instanceof CredentialDecryptionError)) throw error;
+      this.#logger.warn('promotion availability check skipped: credential cannot be decrypted', {
+        interactionId: interaction.id,
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        siloItemId: interaction.siloItemId,
+        reason: 'the promotion is deferred until the credential is usable',
+      });
+      return 'unavailable';
+    }
+    let availability;
+    try {
+      availability = await extension.fetchItem(
+        this.#extensionContext(),
+        account.identity,
+        siloItemId(interaction.siloItemId),
+        credential,
+      );
+    } catch (error) {
+      this.#logger.warn('promotion availability check failed', {
+        interactionId: interaction.id,
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        siloItemId: interaction.siloItemId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return 'unavailable';
+    }
+    if (availability.kind === 'deleted') return 'deleted';
+    if (availability.kind === 'unavailable') return 'unavailable';
+    return 'available';
+  }
+
+  /**
+   * Persist the gone lifecycle state for a targetless interaction whose silo
+   * subject was deleted before its first target. No page, target row or
+   * delivery is created, and later promotion attempts skip the interaction.
+   */
+  async #markInteractionGone(
+    account: SiloAccountRecord,
+    interaction: InteractionRecord,
+  ): Promise<void> {
+    const stored = (await this.#repo.getInteraction(interaction.id)) ?? interaction;
+    if (stored.goneAt !== undefined) return;
+    const goneAt = this.#clock.now();
+    await this.#repo.updateInteraction({ ...stored, goneAt });
+    this.#logger.info('interaction marked gone', {
+      interactionId: stored.id,
+      siloAccountId: account.id,
+      extensionId: account.extensionId,
+      siloItemId: stored.siloItemId,
+      type: stored.type,
+      authorIdentity: stored.authorIdentity,
+      previousState: 'targetless',
+      state: 'gone',
+      goneAt: goneAt.toISOString(),
+      reason: 'the silo reported the subject deleted before any source page existed',
+    });
   }
 
   /**

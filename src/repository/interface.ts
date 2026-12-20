@@ -108,6 +108,13 @@ export interface InteractionRecord {
   readonly links: readonly LinkRef[];
   /** Over the fields that matter for re-sending. Drives resend. */
   readonly contentHash: string;
+  /**
+   * When the silo reported this interaction's subject deleted before any
+   * source page existed. A gone interaction keeps its record for operator
+   * inspection but is skipped by later promotion attempts and never receives
+   * a source page, target row or delivery.
+   */
+  readonly goneAt?: Date;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }

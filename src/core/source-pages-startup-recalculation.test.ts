@@ -95,6 +95,9 @@ test('recalculating recorded interactions with expanded own sites promotes targe
     transport: secondTransport,
     ownSites: ['own.example', 'later.example'],
     mintOpaqueId,
+    // The extension still holds the recorded subjects, so its single-item
+    // availability check answers ok while only the stored record is promoted.
+    extension: first.extension,
   });
   assert.equal(second.account.id, first.account.id);
 

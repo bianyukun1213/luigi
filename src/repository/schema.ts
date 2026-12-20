@@ -5,14 +5,35 @@ import { inTransaction } from './sqlite-transaction.ts';
 /**
  * The current single-user schema and the migration baseline.
  *
- * An empty database is created at this version. Every later schema change
- * increments it and adds an explicit forward migration from the previous
- * version (ADR-0026, ADR-0029). Version 16 is the clean baseline: there is no
- * migration chain before it, so a database whose marker is anything other than
- * 16 is refused with instructions to delete the data directory.
+ * An empty database is created at the current version. Every later schema
+ * change increments it and adds an explicit forward migration from the previous
+ * version (ADR-0026, ADR-0029). Version 16 is the baseline of the forward
+ * chain: a database at 16 migrates in place, while an older or newer marker is
+ * refused with instructions to delete the data directory.
  */
 export const SCHEMA_BASELINE_VERSION = 16;
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
+
+interface SchemaMigration {
+  readonly from: number;
+  readonly statements: readonly string[];
+}
+
+/**
+ * Forward migrations from the previous released schema version. The baseline
+ * schema is created directly at {@link SCHEMA_VERSION}; these statements only
+ * bring an older populated database up to the same shape.
+ */
+const MIGRATIONS: readonly SchemaMigration[] = [
+  {
+    from: 16,
+    statements: [
+      // A gone interaction keeps its record; only the lifecycle state is added.
+      // Historical targetless pages are deliberately left untouched.
+      'ALTER TABLE interactions ADD COLUMN gone_at INTEGER',
+    ],
+  },
+];
 
 const REGISTRATION_LEDGER_TABLE = `CREATE TABLE extension_registration_ledger (
      extension_id     TEXT NOT NULL,
@@ -121,7 +142,8 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      links_json          TEXT NOT NULL,
      content_hash        TEXT NOT NULL,
      created_at          INTEGER NOT NULL,
-     updated_at          INTEGER NOT NULL
+     updated_at          INTEGER NOT NULL,
+     gone_at             INTEGER
    ) STRICT`,
   `CREATE UNIQUE INDEX interactions_silo_item
      ON interactions (silo_account_id, silo_item_id)`,
@@ -257,6 +279,17 @@ export function initializeSchema(
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
     return { created: true };
+  }
+
+  const migration = MIGRATIONS.find((entry) => entry.from === from);
+  if (migration !== undefined) {
+    inTransaction(db, () => {
+      for (const statement of migration.statements) {
+        db.exec(statement);
+      }
+      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    });
+    return { created: false };
   }
 
   throw new Error(
