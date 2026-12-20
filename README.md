@@ -273,6 +273,13 @@ standard input. The derived identity is stored on the silo account; the token is
 encrypted like every other silo credential. For a self-hosted Bot API server,
 set `extensions.telegram.apiBaseUrl`.
 
+Instant View links (`https://t.me/iv?url=…`) resolve to their decoded
+destination when `luigi` computes Webmention targets, so a plain link and an
+Instant View link to the same own-site post deliver to that post while the
+stored Telegram link keeps the published wrapper URL. Syndication mapping
+triggers still compare the raw silo-published URLs. See the
+[Telegram interaction rules](docs/deployment.md#telegram).
+
 An author can tap the private-chat menu or send `/webmention_off` in a newly
 sent, non-forwarded private message to the bot to turn off Webmentions for
 their own future comments, and `/webmention_on` to restore them.
