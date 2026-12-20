@@ -203,6 +203,7 @@ type PromotionVerdict = 'proceed' | 'gone' | 'defer';
 interface TargetContext {
   readonly mappings: readonly SyndicationMappingRecord[];
   readonly canonicalizeSiloUrl?: (url: string) => string | null;
+  readonly expandLinkUrl?: (url: string) => string | null;
 }
 
 /**
@@ -536,6 +537,7 @@ export class Pipeline implements AuthorAvatarObserver {
     const targetContext: TargetContext = {
       mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
       canonicalizeSiloUrl: this.#canonicalizeFor(account),
+      expandLinkUrl: this.#expandLinkUrlFor(account),
     };
 
     const sourcePagesMinted: SourcePageRecord[] = [];
@@ -997,7 +999,12 @@ export class Pipeline implements AuthorAvatarObserver {
     }
     const targetContext: TargetContext = {
       mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
-      ...(account === undefined ? {} : { canonicalizeSiloUrl: this.#canonicalizeFor(account) }),
+      ...(account === undefined
+        ? {}
+        : {
+            canonicalizeSiloUrl: this.#canonicalizeFor(account),
+            expandLinkUrl: this.#expandLinkUrlFor(account),
+          }),
     };
 
     if (eligible !== undefined) {
@@ -1115,6 +1122,7 @@ export class Pipeline implements AuthorAvatarObserver {
         const targetContext: TargetContext = {
           mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
           canonicalizeSiloUrl: this.#canonicalizeFor(currentAccount),
+          expandLinkUrl: this.#expandLinkUrlFor(currentAccount),
         };
         if (signal.aborted) return;
         const classification = currentExtension.classify(
@@ -1294,6 +1302,7 @@ export class Pipeline implements AuthorAvatarObserver {
         siloPermalink: interaction.siloPermalink,
         mappings: targetContext.mappings,
         canonicalizeSiloUrl: targetContext.canonicalizeSiloUrl,
+        expandLinkUrl: targetContext.expandLinkUrl,
       }).map((target) => target.url),
       state: page.state,
     };
@@ -1487,6 +1496,7 @@ export class Pipeline implements AuthorAvatarObserver {
       siloPermalink: normalized.siloPermalink,
       mappings: targetContext.mappings,
       canonicalizeSiloUrl: targetContext.canonicalizeSiloUrl,
+      expandLinkUrl: targetContext.expandLinkUrl,
     });
 
     let page = existingPage ?? (await this.#repo.findSourcePageByInteraction(interaction.id));
@@ -2052,6 +2062,7 @@ export class Pipeline implements AuthorAvatarObserver {
     const mappings = await this.#repo.listSyndicationMappings({ activeOnly: true });
     for (const account of await this.#repo.listSiloAccounts()) {
       const canonicalizeSiloUrl = this.#canonicalizeFor(account);
+      const expandLinkUrl = this.#expandLinkUrlFor(account);
       for (const interaction of await this.#repo.listInteractions(account.id)) {
         const page = await this.#repo.findSourcePageByInteraction(interaction.id);
         if (page?.state === 'tombstone' || interaction.goneAt !== undefined) continue;
@@ -2059,6 +2070,7 @@ export class Pipeline implements AuthorAvatarObserver {
           siloPermalink: interaction.siloPermalink,
           mappings,
           canonicalizeSiloUrl,
+          expandLinkUrl,
         });
         if (computed.length === 0) continue;
         if (page === undefined) {
@@ -2341,6 +2353,20 @@ export class Pipeline implements AuthorAvatarObserver {
     const extension = this.#registry.get(account.extensionId);
     if (extension === undefined) return undefined;
     return (url) => extension.canonicalizeSiloUrl(url, account.identity);
+  }
+
+  /**
+   * The extension's optional link wrapper expansion bound to this account's
+   * identity (ADR-0033). Absent when the extension does not implement it, so
+   * target computation falls back to the published URL exactly as before.
+   */
+  #expandLinkUrlFor(
+    account: SiloAccountRecord,
+  ): ((url: string) => string | null) | undefined {
+    const extension = this.#registry.get(account.extensionId);
+    const expandLinkUrl = extension?.expandLinkUrl;
+    if (extension === undefined || expandLinkUrl === undefined) return undefined;
+    return (url) => expandLinkUrl.call(extension, url, account.identity);
   }
 
   #extension(id: string): AnyExtension {

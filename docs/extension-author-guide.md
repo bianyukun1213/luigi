@@ -50,6 +50,20 @@ Every method receives `ctx` (`fetch`, `signal`, `logger`, and optional `avatarsE
 
 Exercised by: “the reference fixture canonicalizes only URLs on its own application origin”, “the reference fixture poll runs through the shared pipeline with the decrypted credential and its cursor”, “the reference fixture single-item capability is honoured by a source page refresh”, and “the hostile fixture cannot influence a permanent source-page URL through its identifier encoding”.
 
+### Link wrappers and link destinations
+
+An extension may recognize a **link wrapper** — a silo-published URL whose destination is carried inside it, such as a Telegram Instant View link — and return its **link destination** by implementing the optional, pure, synchronous method:
+
+```ts
+expandLinkUrl?(url: string, identity: SiloIdentity): string | null;
+```
+
+Read the destination from the URL itself, with no network request: follow no redirects, fetch nothing, and unwrap only one layer. Return one absolute destination URL for a wrapper the extension recognizes, or `null` for every other URL, including a malformed wrapper. The core binds the connected account's identity and calls the method for every `LinkRef` before own-site matching. An omitted method and a `null` return both mean the published URL is used unchanged as the candidate.
+
+The returned destination is trimmed of surrounding whitespace and otherwise kept exactly as returned; the core does not re-encode, canonicalize or rewrite it. The core still owns the own-site decision, direct-target deduplication and role priority, mapping lookup, source page rendering and delivery. The stored `LinkRef` keeps the published wrapper URL, normalization output and the content hash stay raw, and syndication mapping triggers still compare the published reply-to, quoted-post, permalink and silo-copy URLs with `canonicalizeSiloUrl`. Target computation applies the expansion whenever it runs from stored links, including recording an observation, rendering a stored source page, a source page refresh and the startup recalculation.
+
+An extension that omits `expandLinkUrl` keeps its current target computation. See [ADR-0033](adr/0033-resolve-link-wrappers-when-computing-targets.md).
+
 ### Author profiles and avatars
 
 An extension may enrich the normalized interaction with `authorProfile`:
