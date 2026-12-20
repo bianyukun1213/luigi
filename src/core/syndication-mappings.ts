@@ -4,7 +4,7 @@ import { errorMessage } from './errors.ts';
  * The hand-import grammar for syndication mappings.
  *
  * A mapping file is JSON: either `{ "mappings": [ ... ] }` or a bare array of
- * `{ "siloUrl": "...", "ownSiteUrl": "..." }` objects. Both URLs must be
+ * `{ "siloCopyUrl": "...", "ownSiteUrl": "..." }` objects. Both URLs must be
  * absolute http(s) URLs; whether the own-site URL is actually one of the
  * configured own sites is decided by target computation, where configuration
  * is available and where a mapping to anywhere else is dropped.
@@ -14,8 +14,8 @@ import { errorMessage } from './errors.ts';
  */
 
 export interface MappingPair {
-  /** URL of the copied post on a silo. */
-  readonly siloUrl: string;
+  /** URL of the user's silo copy. */
+  readonly siloCopyUrl: string;
   /** URL of the user's own-site post it syndicates. */
   readonly ownSiteUrl: string;
 }
@@ -48,7 +48,7 @@ export function parseMappingImportDocument(value: unknown): MappingPair[] {
   }
   if (!Array.isArray(entries)) {
     throw new MappingImportError(
-      'the mapping import must be an array of {siloUrl, ownSiteUrl} objects or ' +
+      'the mapping import must be an array of {siloCopyUrl, ownSiteUrl} objects or ' +
         'an object with a mappings array',
       { field: 'mappings' },
     );
@@ -57,12 +57,19 @@ export function parseMappingImportDocument(value: unknown): MappingPair[] {
   return entries.map((entry, position) => {
     const index = position + 1;
     if (!isRecord(entry)) {
-      throw new MappingImportError(`mapping ${index} must be an object with siloUrl and ownSiteUrl`, {
-        index,
-      });
+      throw new MappingImportError(
+        `mapping ${index} must be an object with siloCopyUrl and ownSiteUrl`,
+        { index },
+      );
+    }
+    if (Object.hasOwn(entry, 'siloUrl')) {
+      throw new MappingImportError(
+        `mapping ${index}: siloUrl is not accepted; use siloCopyUrl`,
+        { index, field: 'siloCopyUrl' },
+      );
     }
     return {
-      siloUrl: mappingUrl(entry['siloUrl'], 'siloUrl', index),
+      siloCopyUrl: mappingUrl(entry['siloCopyUrl'], 'siloCopyUrl', index),
       ownSiteUrl: mappingUrl(entry['ownSiteUrl'], 'ownSiteUrl', index),
     };
   });

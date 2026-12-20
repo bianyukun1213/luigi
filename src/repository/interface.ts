@@ -263,8 +263,8 @@ export interface TargetRecord {
 }
 
 /**
- * A syndication mapping: one copied post on a silo and the user's own-site
- * post it syndicates.
+ * A syndication mapping: one silo copy and the user's own-site post it
+ * syndicates.
  *
  * A mapping is active while at least one claim says so. `manual` is the
  * operator's hand import and stays until the operator changes it; `discovered`
@@ -275,8 +275,8 @@ export interface TargetRecord {
  */
 export interface SyndicationMappingRecord {
   readonly id: string;
-  /** The URL of the copied post on the silo, byte-identical to what was stored. */
-  readonly siloUrl: string;
+  /** The URL of the silo copy, byte-identical to what was stored. */
+  readonly siloCopyUrl: string;
   /** The URL of the user's own-site post the copy syndicates, byte-identical. */
   readonly ownSiteUrl: string;
   readonly manual: boolean;
@@ -287,7 +287,7 @@ export interface SyndicationMappingRecord {
 
 /** One claim on a mapping. At least one of `manual` and `discovered` is true. */
 export interface NewSyndicationMapping {
-  readonly siloUrl: string;
+  readonly siloCopyUrl: string;
   readonly ownSiteUrl: string;
   readonly manual?: boolean;
   readonly discovered?: boolean;
@@ -412,12 +412,12 @@ export interface ListSyndicationMappingsOptions {
 }
 
 /**
- * One discovery reading for one own-site post. Passing an empty `siloUrls`
+ * One discovery reading for one own-site post. Passing an empty `siloCopyUrls`
  * retracts the post's discovered claims; manual claims are untouched.
  */
 export interface DiscoveredSyndicationUpdate {
   readonly ownSiteUrl: string;
-  readonly siloUrls: readonly string[];
+  readonly siloCopyUrls: readonly string[];
 }
 
 /**
@@ -651,7 +651,7 @@ export interface Repository {
 
   // Syndication mappings.
   /**
-   * Record a claim on `(siloUrl, ownSiteUrl)`. The pair is unique: a second
+   * Record a claim on `(siloCopyUrl, ownSiteUrl)`. The pair is unique: a second
    * claim (from either route) updates the one row by adding its claim, never a
    * second row. A retracted mapping is reactivated by a fresh claim.
    */
@@ -660,14 +660,14 @@ export interface Repository {
     options?: ListSyndicationMappingsOptions,
   ): Promise<SyndicationMappingRecord[]>;
   /**
-   * Replace the discovered claims for one own-site post with `siloUrls`: each
-   * listed copy is an active discovered mapping, and a previously discovered
-   * mapping for this post that is no longer listed loses only its discovered
-   * claim. Records (and manual claims) are never deleted by this.
+   * Replace the discovered claims for one own-site post with `siloCopyUrls`:
+   * each listed copy is an active discovered mapping, and a previously
+   * discovered mapping for this post that is no longer listed loses only its
+   * discovered claim. Records (and manual claims) are never deleted by this.
    */
   syncDiscoveredSyndicationMappings(
     ownSiteUrl: string,
-    siloUrls: readonly string[],
+    siloCopyUrls: readonly string[],
   ): Promise<void>;
   /** The batch form, applied atomically by one write transaction in SQLite. */
   syncDiscoveredSyndicationMappingsBatch(

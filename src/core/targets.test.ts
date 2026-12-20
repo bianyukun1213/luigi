@@ -99,7 +99,7 @@ test('a mapping from the interaction silo permalink produces its own-site post a
     siloPermalink: 'https://social.example/@alice/copy-1',
     mappings: [
       {
-        siloUrl: 'https://social.example/@alice/copy-1',
+        siloCopyUrl: 'https://social.example/@alice/copy-1',
         ownSiteUrl: 'https://own.example/posts/1',
       },
     ],
@@ -115,7 +115,7 @@ test('a mapping on a subject link URL produces its own-site post, with the link 
     {
       mappings: [
         {
-          siloUrl: 'https://social.example/@alice/copy-1',
+          siloCopyUrl: 'https://social.example/@alice/copy-1',
           ownSiteUrl: 'https://own.example/posts/1',
         },
       ],
@@ -131,7 +131,7 @@ test('merely mentioning or quoting a mapped copy in the body does not turn it in
       computeTargets([link('https://social.example/@alice/copy-1', role)], OWN, {
         mappings: [
           {
-            siloUrl: 'https://social.example/@alice/copy-1',
+            siloCopyUrl: 'https://social.example/@alice/copy-1',
             ownSiteUrl: 'https://own.example/posts/1',
           },
         ],
@@ -147,11 +147,11 @@ test('a mapping to a URL outside the configured own sites never produces a targe
     siloPermalink: 'https://social.example/@alice/copy-1',
     mappings: [
       {
-        siloUrl: 'https://social.example/@alice/copy-1',
+        siloCopyUrl: 'https://social.example/@alice/copy-1',
         ownSiteUrl: 'https://stranger.example/posts/1',
       },
       {
-        siloUrl: 'https://social.example/@alice/copy-1',
+        siloCopyUrl: 'https://social.example/@alice/copy-1',
         ownSiteUrl: 'https://blog.own.example/posts/1',
       },
     ],
@@ -174,7 +174,7 @@ test('a mapping can match through the extension canonicalizer when the URLs are 
       siloPermalink: 'https://social.example/@alice/copy-1',
       mappings: [
         {
-          siloUrl: 'https://mirror.example/statuses/copy-1',
+          siloCopyUrl: 'https://mirror.example/statuses/copy-1',
           ownSiteUrl: 'https://own.example/posts/1',
         },
       ],
@@ -190,7 +190,7 @@ test('a mapped target and a direct link to the same own-site URL resolve to one 
     siloPermalink: 'https://social.example/@alice/copy-1',
     mappings: [
       {
-        siloUrl: 'https://social.example/@alice/copy-1',
+        siloCopyUrl: 'https://social.example/@alice/copy-1',
         ownSiteUrl: 'https://own.example/posts/1',
       },
     ],
@@ -208,7 +208,7 @@ test('a mapped target ranks ahead of a secondary own-site link and an explicit r
       siloPermalink: 'https://social.example/@alice/copy-1',
       mappings: [
         {
-          siloUrl: 'https://social.example/@alice/copy-1',
+          siloCopyUrl: 'https://social.example/@alice/copy-1',
           ownSiteUrl: 'https://own.example/posts/1',
         },
       ],
@@ -228,7 +228,7 @@ test('a mapped target ranks ahead of a secondary own-site link and an explicit r
     {
       mappings: [
         {
-          siloUrl: 'https://social.example/@alice/copy-1',
+          siloCopyUrl: 'https://social.example/@alice/copy-1',
           ownSiteUrl: 'https://own.example/posts/mapped',
         },
       ],
@@ -245,7 +245,7 @@ test('a mapped target ranks ahead of a secondary own-site link and an explicit r
       siloPermalink: 'https://social.example/@alice/copy-1',
       mappings: [
         {
-          siloUrl: 'https://social.example/@alice/copy-other',
+          siloCopyUrl: 'https://social.example/@alice/copy-other',
           ownSiteUrl: 'https://own.example/posts/1',
         },
       ],

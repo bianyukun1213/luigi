@@ -178,7 +178,7 @@ test('the landing page is the Accounts tab and carries no interaction, examined,
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
   assert.ok(interaction !== undefined);
   await w.repo.upsertSyndicationMapping({
-    siloUrl: 'https://fake.example/@bob/1',
+    siloCopyUrl: 'https://fake.example/@bob/1',
     ownSiteUrl: 'https://own.example/post/1',
     manual: true,
   });
@@ -224,7 +224,7 @@ test('Interactions keeps the interaction list and examined window, Mappings keep
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
   assert.ok(interaction !== undefined);
   await w.repo.upsertSyndicationMapping({
-    siloUrl: 'https://fake.example/@bob/1',
+    siloCopyUrl: 'https://fake.example/@bob/1',
     ownSiteUrl: 'https://own.example/post/1',
     manual: true,
   });

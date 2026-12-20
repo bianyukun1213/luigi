@@ -1214,7 +1214,7 @@ token.
 
 ## Syndication mappings
 
-A syndication mapping pairs a copied post on a silo (`siloUrl`) with the
+A syndication mapping pairs a silo copy (`siloCopyUrl`) with the
 own-site post it syndicates (`ownSiteUrl`). Target computation uses the active
 mappings, so a like or boost on a mapped copy becomes a Webmention to the
 mapped own-site post even when the interaction itself links nowhere on your own
@@ -1222,14 +1222,14 @@ sites. A mapping whose `ownSiteUrl` is not on a configured own site is stored
 but never becomes a target.
 
 A manual import is a local JSON file, either an object with a `mappings` array
-or a bare array of `{ "siloUrl": "...", "ownSiteUrl": "..." }` entries; both
+or a bare array of `{ "siloCopyUrl": "...", "ownSiteUrl": "..." }` entries; both
 URLs must be absolute `http(s)` URLs:
 
 ```json
 {
   "mappings": [
     {
-      "siloUrl": "https://mastodon.example/@you/123",
+      "siloCopyUrl": "https://mastodon.example/@you/123",
       "ownSiteUrl": "https://example.com/posts/hello/"
     }
   ]

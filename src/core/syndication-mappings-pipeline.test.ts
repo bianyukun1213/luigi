@@ -31,7 +31,7 @@ const OWN_POST = 'https://own.example/posts/1';
 
 test('a like and a boost on a mapped copy target the mapped own-site post with no own-site link, and deliver it', async () => {
   const w = await walkthrough({ ownSites: ['own.example'] });
-  await w.pipeline.importSyndicationMappings([{ siloUrl: COPY, ownSiteUrl: OWN_POST }]);
+  await w.pipeline.importSyndicationMappings([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]);
   w.extension.setItems([
     item({ id: 'like-1', classified: 'like-of', siloPermalink: COPY, links: [] }),
     item({ id: 'boost-1', classified: 'repost-of', siloPermalink: COPY, links: [] }),
@@ -58,8 +58,8 @@ test('a like and a boost on a mapped copy target the mapped own-site post with n
 test('a mapping to a URL outside the configured own sites never becomes a target', async () => {
   const w = await walkthrough({ ownSites: ['own.example'] });
   await w.pipeline.importSyndicationMappings([
-    { siloUrl: COPY, ownSiteUrl: 'https://stranger.example/posts/1' },
-    { siloUrl: COPY, ownSiteUrl: 'https://blog.own.example/posts/1' },
+    { siloCopyUrl: COPY, ownSiteUrl: 'https://stranger.example/posts/1' },
+    { siloCopyUrl: COPY, ownSiteUrl: 'https://blog.own.example/posts/1' },
   ]);
   w.extension.setItems([item({ id: 'like-1', classified: 'like-of', siloPermalink: COPY, links: [] })]);
 
@@ -85,7 +85,7 @@ test('an interaction with no mapping and no own-site link still produces no targ
 
 test('manual and discovered claims for one pair are one mapping; a retracted discovered mapping stops being used while records survive', async () => {
   const w = await walkthrough({ ownSites: ['own.example'] });
-  await w.pipeline.importSyndicationMappings([{ siloUrl: COPY, ownSiteUrl: OWN_POST }]);
+  await w.pipeline.importSyndicationMappings([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]);
   await w.pipeline.syncDiscoveredSyndicationMappings(OWN_POST, [COPY]);
   let mappings = await w.repo.listSyndicationMappings();
   assert.equal(mappings.length, 1, 'the two routes resolved to one mapping');
@@ -112,7 +112,7 @@ test('manual and discovered claims for one pair are one mapping; a retracted dis
   await w.pipeline.syncDiscoveredSyndicationMappings(OWN_POST, []);
   mappings = await w.repo.listSyndicationMappings();
   assert.equal(mappings.length, 2, 'existing mapping records are not destroyed');
-  const retracted = mappings.find((mapping) => mapping.siloUrl === OTHER_COPY);
+  const retracted = mappings.find((mapping) => mapping.siloCopyUrl === OTHER_COPY);
   assert.ok(retracted !== undefined);
   assert.equal(retracted.discovered, false);
   assert.equal(retracted.manual, false);
@@ -149,7 +149,7 @@ test('a mapping imported after an interaction was recorded reaches that existing
   const page = await w.repo.findSourcePageByInteraction(interaction!.id);
   assert.ok(page !== undefined);
 
-  await w.pipeline.importSyndicationMappings([{ siloUrl: COPY, ownSiteUrl: OWN_POST }]);
+  await w.pipeline.importSyndicationMappings([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]);
 
   const targets = await w.repo.listTargets(page.id);
   assert.equal(targets.length, 1);
@@ -189,7 +189,7 @@ test('mappings persist in SQLite across a restart and map new interactions after
   const firstRepo = newRepo();
   const firstPipeline = makePipeline(firstRepo, new ScriptedTransport());
   const account = await firstPipeline.connectAccount({ extensionId: 'fake', credential: 'a-credential' });
-  await firstPipeline.importSyndicationMappings([{ siloUrl: COPY, ownSiteUrl: OWN_POST }]);
+  await firstPipeline.importSyndicationMappings([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]);
   await firstRepo.close();
 
   const restartedRepo = newRepo();

@@ -327,13 +327,14 @@ test('manual and discovered syndication mapping changes log their claim and retr
   const w = await walkthrough();
   await w.pipeline.importSyndicationMappings([
     {
-      siloUrl: 'https://fake.example/@bob/1',
+      siloCopyUrl: 'https://fake.example/@bob/1',
       ownSiteUrl: 'https://own.example/post/1',
     },
   ]);
   const claimed = one(w.logger.entries, 'syndication mapping claimed');
   assert.equal(claimed.level, 'info');
-  assert.equal(fields(claimed)['siloUrl'], 'https://fake.example/@bob/1');
+  assert.equal(fields(claimed)['siloCopyUrl'], 'https://fake.example/@bob/1');
+  assert.equal(Object.hasOwn(fields(claimed), 'siloUrl'), false);
   assert.equal(fields(claimed)['ownSiteUrl'], 'https://own.example/post/1');
   assert.equal(fields(claimed)['claim'], 'manual');
 
@@ -343,7 +344,8 @@ test('manual and discovered syndication mapping changes log their claim and retr
   const active = entriesFor(w.logger.entries, 'syndication mapping reading applied').at(-1);
   assert.ok(active !== undefined);
   assert.equal(fields(active)['ownSiteUrl'], 'https://own.example/post/2');
-  assert.deepEqual(fields(active)['siloUrls'], ['https://fake.example/@bob/2']);
+  assert.deepEqual(fields(active)['siloCopyUrls'], ['https://fake.example/@bob/2']);
+  assert.equal(Object.hasOwn(fields(active), 'siloUrls'), false);
   assert.equal(fields(active)['claim'], 'discovered');
   assert.equal(fields(active)['state'], 'active');
 

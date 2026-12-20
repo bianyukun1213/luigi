@@ -749,7 +749,7 @@ test('reopening a current version 16 database is idempotent and keeps every reco
     assert.equal((await reopened.listSiloPosts(accountId)).length, 1);
     const mappings = await reopened.listSyndicationMappings();
     assert.equal(mappings.length, 1);
-    assert.equal(mappings[0]?.siloUrl, 'https://fake.example/@alice/1');
+    assert.equal(mappings[0]?.siloCopyUrl, 'https://fake.example/@alice/1');
     assert.equal(mappings[0]?.discovered, true);
     assert.equal((await reopened.listRegistrationLedgerEntries())[0]?.registrationKey, 'zh');
 

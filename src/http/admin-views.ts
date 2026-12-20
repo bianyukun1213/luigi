@@ -171,7 +171,7 @@ export function renderMappingsPage(
   return page(
     'Syndication mappings',
     '<h1>Syndication mappings</h1>' +
-      '<p class="intro">Each mapping pairs a copied post on a silo with the own-site post it ' +
+      '<p class="intro">Each mapping pairs a silo copy with the own-site post it ' +
       'syndicates. The crawler maintains the discovered claims on its own schedule; a manual ' +
       'import stays active alongside them.</p>' +
       mappingsSummaryLine(mappings.length, active, lastDiscoveryAt) +
@@ -201,7 +201,7 @@ function renderMappingRow(mapping: SyndicationMappingRecord): string {
   return (
     `<tr class="mapping" data-mapping-id="${escapeHtml(mapping.id)}">` +
     `<td class="own-site-url"><code>${escapeHtml(mapping.ownSiteUrl)}</code></td>` +
-    `<td class="silo-url"><code>${escapeHtml(mapping.siloUrl)}</code></td>` +
+    `<td class="silo-copy-url"><code>${escapeHtml(mapping.siloCopyUrl)}</code></td>` +
     `<td class="manual-claim">${mapping.manual ? 'yes' : 'no'}</td>` +
     `<td class="discovered-claim">${mapping.discovered ? 'yes' : 'no'}</td>` +
     `<td class="updated">${timestamp(mapping.updatedAt, 'unknown')}</td>` +

@@ -1904,7 +1904,7 @@ test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-
   assert.deepEqual(
     (await service.repository.listSyndicationMappings({ activeOnly: true })).map((mapping) => [
       mapping.ownSiteUrl,
-      mapping.siloUrl,
+      mapping.siloCopyUrl,
     ]),
     [[site.permalink, COPY_1]],
   );

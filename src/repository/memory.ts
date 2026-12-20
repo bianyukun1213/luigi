@@ -614,15 +614,15 @@ export class InMemoryRepository implements Repository {
     const discovered = mapping.discovered === true;
     if (!manual && !discovered) {
       throw new Error(
-        `a syndication mapping must be claimed manually or by discovery: ${mapping.siloUrl} -> ${mapping.ownSiteUrl}`,
+        `a syndication mapping must be claimed manually or by discovery: ${mapping.siloCopyUrl} -> ${mapping.ownSiteUrl}`,
       );
     }
-    const key = mapping.siloUrl + SEP + mapping.ownSiteUrl;
+    const key = mapping.siloCopyUrl + SEP + mapping.ownSiteUrl;
     const existingId = this.#syndicationMappingByPair.get(key);
     if (existingId !== undefined) {
       const existing = this.#syndicationMappings.get(existingId);
       if (existing === undefined) {
-        throw new Error(`syndication mapping index is inconsistent for ${mapping.siloUrl}`);
+        throw new Error(`syndication mapping index is inconsistent for ${mapping.siloCopyUrl}`);
       }
       const next: SyndicationMappingRecord = {
         ...existing,
@@ -636,7 +636,7 @@ export class InMemoryRepository implements Repository {
     const now = this.#clock.now();
     const record: SyndicationMappingRecord = {
       id: this.#newId(),
-      siloUrl: mapping.siloUrl,
+      siloCopyUrl: mapping.siloCopyUrl,
       ownSiteUrl: mapping.ownSiteUrl,
       manual,
       discovered,
@@ -658,42 +658,42 @@ export class InMemoryRepository implements Repository {
 
   async syncDiscoveredSyndicationMappings(
     ownSiteUrl: string,
-    siloUrls: readonly string[],
+    siloCopyUrls: readonly string[],
   ): Promise<void> {
-    this.#syncDiscoveredMappings(ownSiteUrl, siloUrls);
+    this.#syncDiscoveredMappings(ownSiteUrl, siloCopyUrls);
   }
 
   async syncDiscoveredSyndicationMappingsBatch(
     updates: readonly DiscoveredSyndicationUpdate[],
   ): Promise<void> {
     for (const update of updates) {
-      this.#syncDiscoveredMappings(update.ownSiteUrl, update.siloUrls);
+      this.#syncDiscoveredMappings(update.ownSiteUrl, update.siloCopyUrls);
     }
   }
 
-  #syncDiscoveredMappings(ownSiteUrl: string, siloUrls: readonly string[]): void {
-    const wanted = [...new Set(siloUrls)];
+  #syncDiscoveredMappings(ownSiteUrl: string, siloCopyUrls: readonly string[]): void {
+    const wanted = [...new Set(siloCopyUrls)];
     const wantedSet = new Set(wanted);
     const now = this.#clock.now();
     const forPost = [...this.#syndicationMappings.values()].filter(
       (mapping) => mapping.ownSiteUrl === ownSiteUrl,
     );
-    const present = new Set(forPost.map((mapping) => mapping.siloUrl));
+    const present = new Set(forPost.map((mapping) => mapping.siloCopyUrl));
 
     // Compute every change before committing any, so a failure leaves no
     // partial discovery read in the in-memory store either.
     const updates: SyndicationMappingRecord[] = [];
     for (const mapping of forPost) {
-      const discovered = wantedSet.has(mapping.siloUrl);
+      const discovered = wantedSet.has(mapping.siloCopyUrl);
       if (mapping.discovered !== discovered) {
         updates.push({ ...mapping, discovered, updatedAt: now });
       }
     }
     const additions: SyndicationMappingRecord[] = wanted
-      .filter((siloUrl) => !present.has(siloUrl))
-      .map((siloUrl) => ({
+      .filter((siloCopyUrl) => !present.has(siloCopyUrl))
+      .map((siloCopyUrl) => ({
         id: this.#newId(),
-        siloUrl,
+        siloCopyUrl,
         ownSiteUrl,
         manual: false,
         discovered: true,
@@ -706,7 +706,7 @@ export class InMemoryRepository implements Repository {
     }
     for (const record of additions) {
       this.#syndicationMappings.set(record.id, record);
-      this.#syndicationMappingByPair.set(record.siloUrl + SEP + record.ownSiteUrl, record.id);
+      this.#syndicationMappingByPair.set(record.siloCopyUrl + SEP + record.ownSiteUrl, record.id);
     }
   }
 

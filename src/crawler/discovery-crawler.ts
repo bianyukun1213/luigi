@@ -90,7 +90,7 @@ type FetchedDocument =
   | { readonly kind: 'failed'; readonly url: string };
 
 interface PendingUpdate extends DiscoveredSyndicationUpdate {
-  readonly siloUrls: readonly string[];
+  readonly siloCopyUrls: readonly string[];
 }
 
 export class DiscoveryCrawler {
@@ -162,10 +162,10 @@ export class DiscoveryCrawler {
       if (!visitedDocuments.has(url) && !feedQueue.includes(url)) feedQueue.push(url);
     };
 
-    const setUpdate = (ownSiteUrl: string, siloUrls: readonly string[]): void => {
+    const setUpdate = (ownSiteUrl: string, siloCopyUrls: readonly string[]): void => {
       pendingUpdates.set(ownSiteUrl, {
         ownSiteUrl,
-        siloUrls: [...new Set(siloUrls)],
+        siloCopyUrls: [...new Set(siloCopyUrls)],
       });
     };
 
@@ -185,7 +185,7 @@ export class DiscoveryCrawler {
       if (updates.length === 0 && crawled.length === 0) return;
       if (updates.length > 0) {
         await this.#pipeline.syncDiscoveredSyndicationMappingsBatch(updates);
-        mappingsSeen += updates.reduce((count, update) => count + update.siloUrls.length, 0);
+        mappingsSeen += updates.reduce((count, update) => count + update.siloCopyUrls.length, 0);
       }
       if (crawled.length > 0) {
         await this.#repository.recordCrawledPages(crawled);
@@ -278,16 +278,16 @@ export class DiscoveryCrawler {
       if (fetched.kind === 'failed') return;
       permalinksFetched += 1;
 
-      let siloUrls: string[] = [];
+      let siloCopyUrls: string[] = [];
       if (fetched.kind === 'ok') {
         const parsed = await parseDocument(fetched, permalink);
         if (parsed === undefined) return;
-        siloUrls = cleanSyndicationUrls(parsed.syndicationUrls);
+        siloCopyUrls = cleanSyndicationUrls(parsed.syndicationUrls);
       }
-      setUpdate(permalink, siloUrls);
+      setUpdate(permalink, siloCopyUrls);
       markPage({
         ownSiteUrl: permalink,
-        hasSyndication: siloUrls.length > 0,
+        hasSyndication: siloCopyUrls.length > 0,
         ...(feedVersion === undefined ? {} : { feedVersion }),
         lastExaminedAt: examinedAt,
       });
