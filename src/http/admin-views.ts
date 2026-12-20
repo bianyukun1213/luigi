@@ -57,6 +57,9 @@ export interface AdminInteractionView {
   readonly targets: readonly TargetRecord[];
 }
 
+/** Which recorded interactions the Interactions list shows. */
+export type InteractionScope = 'default' | 'all';
+
 /** One examined item that produced no Webmention, with the account it came from. */
 export interface AdminExaminedView {
   readonly item: ExaminedItem;
@@ -118,9 +121,9 @@ const LOCAL_TIME_SCRIPT = [
   '})();',
 ].join('\n');
 
-/** The phrase shown for a propagatable interaction whose links matched no own site. */
+/** The waiting wording for a recorded interaction that has no own-site target yet. */
 export const NO_TARGETS_EXPLANATION =
-  'This interaction was examined, but it produced no Webmention: no target matched the configured own sites.';
+  'No own-site target yet; no source page has been created.';
 
 /** The path of one interaction view. */
 export function interactionPath(interactionId: string, adminRoot = '/admin'): string {
@@ -480,12 +483,28 @@ export function renderInteractionsPage(
   interactions: readonly AdminInteractionView[],
   examined: readonly AdminExaminedView[],
   adminRoot = '/admin',
+  scope: InteractionScope = 'default',
 ): string {
+  const scopeNavigation =
+    '<nav class="interaction-scope" aria-label="Interaction scope">' +
+    filterLink(
+      'Own-site interactions',
+      `${adminRoot}/interactions`,
+      scope === 'default',
+    ) +
+    ' ' +
+    filterLink(
+      'All interactions',
+      `${adminRoot}/interactions?scope=all`,
+      scope === 'all',
+    ) +
+    '</nav>';
   return page(
     'Interactions',
     '<h1>Interactions and deliveries</h1>' +
       '<p class="intro">Read-only view of what <code>luigi</code> examined and delivered. ' +
       'Open an interaction to see each target and resend a failed or errored delivery.</p>' +
+      scopeNavigation +
       interactionsTable(interactions, adminRoot) +
       '<h2>Examined without a Webmention</h2>' +
       '<p class="intro">A recent, process-local window of interactions <code>luigi</code> examined ' +
