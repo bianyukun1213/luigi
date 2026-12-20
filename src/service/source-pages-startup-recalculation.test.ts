@@ -235,6 +235,13 @@ test('editing ownSites in the configuration file changes nothing while running a
   writeConfig(['own.example']);
 
   const extension = fakeExtension({ id: 'fake', items: [] });
+  const laterItem = item({
+    id: 'later-like',
+    classified: 'like-of',
+    siloPermalink: 'https://fake.example/@alice/later-like',
+    links: [link(`${LATER}/posts/1`)],
+    body: 'Targetless with the original own-site set.',
+  });
   const registry = registryFor(extension);
   const env = serviceEnvironment('old-token');
   const clock = new FakeClock('2026-01-01T00:00:00.000Z');
@@ -260,15 +267,7 @@ test('editing ownSites in the configuration file changes nothing while running a
       extensionId: 'fake',
       credential: 'a-credential',
     });
-    extension.setItems([
-      item({
-        id: 'later-like',
-        classified: 'like-of',
-        siloPermalink: 'https://fake.example/@alice/later-like',
-        links: [link(`${LATER}/posts/1`)],
-        body: 'Targetless with the original own-site set.',
-      }),
-    ]);
+    extension.setItems([laterItem]);
     const initial = await first.pipeline.recordPoll(account.id);
     assert.equal(initial.created, 1);
     assert.deepEqual(initial.sourcePagesMinted, []);
@@ -292,8 +291,10 @@ test('editing ownSites in the configuration file changes nothing while running a
   }
 
   // The next start has no fresh silo item to observe: only startup
-  // recalculation can promote the stored targetless interaction.
-  extension.setItems([]);
+  // recalculation can promote the stored targetless interaction. The
+  // extension still serves the item for the availability check, but no poll
+  // observes it.
+  extension.setItems([laterItem]);
 
   // The next start reads the edited file and recalculates before its loops run.
   const waits2 = recordingWait();

@@ -1,0 +1,327 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import type { ItemAvailability } from '../extension/interface.ts';
+import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
+import { fakeExtension } from '../fixtures/fake-extension.ts';
+import { countingIds, item, link } from '../fixtures/harness.ts';
+import { authHeaders, runningService } from '../fixtures/running-service.ts';
+import { stubFetch } from '../fixtures/test-doubles.ts';
+import {
+  GONE_EXPLANATION,
+  NO_TARGETS_EXPLANATION,
+} from '../http/admin-views.ts';
+
+/**
+ * Ticket 23 at the running-service seam: real loopback HTTP, fresh SQLite, a
+ * fixture extension with scripted item availability and the scripted transport.
+ * Mapping and startup promotions check the single item before minting a page;
+ * a deleted subject becomes a persisted gone interaction with explicit admin
+ * wording, visible only in the all-interactions view.
+ */
+
+const COPY = 'https://fake.example/@alice/copy-1';
+const OWN_POST = 'https://own.example/posts/1';
+const LATER = 'https://later.example';
+const LATER_POST = `${LATER}/posts/1`;
+
+function fetchItemCalls(extension: FakeExtension): number {
+  return extension.log.calls.filter((call) => call.method === 'fetchItem').length;
+}
+
+function interactionRow(html: string, interactionId: string): string {
+  const row = new RegExp(
+    `<tr class="interaction" data-interaction-id="${interactionId}">[\\s\\S]*?</tr>`,
+  ).exec(html);
+  assert.ok(row !== null, `the interaction row for ${interactionId} is present`);
+  return row[0];
+}
+
+async function adminHtml(base: string, cookie: string, path: string): Promise<string> {
+  const response = await fetch(`${base}${path}`, { headers: { cookie } });
+  assert.equal(response.status, 200, `${path} is served with the admin cookie`);
+  assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
+  return await response.text();
+}
+
+test('a mapping-triggered promotion whose single-item fetch reports deleted persists gone across restart, sends nothing, lists only in the all-interactions view and shows explicit gone wording in detail', async (t) => {
+  const like = item({
+    id: 'gone-like',
+    classified: 'like-of',
+    author: '@bob@fake.example',
+    nativeId: 'bob-native',
+    siloPermalink: COPY,
+    links: [],
+    body: 'A targetless like whose silo subject is deleted before a mapping arrives.',
+  });
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [],
+    availability: (id): ItemAvailability<FakeItem> =>
+      id === 'gone-like' ? { kind: 'deleted' } : { kind: 'unavailable' },
+  });
+  const fixture = runningService(t, {
+    prefix: 'luigi-gone-service-',
+    dormant: true,
+    extension,
+    service: { mintOpaqueId: countingIds('opaque'), fetch: stubFetch() },
+  });
+
+  const first = await fixture.start();
+  const firstRepository = first.service.repository;
+  const account = await first.service.pipeline.connectAccount({
+    extensionId: 'fake',
+    credential: 'a-credential',
+  });
+  extension.setItems([like]);
+  const initial = await first.service.pipeline.recordPoll(account.id);
+  assert.equal(initial.created, 1);
+  assert.deepEqual(initial.sourcePagesMinted, []);
+  assert.equal(first.transport.requests.length, 0);
+  assert.equal(fetchItemCalls(extension), 0, 'polling a fresh item makes no availability call');
+
+  const imported = await fetch(`${first.base}/admin/api/mappings/import`, {
+    method: 'POST',
+    headers: authHeaders({ 'content-type': 'application/json' }),
+    body: JSON.stringify({ mappings: [{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }] }),
+  });
+  assert.equal(imported.status, 200);
+  const importedBody = (await imported.json()) as { imported: number };
+  assert.equal(importedBody.imported, 1);
+  assert.equal(fetchItemCalls(extension), 1, 'the mapping promotion asked the extension for the single item');
+
+  const interaction = await firstRepository.findInteractionBySiloItem(account.id, 'gone-like');
+  assert.ok(interaction !== undefined);
+  assert.ok(interaction.goneAt !== undefined, 'the deleted result persisted the gone state');
+  assert.equal(await firstRepository.findSourcePageByInteraction(interaction.id), undefined);
+  assert.equal(await firstRepository.findSourcePageByOpaqueId('opaque-1'), undefined);
+  assert.deepEqual(await firstRepository.listPendingDeliveryTargets(), []);
+  assert.equal(first.transport.requests.length, 0, 'a gone interaction sends no Webmention');
+  const goneAt = interaction.goneAt;
+
+  const defaultHtml = await adminHtml(first.base, first.cookie, '/admin/interactions');
+  assert.equal(defaultHtml.includes(`data-interaction-id="${interaction.id}"`), false);
+  assert.match(defaultHtml, /<h2>Examined without a Webmention<\/h2>/);
+  assert.equal(defaultHtml.includes(GONE_EXPLANATION), false);
+
+  const allHtml = await adminHtml(first.base, first.cookie, '/admin/interactions?scope=all');
+  const row = interactionRow(allHtml, interaction.id);
+  assert.ok(row.includes(GONE_EXPLANATION), 'the all-interactions row uses explicit gone wording');
+  assert.equal(row.includes(NO_TARGETS_EXPLANATION), false, 'the gone row never uses the waiting wording');
+  assert.match(allHtml, /<h2>Examined without a Webmention<\/h2>/);
+  const detailLink = new RegExp(
+    `data-interaction-id="${interaction.id}">[\\s\\S]*?<a href="([^"]+)"`,
+  ).exec(allHtml);
+  assert.ok(detailLink !== null);
+  const detailPath = detailLink[1] ?? '';
+  assert.equal(detailPath, `/admin/interactions/${interaction.id}`);
+
+  const detailHtml = await adminHtml(first.base, first.cookie, detailPath);
+  assert.ok(detailHtml.includes(GONE_EXPLANATION), 'the detail shows the explicit gone state');
+  assert.equal(detailHtml.includes(NO_TARGETS_EXPLANATION), false, 'gone detail never uses the waiting wording');
+  assert.ok(detailHtml.includes('No source page has been minted for this item.'));
+  assert.equal(detailHtml.includes('Source page:'), false);
+  assert.ok(detailHtml.includes('gone-like'));
+  assert.equal((await fetch(`${first.base}/i/opaque-1`)).status, 404, 'no public URL was ever minted');
+
+  await first.service.stop();
+
+  const second = await fixture.start();
+  const secondRepository = second.service.repository;
+  const reopened = await secondRepository.getInteraction(interaction.id);
+  assert.equal(reopened?.goneAt?.getTime(), goneAt.getTime(), 'reopening SQLite preserves gone');
+  assert.equal(await secondRepository.findSourcePageByInteraction(interaction.id), undefined);
+  assert.deepEqual(await secondRepository.listPendingDeliveryTargets(), []);
+  assert.equal(second.transport.requests.length, 0);
+  assert.equal(
+    fetchItemCalls(extension),
+    1,
+    'startup recalculation skips the gone interaction without another availability fetch',
+  );
+  const allAfterRestart = await adminHtml(second.base, second.cookie, '/admin/interactions?scope=all');
+  assert.ok(interactionRow(allAfterRestart, interaction.id).includes(GONE_EXPLANATION));
+  const defaultAfterRestart = await adminHtml(second.base, second.cookie, '/admin/interactions');
+  assert.equal(defaultAfterRestart.includes(`data-interaction-id="${interaction.id}"`), false);
+});
+
+test('a startup-triggered promotion calls the single item, defers on temporary unavailability, promotes and delivers on the next recalculation, and keeps the existing tombstone behavior for an existing page', async (t) => {
+  const laterLike = item({
+    id: 'later-like',
+    classified: 'like-of',
+    author: '@bob@fake.example',
+    nativeId: 'bob-native',
+    siloPermalink: 'https://fake.example/@alice/later-like',
+    links: [link(LATER_POST)],
+    body: 'A targetless like that becomes targetable when ownSites expands.',
+  });
+  let mode: 'ok' | 'unavailable' | 'deleted' = 'ok';
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [],
+    availability: (id): ItemAvailability<FakeItem> => {
+      if (id !== 'later-like') return { kind: 'deleted' };
+      if (mode === 'deleted') return { kind: 'deleted' };
+      if (mode === 'unavailable') return { kind: 'unavailable' };
+      return { kind: 'ok', item: laterLike };
+    },
+  });
+  const fixture = runningService(t, {
+    prefix: 'luigi-startup-gone-service-',
+    dormant: true,
+    extension,
+    service: { mintOpaqueId: countingIds('opaque'), fetch: stubFetch() },
+  });
+
+  const first = await fixture.start();
+  const account = await first.service.pipeline.connectAccount({
+    extensionId: 'fake',
+    credential: 'a-credential',
+  });
+  extension.setItems([laterLike]);
+  const initial = await first.service.pipeline.recordPoll(account.id);
+  assert.equal(initial.created, 1);
+  assert.deepEqual(initial.sourcePagesMinted, []);
+  assert.equal(fetchItemCalls(extension), 0);
+  // No fresh observation supplies the item after the restart: the mapping and
+  // startup recalculation paths are the ones under test.
+  extension.setItems([]);
+  await first.service.stop();
+
+  // The extended own-site set makes the stored interaction targetable on
+  // startup, but the silo is temporarily unavailable.
+  mode = 'unavailable';
+  const second = await fixture.start({
+    config: { ownSites: ['own.example', 'later.example'] },
+  });
+  const secondRepository = second.service.repository;
+  assert.equal(fetchItemCalls(extension), 1, 'startup recalculation asked for the single item');
+  const waiting = await secondRepository.findInteractionBySiloItem(account.id, 'later-like');
+  assert.ok(waiting !== undefined);
+  assert.equal(waiting.goneAt, undefined, 'temporary unavailability does not mark gone');
+  assert.equal(await secondRepository.findSourcePageByInteraction(waiting.id), undefined);
+  assert.deepEqual(await secondRepository.listPendingDeliveryTargets(), []);
+  assert.equal(second.transport.requests.length, 0);
+  const waitingAll = await adminHtml(second.base, second.cookie, '/admin/interactions?scope=all');
+  const waitingRow = interactionRow(waitingAll, waiting.id);
+  assert.ok(waitingRow.includes(NO_TARGETS_EXPLANATION), 'the deferred interaction stays waiting');
+  assert.equal(waitingRow.includes(GONE_EXPLANATION), false);
+  const waitingDefault = await adminHtml(second.base, second.cookie, '/admin/interactions');
+  assert.equal(waitingDefault.includes(`data-interaction-id="${waiting.id}"`), false);
+
+  // The next recalculation may promote it.
+  mode = 'ok';
+  await second.service.pipeline.recalculateTargetsForRecordedInteractions();
+  assert.equal(fetchItemCalls(extension), 2);
+  const promoted = await secondRepository.findInteractionBySiloItem(account.id, 'later-like');
+  assert.ok(promoted !== undefined);
+  assert.equal(promoted.goneAt, undefined);
+  const page = await secondRepository.findSourcePageByInteraction(promoted.id);
+  assert.ok(page !== undefined);
+  assert.equal(page.state, 'live');
+  assert.equal(page.opaqueId, 'opaque-1');
+  assert.deepEqual(
+    (await secondRepository.listTargets(page.id)).map((target) => [
+      target.targetUrl,
+      target.state,
+      target.attempts,
+    ]),
+    [[LATER_POST, 'unsent', 0]],
+  );
+  assert.equal(second.transport.requests.length, 0, 'recalculation leaves delivery to the normal loop');
+
+  await second.service.pipeline.deliverPending();
+  assert.deepEqual(
+    second.transport.requests.map((request) => [request.source, request.target]),
+    [[`https://public.example/i/opaque-1`, LATER_POST]],
+  );
+  assert.deepEqual(
+    (await secondRepository.listTargets(page.id)).map((target) => [
+      target.targetUrl,
+      target.state,
+      target.attempts,
+    ]),
+    [[LATER_POST, 'sent', 1]],
+  );
+  const sentTarget = (await secondRepository.listTargets(page.id))[0];
+  assert.ok(sentTarget !== undefined);
+  const served = await fetch(`${second.base}/i/opaque-1`);
+  assert.equal(served.status, 200);
+  assert.ok((await served.text()).includes(LATER_POST));
+  const promotedDefault = await adminHtml(second.base, second.cookie, '/admin/interactions');
+  assert.match(interactionRow(promotedDefault, promoted.id), /<span class="target-count">1 target<\/span>/);
+  assert.equal(promotedDefault.includes(GONE_EXPLANATION), false);
+
+  // Once a page exists, deleting its subject still tombstones it and
+  // re-notifies every target that was ever attempted.
+  mode = 'deleted';
+  const requestsBeforeDelete = second.transport.requests.length;
+  const fetchBeforeDelete = fetchItemCalls(extension);
+  const gonePage = await fetch(`${second.base}/i/opaque-1`);
+  assert.equal(gonePage.status, 410);
+  assert.equal(fetchItemCalls(extension), fetchBeforeDelete + 1);
+  const tombstoned = await secondRepository.getSourcePage(page.id);
+  assert.equal(tombstoned?.state, 'tombstone');
+  assert.equal(tombstoned?.opaqueId, page.opaqueId);
+  const targetsAfterDelete = await secondRepository.listTargets(page.id);
+  assert.deepEqual(
+    targetsAfterDelete.map((target) => [target.id, target.targetUrl, target.state, target.attempts]),
+    [[sentTarget.id, LATER_POST, 'sent', 2]],
+    'the existing target row stays and is notified again',
+  );
+  assert.equal(second.transport.requests.length, requestsBeforeDelete + 1);
+  assert.equal(second.transport.requests.at(-1)?.target, LATER_POST);
+});
+
+test('a startup-triggered promotion whose single-item fetch reports deleted becomes gone without a page, target or delivery and stays gone on the next start', async (t) => {
+  const laterLike = item({
+    id: 'later-like',
+    classified: 'like-of',
+    siloPermalink: 'https://fake.example/@alice/later-like',
+    links: [link(LATER_POST)],
+    body: 'A targetless like deleted before the own-site set expands.',
+  });
+  const extension = fakeExtension({ id: 'fake', items: [] });
+  const fixture = runningService(t, {
+    prefix: 'luigi-startup-deleted-service-',
+    dormant: true,
+    extension,
+    service: { mintOpaqueId: countingIds('opaque'), fetch: stubFetch() },
+  });
+
+  const first = await fixture.start();
+  const account = await first.service.pipeline.connectAccount({
+    extensionId: 'fake',
+    credential: 'a-credential',
+  });
+  extension.setItems([laterLike]);
+  await first.service.pipeline.recordPoll(account.id);
+  await first.service.stop();
+
+  extension.setItems([]);
+  const second = await fixture.start({
+    config: { ownSites: ['own.example', 'later.example'] },
+  });
+  const secondRepository = second.service.repository;
+  assert.equal(fetchItemCalls(extension), 1);
+  const interaction = await secondRepository.findInteractionBySiloItem(account.id, 'later-like');
+  assert.ok(interaction !== undefined);
+  assert.ok(interaction.goneAt !== undefined, 'startup promotion persisted the deleted subject as gone');
+  const goneAt = interaction.goneAt;
+  assert.equal(await secondRepository.findSourcePageByInteraction(interaction.id), undefined);
+  assert.equal(await secondRepository.findSourcePageByOpaqueId('opaque-1'), undefined);
+  assert.deepEqual(await secondRepository.listPendingDeliveryTargets(), []);
+  assert.equal(second.transport.requests.length, 0);
+  const allHtml = await adminHtml(second.base, second.cookie, '/admin/interactions?scope=all');
+  assert.ok(interactionRow(allHtml, interaction.id).includes(GONE_EXPLANATION));
+  await second.service.stop();
+
+  const third = await fixture.start({
+    config: { ownSites: ['own.example', 'later.example'] },
+  });
+  assert.equal(fetchItemCalls(extension), 1, 'a gone interaction is never availability-checked again');
+  const thirdRepository = third.service.repository;
+  const reopened = await thirdRepository.getInteraction(interaction.id);
+  assert.equal(reopened?.goneAt?.getTime(), goneAt.getTime());
+  assert.equal(await thirdRepository.findSourcePageByInteraction(interaction.id), undefined);
+  assert.equal(third.transport.requests.length, 0);
+});

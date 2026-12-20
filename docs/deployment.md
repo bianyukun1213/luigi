@@ -1179,6 +1179,14 @@ source page, public URL, target row or delivery. The first target creates the
 live page and all of its first target rows in one atomic write. From then on the
 URL is permanent and never changes or redirects; removing a link or retracting a
 mapping later leaves the page and its target rows in place.
+When a mapping or startup recalculation would promote a targetless interaction
+without a fresh silo observation, an extension that supports single-item fetch
+is asked for the item first. A deleted result records a gone interaction with
+no source page, public URL, target row or delivery; later recalculations skip
+it. A temporarily unavailable result defers promotion to the next
+recalculation, while an extension without single-item fetch proceeds from the
+stored interaction data. A fresh observation or edit already carries the item
+and skips that availability check.
 A served page carries a strong `ETag`; a conditional request with a matching
 validator gets `304`. Editing an interaction updates the page and
 re-notifies every target row it ever had, including a target the edit stopped
@@ -1204,9 +1212,15 @@ existing add and per-row remove forms carry the canonical wildcard scope like
 any other row. A submitted wildcard scope for another extension re-renders the
 page as an HTML `400` naming the problem and writes nothing.
 
-`<admin root>/interactions` lists what `luigi` examined and delivered, and each
-interaction's view shows every target with its delivery state, attempts, last
-reason or error, status code, and endpoint. The view distinguishes a missing
+`<admin root>/interactions` defaults to recorded interactions with at least one
+target row. The stateless `?scope=all` view lists every recorded interaction,
+including targetless and gone ones; the Examined without a Webmention table is
+visible in both views. A zero-target interaction shows the waiting wording
+"No own-site target yet; no source page has been created." A gone interaction
+shows its explicit deleted-before-page wording in the all-interactions list
+and its detail page. Each interaction's view shows every target with its
+delivery state, attempts, last reason or error, status code, and endpoint. The
+view distinguishes a missing
 Webmention endpoint, a rejection by the receiver, and temporary unreachability,
 and explains interactions that produced no Webmention. Interactions refused
 before a record is made are shown in a recent, process-local explanation window
@@ -1398,6 +1412,11 @@ The operational events are:
   A source page logs `source page minted` when its first target creates it and
   `source page tombstoned`, with the interaction, opaque id, public `sourceUrl`,
   and previous/current state. A targetless interaction logs no mint. A new
+  targetless interaction found deleted during a mapping or startup promotion
+  logs `interaction marked gone` with the interaction, account, extension,
+  `siloItemId`, previous state `targetless`, state `gone` and the reason; a
+  promotion deferred by an unavailable or failed availability check logs a
+  `warn` event. A new
   target logs `target created`; a target made due again logs `target queued for
   redelivery` with `previousState`, `state: "unsent"`, target id, source page,
   and `cause` (`interaction edited`, `subject deleted`, or `manual resend`).
