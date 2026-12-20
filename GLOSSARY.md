@@ -19,7 +19,13 @@ _Avoid_: landing page, source document
 _Avoid_: page reload, re-render, page refresh
 
 **target**: The URL a Webmention is sent *to*. Always a URL on one of the **user**'s **own sites**.
-_Avoid_: destination, endpoint, recipient
+_Avoid_: destination, link destination, endpoint, recipient
+
+**link wrapper**: A silo-published URL whose destination is carried inside it, such as a Telegram Instant View link. `luigi` reads its destination from the URL itself, with no network request. The wrapper is not itself a **target**.
+_Avoid_: encoded link, redirect link, unwrapped URL
+
+**link destination**: The URL a **link wrapper** names, before own-site matching. It may be on any site; it becomes a **target** only when it is on one of the **user**'s **own sites**.
+_Avoid_: target, resolved target, unwrapped target
 
 **endpoint**: The URL a receiver advertises for accepting Webmentions. `luigi`'s own listening URL is an **inbound endpoint**.
 _Avoid_: webmention server, API base URL
