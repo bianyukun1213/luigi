@@ -8,8 +8,10 @@ import type { TelegramCommandMessages } from './command-messages.ts';
  */
 export const EXAMPLE_COMMAND_MESSAGES: TelegramCommandMessages = {
   default: {
-    menuDescription:
-      'Use /webmention off or /webmention on to control Webmentions for your comments.',
+    menuDescriptions: {
+      webmentionOff: 'Stop sending Webmentions for your comments.',
+      webmentionOn: 'Start sending Webmentions for your comments again.',
+    },
     replies: {
       webmentionDisabled: 'Webmentions are now off for your comments.',
       webmentionAlreadyDisabled: 'Webmentions are already off for your comments.',

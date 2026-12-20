@@ -257,7 +257,7 @@ export interface TelegramExtensionOptions {
   /**
    * Required operator-configured command text: the `default` language block
    * and any optional two-letter language blocks. Each block supplies its menu
-   * description and all four confirmation replies. No wording is built into
+   * descriptions and all four confirmation replies. No wording is built into
    * this extension.
    */
   readonly commandMessages: TelegramCommandMessages;
@@ -701,7 +701,14 @@ export function telegramExtension(
           throw new SiloError(`Telegram command menu language "${key}" is not configured`, 400);
         }
         const commands = JSON.stringify([
-          { command: 'webmention', description: block.menuDescription },
+          {
+            command: 'webmention_off',
+            description: block.menuDescriptions.webmentionOff,
+          },
+          {
+            command: 'webmention_on',
+            description: block.menuDescriptions.webmentionOn,
+          },
         ]);
         const params: Record<string, string | number> = { scope, commands };
         if (key !== 'default') params['language_code'] = key;
@@ -1014,28 +1021,38 @@ function telegramCommandTokens(text: string): readonly string[] {
   return trimmed === '' ? [] : trimmed.split(/\s+/);
 }
 
+const TELEGRAM_COMMAND_VERBS: ReadonlyArray<{
+  readonly command: string;
+  readonly verb: 'off' | 'on';
+}> = [
+  { command: '/webmention_off', verb: 'off' },
+  { command: '/webmention_on', verb: 'on' },
+];
+
 function commandTokenMayCarryBotUsername(token: string): boolean {
   const lowered = asciiLowercase(token);
-  return lowered.startsWith('/webmention@') && lowered.length > '/webmention@'.length;
+  return TELEGRAM_COMMAND_VERBS.some(
+    (entry) =>
+      lowered.startsWith(`${entry.command}@`) && lowered.length > entry.command.length + 1,
+  );
 }
 
 function recognizedTelegramCommandVerb(
   tokens: readonly string[],
   botUsername: string | undefined,
 ): 'off' | 'on' | undefined {
-  if (tokens.length !== 2) return undefined;
+  if (tokens.length !== 1) return undefined;
   const commandToken = tokens[0] ?? '';
   const loweredCommand = asciiLowercase(commandToken);
-  if (loweredCommand !== '/webmention') {
-    if (!loweredCommand.startsWith('/webmention@')) return undefined;
-    const suffix = commandToken.slice('/webmention@'.length);
-    if (suffix === '') return undefined;
-    if (botUsername === undefined) return undefined;
-    if (asciiLowercase(suffix) !== asciiLowercase(botUsername)) return undefined;
+  for (const entry of TELEGRAM_COMMAND_VERBS) {
+    if (loweredCommand === entry.command) return entry.verb;
+    if (!loweredCommand.startsWith(`${entry.command}@`)) continue;
+    const suffix = commandToken.slice(entry.command.length + 1);
+    if (suffix === '') continue;
+    if (botUsername === undefined) continue;
+    if (asciiLowercase(suffix) !== asciiLowercase(botUsername)) continue;
+    return entry.verb;
   }
-  const argument = asciiLowercase(tokens[1] ?? '');
-  if (argument === 'off') return 'off';
-  if (argument === 'on') return 'on';
   return undefined;
 }
 
@@ -1045,7 +1062,9 @@ async function telegramCommandRequest(
 ): Promise<AccountControlRequest | undefined> {
   if (!isEligibleCommandMessage(message)) return undefined;
   const tokens = telegramCommandTokens(message.text);
-  if (tokens.length === 0) return undefined;
+  // Only a single command token can carry a bot username suffix. Everything
+  // else is invalid regardless of the suffix, so no `getMe` lookup is wasted.
+  if (tokens.length !== 1) return undefined;
   const needsUsername = commandTokenMayCarryBotUsername(tokens[0] ?? '');
   const username = needsUsername ? await botUsername() : undefined;
   const verb = recognizedTelegramCommandVerb(tokens, username);
