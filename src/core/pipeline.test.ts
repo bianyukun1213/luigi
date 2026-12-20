@@ -872,13 +872,13 @@ test('a configured-reply stream entry is written back at its stream position, ne
     w.logger.entries.filter((entry) => entry.message === 'account control event applied'),
     [],
   );
-  const applied = one(w.logger.entries, 'configured reply event applied');
-  assert.equal(applied.level, 'info');
-  const appliedFields = fields(applied);
-  assert.equal(appliedFields['authorIdentity'], '@bob@fake.example');
-  assert.equal(appliedFields['replyKind'], 'greeting');
-  assert.equal(appliedFields['extensionId'], 'fake');
-  assert.equal(appliedFields['siloAccountId'], w.account.id);
+  const receivedLog = one(w.logger.entries, 'configured reply event received');
+  assert.equal(receivedLog.level, 'info');
+  const receivedFields = fields(receivedLog);
+  assert.equal(receivedFields['authorIdentity'], '@bob@fake.example');
+  assert.equal(receivedFields['replyKind'], 'greeting');
+  assert.equal(receivedFields['extensionId'], 'fake');
+  assert.equal(receivedFields['siloAccountId'], w.account.id);
 });
 
 test('a configured reply without an extension write-back warns and is consumed without blocking later items', async () => {
@@ -905,6 +905,11 @@ test('a configured reply without an extension write-back warns and is consumed w
   assert.equal(warningFields['extensionId'], 'fake');
   assert.equal(warningFields['authorIdentity'], '@bob@fake.example');
   assert.equal(warningFields['replyKind'], 'greeting');
+  assert.equal(
+    w.logger.entries.filter((entry) => entry.message === 'configured reply event received').length,
+    1,
+    'the unsupported reply is still logged as received',
+  );
 });
 
 test('a thrown configured-reply write-back is caught, logged with metadata only, and later stream elements continue', async () => {
@@ -936,6 +941,11 @@ test('a thrown configured-reply write-back is caught, logged with metadata only,
   assert.equal(warningFields['replyKind'], 'greeting');
   assert.equal('error' in warningFields, false, 'the core logs no extension-owned error text');
   assert.equal(JSON.stringify(w.logger.entries).includes('PRIVATE-REPLY-DIAGNOSTIC'), false);
+  assert.equal(
+    w.logger.entries.filter((entry) => entry.message === 'configured reply event received').length,
+    1,
+    'the failed reply is logged as received, never as applied',
+  );
 });
 
 test('an earlier thrown account-control transition propagates before cursor save and leaves a later configured reply unwritten', async () => {

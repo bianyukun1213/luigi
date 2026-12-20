@@ -27,11 +27,16 @@ import type {
   SiloItemId,
 } from '../extension/interface.ts';
 import {
+  TELEGRAM_COMMANDS,
   TELEGRAM_COMMAND_REPLY_KEY_BY_OUTCOME,
   parseTelegramCommandMessages,
   selectTelegramCommandLanguage,
 } from './command-messages.ts';
-import type { TelegramCommandLanguageBlock, TelegramCommandMessages } from './command-messages.ts';
+import type {
+  TelegramCommandLanguageBlock,
+  TelegramCommandMessages,
+  TelegramCommandVerb,
+} from './command-messages.ts';
 
 /**
  * The built-in Telegram extension.
@@ -327,6 +332,39 @@ export function telegramExtension(
     hint: TELEGRAM_CREDENTIAL_HINT,
     registrationUrl: TELEGRAM_REGISTRATION_URL,
   };
+
+  /**
+   * Send one private-chat command reply selected from the localized block
+   * named by the opaque reply reference. Missing references and send failures
+   * are logged with the caller's labels and metadata; failure diagnostics are
+   * redacted against the bot token and never fail the poll.
+   */
+  async function sendTelegramCommandReply(
+    ctx: ExtensionContext,
+    credential: string,
+    replyRef: string | undefined,
+    selectText: (block: TelegramCommandLanguageBlock) => string,
+    warnings: { readonly missingReference: string; readonly failed: string },
+    fields: Record<string, unknown>,
+  ): Promise<void> {
+    const reply = parseTelegramCommandReplyRef(replyRef);
+    if (reply === undefined) {
+      ctx.logger.warn(warnings.missingReference, fields);
+      return;
+    }
+    try {
+      const block = selectTelegramCommandLanguage(commandMessages, reply.languageCode);
+      await telegramCall(ctx, apiBase, credential, 'sendMessage', {
+        chat_id: reply.chatId,
+        text: selectText(block),
+      });
+    } catch (error) {
+      ctx.logger.warn(warnings.failed, {
+        ...fields,
+        error: redactSecret(errorText(error), credential),
+      });
+    }
+  }
 
   return {
     id,
@@ -654,28 +692,17 @@ export function telegramExtension(
       credential: string,
     ): Promise<void> {
       void identity;
-      const reply = parseTelegramCommandReplyRef(request.replyRef);
-      if (reply === undefined) {
-        ctx.logger.warn('Telegram command confirmation has no valid reply reference', {
-          authorIdentity: request.authorIdentity,
-          outcome,
-        });
-        return;
-      }
-      const block = selectTelegramCommandLanguage(commandMessages, reply.languageCode);
-      const text = block.replies[TELEGRAM_COMMAND_REPLY_KEY_BY_OUTCOME[outcome]];
-      try {
-        await telegramCall(ctx, apiBase, credential, 'sendMessage', {
-          chat_id: reply.chatId,
-          text,
-        });
-      } catch (error) {
-        ctx.logger.warn('Telegram command confirmation failed', {
-          authorIdentity: request.authorIdentity,
-          outcome,
-          error: redactSecret(errorText(error), credential),
-        });
-      }
+      await sendTelegramCommandReply(
+        ctx,
+        credential,
+        request.replyRef,
+        (block) => block.replies[TELEGRAM_COMMAND_REPLY_KEY_BY_OUTCOME[outcome]],
+        {
+          missingReference: 'Telegram command confirmation has no valid reply reference',
+          failed: 'Telegram command confirmation failed',
+        },
+        { authorIdentity: request.authorIdentity, outcome },
+      );
     },
 
     async writeConfiguredReply(
@@ -692,27 +719,17 @@ export function telegramExtension(
         });
         return;
       }
-      const reply = parseTelegramCommandReplyRef(request.replyRef);
-      if (reply === undefined) {
-        ctx.logger.warn('Telegram help reply has no valid reply reference', {
-          authorIdentity: request.authorIdentity,
-          replyKind: 'help',
-        });
-        return;
-      }
-      try {
-        const block = selectTelegramCommandLanguage(commandMessages, reply.languageCode);
-        await telegramCall(ctx, apiBase, credential, 'sendMessage', {
-          chat_id: reply.chatId,
-          text: block.helpText,
-        });
-      } catch (error) {
-        ctx.logger.warn('Telegram help reply failed', {
-          authorIdentity: request.authorIdentity,
-          replyKind: 'help',
-          error: redactSecret(errorText(error), credential),
-        });
-      }
+      await sendTelegramCommandReply(
+        ctx,
+        credential,
+        request.replyRef,
+        (block) => block.helpText,
+        {
+          missingReference: 'Telegram help reply has no valid reply reference',
+          failed: 'Telegram help reply failed',
+        },
+        { authorIdentity: request.authorIdentity, replyKind: 'help' },
+      );
     },
 
     desiredRegistrations(identity: SiloIdentity): readonly string[] {
@@ -739,20 +756,12 @@ export function telegramExtension(
         if (block === undefined) {
           throw new SiloError(`Telegram command menu language "${key}" is not configured`, 400);
         }
-        const commands = JSON.stringify([
-          {
-            command: 'webmention_off',
-            description: block.menuDescriptions.webmentionOff,
-          },
-          {
-            command: 'webmention_on',
-            description: block.menuDescriptions.webmentionOn,
-          },
-          {
-            command: 'help',
-            description: block.menuDescriptions.help,
-          },
-        ]);
+        const commands = JSON.stringify(
+          TELEGRAM_COMMANDS.map((entry) => ({
+            command: entry.command,
+            description: block.menuDescriptions[entry.descriptionKey],
+          })),
+        );
         const params: Record<string, string | number> = { scope, commands };
         if (key !== 'default') params['language_code'] = key;
         const result = await telegramCall(ctx, apiBase, credential, 'setMyCommands', params);
@@ -1064,34 +1073,26 @@ function telegramCommandTokens(text: string): readonly string[] {
   return trimmed === '' ? [] : trimmed.split(/\s+/);
 }
 
-const TELEGRAM_COMMAND_VERBS: ReadonlyArray<{
-  readonly command: string;
-  readonly verb: 'off' | 'on' | 'help';
-}> = [
-  { command: '/webmention_off', verb: 'off' },
-  { command: '/webmention_on', verb: 'on' },
-  { command: '/help', verb: 'help' },
-];
-
 function commandTokenMayCarryBotUsername(token: string): boolean {
   const lowered = asciiLowercase(token);
-  return TELEGRAM_COMMAND_VERBS.some(
-    (entry) =>
-      lowered.startsWith(`${entry.command}@`) && lowered.length > entry.command.length + 1,
-  );
+  return TELEGRAM_COMMANDS.some((entry) => {
+    const command = `/${entry.command}`;
+    return lowered.startsWith(`${command}@`) && lowered.length > command.length + 1;
+  });
 }
 
 function recognizedTelegramCommandVerb(
   tokens: readonly string[],
   botUsername: string | undefined,
-): 'off' | 'on' | 'help' | undefined {
+): TelegramCommandVerb | undefined {
   if (tokens.length !== 1) return undefined;
   const commandToken = tokens[0] ?? '';
   const loweredCommand = asciiLowercase(commandToken);
-  for (const entry of TELEGRAM_COMMAND_VERBS) {
-    if (loweredCommand === entry.command) return entry.verb;
-    if (!loweredCommand.startsWith(`${entry.command}@`)) continue;
-    const suffix = commandToken.slice(entry.command.length + 1);
+  for (const entry of TELEGRAM_COMMANDS) {
+    const command = `/${entry.command}`;
+    if (loweredCommand === command) return entry.verb;
+    if (!loweredCommand.startsWith(`${command}@`)) continue;
+    const suffix = commandToken.slice(command.length + 1);
     if (suffix === '') continue;
     if (botUsername === undefined) continue;
     if (asciiLowercase(suffix) !== asciiLowercase(botUsername)) continue;
@@ -1100,9 +1101,7 @@ function recognizedTelegramCommandVerb(
   return undefined;
 }
 
-type TelegramCommandStreamEntry =
-  | { readonly kind: 'account-control'; readonly request: AccountControlRequest }
-  | { readonly kind: 'configured-reply'; readonly request: ConfiguredReplyRequest };
+type TelegramCommandStreamEntry = Exclude<FetchStreamEntry<never>, { readonly kind: 'item' }>;
 
 async function telegramCommandRequest(
   message: TelegramMessage,
