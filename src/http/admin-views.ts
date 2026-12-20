@@ -509,7 +509,7 @@ export function renderInteractionsPage(
       '<p class="intro">Read-only view of what <code>luigi</code> examined and delivered. ' +
       'Open an interaction to see each target and resend a failed or errored delivery.</p>' +
       scopeNavigation +
-      interactionsTable(interactions, adminRoot) +
+      interactionsTable(interactions, adminRoot, scope) +
       '<h2>Examined without a Webmention</h2>' +
       '<p class="intro">A recent, process-local window of interactions <code>luigi</code> examined ' +
       'that produced no Webmention. They have no stored interaction record; this window keeps the ' +
@@ -523,10 +523,13 @@ export function renderInteractionsPage(
 function interactionsTable(
   interactions: readonly AdminInteractionView[],
   adminRoot: string,
+  scope: InteractionScope,
 ): string {
   const rows =
     interactions.length === 0
-      ? '<tr><td colspan="5">No interactions have been recorded yet.</td></tr>'
+      ? scope === 'all'
+        ? '<tr><td colspan="5">No interactions have been recorded yet.</td></tr>'
+        : '<tr><td colspan="5">No own-site interactions have been recorded yet.</td></tr>'
       : interactions.map((view) => renderInteractionRow(view, adminRoot)).join('');
   return (
     '<table class="interactions">' +

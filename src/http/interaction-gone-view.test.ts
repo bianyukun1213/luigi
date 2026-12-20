@@ -98,3 +98,20 @@ test('a gone interaction detail shows the gone state and no source page instead 
   assert.ok(waiting.includes(NO_TARGETS_EXPLANATION));
   assert.equal(waiting.includes(GONE_EXPLANATION), false);
 });
+
+test('an empty default Interactions view says no own-site interactions are recorded while the examined table stays visible', () => {
+  const html = renderInteractionsPage([], [], '/admin', 'default');
+  assert.ok(html.includes('No own-site interactions have been recorded yet.'));
+  assert.equal(
+    html.includes('No interactions have been recorded yet.'),
+    false,
+    'the default empty state never claims that no interactions were recorded at all',
+  );
+  assert.match(html, /<h2>Examined without a Webmention<\/h2>/);
+});
+
+test('an empty all-interactions view says no interactions have been recorded', () => {
+  const html = renderInteractionsPage([], [], '/admin', 'all');
+  assert.ok(html.includes('No interactions have been recorded yet.'));
+  assert.equal(html.includes('No own-site interactions have been recorded yet.'), false);
+});

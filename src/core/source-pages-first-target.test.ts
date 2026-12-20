@@ -6,16 +6,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { AuthorProfile, AuthorProfileResult } from '../extension/interface.ts';
-import type { AvatarUploader, AvatarUploadInput } from './avatar-storage.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { BASE_URL, countingIds, item, link, walkthrough } from '../fixtures/harness.ts';
 import {
   FakeClock,
+  FakeUploader,
   ScriptedTransport,
+  entriesFor,
   fields,
   one,
-  type LogEntry,
 } from '../fixtures/test-doubles.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
 
@@ -36,10 +36,6 @@ const BOB_PROFILE: AuthorProfile = {
   profileUrl: 'https://fake.example/@bob',
 };
 
-function entriesFor(entries: readonly LogEntry[], message: string): LogEntry[] {
-  return entries.filter((entry) => entry.message === message);
-}
-
 function mention(id: string, links: readonly ReturnType<typeof link>[], body = 'A mention.'): FakeItem {
   return item({
     id,
@@ -50,19 +46,6 @@ function mention(id: string, links: readonly ReturnType<typeof link>[], body = '
     links,
     profile: BOB_PROFILE,
   });
-}
-
-class FakeUploader implements AvatarUploader {
-  readonly uploads: AvatarUploadInput[] = [];
-
-  publicUrl(key: string): string {
-    return `https://avatars.example/avatars/${key}`;
-  }
-
-  async upload(input: AvatarUploadInput): Promise<{ url: string }> {
-    this.uploads.push({ ...input, bytes: Uint8Array.from(input.bytes) });
-    return { url: this.publicUrl(input.key) };
-  }
 }
 
 test('polling an admitted interaction with no own-site target records it and its author snapshot without minting a page, targets or delivery', async () => {

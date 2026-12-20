@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import type { ItemAvailability } from '../extension/interface.ts';
+import type { Capabilities, ItemAvailability } from '../extension/interface.ts';
+import { ExtensionRegistry } from '../extension/registry.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { item, walkthrough } from '../fixtures/harness.ts';
+import { countingIds, item, link, walkthrough } from '../fixtures/harness.ts';
 import { ScriptedTransport, fields, one } from '../fixtures/test-doubles.ts';
+import { Pipeline } from './pipeline.ts';
 
 /**
  * Ticket 23: a promotion that happens without a fresh silo observation asks a
@@ -343,4 +345,160 @@ test('a failed write of the gone state leaves the interaction targetless, and th
   assert.equal(fetchItemCalls(w.log), 2);
   assert.equal(await w.repo.findSourcePageByInteraction(afterRetry.id), undefined);
   assert.equal(transport.requests.length, 0);
+});
+
+test('a disconnected account with a supporting extension defers mapping and startup promotion instead of minting for a deleted subject', async () => {
+  const transport = new ScriptedTransport();
+  const like = item({
+    id: 'like-1',
+    classified: 'like-of',
+    siloPermalink: COPY,
+    links: [],
+    body: 'A targetless like on a disconnected account.',
+  });
+  const w = await walkthrough({ transport, ownSites: ['own.example'], items: [like] });
+  await w.pipeline.recordPoll(w.account.id);
+  w.extension.setItems([]);
+  await w.pipeline.disconnectAccount(w.account.id);
+
+  await w.pipeline.importSyndicationMappings([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]);
+  const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'like-1');
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.goneAt, undefined, 'a disconnected account cannot be asked, so nothing is marked gone');
+  assert.equal(fetchItemCalls(w.log), 0, 'the disconnected account is never asked with an empty credential');
+  assert.equal(await w.repo.findSourcePageByInteraction(interaction.id), undefined);
+  assert.equal(await w.repo.findSourcePageByOpaqueId('opaque-1'), undefined);
+  assert.deepEqual(await w.repo.listPendingDeliveryTargets(), []);
+  assert.equal(transport.requests.length, 0, 'deferring promotion sends nothing');
+
+  // A startup recalculation over the same disconnected account also defers.
+  await w.pipeline.recalculateTargetsForRecordedInteractions();
+  assert.equal(fetchItemCalls(w.log), 0);
+  assert.equal((await w.repo.getInteraction(interaction.id))?.goneAt, undefined);
+  assert.equal(await w.repo.findSourcePageByInteraction(interaction.id), undefined);
+  assert.equal(transport.requests.length, 0);
+
+  // Once reconnected, the next recalculation can ask and records the gone state.
+  await w.pipeline.connectAccount({ extensionId: w.extension.id, credential: 'a-credential' });
+  await w.pipeline.recalculateTargetsForRecordedInteractions();
+  assert.equal(fetchItemCalls(w.log), 1);
+  assert.ok((await w.repo.getInteraction(interaction.id))?.goneAt !== undefined);
+  assert.equal(await w.repo.findSourcePageByInteraction(interaction.id), undefined);
+  assert.equal(transport.requests.length, 0);
+});
+
+test('an unregistered extension defers startup promotion instead of minting from stored data', async () => {
+  const transport = new ScriptedTransport();
+  const mention = item({
+    id: 'mention-1',
+    classified: 'mention-of',
+    siloPermalink: 'https://fake.example/@alice/mention-1',
+    links: [link('https://later.example/posts/1')],
+    body: 'A targetless mention that becomes targetable when own sites expand.',
+  });
+  const w = await walkthrough({ transport, ownSites: ['own.example'], items: [mention] });
+  await w.pipeline.recordPoll(w.account.id);
+  w.extension.setItems([]);
+  const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'mention-1');
+  assert.ok(interaction !== undefined);
+
+  // The new process expanded own sites, but this build has no extension for
+  // the account. The stored record alone must not mint a page.
+  const restartedTransport = new ScriptedTransport();
+  const restarted = new Pipeline({
+    repo: w.repo,
+    registry: new ExtensionRegistry(),
+    transport: restartedTransport,
+    baseUrl: w.baseUrl,
+    ownSites: ['own.example', 'later.example'],
+    clock: w.clock,
+    mintOpaqueId: countingIds('opaque'),
+    credentialCipher: w.credentialCipher,
+  });
+  await restarted.recalculateTargetsForRecordedInteractions();
+
+  const after = await w.repo.getInteraction(interaction.id);
+  assert.equal(after?.goneAt, undefined);
+  assert.equal(await w.repo.findSourcePageByInteraction(interaction.id), undefined);
+  assert.equal(await w.repo.findSourcePageByOpaqueId('opaque-1'), undefined);
+  assert.deepEqual(await w.repo.listPendingDeliveryTargets(), []);
+  assert.equal(restartedTransport.requests.length, 0);
+});
+
+test('an extension with no declared single-item fetch capability defers promotion', async () => {
+  const transport = new ScriptedTransport();
+  const like = item({
+    id: 'like-1',
+    classified: 'like-of',
+    siloPermalink: COPY,
+    links: [],
+    body: 'A targetless like recorded by an extension with an incomplete capability declaration.',
+  });
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [like],
+    capabilities: {
+      canEnumerateReactions: true,
+      canBackfillHistory: true,
+    } as unknown as Capabilities,
+    availability: () => ({ kind: 'deleted' }),
+  });
+  const w = await walkthrough({ extension, transport, ownSites: ['own.example'] });
+  await w.pipeline.recordPoll(w.account.id);
+  extension.setItems([]);
+
+  await w.pipeline.importSyndicationMappings([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]);
+  const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'like-1');
+  assert.ok(interaction !== undefined);
+  assert.equal(fetchItemCalls(w.log), 0, 'an undeclared capability is never treated as an explicit lack');
+  assert.equal(interaction.goneAt, undefined);
+  assert.equal(await w.repo.findSourcePageByInteraction(interaction.id), undefined);
+  assert.deepEqual(await w.repo.listPendingDeliveryTargets(), []);
+  assert.equal(transport.requests.length, 0);
+});
+
+test('a fresh observation of an already-gone interaction creates no page and logs no repeated gone-with-targets noise', async () => {
+  const transport = new ScriptedTransport();
+  const like = item({
+    id: 'like-1',
+    classified: 'like-of',
+    siloPermalink: COPY,
+    links: [],
+    body: 'A targetless like whose subject is deleted before a mapping arrives.',
+  });
+  const w = await walkthrough({ transport, ownSites: ['own.example'], items: [like] });
+  await w.pipeline.recordPoll(w.account.id);
+  w.extension.setItems([]);
+  await w.pipeline.importSyndicationMappings([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]);
+  const gone = await w.repo.findInteractionBySiloItem(w.account.id, 'like-1');
+  assert.ok(gone !== undefined && gone.goneAt !== undefined);
+  assert.equal(transport.requests.length, 0);
+
+  // The deleted subject is observed again with an own-site link. The gone
+  // state stays: no page, target or delivery is created.
+  const entriesBefore = w.logger.entries.length;
+  w.extension.setItems([
+    item({
+      id: 'like-1',
+      classified: 'like-of',
+      siloPermalink: COPY,
+      links: [link(OWN_POST)],
+      body: 'The gone interaction is observed again with an own-site link.',
+    }),
+  ]);
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(poll.sourcePagesMinted.length, 0);
+  assert.deepEqual(poll.targetsCreated, []);
+  assert.equal(transport.requests.length, 0);
+  const after = await w.repo.getInteraction(gone.id);
+  assert.equal(after?.goneAt?.getTime(), gone.goneAt.getTime());
+  assert.equal(await w.repo.findSourcePageByInteraction(gone.id), undefined);
+  assert.deepEqual(await w.repo.listPendingDeliveryTargets(), []);
+  const entries = w.logger.entries.slice(entriesBefore);
+  assert.equal(
+    entries.some((entry) => entry.message === 'gone interaction produced no targets'),
+    false,
+    'an already-gone fresh observation does not repeat the gone explanation log',
+  );
+  assert.equal(entries.some((entry) => entry.message === 'source page minted'), false);
 });

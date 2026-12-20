@@ -5,12 +5,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { AvatarUploader, AvatarUploadInput } from './avatar-storage.ts';
 import type { AuthorProfile } from '../extension/interface.ts';
 import { jpegBytes } from '../fixtures/avatar-images.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { countingIds, item, link, walkthrough } from '../fixtures/harness.ts';
-import { FakeClock, ScriptedTransport } from '../fixtures/test-doubles.ts';
+import { FakeClock, FakeUploader, ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
 
 /**
@@ -36,19 +35,6 @@ const RENAMED_PROFILE: AuthorProfile = {
   handle: '@bobby@fake.example',
   profileUrl: 'https://fake.example/@bobby',
 };
-
-class FakeUploader implements AvatarUploader {
-  readonly uploads: AvatarUploadInput[] = [];
-
-  publicUrl(key: string): string {
-    return `https://avatars.example/avatars/${key}`;
-  }
-
-  async upload(input: AvatarUploadInput): Promise<{ url: string }> {
-    this.uploads.push({ ...input, bytes: Uint8Array.from(input.bytes) });
-    return { url: this.publicUrl(input.key) };
-  }
-}
 
 test('importing a mapping promotes a recorded targetless interaction into a live page with first targets and delivers once', async () => {
   const transport = new ScriptedTransport();
@@ -492,4 +478,115 @@ test('a mapping-promoted page and its first targets persist in SQLite across a r
   assert.equal(reopenedTransport.requests.length, 0);
   assert.equal((await reopenedRepo.findSourcePageByInteraction(interaction.id))?.opaqueId, page.opaqueId);
   assert.deepEqual(await reopenedRepo.listTargets(page.id), targets);
+});
+
+test('two identical polls of a targetless shared-author interaction after an author rename report unchanged while promotion uses the latest profile and avatar', async () => {
+  const uploader = new FakeUploader();
+  const bytes = jpegBytes(4);
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [
+      item({
+        id: 'live-1',
+        classified: 'in-reply-to',
+        nativeId: BOB_NATIVE,
+        author: BOB_IDENTITY,
+        links: [link(`${OWN_POST}/live`)],
+        body: 'A live reply.',
+        profile: BOB_PROFILE,
+      }),
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        nativeId: BOB_NATIVE,
+        author: BOB_IDENTITY,
+        siloPermalink: COPY,
+        links: [],
+        body: 'A targetless like.',
+        profile: BOB_PROFILE,
+      }),
+    ],
+    fetchAuthorProfile: async () => ({
+      kind: 'ok',
+      profile: { ...RENAMED_PROFILE, avatar: { kind: 'bytes', bytes, mediaType: 'image/jpeg' } },
+    }),
+  });
+  const w = await walkthrough({
+    extension,
+    avatarStorage: uploader,
+    ownSites: ['own.example'],
+  });
+  const initial = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(initial.created, 2);
+  const author = await w.repo.findAuthorByNativeId('fake', BOB_NATIVE);
+  const like = await w.repo.findInteractionBySiloItem(w.account.id, 'like-1');
+  assert.ok(author !== undefined && like !== undefined);
+  assert.equal(await w.repo.findSourcePageByInteraction(like.id), undefined);
+
+  // The shared author moves ahead through the ordinary refresh and avatar
+  // paths. Only the live page follows; the targetless record keeps its
+  // creation-time snapshot until promotion.
+  w.clock.advance(60_000);
+  const refreshed = await w.pipeline.authorRefresh.refreshAuthor(author.id);
+  assert.equal(refreshed.ok, true);
+  const uploaded = await w.pipeline.runAvatarJobs();
+  assert.equal(uploaded.succeeded, 1);
+  const latestAuthor = await w.repo.getAuthor(author.id);
+  assert.ok(latestAuthor?.avatarUrl !== undefined);
+  assert.equal(latestAuthor.displayName, 'Bobby');
+
+  extension.setItems([
+    item({
+      id: 'live-1',
+      classified: 'in-reply-to',
+      nativeId: BOB_NATIVE,
+      author: BOB_IDENTITY,
+      links: [link(`${OWN_POST}/live`)],
+      body: 'A live reply.',
+      profile: RENAMED_PROFILE,
+    }),
+    item({
+      id: 'like-1',
+      classified: 'like-of',
+      nativeId: BOB_NATIVE,
+      author: BOB_IDENTITY,
+      siloPermalink: COPY,
+      links: [],
+      body: 'A targetless like.',
+      profile: RENAMED_PROFILE,
+    }),
+  ]);
+
+  const entriesBefore = w.logger.entries.length;
+  for (const pollNumber of [1, 2]) {
+    const poll = await w.pipeline.recordPoll(w.account.id);
+    assert.equal(poll.updated, 0, `identical poll ${pollNumber} reports no update`);
+    assert.equal(poll.unchanged, 2, `identical poll ${pollNumber} sees both interactions unchanged`);
+  }
+  const pollEntries = w.logger.entries.slice(entriesBefore);
+  assert.equal(
+    pollEntries.some((entry) => entry.message === 'interaction updated'),
+    false,
+    'identical polls emit no interaction updated log',
+  );
+  const stillTargetless = await w.repo.getInteraction(like.id);
+  assert.equal(stillTargetless?.authorDisplayName, 'Bob B.', 'the creation-time snapshot stays intact');
+  assert.equal(stillTargetless?.authorAvatarUrl, undefined);
+  assert.equal(await w.repo.findSourcePageByInteraction(like.id), undefined);
+
+  // Promotion still seeds the new page from the author record's latest
+  // presentation rather than the targetless creation snapshot.
+  await w.pipeline.importSyndicationMappings([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]);
+  const promoted = await w.repo.getInteraction(like.id);
+  assert.ok(promoted !== undefined);
+  assert.equal(promoted.authorDisplayName, 'Bobby');
+  assert.equal(promoted.authorHandle, '@bobby@fake.example');
+  assert.equal(promoted.authorAvatarUrl, latestAuthor.avatarUrl);
+  assert.equal(promoted.avatarVersion, latestAuthor.avatarVersion);
+  const page = await w.repo.findSourcePageByInteraction(like.id);
+  assert.ok(page !== undefined);
+  const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(rendered.html.includes('Bobby'));
+  assert.ok(rendered.html.includes(latestAuthor.avatarUrl));
 });

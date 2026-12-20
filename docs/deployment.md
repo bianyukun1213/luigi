@@ -1458,7 +1458,7 @@ The operational events are:
   `mappingId`, `siloCopyUrl`, `ownSiteUrl`, and `claim`. `syndication mapping
   reading applied` records discovery's `ownSiteUrl`, `siloCopyUrls`, `claim`,
   and `state` for one own-site post. `initialized database schema` records
-  creation of the fresh version 16 schema at startup.
+  creation of the fresh version 17 schema at startup.
   Avatar work logs `avatar job enqueued`, `avatar download attempted` /
   `failed` / `recovered`, `avatar upload attempted` / `failed` / `recovered`,
   and `avatar permanently discarded`, with job, interaction, account, mode,
@@ -1510,13 +1510,15 @@ node --test src/demo/local-demo.test.ts src/service/deployment.test.ts src/servi
 
 ## Data lifetime
 
-Schema version 16 is the current schema version and the migration baseline. An
-empty data directory is initialized directly at the current single-user schema,
-including the `silo_posts` table and the `extension_registration_ledger` table
-that stores the per-bot language codes luigi registered. There is no v15
-upgrade path and no data migration: a version 15 database, any database older
-than version 16, and any database newer than the running build (version 16) are
-refused without modification.
+Schema version 17 is the current schema version; version 16 remains the
+migration baseline. An empty data directory is initialized directly at the
+current single-user version 17 schema, including the `silo_posts` table, the
+`extension_registration_ledger` table that stores the per-bot language codes
+luigi registered, and the `gone_at` interaction column. A populated version 16
+database is upgraded in place inside a transaction by the explicit forward
+migration that adds `gone_at`; existing rows are preserved. A version 15
+database, any database older than the version 16 baseline, and any database
+newer than the running build (version 17) are refused without modification.
 
 Recovering such a database means stopping the service, deleting the data
 directory, starting the service again, and connecting the silo accounts again.

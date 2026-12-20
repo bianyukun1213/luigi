@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 
+import type { AvatarUploader, AvatarUploadInput } from '../core/avatar-storage.ts';
 import type { Clock } from '../core/clock.ts';
 import type { Logger } from '../core/logger.ts';
 import type {
@@ -156,6 +157,11 @@ export function one(entries: readonly LogEntry[], message: string): LogEntry {
   return found[0] as LogEntry;
 }
 
+/** Every log entry with the exact message, in emission order. */
+export function entriesFor(entries: readonly LogEntry[], message: string): LogEntry[] {
+  return entries.filter((entry) => entry.message === message);
+}
+
 /** The structured fields of a log entry, failing when it carries none. */
 export function fields(entry: LogEntry): Record<string, unknown> {
   assert.ok(
@@ -192,4 +198,18 @@ export class CollectingLogger implements Logger {
 /** A `fetch` that answers 200 with an empty body and records nothing. */
 export function stubFetch(): typeof globalThis.fetch {
   return async () => new Response('', { status: 200 });
+}
+
+/** Avatar storage that records uploads and predicts their public URLs. */
+export class FakeUploader implements AvatarUploader {
+  readonly uploads: AvatarUploadInput[] = [];
+
+  publicUrl(key: string): string {
+    return `https://avatars.example/avatars/${key}`;
+  }
+
+  async upload(input: AvatarUploadInput): Promise<{ url: string }> {
+    this.uploads.push({ ...input, bytes: Uint8Array.from(input.bytes) });
+    return { url: this.publicUrl(input.key) };
+  }
 }
