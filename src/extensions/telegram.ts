@@ -8,6 +8,7 @@ import type {
   AuthorProfileResult,
   Capabilities,
   Classification,
+  ConfiguredReplyRequest,
   CredentialFlow,
   DeferredAvatarResult,
   ErrorDisposition,
@@ -442,13 +443,14 @@ export function telegramExtension(
         if (update.message !== undefined) {
           const message = update.message;
           if (isRecord(message.chat) && message.chat.type === 'private') {
-            // An eligible private command becomes a control request and never
-            // an item. Every other private message (ignored text, invalid
-            // command text, forwarded copies and so on) stays silent as control
-            // input and keeps whatever ordinary comment path it had before.
-            const request = await telegramCommandRequest(message, botUsername);
-            if (request !== undefined) {
-              stream.push({ kind: 'account-control', request });
+            // An eligible private command becomes a control request or a
+            // configured help reply and never an item. Every other private
+            // message (ignored text, invalid command text, forwarded copies and
+            // so on) stays silent as control input and keeps whatever ordinary
+            // comment path it had before.
+            const command = await telegramCommandRequest(message, botUsername);
+            if (command !== undefined) {
+              stream.push(command);
             } else {
               addItem(recordMessage(state, message));
             }
@@ -676,6 +678,43 @@ export function telegramExtension(
       }
     },
 
+    async writeConfiguredReply(
+      ctx: ExtensionContext,
+      identity: SiloIdentity,
+      request: ConfiguredReplyRequest,
+      credential: string,
+    ): Promise<void> {
+      void identity;
+      if (request.replyKind !== 'help') {
+        ctx.logger.warn('Telegram configured reply has an unknown reply kind', {
+          authorIdentity: request.authorIdentity,
+          replyKind: request.replyKind,
+        });
+        return;
+      }
+      const reply = parseTelegramCommandReplyRef(request.replyRef);
+      if (reply === undefined) {
+        ctx.logger.warn('Telegram help reply has no valid reply reference', {
+          authorIdentity: request.authorIdentity,
+          replyKind: 'help',
+        });
+        return;
+      }
+      try {
+        const block = selectTelegramCommandLanguage(commandMessages, reply.languageCode);
+        await telegramCall(ctx, apiBase, credential, 'sendMessage', {
+          chat_id: reply.chatId,
+          text: block.helpText,
+        });
+      } catch (error) {
+        ctx.logger.warn('Telegram help reply failed', {
+          authorIdentity: request.authorIdentity,
+          replyKind: 'help',
+          error: redactSecret(errorText(error), credential),
+        });
+      }
+    },
+
     desiredRegistrations(identity: SiloIdentity): readonly string[] {
       void identity;
       return registrationKeys;
@@ -708,6 +747,10 @@ export function telegramExtension(
           {
             command: 'webmention_on',
             description: block.menuDescriptions.webmentionOn,
+          },
+          {
+            command: 'help',
+            description: block.menuDescriptions.help,
           },
         ]);
         const params: Record<string, string | number> = { scope, commands };
@@ -947,7 +990,7 @@ function recordMessage(
   };
 }
 
-// -- private-chat blocklist commands -----------------------------------------
+// -- private-chat commands ---------------------------------------------------
 
 interface TelegramCommandReplyRef {
   readonly chatId: number;
@@ -1023,10 +1066,11 @@ function telegramCommandTokens(text: string): readonly string[] {
 
 const TELEGRAM_COMMAND_VERBS: ReadonlyArray<{
   readonly command: string;
-  readonly verb: 'off' | 'on';
+  readonly verb: 'off' | 'on' | 'help';
 }> = [
   { command: '/webmention_off', verb: 'off' },
   { command: '/webmention_on', verb: 'on' },
+  { command: '/help', verb: 'help' },
 ];
 
 function commandTokenMayCarryBotUsername(token: string): boolean {
@@ -1040,7 +1084,7 @@ function commandTokenMayCarryBotUsername(token: string): boolean {
 function recognizedTelegramCommandVerb(
   tokens: readonly string[],
   botUsername: string | undefined,
-): 'off' | 'on' | undefined {
+): 'off' | 'on' | 'help' | undefined {
   if (tokens.length !== 1) return undefined;
   const commandToken = tokens[0] ?? '';
   const loweredCommand = asciiLowercase(commandToken);
@@ -1056,10 +1100,14 @@ function recognizedTelegramCommandVerb(
   return undefined;
 }
 
+type TelegramCommandStreamEntry =
+  | { readonly kind: 'account-control'; readonly request: AccountControlRequest }
+  | { readonly kind: 'configured-reply'; readonly request: ConfiguredReplyRequest };
+
 async function telegramCommandRequest(
   message: TelegramMessage,
   botUsername: () => Promise<string | undefined>,
-): Promise<AccountControlRequest | undefined> {
+): Promise<TelegramCommandStreamEntry | undefined> {
   if (!isEligibleCommandMessage(message)) return undefined;
   const tokens = telegramCommandTokens(message.text);
   // Only a single command token can carry a bot username suffix. Everything
@@ -1069,10 +1117,21 @@ async function telegramCommandRequest(
   const username = needsUsername ? await botUsername() : undefined;
   const verb = recognizedTelegramCommandVerb(tokens, username);
   if (verb === undefined) return undefined;
+  const authorIdentity = telegramAccountId(message.from.id);
+  const replyRef = telegramCommandReplyRef(message.chat.id, message.from.language_code);
+  if (verb === 'help') {
+    return {
+      kind: 'configured-reply',
+      request: { authorIdentity, replyKind: 'help', replyRef },
+    };
+  }
   return {
-    authorIdentity: telegramAccountId(message.from.id),
-    intent: verb === 'off' ? 'disable' : 'enable',
-    replyRef: telegramCommandReplyRef(message.chat.id, message.from.language_code),
+    kind: 'account-control',
+    request: {
+      authorIdentity,
+      intent: verb === 'off' ? 'disable' : 'enable',
+      replyRef,
+    },
   };
 }
 

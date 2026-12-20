@@ -48,8 +48,10 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
         "default": {
           "menuDescriptions": {
             "webmentionOff": "Stop sending Webmentions for your comments.",
-            "webmentionOn": "Start sending Webmentions for your comments again."
+            "webmentionOn": "Start sending Webmentions for your comments again.",
+            "help": "Show the available commands."
           },
+          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /help to show this message.",
           "replies": {
             "webmentionDisabled": "Webmentions are now off for your comments.",
             "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
@@ -60,8 +62,10 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
         "zh": {
           "menuDescriptions": {
             "webmentionOff": "停止为你的评论发送 Webmention。",
-            "webmentionOn": "重新为你的评论开启 Webmention。"
+            "webmentionOn": "重新为你的评论开启 Webmention。",
+            "help": "查看可用的命令。"
           },
+          "helpText": "使用 /webmention_off 停止为你的评论发送 Webmention。\n使用 /webmention_on 重新开启。\n使用 /help 显示这条说明。",
           "replies": {
             "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
             "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",
@@ -79,18 +83,22 @@ The `extensions.telegram.commandMessages.default` block is required by every
 `luigi serve` configuration, even when no Telegram account is connected. Beside
 it, you can add optional dedicated blocks keyed by two-letter lowercase ISO
 639-1 language codes such as `zh` or `en`. Every configured block contains all
- six values: `menuDescriptions.webmentionOff`, `menuDescriptions.webmentionOn`
- and the four replies. The old singular `menuDescription` field is rejected.
+ eight values: `menuDescriptions.webmentionOff`, `menuDescriptions.webmentionOn`,
+ `menuDescriptions.help`, `helpText` and the four replies. The old singular
+ `menuDescription` field is rejected.
  A missing, partial, blank, wrongly typed, unknown or overlong value fails
  startup naming the complete setting path, including the language code and
  field. A sender's confirmation uses the block selected from Telegram's
  `from.language_code` (lowercased primary subtag, so `zh-hans` uses `zh`);
  missing, unconfigured or unrecognized tags use `default`. Commands stay
- `/webmention_off` and `/webmention_on` in every language.
+ `/webmention_off`, `/webmention_on` and `/help` in every language. Each help
+ reply sends the selected block's `helpText` verbatim as plain text and changes
+ no blocklist state.
 
  For every connected Telegram bot, luigi registers the private-chat
- `webmention_off` then `webmention_on` menu for `default` and each configured
- language block through `setMyCommands`, with that block's two descriptions.
+ `webmention_off`, `webmention_on`, then `help` menu for `default` and each
+ configured language block through `setMyCommands`, with that block's three
+ descriptions.
  This replaces operator-configured private-chat command lists, including an
  old `/webmention` entry, in those managed scopes and languages; group menus,
  other scopes and operator lists for unmanaged languages stay untouched.
@@ -196,7 +204,9 @@ Blocklist page, API or CLI. The bot replies with the matching configured reply
 from the language block selected by the sender's Telegram language tag,
 falling back to `default` (now off, already off, now on, or already on). The
 old two-token `/webmention off`, `/webmention on` and bare `/webmention`
-forms are silent and change nothing. Other private text stays silent. See
+forms are silent and change nothing. Tapping the help menu entry or sending
+`/help` returns the configured localized help text as one plain-text message
+and changes nothing. Other private text stays silent. See
 [Telegram private-chat commands](docs/deployment.md#telegram-private-chat-commands)
 for the exact grammar, localization, menu ownership and failure behavior.
 

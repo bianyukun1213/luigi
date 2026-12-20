@@ -1,7 +1,9 @@
 import type { AccountControlOutcome } from '../extension/interface.ts';
 
 /**
- * Operator-configured text for the Telegram blocklist commands.
+ * Operator-configured text for the Telegram private-chat commands: the menu
+ * descriptions for `/webmention_off`, `/webmention_on` and `/help`, the
+ * read-only help reply, and the four blocklist-command confirmations.
  *
  * `default` is required. Beside it, an operator may supply complete blocks
  * keyed by any two-letter lowercase ISO 639-1 language code. Every block is
@@ -23,6 +25,7 @@ export type TelegramCommandReplyKey = (typeof TELEGRAM_COMMAND_REPLY_KEYS)[numbe
 export const TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS = [
   'webmentionOff',
   'webmentionOn',
+  'help',
 ] as const;
 
 export type TelegramCommandMenuDescriptionKey =
@@ -31,6 +34,7 @@ export type TelegramCommandMenuDescriptionKey =
 export interface TelegramCommandMenuDescriptions {
   readonly webmentionOff: string;
   readonly webmentionOn: string;
+  readonly help: string;
 }
 
 export interface TelegramCommandReplies {
@@ -42,6 +46,7 @@ export interface TelegramCommandReplies {
 
 export interface TelegramCommandLanguageBlock {
   readonly menuDescriptions: TelegramCommandMenuDescriptions;
+  readonly helpText: string;
   readonly replies: TelegramCommandReplies;
 }
 
@@ -149,15 +154,15 @@ function parseLanguageBlock(
   if (!isPlainObject(value)) {
     throw new TelegramCommandMessagesError(
       path,
-      `${path} must be an object with menuDescriptions and replies`,
+      `${path} must be an object with menuDescriptions, helpText and replies`,
     );
   }
   for (const key of Object.keys(value)) {
-    if (key !== 'menuDescriptions' && key !== 'replies') {
+    if (key !== 'menuDescriptions' && key !== 'helpText' && key !== 'replies') {
       const setting = `${path}.${key}`;
       throw new TelegramCommandMessagesError(
         setting,
-        `${setting} is not a recognized command message setting; allowed settings are menuDescriptions, replies`,
+        `${setting} is not a recognized command message setting; allowed settings are menuDescriptions, helpText, replies`,
       );
     }
   }
@@ -166,7 +171,7 @@ function parseLanguageBlock(
   if (!isPlainObject(menuDescriptionsValue)) {
     throw new TelegramCommandMessagesError(
       menuDescriptionsPath,
-      `${menuDescriptionsPath} must be an object with the two command descriptions`,
+      `${menuDescriptionsPath} must be an object with the three command descriptions`,
     );
   }
   for (const key of Object.keys(menuDescriptionsValue)) {
@@ -187,6 +192,7 @@ function parseLanguageBlock(
       256,
     );
   }
+  const helpText = parseBoundedText(value['helpText'], `${path}.helpText`, 1, 4096);
   const repliesValue = value['replies'];
   const repliesPath = `${path}.replies`;
   if (!isPlainObject(repliesValue)) {
@@ -212,7 +218,9 @@ function parseLanguageBlock(
     menuDescriptions: {
       webmentionOff: menuDescriptions.webmentionOff,
       webmentionOn: menuDescriptions.webmentionOn,
+      help: menuDescriptions.help,
     },
+    helpText,
     replies: {
       webmentionDisabled: replies.webmentionDisabled,
       webmentionAlreadyDisabled: replies.webmentionAlreadyDisabled,

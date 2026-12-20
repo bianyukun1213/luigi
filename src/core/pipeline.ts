@@ -5,6 +5,7 @@ import type {
   AccountControlOutcome,
   AccountControlRequest,
   AuthorAvatar,
+  ConfiguredReplyRequest,
   ExtensionContext,
   FetchStreamEntry,
   LossWindow,
@@ -526,6 +527,10 @@ export class Pipeline implements AuthorAvatarObserver {
         await this.#applyAccountControl(account, extension, event.request, credential);
         continue;
       }
+      if (event.kind === 'configured-reply') {
+        await this.#applyConfiguredReply(account, extension, event.request, credential);
+        continue;
+      }
       fetchedCount += 1;
       const fetchedItem = event.item;
       const classification = extension.classify(fetchedItem.item, account.identity);
@@ -774,6 +779,56 @@ export class Pipeline implements AuthorAvatarObserver {
         extensionId: account.extensionId,
         authorIdentity: request.authorIdentity,
         outcome,
+      });
+    }
+  }
+
+  /**
+   * Ask the extension to write one extension-owned configured reply. The core
+   * never reads or changes blocklist state here and never learns the wording
+   * or silo message shape. A missing write-back method or a thrown write-back
+   * is logged with metadata only and consumed, so the poll and later stream
+   * elements continue.
+   */
+  async #applyConfiguredReply(
+    account: SiloAccountRecord,
+    extension: AnyExtension,
+    request: ConfiguredReplyRequest,
+    credential: string,
+  ): Promise<void> {
+    this.#logger.info('configured reply event applied', {
+      siloAccountId: account.id,
+      extensionId: account.extensionId,
+      authorIdentity: request.authorIdentity,
+      replyKind: request.replyKind,
+    });
+    const writeReply = extension.writeConfiguredReply;
+    if (writeReply === undefined) {
+      this.#logger.warn('configured reply is not supported by the extension', {
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        authorIdentity: request.authorIdentity,
+        replyKind: request.replyKind,
+      });
+      return;
+    }
+    try {
+      await writeReply.call(
+        extension,
+        this.#extensionContext(),
+        account.identity,
+        request,
+        credential,
+      );
+    } catch {
+      // The extension owns redaction of its own reply diagnostics; the core
+      // logs only metadata so an unexpected error cannot copy private text,
+      // configured wording or a credential.
+      this.#logger.warn('configured reply failed', {
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        authorIdentity: request.authorIdentity,
+        replyKind: request.replyKind,
       });
     }
   }

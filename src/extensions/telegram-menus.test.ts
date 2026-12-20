@@ -53,7 +53,9 @@ const DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: 'DEFAULT menu: turn Webmentions off.',
     webmentionOn: 'DEFAULT menu: turn Webmentions on.',
+    help: 'DEFAULT menu: show help.',
   },
+  helpText: 'DEFAULT help:\nUse /webmention_off and /webmention_on.',
   replies: {
     webmentionDisabled: 'DEFAULT disabled.',
     webmentionAlreadyDisabled: 'DEFAULT already disabled.',
@@ -65,7 +67,9 @@ const ZH_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: '中文菜单：关闭 Webmention。',
     webmentionOn: '中文菜单：开启 Webmention。',
+    help: '中文菜单：查看帮助。',
   },
+  helpText: '中文帮助：\n使用 /webmention_off 关闭，使用 /webmention_on 开启。',
   replies: {
     webmentionDisabled: '中文：已关闭。\n第二行',
     webmentionAlreadyDisabled: '中文：本来已关闭。',
@@ -77,7 +81,9 @@ const EN_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: 'English menu: turn Webmentions off.',
     webmentionOn: 'English menu: turn Webmentions on.',
+    help: 'English menu: show help.',
   },
+  helpText: 'English help:\nUse /webmention_off and /webmention_on.',
   replies: {
     webmentionDisabled: 'English disabled.',
     webmentionAlreadyDisabled: 'English already disabled.',
@@ -89,7 +95,9 @@ const NON_ENGLISH_DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: 'Par défaut : désactiver les Webmentions.',
     webmentionOn: 'Par défaut : activer les Webmentions.',
+    help: 'Par défaut : afficher l’aide.',
   },
+  helpText: 'Aide par défaut :\nUtilisez /webmention_off et /webmention_on.',
   replies: {
     webmentionDisabled: 'Par défaut : désactivé.',
     webmentionAlreadyDisabled: 'Par défaut : déjà désactivé.',
@@ -159,6 +167,7 @@ function commandsFor(block: TelegramCommandMessages['default']) {
   return [
     { command: 'webmention_off', description: block.menuDescriptions.webmentionOff },
     { command: 'webmention_on', description: block.menuDescriptions.webmentionOn },
+    { command: 'help', description: block.menuDescriptions.help },
   ];
 }
 
@@ -234,7 +243,7 @@ function logText(logger: { readonly entries: readonly unknown[] }): string {
   return JSON.stringify(logger.entries);
 }
 
-test('connecting a multi-language Telegram bot registers the default and each configured language private-chat menu with the ordered /webmention_off and /webmention_on entries', async (t) => {
+test('connecting a multi-language Telegram bot registers the default and each configured language private-chat menu with the ordered /webmention_off, /webmention_on and /help entries', async (t) => {
   const api = await startFakeTelegramBotApi(t);
   const running = runningTelegramService(t, api, { commandMessages: MULTILINGUAL });
   const started = await running.start();
@@ -267,8 +276,12 @@ test('connecting a multi-language Telegram bot registers the default and each co
     },
   ]);
 
+  assert.deepEqual(
+    commandsFor(DEFAULT_BLOCK).map((entry) => entry.command),
+    ['webmention_off', 'webmention_on', 'help'],
+  );
   // Observe the real serialized Bot API parameters: default omits language_code,
-  // dedicated codes send it, and each list is exactly the ordered two entries.
+  // dedicated codes send it, and each list is exactly the ordered three entries.
   const setCalls = api.calls.filter((call) => call.method === 'setMyCommands');
   assert.equal(setCalls.length, 3);
   assert.equal(setCalls[0]?.params.get('scope'), '{"type":"all_private_chats"}');
@@ -357,12 +370,12 @@ test('registration replaces operator private-chat lists only in managed language
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }),
     commandsFor(DEFAULT_BLOCK),
-    'the managed private default list is replaced with the two blocklist commands',
+    'the managed private default list is replaced with the three commands',
   );
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'),
     commandsFor(ZH_BLOCK),
-    'the managed private Chinese list is replaced with the two blocklist commands',
+    'the managed private Chinese list is replaced with the three commands',
   );
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'ru'),
@@ -412,7 +425,9 @@ test('startup reasserts menus for an existing connected bot with changed text an
     menuDescriptions: {
       webmentionOff: 'Updated default off menu text.',
       webmentionOn: 'Updated default on menu text.',
+      help: 'Updated default help menu text.',
     },
+    helpText: 'Updated default help text.',
   };
   messages = { default: updatedDefault, zh: ZH_BLOCK, en: EN_BLOCK };
   const callsBeforeRestart = api.menuCalls.length;
@@ -1069,4 +1084,112 @@ test('command tokens /webmention_off and /webmention_on stay fixed English synta
     ],
   );
   assert.deepEqual(await started.service.repository.listBlocklistEntries(), []);
+});
+
+test('/help selects the same localized block as menu descriptions and confirmations, with primary subtags, default fallback and fresh selection per request', async (t) => {
+  const api = await startFakeTelegramBotApi(t);
+  const running = runningTelegramService(t, api, {
+    commandMessages: NON_ENGLISH_FALLBACK,
+  });
+  const started = await running.start();
+  const account = await started.service.pipeline.connectAccount({
+    extensionId: 'telegram',
+    credential: TOKEN,
+  });
+  assert.equal(
+    new Set([
+      NON_ENGLISH_DEFAULT_BLOCK.helpText,
+      ZH_BLOCK.helpText,
+      EN_BLOCK.helpText,
+    ]).size,
+    3,
+    'the three configured blocks carry distinct help text',
+  );
+  const cases: ReadonlyArray<{
+    readonly name: string;
+    readonly languageCode?: string;
+    readonly block: TelegramCommandMessages['default'];
+    readonly user: TelegramUser;
+  }> = [
+    { name: 'zh', languageCode: 'zh', block: ZH_BLOCK, user: { id: 2001, is_bot: false, first_name: 'Zh' } },
+    { name: 'zh-hans', languageCode: 'zh-hans', block: ZH_BLOCK, user: { id: 2002, is_bot: false, first_name: 'ZhHans' } },
+    { name: 'ZH-HANT', languageCode: 'ZH-HANT', block: ZH_BLOCK, user: { id: 2003, is_bot: false, first_name: 'ZhHant' } },
+    { name: 'zh_CN', languageCode: 'zh_CN', block: ZH_BLOCK, user: { id: 2004, is_bot: false, first_name: 'ZhCN' } },
+    { name: 'en-GB', languageCode: 'en-GB', block: EN_BLOCK, user: { id: 2005, is_bot: false, first_name: 'EnGB' } },
+    { name: 'EN-us', languageCode: 'EN-us', block: EN_BLOCK, user: { id: 2006, is_bot: false, first_name: 'EnUS' } },
+    { name: 'unconfigured fr', languageCode: 'fr', block: NON_ENGLISH_DEFAULT_BLOCK, user: { id: 2007, is_bot: false, first_name: 'Fr' } },
+    { name: 'unrecognized xx', languageCode: 'xx', block: NON_ENGLISH_DEFAULT_BLOCK, user: { id: 2008, is_bot: false, first_name: 'Xx' } },
+    { name: 'missing language_code', block: NON_ENGLISH_DEFAULT_BLOCK, user: { id: 2009, is_bot: false, first_name: 'Missing' } },
+    { name: 'malformed tag', languageCode: 'e1', block: NON_ENGLISH_DEFAULT_BLOCK, user: { id: 2010, is_bot: false, first_name: 'Malformed' } },
+  ];
+  let messageId = 6_000;
+  for (const entry of cases) {
+    messageId += 1;
+    api.push({
+      message: privateMessage(entry.user, '/help', entry.languageCode, messageId),
+    });
+  }
+  // The same author's language is read fresh for every help request.
+  const repeated: ReadonlyArray<{
+    readonly languageCode?: string;
+    readonly block: TelegramCommandMessages['default'];
+  }> = [
+    { languageCode: 'zh-hans', block: ZH_BLOCK },
+    { languageCode: 'en-GB', block: EN_BLOCK },
+    { block: NON_ENGLISH_DEFAULT_BLOCK },
+  ];
+  for (const entry of repeated) {
+    messageId += 1;
+    api.push({
+      message: privateMessage(BOB, '/help', entry.languageCode, messageId),
+    });
+  }
+  const poll = await started.service.pipeline.recordPoll(account.id);
+  assert.equal(poll.fetched, 0);
+  assert.equal(poll.created, 0);
+  assert.equal(poll.suppressed, 0);
+  assert.deepEqual(await started.service.repository.listBlocklistEntries(), []);
+  const sends = sendMessageCalls(api);
+  const expected = [
+    ...cases.map((entry) => [String(entry.user.id), entry.block.helpText]),
+    ...repeated.map((entry) => [String(BOB.id), entry.block.helpText]),
+  ];
+  assert.deepEqual(
+    sends.map((call) => [call.params.get('chat_id'), call.params.get('text')]),
+    expected,
+  );
+  for (const call of sends) {
+    assert.deepEqual([...call.params.keys()].sort(), ['chat_id', 'text']);
+    assert.equal(call.params.has('parse_mode'), false);
+    assert.equal(call.params.has('reply_to_message_id'), false);
+  }
+  assert.ok(
+    sends.some(
+      (call) =>
+        call.params.get('chat_id') === '2001' &&
+        call.params.get('text') === ZH_BLOCK.helpText,
+    ),
+    'the zh block help text is sent verbatim including newlines and punctuation',
+  );
+  assert.ok(
+    sends.some(
+      (call) =>
+        call.params.get('chat_id') === '2007' &&
+        call.params.get('text') === NON_ENGLISH_DEFAULT_BLOCK.helpText,
+    ),
+    'an unconfigured language falls back to the non-English default block help text',
+  );
+  // The menu registrations use the same selected block's help description.
+  assert.deepEqual(
+    api.menuState.get(TOKEN, { type: 'all_private_chats' }),
+    commandsFor(NON_ENGLISH_DEFAULT_BLOCK),
+  );
+  assert.deepEqual(
+    api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'),
+    commandsFor(ZH_BLOCK),
+  );
+  assert.deepEqual(
+    api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'en'),
+    commandsFor(EN_BLOCK),
+  );
 });

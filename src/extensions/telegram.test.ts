@@ -1019,6 +1019,85 @@ test('a private non-command message that resolves a stored channel post through 
   assert.equal(JSON.parse(fetched.nextCursor ?? '{}').nextOffset, 103);
 });
 
+test('a recognized /help is a configured-reply stream entry at its ascending update position and never an ordinary item', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      {
+        update_id: 102,
+        message: {
+          message_id: 520,
+          date: 1_002,
+          chat: { id: 501, type: 'private' },
+          from: { ...BOB, language_code: 'zh-hans' },
+          text: '/help',
+        },
+      },
+      {
+        update_id: 103,
+        message: {
+          message_id: 521,
+          date: 1_003,
+          chat: { id: 502, type: 'private' },
+          from: { ...CAROL, language_code: 'en-GB' },
+          text: '/help@luigi_test_bot',
+        },
+      },
+    ],
+  });
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+  const getMeAfterConnect = fake.calls.filter((call) => call.method === 'getMe').length;
+  assert.equal(getMeAfterConnect, 1);
+
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  assert.deepEqual(
+    (fetched.stream ?? []).map((entry) => entry.kind),
+    ['item', 'configured-reply', 'configured-reply'],
+    'each help request keeps its own ascending update position in the stream',
+  );
+  assert.deepEqual(
+    fetched.items.map((entry) => entry.item.kind),
+    ['channel-post'],
+    'recognized help commands never appear in the ordinary item list',
+  );
+  assert.equal(
+    fake.calls.filter((call) => call.method === 'getMe').length,
+    getMeAfterConnect + 1,
+    'a bare /help makes no getMe call; the suffixed token fetches the username once for the batch',
+  );
+  const firstReply = fetched.stream?.[1];
+  assert.ok(firstReply !== undefined && firstReply.kind === 'configured-reply');
+  assert.equal(firstReply.request.authorIdentity, 'telegram:501');
+  assert.equal(firstReply.request.replyKind, 'help');
+  assert.deepEqual(JSON.parse(firstReply.request.replyRef ?? '{}'), {
+    chatId: 501,
+    languageCode: 'zh-hans',
+  });
+  const secondReply = fetched.stream?.[2];
+  assert.ok(secondReply !== undefined && secondReply.kind === 'configured-reply');
+  assert.equal(secondReply.request.authorIdentity, 'telegram:502');
+  assert.equal(secondReply.request.replyKind, 'help');
+  assert.deepEqual(JSON.parse(secondReply.request.replyRef ?? '{}'), {
+    chatId: 502,
+    languageCode: 'en-GB',
+  });
+
+  await extension.writeConfiguredReply?.(context(), identity, firstReply.request, TOKEN);
+  await extension.writeConfiguredReply?.(context(), identity, secondReply.request, TOKEN);
+  const sends = fake.calls.filter((call) => call.method === 'sendMessage');
+  assert.equal(sends.length, 2);
+  for (const send of sends) {
+    assert.deepEqual([...send.params.keys()].sort(), ['chat_id', 'text']);
+    assert.equal(send.params.get('text'), REQUIRED_COMMAND_MESSAGES.default.helpText);
+    assert.equal(send.params.has('parse_mode'), false);
+  }
+  assert.deepEqual(
+    sends.map((send) => send.params.get('chat_id')),
+    ['501', '502'],
+  );
+});
+
 test('Telegram classifies replies to the channel post itself, its automatic-forward copy, and a channel-origin external reply as direct comments', async (t) => {
   const fake = await startFakeTelegram(t, {
     updates: [

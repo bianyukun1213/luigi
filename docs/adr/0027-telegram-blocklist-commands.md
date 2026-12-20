@@ -13,7 +13,11 @@ Amended for clickable private-chat commands: the two-token `/webmention off`
 and `/webmention on` forms are replaced by the single fixed tokens
 `/webmention_off` and `/webmention_on`, and the singular `menuDescription`
 setting is replaced by a `menuDescriptions` object with one description per
-command. The blocklist transitions, prospective effect, ordering, outcomes,
+command. The three-command menu and configuration also add a read-only
+`/help` command: each language block requires `menuDescriptions.help` and a
+top-level `helpText`, and `/help` is carried through the ordered fetch stream
+as a generic extension-owned configured reply that never touches blocklist
+state. The blocklist transitions, prospective effect, ordering, outcomes,
 confirmations, localization, failure handling and menu ownership below remain
 accepted.
 
@@ -37,6 +41,14 @@ item. The Bot API also rejects hyphenated command names (`webmention-off` and
 `webmention-on` return `400 BOT_COMMAND_INVALID`), while command names with
 underscores are accepted. The clickable control commands are therefore the
 complete tokens `/webmention_off` and `/webmention_on`.
+
+Authors also need a discoverable way to ask what the bot can do. A private-chat
+`/help` command returns one operator-configured, localized help reply and
+changes no state. The operator supplies its menu description and reply body in
+every language block beside the two blocklist-command descriptions and the four
+confirmation replies; none of that wording lives in code. The help entry joins
+the same managed private-chat menu, language registration and durable ledger
+as the two blocklist commands.
 
 The bot's `getUpdates` result is one stream shared by private chats, groups
 and channels. A batch can contain a comment, then a private command, then
@@ -135,8 +147,9 @@ hold:
 - its chat is a private chat with the bot;
 - its sender is a real, non-bot Telegram user, and it is not forwarded;
 - after trimming surrounding whitespace and splitting on whitespace, it has
-  exactly one token, which is `/webmention_off` or `/webmention_on`, optionally
-  followed immediately by Telegram's attached `@<botusername>` suffix.
+  exactly one token, which is `/webmention_off`, `/webmention_on` or `/help`,
+  optionally followed immediately by Telegram's attached `@<botusername>`
+  suffix.
 
 The command token matches ASCII case-insensitively, and surrounding whitespace
 is tolerated. The optional bot suffix uses Telegram's command form:
@@ -145,6 +158,7 @@ is tolerated. The optional bot suffix uses Telegram's command form:
 /webmention_off
 /webmention_ON
 /webmention_off@luigi_bot
+/help@luigi_bot
 ```
 
 The suffix must match this bot's own `getMe` username case-insensitively.
@@ -166,9 +180,40 @@ comment behavior where it applies. Recognized commands never become comments.
 
 `edited_message` never executes a command; ordinary comment edits keep their
 existing lifecycle. A forwarded copy of a command is ignored. The fixed
-command vocabulary `/webmention_off` and `/webmention_on` is shared by every
-language. Localization changes menu descriptions and confirmations, never the
-tokens a sender types.
+command vocabulary `/webmention_off`, `/webmention_on` and `/help` is shared by
+every language. Localization changes menu descriptions, the help text and
+confirmations, never the tokens a sender types.
+
+### `/help` is a read-only configured reply
+
+`/help` is not a blocklist command. It never reads, writes, transitions or
+computes a blocklist outcome, and it works for an enabled or disabled author,
+before the author's first comment, and for every real Telegram user including
+the operator. An eligible `/help` sends exactly one plain-text private
+`sendMessage` to the sender containing the selected language block's
+`helpText` verbatim: no `parse_mode`, no reply quoting, no interpolation, and no
+generated prefix or suffix; newlines and surrounding characters are preserved.
+Its language comes from the eligible message's `from.language_code` through the
+same lowercase primary-subtag selection and `default` fallback as
+confirmations, read fresh for every command and never stored on the author.
+The fixed token `/help` is identical in every language.
+
+The extension reports `/help` as a third ordered stream entry kind: a generic
+extension-owned configured-reply request carrying the sender's canonical
+author identity, an extension-owned opaque reference to the reply target and
+language, and an extension-owned `replyKind` discriminator (`help`) that the
+core may log. The core consumes it at its ascending update position without
+counting it as a fetched item or invoking any blocklist operation, and calls
+the extension's optional `writeConfiguredReply` method. An extension without
+that method is warned and the event is consumed; a thrown write-back is caught
+and logged with metadata only, so a reply failure never fails the poll or
+blocks later stream elements. A failed help send is logged as a token-redacted
+warning naming the author identity and reply kind; the update is consumed,
+there is no automatic retry, later valid batch elements continue, and repeating
+`/help` makes a fresh attempt. An earlier blocklist transition failure in the
+same batch still aborts the poll before its cursor is saved, so the later
+`/help` update stays unconsumed and is retried with the batch. Structured logs
+never contain raw private-message text, configured help text or the bot token.
 
 ### State is authoritative; confirmation is best effort
 
@@ -194,7 +239,8 @@ no outgoing-message queue or durable reply outbox.
 
 Raw private-message text is not logged. Structured logs and blocklist
 lifecycle records may name the author identity, outcome, affected scope and
-created or removed entry, and never contain the bot token.
+created or removed entry, and never contain configured help text or the bot
+token.
 
 ### The core owns the control transition; the extension owns its syntax and write-back
 
@@ -213,6 +259,17 @@ Bot API call through its injected client. The core never learns Telegram's
 command grammar or Bot API message shapes, and the extension receives no
 blocklist-reading capability.
 
+The same stream also carries generic extension-owned configured replies. The
+extension supplies the author identity, an opaque reply reference and a
+`replyKind` discriminator; the core hands the unchanged request to the
+extension's optional `writeConfiguredReply(ctx, identity, request, credential)`
+and never learns Telegram syntax, wording or Bot API message shapes. A `/help`
+event performs no blocklist read, write or outcome computation, so the core's
+blocklist service is never involved. Extensions without the write-back remain
+valid; the core warns and consumes the event. A thrown write-back is caught
+and logged with metadata only, because the extension owns redacting its own
+diagnostics.
+
 ### Command text is required, localized configuration
 
 Every `luigi serve` configuration, including one with no connected Telegram
@@ -227,8 +284,10 @@ the earlier single-language `commandReplies` proposal. The structure is:
         "default": {
           "menuDescriptions": {
             "webmentionOff": "Stop sending Webmentions for your comments.",
-            "webmentionOn": "Start sending Webmentions for your comments again."
+            "webmentionOn": "Start sending Webmentions for your comments again.",
+            "help": "Show the available commands."
           },
+          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /help to show this message.",
           "replies": {
             "webmentionDisabled": "Webmentions are now off for your comments.",
             "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
@@ -239,8 +298,10 @@ the earlier single-language `commandReplies` proposal. The structure is:
         "zh": {
           "menuDescriptions": {
             "webmentionOff": "停止为你的评论发送 Webmention。",
-            "webmentionOn": "重新为你的评论开启 Webmention。"
+            "webmentionOn": "重新为你的评论开启 Webmention。",
+            "help": "查看可用的命令。"
           },
+          "helpText": "使用 /webmention_off 停止为你的评论发送 Webmention。\n使用 /webmention_on 重新开启。\n使用 /help 显示这条说明。",
           "replies": {
             "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
             "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",
@@ -256,18 +317,24 @@ the earlier single-language `commandReplies` proposal. The structure is:
 
 `default` is required. Every other key is an optional two-letter lowercase
 ISO 639-1 language code such as `zh` or `en`. Each configured language block
-must provide a `menuDescriptions` object with exactly the two keys
-`webmentionOff` (the description for `/webmention_off`) and `webmentionOn`
-(the description for `/webmention_on`), plus the four outcome keys under
+must provide a `menuDescriptions` object with exactly the three keys
+`webmentionOff` (the description for `/webmention_off`), `webmentionOn`
+(the description for `/webmention_on`) and `help` (the description for
+`/help`), a top-level `helpText` string, plus the four outcome keys under
 `replies`. The old singular `menuDescription` is rejected as an unknown field
 naming its complete setting path. A partial translation is invalid, so a
-selected language never mixes its description or reply with a different
-language's text. Missing, blank, wrong-typed, unknown or overlong values fail
-startup and name the exact setting path including the language code and field,
-for example `extensions.telegram.commandMessages.zh.menuDescriptions.webmentionOn`.
+selected language never mixes its description, help text or reply with a
+different language's text. Missing, blank, wrong-typed, unknown or overlong
+values fail startup and name the exact setting path including the language code
+and field, for example
+`extensions.telegram.commandMessages.zh.menuDescriptions.webmentionOn` or
+`extensions.telegram.commandMessages.zh.helpText`.
 Telegram's 3–256 character limit applies to each description, which is stored
-and sent verbatim; a reply must contain at least one non-whitespace character
-and fit Telegram's 4096 character message limit.
+and sent verbatim. Every block also requires `helpText`: it must contain at
+least one non-whitespace character and fit Telegram's 4096-character message
+limit, and it is the entire body of the `/help` reply, stored and sent verbatim
+as plain text. A reply must contain at least one non-whitespace character and
+fit the same 4096-character message limit.
 
 No built-in text exists in code. Values are sent verbatim as plain text:
 newlines are preserved, while Markdown and HTML are not parsed, placeholders
@@ -289,18 +356,20 @@ registers the `default` block without a dedicated code and each configured
 language with its two-letter code. The Telegram client displays the dedicated
 descriptions for the user's language and uses `default` where no dedicated
 descriptions exist. Telegram command names allow lowercase letters, digits and
-underscores, so the two clickable menu entries are the complete commands
-`webmention_off` and `webmention_on`. Each is sent with its own configured
-description.
+underscores, so the three clickable menu entries are the complete commands
+`webmention_off`, `webmention_on` and `help`. Each is sent with its own
+configured description.
 
-For a confirmation, luigi reads `from.language_code` on that incoming private
+For a confirmation or help reply, luigi reads `from.language_code` on that incoming private
 message. This is Telegram's optional IETF language tag for the sender's
 Telegram language setting; it is not inferred from the message's words.
 luigi lowercases it and takes its primary subtag, so `zh-hans` maps to `zh`
 and `en-GB` maps to `en`. A configured primary code selects its complete
 block; a missing, unconfigured or unrecognized value selects `default`.
 `default` is the fallback block and need not be English. Language is read
-again for every command and is not persisted per author.
+again for every command and is not persisted per author. The selected block
+supplies its `helpText` for `/help`, its menu descriptions for that language
+and its confirmation reply together.
 
 Because Bot API command menus accept two-letter ISO 639-1 codes, configured
 languages distinguish `zh` from `en` and cannot give Simplified and
@@ -312,9 +381,10 @@ in every language.
 For each managed language, luigi sends one `setMyCommands` call with scope
 `all_private_chats`: once without `language_code` for `default`, and once per
 configured dedicated language with its two-letter code. Each call carries
-exactly the ordered two-command list: first `webmention_off` with that block's
+exactly the ordered three-command list: first `webmention_off` with that block's
 `menuDescriptions.webmentionOff`, then `webmention_on` with its
-`menuDescriptions.webmentionOn`. This replaces any operator-configured
+`menuDescriptions.webmentionOn`, then `help` with its
+`menuDescriptions.help`. This replaces any operator-configured
 private-chat command list, including an old `/webmention` menu, in those
 scopes without reading or merging existing commands. The operator delegates
 these menus to luigi. Group scopes, other scopes and dedicated operator lists
@@ -324,7 +394,7 @@ still show an operator menu even though luigi ignores commands there.
 luigi synchronizes menus for every connected Telegram bot account at service
 startup and after a successful connect, reconnect or token replacement. A new
 configured language is set idempotently. A retained language is overwritten
-with the current two descriptions. An account/language registration that fails
+with the current three descriptions. An account/language registration that fails
 transiently is retried on later polls; it does not disable the account,
 block comments or interfere with Webmention delivery.
 
@@ -335,7 +405,8 @@ registered language is removed from `commandMessages`, luigi calls
 succeeds, then removes the ledger record. Telegram consequently falls back
 to luigi's current default menu for that language. The ledger remains keyed by
 language code for one `setMyCommands` call per language, independent of the
-number of commands in that call; no per-command ledger row is introduced. A
+number of commands in that call; all three commands are set and removed
+together and no per-command ledger row is introduced. A
 retained language is reset on every restart, so changed descriptions reach
 existing accounts without reconnecting them. A process failure between a
 Telegram menu call and the ledger write is safe to retry because setting and
@@ -369,13 +440,22 @@ start. Menu setting is eventually consistent across accounts and languages;
 Telegram offers no atomic update of all of them, and a transient failure can
 temporarily leave one language showing the previous descriptions. Existing
 language blocks must replace the singular `menuDescription` with
-`menuDescriptions` containing both `webmentionOff` and `webmentionOn`; the old
-field fails startup. On startup or connect, each managed private-chat menu
-replaces any old `/webmention` menu with the two clickable commands.
+`menuDescriptions` containing `webmentionOff`, `webmentionOn` and `help`, and
+add a top-level `helpText`; the old field fails startup. On startup or connect,
+each managed private-chat menu replaces any old `/webmention` menu with the
+three clickable commands.
 
 Confirmation delivery is not guaranteed. A successful blocklist write can
 survive a failed or replayed reply, which is the deliberate cost of keeping
 blocklist state authoritative without an outbox.
+
+Authors gain a discoverable, localized, read-only `/help` reply from the same
+menu without any change to blocklist semantics. The extension contract gains a
+third ordered stream entry kind and an optional configured-reply write-back;
+the core handles those events generically, performs no blocklist operation for
+them, and remains free of Telegram wording and Bot API shapes. A help send
+failure is bounded the same way as a confirmation failure: the update is
+consumed and repeating `/help` recovers.
 
 ## Alternatives considered
 
@@ -442,3 +522,18 @@ other commands would require reading every language scope, resolving
 conflicts and tracking ownership of individual menu entries. Private-chat
 menus for luigi's languages are owned by luigi, which keeps registration and
 removal idempotent.
+
+**Recognize `/help` in the core or keep a built-in help reply.** Rejected:
+the core must stay application-neutral, and all menu, help and confirmation
+wording belongs to operator configuration. The extension owns recognition and
+the reply; the core handles only a generic extension-owned configured reply.
+
+**Send `/help` through an account-control event or a separate durable help
+workflow.** Rejected: `/help` never reads, computes or changes blocklist state,
+and a durable outgoing reply would add queue state and retries beyond the
+bounded best-effort behavior confirmations already use.
+
+**Give each menu command its own ledger row or registration.** Rejected: one
+`setMyCommands` call per language already replaces the complete list, so one
+language-level ledger row registers and removes all three commands together
+without a schema change.
