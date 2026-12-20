@@ -30,6 +30,7 @@ import {
   erroredOutcome,
   failedOutcome,
   sentOutcome,
+  settle,
   stubFetch,
 } from '../fixtures/test-doubles.ts';
 import { InMemoryRepository } from '../repository/memory.ts';
@@ -643,8 +644,13 @@ test('an edited page and a tombstone survive a restart at the same permanent URL
   const url = first.pipeline.sourceUrl(page.opaqueId);
   const originalRender = await first.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(originalRender !== undefined);
+  await settle();
 
   first.extension.setItems([edited]);
+  const triggeringEdit = await first.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(triggeringEdit !== undefined);
+  assert.ok(triggeringEdit.html.includes('original body'), 'the triggering request serves the stored snapshot');
+  await settle();
   const editedRender = await first.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(editedRender !== undefined);
   assert.equal(editedRender.sourceUrl, url);
@@ -652,6 +658,7 @@ test('an edited page and a tombstone survive a restart at the same permanent URL
   assert.notEqual(editedRender.html, originalRender.html);
   assert.ok(editedRender.html.includes('edited body'));
   assert.equal(editedRender.html.includes(`${OWN}/post/2`), false);
+  await settle();
   await before.close();
 
   const middle = storage.open(clock);
@@ -664,8 +671,13 @@ test('an edited page and a tombstone survive a restart at the same permanent URL
   assert.equal(afterRestart.sourceUrl, url, 'the URL is unchanged across the restart');
   assert.equal(afterRestart.html, editedRender.html, 'the edited content is served identically');
   assert.equal(afterRestart.etag, editedRender.etag, 'the validator is deterministic across a restart');
+  await settle();
 
   second.extension.setItems([]);
+  const triggeringDelete = await second.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(triggeringDelete !== undefined);
+  assert.equal(triggeringDelete.state, 'live', 'the triggering request serves the stored snapshot');
+  await settle();
   const gone = await second.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(gone !== undefined);
   assert.equal(gone.state, 'tombstone');

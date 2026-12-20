@@ -23,7 +23,7 @@ import {
   elementsWithClass,
   hasElementWithClass,
 } from '../fixtures/html-dom.ts';
-import { ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
+import { ScriptedTransport, settle, stubFetch } from '../fixtures/test-doubles.ts';
 import { Pipeline } from './pipeline.ts';
 
 class FakeUploader implements AvatarUploader {
@@ -199,6 +199,7 @@ test('valid avatar bytes enqueue one persisted job without delaying delivery, th
   assert.ok(before !== undefined);
   assert.equal(before.html.includes('<img'), false);
   assert.equal(hasElementWithClass(before.html, 'u-photo'), false);
+  await settle();
 
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.attempted, 1);
@@ -478,6 +479,7 @@ test('invalid or oversized avatar bytes are permanently discarded with a warning
     assert.ok(rendered !== undefined);
     assert.ok(rendered.html.includes('Bob B.'), `${label}: the profile text is still rendered`);
     assert.equal(rendered.html.includes('<img'), false, label);
+    await settle();
 
     // A repeated observation of the same invalid bytes still does not enqueue work.
     await w.pipeline.recordPoll(w.account.id);
@@ -620,6 +622,10 @@ test('a tombstone deletes pending work, keeps the last card and avatar, and reje
 
   w.extension.setItems([]);
   const page = await pageOf(w, interaction.id);
+  const triggering = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(triggering !== undefined);
+  assert.equal(triggering.state, 'live', 'the triggering request serves the stored snapshot');
+  await settle();
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(rendered !== undefined);
   assert.equal(rendered.state, 'tombstone');
@@ -870,6 +876,7 @@ test('every extension context carries avatarsEnabled true only when avatarStorag
   const interaction = await interactionOf(withStorage, 'ctx-1');
   const page = await pageOf(withStorage, interaction.id);
   assert.ok((await withStorage.pipeline.renderSourcePage(page.opaqueId)) !== undefined);
+  await settle();
   assert.equal((await withStorage.pipeline.runAvatarJobs()).attempted, 2);
   for (const method of ['deriveIdentity', 'fetchItems', 'fetchItem', 'fetchAvatar']) {
     assert.ok(
@@ -884,6 +891,7 @@ test('every extension context carries avatarsEnabled true only when avatarStorag
   const plain = await interactionOf(withoutStorage, 'ctx-1');
   const plainPage = await pageOf(withoutStorage, plain.id);
   assert.ok((await withoutStorage.pipeline.renderSourcePage(plainPage.opaqueId)) !== undefined);
+  await settle();
   for (const method of ['deriveIdentity', 'fetchItems', 'fetchItem']) {
     assert.ok(
       seen.some((entry) => entry.method === method && entry.enabled === false),
@@ -963,6 +971,7 @@ test('one author with several live pages has one job, one download, one upload, 
   assert.ok(beforeA !== undefined && beforeB !== undefined);
   assert.equal(beforeA.html.includes('<img'), false);
   assert.equal(beforeB.html.includes('<img'), false);
+  await settle();
 
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.attempted, 4, 'two authors, each one download and one upload');
@@ -1060,6 +1069,9 @@ test('a tombstoned page of an author keeps its snapshot while live pages receive
   ]);
   const pageA = await w.repo.findSourcePageByInteraction(a.id);
   assert.ok(pageA !== undefined);
+  const triggeringA = await w.pipeline.renderSourcePage(pageA.opaqueId);
+  assert.equal(triggeringA?.statusCode, 200, 'the triggering request serves the stored snapshot');
+  await settle();
   const renderedA = await w.pipeline.renderSourcePage(pageA.opaqueId);
   assert.equal(renderedA?.statusCode, 410);
   assert.ok(
@@ -1091,6 +1103,9 @@ test('a tombstoned page of an author keeps its snapshot while live pages receive
   w.extension.setItems([]);
   const pageB = await w.repo.findSourcePageByInteraction(b.id);
   assert.ok(pageB !== undefined);
+  const triggeringB = await w.pipeline.renderSourcePage(pageB.opaqueId);
+  assert.equal(triggeringB?.statusCode, 200, 'the triggering request serves the stored snapshot');
+  await settle();
   const renderedB = await w.pipeline.renderSourcePage(pageB.opaqueId);
   assert.equal(renderedB?.statusCode, 410);
   assert.equal(await w.repo.getAvatarJob(author.id), undefined, 'the last tombstone removes pending work');

@@ -56,8 +56,14 @@ export interface FakeExtensionOptions {
   readonly pollBounds?: PollBounds;
   /** URLs `fetchItems` asks the injected client for. Requires an injected `fetch`. */
   readonly fetchedUrls?: readonly string[];
-  /** What `fetchItem` answers for an id. Defaults to ok for a known item, deleted otherwise. */
-  readonly availability?: (id: SiloItemId) => ItemAvailability<FakeItem>;
+  /**
+   * What `fetchItem` answers for an id. Defaults to ok for a known item, deleted
+   * otherwise. A test may return a pending promise to hold a background source
+   * page refresh in flight while it observes the HTTP response.
+   */
+  readonly availability?: (
+    id: SiloItemId,
+  ) => ItemAvailability<FakeItem> | Promise<ItemAvailability<FakeItem>>;
   readonly disposition?: (error: unknown) => ErrorDisposition;
   readonly canonicalize?: (url: string, identity: SiloIdentity) => SiloItemId | null;
   /** Deferred avatar retrieval. Absent leaves the extension without the optional method. */
@@ -169,7 +175,7 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
     async fetchItem(ctx, who, id, credential): Promise<ItemAvailability<FakeItem>> {
       log.record('fetchItem', [id, who.accountId, credential, ...collectStrings(ctx)]);
       if (options.availability !== undefined) {
-        return options.availability(id);
+        return await options.availability(id);
       }
       const found = find(id);
       return found === undefined ? { kind: 'deleted' } : { kind: 'ok', item: found };

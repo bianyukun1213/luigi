@@ -6,7 +6,6 @@ import type { InteractionType } from './interaction-types.ts';
 import { INTERACTION_TYPES } from './interaction-types.ts';
 import {
   renderSourcePage,
-  renderUnavailableSourcePage,
   sourcePageEtag,
 } from './source-page.ts';
 import { SOURCE_URL, sourcePageView as view } from '../fixtures/source-page.ts';
@@ -339,19 +338,6 @@ test('a tombstone never refreshes to or links a usable stored silo permalink', (
   assert.equal(tombstone.includes('Happened on'), false);
   assert.equal(tombstone.includes('href="https://own.example/post/1"'), false);
   assert.match(tombstone, /deleted on the application/);
-});
-
-test('the temporarily unavailable page has no h-entry, no refresh, and keeps its self canonical', () => {
-  const html = renderUnavailableSourcePage(SOURCE_URL);
-
-  assert.equal(refreshContentOf(html), undefined);
-  assert.equal(canonicalOf(html), SOURCE_URL);
-  assert.equal(hasElementWithClass(html, 'h-entry'), false);
-  assert.deepEqual(elementsWithClass(html, 'u-url'), []);
-  assert.deepEqual(entryUrlAnchors(html), []);
-  assert.match(html, /temporarily unavailable/i);
-  assert.equal(titleOf(html), 'Source temporarily unavailable');
-  assert.deepEqual(mf2(html, { baseUrl: SOURCE_URL }).items, []);
 });
 
 /** The nested h-card the microformats parser finds in the author property. */

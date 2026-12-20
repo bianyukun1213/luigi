@@ -26,6 +26,19 @@ const OWN_POST = 'https://own.example/posts/1';
 const LATER = 'https://later.example';
 const LATER_POST = `${LATER}/posts/1`;
 
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  what: string,
+  timeoutMs = 8_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await predicate()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 function fetchItemCalls(extension: FakeExtension): number {
   return extension.log.calls.filter((call) => call.method === 'fetchItem').length;
 }
@@ -249,6 +262,10 @@ test('a startup-triggered promotion calls the single item, defers on temporary u
   const served = await fetch(`${second.base}/i/opaque-1`);
   assert.equal(served.status, 200);
   assert.ok((await served.text()).includes(LATER_POST));
+  await waitFor(
+    () => second.logger.entries.some((entry) => entry.message === 'source page refresh finished'),
+    'the first source page refresh to finish',
+  );
   const promotedDefault = await adminHtml(second.base, second.cookie, '/admin/interactions');
   assert.match(interactionRow(promotedDefault, promoted.id), /<span class="target-count">1 target<\/span>/);
   assert.equal(promotedDefault.includes(GONE_EXPLANATION), false);
@@ -258,6 +275,12 @@ test('a startup-triggered promotion calls the single item, defers on temporary u
   mode = 'deleted';
   const requestsBeforeDelete = second.transport.requests.length;
   const fetchBeforeDelete = fetchItemCalls(extension);
+  const triggeringPage = await fetch(`${second.base}/i/opaque-1`);
+  assert.equal(triggeringPage.status, 200, 'the triggering request serves the stored snapshot');
+  await waitFor(
+    async () => (await secondRepository.getSourcePage(page.id))?.state === 'tombstone',
+    'the background deletion refresh to finish',
+  );
   const gonePage = await fetch(`${second.base}/i/opaque-1`);
   assert.equal(gonePage.status, 410);
   assert.equal(fetchItemCalls(extension), fetchBeforeDelete + 1);

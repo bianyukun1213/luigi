@@ -399,6 +399,12 @@ test('authors refresh prints unavailable, transient and rejected results and exi
   assert.ok(interaction !== undefined);
   const page = await service.repository.findSourcePageByInteraction(interaction.id);
   assert.ok(page !== undefined);
+  const triggering = await service.pipeline.renderSourcePage(page.opaqueId);
+  assert.equal(triggering?.statusCode, 200, 'the triggering request serves the stored snapshot');
+  await waitFor(
+    async () => (await service.repository.getSourcePage(page.id))?.state === 'tombstone',
+    'the background deletion refresh',
+  ).promise;
   const tombstoned = await service.pipeline.renderSourcePage(page.opaqueId);
   assert.equal(tombstoned?.statusCode, 410);
   started.setLookup(() => ({ kind: 'ok', profile: ROB_PROFILE }));

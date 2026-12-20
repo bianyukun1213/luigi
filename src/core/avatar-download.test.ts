@@ -16,7 +16,7 @@ import { pngBytes, pngOfLength } from '../fixtures/avatar-images.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { hasElementWithClass } from '../fixtures/html-dom.ts';
-import { ScriptedTransport } from '../fixtures/test-doubles.ts';
+import { ScriptedTransport, settle } from '../fixtures/test-doubles.ts';
 
 class FakeUploader implements AvatarUploader {
   readonly uploads: AvatarUploadInput[] = [];
@@ -176,6 +176,7 @@ test('a descriptor observation records a download job, retries through the exten
   assert.equal(before.html.includes('<img'), false);
   assert.equal(hasElementWithClass(before.html, 'u-photo'), false);
   assert.ok(before.html.includes('Bob B.'));
+  await settle();
 
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.attempted, 2, 'one download attempt and one upload attempt');
@@ -797,6 +798,10 @@ test('an observation without an avatar or a tombstone cancels a pending download
 
   w.extension.setItems([]);
   const page = await pageOf(w, interaction.id);
+  const triggering = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(triggering !== undefined);
+  assert.equal(triggering.state, 'live', 'the triggering request serves the stored snapshot');
+  await settle();
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(rendered !== undefined);
   assert.equal(rendered.state, 'tombstone');

@@ -68,7 +68,9 @@ import { ownSiteDomainsFrom } from './own-sites.ts';
 import { ExtensionRegistrationCoordinator } from './registrations.ts';
 import type { CoreServices } from './services.ts';
 import type { SourcePageView } from './source-page.ts';
-import { renderSourcePage, renderUnavailableSourcePage, sourcePageEtag } from './source-page.ts';
+import { renderSourcePage, sourcePageEtag } from './source-page.ts';
+import { SourcePageRefreshQueue } from './source-page-refresh-queue.ts';
+import type { SourcePageRefreshWork } from './source-page-refresh-queue.ts';
 import type { MappingPair } from './syndication-mappings.ts';
 import type { ComputedTarget } from './targets.ts';
 import { computeTargets } from './targets.ts';
@@ -94,11 +96,11 @@ export interface PollResult {
 export interface RenderedSourcePage {
   readonly opaqueId: string;
   readonly sourceUrl: string;
-  readonly state: SourcePageRecord['state'] | 'unavailable';
-  readonly statusCode: 200 | 410 | 503;
+  readonly state: SourcePageRecord['state'];
+  readonly statusCode: 200 | 410;
   readonly contentType: typeof HTML_CONTENT_TYPE;
   readonly html: string;
-  /** Strong validator over the rendered bytes, absent for an error page. */
+  /** Strong validator over the rendered stored-snapshot bytes. */
   readonly etag?: string;
 }
 
@@ -243,6 +245,8 @@ export class Pipeline implements AuthorAvatarObserver {
   #deliveryChain: Promise<void> = Promise.resolve();
   /** Per-author avatar writes are serialized so a completion cannot race an observation. */
   readonly #avatarChains = new Map<string, Promise<void>>();
+  /** Per-interaction single-flight for request-triggered background source page refreshes. */
+  readonly #sourcePageRefreshes: SourcePageRefreshQueue;
   #examined: ExaminedItem[] = [];
 
   constructor(options: PipelineOptions) {
@@ -279,6 +283,9 @@ export class Pipeline implements AuthorAvatarObserver {
       clock: this.#clock,
       logger: this.#logger,
       signal: this.#signal,
+    });
+    this.#sourcePageRefreshes = new SourcePageRefreshQueue({
+      run: (work) => this.#refreshSourcePage(work),
     });
     this.authorRefresh = new AuthorRefreshService({
       repo: options.repo,
@@ -970,7 +977,12 @@ export class Pipeline implements AuthorAvatarObserver {
     return this.#examined.map((item) => ({ ...item }));
   }
 
-  /** Serve one source page. `undefined` means no such page. */
+  /**
+   * Serve one source page from its stored snapshot. `undefined` means no such
+   * page. A live page with a usable account and single-item capability
+   * enqueues a background source page refresh; the response never waits for
+   * the silo, and a conditional 304 is still determined from this snapshot.
+   */
   async renderSourcePage(opaqueId: string): Promise<RenderedSourcePage | undefined> {
     const page = await this.#repo.findSourcePageByOpaqueId(opaqueId);
     if (page === undefined) {
@@ -980,16 +992,6 @@ export class Pipeline implements AuthorAvatarObserver {
     if (interaction === undefined) {
       throw new Error(`source page ${page.id} has no interaction`);
     }
-    const sourceUrl = this.sourceUrl(page.opaqueId);
-    const unavailable = (): RenderedSourcePage => ({
-      opaqueId: page.opaqueId,
-      sourceUrl,
-      state: 'unavailable',
-      statusCode: 503,
-      contentType: HTML_CONTENT_TYPE,
-      html: renderUnavailableSourcePage(sourceUrl),
-    });
-
     const account = await this.#repo.getSiloAccount(interaction.siloAccountId);
     const extension =
       account === undefined ? undefined : this.#registry.get(account.extensionId);
@@ -998,91 +1000,109 @@ export class Pipeline implements AuthorAvatarObserver {
       ...(account === undefined ? {} : { canonicalizeSiloUrl: this.#canonicalizeFor(account) }),
     };
 
-    if (page.state === 'live') {
-      // A disconnected, disabled, or unreadable account cannot be asked about
-      // the subject. Its permanent page still serves the last stored snapshot,
-      // which is the promise the URL makes for the interaction's lifetime.
-      if (
-        account !== undefined &&
-        extension !== undefined &&
-        extension.capabilities.supportsSingleItemFetch &&
-        account.credential !== '' &&
-        account.disabledAt === undefined &&
-        account.credentialError === undefined
-      ) {
-        let credential: string | undefined;
-        try {
-          credential = await this.#credentialForExtensionCall(account);
-        } catch (error) {
-          if (!(error instanceof CredentialDecryptionError)) throw error;
-          // The account fault is recorded by the credential helper. The page
-          // itself still serves its stored snapshot.
-          credential = undefined;
+    if (sourcePageRefreshEligibility(page, account, extension) !== undefined) {
+      this.#sourcePageRefreshes.enqueue({
+        interactionId: interaction.id,
+        opaqueId: page.opaqueId,
+      });
+    }
+
+    return this.#renderStoredSourcePage(page, interaction, targetContext);
+  }
+
+  // -- internals -------------------------------------------------------------
+
+  /**
+   * One background source page refresh. It re-observes a live page's subject
+   * through the existing single-item vocabulary and applies the ordinary
+   * recording, tombstone and delivery paths. Structured logs are the only
+   * observable refresh state; a failure is consumed here so it can never fail
+   * the already-served HTTP response.
+   */
+  async #refreshSourcePage(work: SourcePageRefreshWork): Promise<void> {
+    const page = await this.#repo.findSourcePageByOpaqueId(work.opaqueId);
+    const interaction =
+      page === undefined ? undefined : await this.#repo.getInteraction(page.interactionId);
+    if (
+      page === undefined ||
+      interaction === undefined ||
+      interaction.id !== work.interactionId
+    ) {
+      return;
+    }
+    const account = await this.#repo.getSiloAccount(interaction.siloAccountId);
+    const extension =
+      account === undefined ? undefined : this.#registry.get(account.extensionId);
+    const eligible = sourcePageRefreshEligibility(page, account, extension);
+    if (eligible === undefined) return;
+    const livePage = page;
+    const currentInteraction = interaction;
+    const { account: currentAccount, extension: currentExtension } = eligible;
+    const startedAt = this.#clock.now();
+    this.#logger.info('source page refresh started', {
+      opaqueId: livePage.opaqueId,
+      interactionId: currentInteraction.id,
+    });
+    let outcome: 'ok' | 'deleted' | 'unavailable' | 'failed' = 'failed';
+    let failure: string | undefined;
+    try {
+      const credential = await this.#credentialForExtensionCall(currentAccount);
+      const availability = await currentExtension.fetchItem(
+        this.#extensionContext(),
+        currentAccount.identity,
+        siloItemId(currentInteraction.siloItemId),
+        credential,
+      );
+      if (availability.kind === 'unavailable') {
+        outcome = 'unavailable';
+      } else if (availability.kind === 'deleted') {
+        outcome = 'deleted';
+        const becameTombstone = await this.#tombstoneSourcePage(livePage);
+        if (becameTombstone) await this.deliverPending();
+      } else {
+        outcome = 'ok';
+        const targetContext: TargetContext = {
+          mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
+          canonicalizeSiloUrl: this.#canonicalizeFor(currentAccount),
+        };
+        const classification = currentExtension.classify(
+          availability.item,
+          currentAccount.identity,
+        );
+        if (!isClassification(classification)) {
+          throw new InvalidClassificationError(currentExtension.id, classification);
         }
-        if (credential !== undefined) {
-          let availability;
-          try {
-            availability = await extension.fetchItem(
-              this.#extensionContext(),
-              account.identity,
-              siloItemId(interaction.siloItemId),
-              credential,
+        if (classification !== null && classification !== 'silo-post') {
+          const normalized = currentExtension.normalize(
+            availability.item,
+            currentAccount.identity,
+          );
+          if (visibilityRefusal(normalized) === null) {
+            const recorded = await this.#recordItem(
+              currentAccount,
+              currentInteraction.siloItemId,
+              classification,
+              normalized,
+              targetContext,
             );
-          } catch (error) {
-            // A fetch the silo did not answer is an error page, never a gone
-            // report: conflating them would re-notify every target during an
-            // outage and tombstone a page that is still live.
-            this.#logger.warn('refetching the subject of a source page failed', {
-              opaqueId: page.opaqueId,
-              siloItemId: interaction.siloItemId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            return unavailable();
-          }
-
-          if (availability.kind === 'unavailable') {
-            this.#logger.warn('the subject of a source page is temporarily unavailable', {
-              opaqueId: page.opaqueId,
-              siloItemId: interaction.siloItemId,
-            });
-            return unavailable();
-          }
-
-          if (availability.kind === 'deleted') {
-            const becameTombstone = await this.#tombstoneSourcePage(page);
-            if (becameTombstone) await this.deliverPending();
-          } else {
-            const classification = extension.classify(availability.item, account.identity);
-            if (!isClassification(classification)) {
-              throw new InvalidClassificationError(extension.id, classification);
-            }
-            if (classification !== null && classification !== 'silo-post') {
-              const normalized = extension.normalize(availability.item, account.identity);
-              if (visibilityRefusal(normalized) === null) {
-                const recorded = await this.#recordItem(
-                  account,
-                  interaction.siloItemId,
-                  classification,
-                  normalized,
-                  targetContext,
-                );
-                if (recorded.stagedForRedelivery || recorded.targets.length > 0) {
-                  await this.deliverPending();
-                }
-              }
+            if (recorded.stagedForRedelivery || recorded.targets.length > 0) {
+              await this.deliverPending();
             }
           }
         }
       }
+    } catch (error) {
+      outcome = 'failed';
+      failure = error instanceof Error ? error.message : String(error);
     }
-
-    const currentPage = (await this.#repo.getSourcePage(page.id)) ?? page;
-    const currentInteraction =
-      (await this.#repo.getInteraction(page.interactionId)) ?? interaction;
-    return this.#renderStoredSourcePage(currentPage, currentInteraction, targetContext);
+    this.#logger.info('source page refresh finished', {
+      opaqueId: livePage.opaqueId,
+      interactionId: currentInteraction.id,
+      outcome,
+      durationMs: this.#clock.now().getTime() - startedAt.getTime(),
+      ...(failure === undefined ? {} : { error: failure }),
+    });
   }
-
-  // -- internals -------------------------------------------------------------
 
   /**
    * Decrypt the stored credential only for the extension call that talks to
@@ -2296,4 +2316,30 @@ function visibilityRefusal(normalized: NormalizedItem): string | null {
     return 'not public on the silo';
   }
   return null;
+}
+
+/**
+ * The single-item capability gate shared by the request trigger and the queued
+ * refresh: a live page, a registered extension that declares single-item fetch,
+ * and a connected account with a usable credential.
+ */
+function sourcePageRefreshEligibility(
+  page: SourcePageRecord,
+  account: SiloAccountRecord | undefined,
+  extension: AnyExtension | undefined,
+):
+  | { readonly account: SiloAccountRecord; readonly extension: AnyExtension }
+  | undefined {
+  if (
+    page.state !== 'live' ||
+    account === undefined ||
+    extension === undefined ||
+    extension.capabilities.supportsSingleItemFetch !== true ||
+    account.credential === '' ||
+    account.disabledAt !== undefined ||
+    account.credentialError !== undefined
+  ) {
+    return undefined;
+  }
+  return { account, extension };
 }
