@@ -1011,9 +1011,26 @@ export function expandTelegramLinkUrl(url: string): string | null {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
   if (!TELEGRAM_WEB_HOSTS.includes(parsed.hostname.toLowerCase())) return null;
   if (!/^\/iv\/*$/.test(parsed.pathname)) return null;
-  const raw = parsed.searchParams.get('url');
-  if (raw === null) return null;
-  const destination = raw.trim();
+  // Read the raw query instead of `searchParams`: form decoding turns a literal
+  // `+` in the destination into a space, while the destination is percent
+  // encoded and must keep its own characters.
+  let raw: string | undefined;
+  const query = parsed.search.startsWith('?') ? parsed.search.slice(1) : parsed.search;
+  for (const pair of query.split('&')) {
+    const separator = pair.indexOf('=');
+    const name = separator === -1 ? pair : pair.slice(0, separator);
+    if (name !== 'url') continue;
+    raw = separator === -1 ? '' : pair.slice(separator + 1);
+    break;
+  }
+  if (raw === undefined) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  const destination = decoded.trim();
   if (destination === '') return null;
   let destinationUrl: URL;
   try {

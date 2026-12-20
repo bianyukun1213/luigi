@@ -112,6 +112,25 @@ test('a resolver returning null leaves the published URL as the candidate', () =
   assert.deepEqual(targets, [{ url: 'https://own.example/posts/1', role: 'reply-to' }]);
 });
 
+test('a resolver returning an empty or whitespace-only string yields no candidate instead of falling back', () => {
+  const published = 'https://own.example/posts/1';
+  for (const empty of ['', '   ', '\n\t']) {
+    assert.deepEqual(
+      computeTargets([link(published, 'reply-to')], OWN, {
+        expandLinkUrl: () => empty,
+      }),
+      [],
+      JSON.stringify(empty),
+    );
+  }
+
+  assert.deepEqual(
+    computeTargets([link(published, 'reply-to')], OWN, { expandLinkUrl: () => null }),
+    [{ url: published, role: 'reply-to' }],
+    'a null return still falls back to the published URL',
+  );
+});
+
 test('a wrapper whose destination is on a foreign site produces no target', () => {
   const wrapper = 'https://wrapper.example/go?to=https%3A%2F%2Ffriend.example%2Fposts%2F1';
   const targets = computeTargets([link(wrapper, 'reply-to')], OWN, {

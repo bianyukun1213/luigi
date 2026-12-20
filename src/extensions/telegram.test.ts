@@ -443,6 +443,10 @@ function entityFor(text: string, url: string, type: 'url' | 'text_link' = 'url')
   ];
 }
 
+function wrapperFor(destination: string, rhash: string): string {
+  return `https://t.me/iv?url=${encodeURIComponent(destination)}&rhash=${rhash}`;
+}
+
 function linkedLabelEntity(text: string, label: string, url: string): TelegramMessageEntity {
   const offset = text.indexOf(label);
   assert.ok(offset >= 0, `the fixture text contains the label ${label}`);
@@ -1655,8 +1659,6 @@ test('a direct Telegram comment under an Instant View channel post delivers a We
 test('plain and Instant View links to the same own-site post merge into one target row while a wrapper to a foreign site produces no target', async (t) => {
   const destination = 'https://own.example/posts/merged?ref=iv#top';
   const foreignDestination = 'https://friend.example/posts/not-owned';
-  const wrapperFor = (url: string, rhash: string): string =>
-    `https://t.me/iv?url=${encodeURIComponent(url)}&rhash=${rhash}`;
   const postWrapperA = wrapperFor(destination, 'post-a');
   const postWrapperB = wrapperFor(destination, 'post-b');
   const commentWrapperC = wrapperFor(destination, 'comment-c');
@@ -1814,8 +1816,6 @@ test('startup recalculation resolves stored Telegram Instant View wrappers, prom
   const tombstonePlainDestination = 'https://own.example/posts/tombstoned-plain';
   const tombstoneDestination = 'https://own.example/posts/tombstoned-wrapped';
   const mappedDestination = 'https://own.example/posts/mapped?ref=iv#same';
-  const wrapperFor = (destination: string, rhash: string): string =>
-    `https://t.me/iv?url=${encodeURIComponent(destination)}&rhash=${rhash}`;
   const promoteWrapper = wrapperFor(promoteDestination, 'promote');
   const addedWrapper = wrapperFor(addedDestination, 'added');
   const tombstoneWrapper = wrapperFor(tombstoneDestination, 'tombstone');
@@ -2271,6 +2271,8 @@ test('Telegram Instant View expansion returns null for malformed wrappers and no
     'https://t.me/iv?url=',
     'https://t.me/iv?url=%20%0A',
     'https://t.me/iv?url',
+    'https://t.me/iv?url=%E0%A4%A',
+    'https://t.me/iv?url=https%3A%2F%2Fown.example%2Fposts%2F%ZZ',
     `ftp://t.me/iv?url=${encoded}`,
     `tg://iv?url=${encoded}`,
     `https://t.me/iv?url=${encodeURIComponent('/posts/1')}`,
@@ -2290,6 +2292,42 @@ test('Telegram Instant View expansion returns null for malformed wrappers and no
   }
 });
 
+test('Telegram Instant View expansion percent-decodes the url query value and preserves a literal plus', () => {
+  const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
+  const identity: SiloIdentity = { accountId: 'telegram:900', displayName: '@luigi_test_bot' };
+  const expandLinkUrl = extension.expandLinkUrl;
+  assert.ok(expandLinkUrl !== undefined);
+  const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
+
+  const literalPlusDestination = 'https://own.example/posts/1?q=a+b';
+  assert.equal(
+    expand(
+      `https://t.me/iv?url=${encodeURIComponent('https://own.example/posts/1?q=a')}+b&lang=en&rhash=t`,
+    ),
+    literalPlusDestination,
+    'a literal + in the wrapper query stays a + in the destination query',
+  );
+  assert.equal(
+    expand(`https://t.me/iv?url=https://own.example/posts/1?q=a+b&rhash=t`),
+    'https://own.example/posts/1?q=a+b',
+    'an unencoded + inside the url parameter is preserved',
+  );
+
+  const encodedPlusDestination = 'https://own.example/posts/1?q=a+b';
+  assert.equal(
+    expand(`https://t.me/iv?url=${encodeURIComponent(encodedPlusDestination)}&rhash=t`),
+    encodedPlusDestination,
+    'an encoded %2B decodes to a + in the destination',
+  );
+  assert.equal(
+    expand('https://t.me/iv?url=https%3A%2F%2Fown.example%2Fposts%2F1%3Fq%3Da%2Bb'),
+    encodedPlusDestination,
+  );
+
+  assert.equal(expand('https://t.me/iv?url=%E0%A4%A'), null, 'malformed percent-encoding returns null');
+  assert.equal(expand('https://t.me/iv?url=%ZZ'), null, 'an invalid escape returns null');
+});
+
 test('Telegram normalization keeps published Instant View wrapper URLs from text and captions, url and text_link entities, comment bodies and the subject post', async (t) => {
   const destinations = {
     subjectText: 'https://own.example/posts/iv-subject-text?ref=channel#part',
@@ -2299,8 +2337,6 @@ test('Telegram normalization keeps published Instant View wrapper URLs from text
     captionText: 'https://own.example/posts/iv-caption-text?ref=body#part',
     captionLabel: 'https://own.example/posts/iv-caption-label?ref=body#part',
   };
-  const wrapperFor = (destination: string, rhash: string): string =>
-    `https://t.me/iv?url=${encodeURIComponent(destination)}&rhash=${rhash}`;
   const wrappers = {
     subjectText: wrapperFor(destinations.subjectText, 'subject-text'),
     subjectCaption: wrapperFor(destinations.subjectCaption, 'subject-caption'),

@@ -52,8 +52,10 @@ export interface TargetOptions {
   /**
    * The extension's link wrapper expansion for a silo-published URL. It returns
    * the link destination (ADR-0033), or `null` when the URL is no wrapper. A
-   * missing resolver, a `null` return and an empty result all fall back to the
-   * published URL. Mapping triggers keep comparing the published URL itself.
+   * missing resolver and a `null` or `undefined` return fall back to the
+   * published URL. Any returned string is the candidate, trimmed, so an empty
+   * or whitespace-only result yields no own-site target. Mapping triggers keep
+   * comparing the published URL itself.
    */
   readonly expandLinkUrl?: (url: string) => string | null;
 }
@@ -70,7 +72,9 @@ export interface TargetOptions {
  * destination is stripped of surrounding whitespace and otherwise kept byte for
  * byte: it is stored and rendered exactly as computed, so what a receiver is
  * asked to verify matches the target the source page links to. Stored links
- * keep the published URL; expansion happens only here.
+ * keep the published URL; expansion happens only here. Only an absent resolver
+ * or a `null`/`undefined` return falls back to the published URL; a returned
+ * string that trims empty is the candidate and therefore matches no own site.
  */
 export function computeTargets(
   links: readonly LinkRef[],
@@ -80,8 +84,8 @@ export function computeTargets(
   const directByUrl = new Map<string, ComputedTarget>();
   for (const link of links) {
     const expanded = options.expandLinkUrl?.(link.url);
-    const destination = expanded === null || expanded === undefined ? '' : expanded.trim();
-    const candidate = destination === '' ? link.url : destination;
+    const candidate =
+      expanded === null || expanded === undefined ? link.url : expanded.trim();
     if (!isOwnSiteUrl(candidate, ownSiteDomains)) {
       continue;
     }
