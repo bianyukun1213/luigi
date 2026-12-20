@@ -49,7 +49,9 @@ const DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: 'DEFAULT menu: turn Webmentions off.',
     webmentionOn: 'DEFAULT menu: turn Webmentions on.',
+    help: 'DEFAULT menu: show help.',
   },
+  helpText: 'DEFAULT help: use /webmention_off, /webmention_on or /help.',
   replies: {
     webmentionDisabled: 'DEFAULT disabled.',
     webmentionAlreadyDisabled: 'DEFAULT already disabled.',
@@ -61,7 +63,9 @@ const ZH_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: '中文菜单：关闭 Webmention。',
     webmentionOn: '中文菜单：开启 Webmention。',
+    help: '中文菜单：查看帮助。',
   },
+  helpText: '中文帮助：使用 /webmention_off、/webmention_on 或 /help。',
   replies: {
     webmentionDisabled: '中文：已关闭。\n第二行',
     webmentionAlreadyDisabled: '中文：本来已关闭。',
@@ -73,7 +77,9 @@ const EN_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: 'English menu: turn Webmentions off.',
     webmentionOn: 'English menu: turn Webmentions on.',
+    help: 'English menu: show help.',
   },
+  helpText: 'English help: use /webmention_off, /webmention_on or /help.',
   replies: {
     webmentionDisabled: 'English disabled.',
     webmentionAlreadyDisabled: 'English already disabled.',
@@ -127,6 +133,7 @@ function commandsFor(block: TelegramCommandMessages['default']) {
   return [
     { command: 'webmention_off', description: block.menuDescriptions.webmentionOff },
     { command: 'webmention_on', description: block.menuDescriptions.webmentionOn },
+    { command: 'help', description: block.menuDescriptions.help },
   ];
 }
 
@@ -331,7 +338,9 @@ test('the ledger persists through SQLite close/reopen and restart reasserts chan
     menuDescriptions: {
       webmentionOff: 'Updated default off menu after restart.',
       webmentionOn: 'Updated default on menu after restart.',
+      help: 'Updated default help menu after restart.',
     },
+    helpText: 'Updated default help text after restart.',
   };
   messages = { default: updatedDefault, zh: ZH_BLOCK, en: EN_BLOCK };
   const callsBeforeRestart = api.calls.length;
