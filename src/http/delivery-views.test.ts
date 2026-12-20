@@ -156,7 +156,7 @@ test('an interaction view lists each target with state, attempts, last reason or
   assert.match(noEndpointHtml, /no Webmention endpoint was found/i);
 });
 
-test('an interaction that was examined and produced no Webmention has a visible explanation', async (t) => {
+test('a targetless interaction waits with the waiting wording while refused observations stay in the examined window', async (t) => {
   const { w, base, cookie, transport } = await viewsFixture(t, {
     items: [
       item({
@@ -200,11 +200,18 @@ test('an interaction that was examined and produced no Webmention has a visible 
     transport.requests.some((request) => request.target === 'https://own.example/post/1'),
     true,
   );
+  assert.equal(
+    await w.repo.findSourcePageByInteraction(outside.id),
+    undefined,
+    'the targetless interaction has no source page',
+  );
 
   const detail = await getHtml(base, `/admin/interactions/${outside.id}`, cookie);
-  assert.match(detail, /produced no Webmention/i);
-  assert.match(detail, /no target/i);
-  assert.ok(detail.includes('https://friend.example/post/1'), 'the examined links are shown');
+  assert.ok(detail.includes('No source page has been minted for this item.'));
+  assert.ok(detail.includes('No own-site target yet; no source page has been created.'));
+  assert.equal(detail.includes('produced no Webmention'), false);
+  assert.equal(detail.includes('no target matched the configured own sites'), false);
+  assert.ok(detail.includes('https://friend.example/post/1'), 'the reported links are shown');
 
   const list = await getHtml(base, '/admin/interactions', cookie);
   assert.match(list, /produced no Webmention/i);
@@ -217,6 +224,26 @@ test('an interaction that was examined and produced no Webmention has a visible 
     'an admitted interaction by the connected identity is not in the examined window',
   );
   assert.ok(list.includes('connected-like-1'), 'its recorded interaction row is listed');
+  assert.equal(
+    list.includes(`data-interaction-id="${outside.id}"`),
+    false,
+    'the default Interactions view omits the targetless interaction',
+  );
+  const all = await getHtml(base, '/admin/interactions?scope=all', cookie);
+  assert.match(all, /<h2>Examined without a Webmention<\/h2>/);
+  assert.ok(all.includes('not public on the silo'));
+  assert.ok(all.includes('data-silo-item-id="private-1"'));
+  assert.ok(
+    all.includes(`data-interaction-id="${outside.id}"`),
+    'the all-interactions view lists the targetless interaction',
+  );
+  assert.match(
+    all,
+    new RegExp(
+      `<tr class="interaction" data-interaction-id="${outside.id}">` +
+        '[\\s\\S]*?No own-site target yet; no source page has been created\\.[\\s\\S]*?</tr>',
+    ),
+  );
   assert.deepEqual(
     w.pipeline.examinedWithoutWebmention().map((entry) => [entry.siloItemId, entry.reason]),
     [['private-1', 'not public on the silo']],

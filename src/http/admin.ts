@@ -49,6 +49,7 @@ import type {
   AdminInteractionView,
   BlocklistNotice,
   BlocklistViewState,
+  InteractionScope,
 } from './admin-views.ts';
 
 export type { AdminAccountView } from './admin-views.ts';
@@ -305,14 +306,18 @@ export class AdminSurface {
         methodNotAllowed(response, method, 'GET, HEAD');
         return;
       }
+      const scopeValues = url.searchParams.getAll('scope');
+      const scope: InteractionScope =
+        scopeValues.length === 1 && scopeValues[0] === 'all' ? 'all' : 'default';
       sendHtml(
         response,
         method,
         200,
         renderInteractionsPage(
-          await this.#interactionViews(),
+          await this.#interactionViews(scope),
           await this.#examinedViews(),
           this.#adminRoot,
+          scope,
         ),
       );
       return;
@@ -978,11 +983,13 @@ export class AdminSurface {
     return toAccountView(account, await findLastDelivery(this.#repository, account.id));
   }
 
-  async #interactionViews(): Promise<AdminInteractionView[]> {
+  async #interactionViews(scope: InteractionScope = 'default'): Promise<AdminInteractionView[]> {
     const views: AdminInteractionView[] = [];
     for (const account of await this.#repository.listSiloAccounts()) {
       for (const interaction of await this.#repository.listInteractions(account.id)) {
-        views.push(await this.#interactionView(interaction, account));
+        const view = await this.#interactionView(interaction, account);
+        if (scope === 'default' && view.targets.length === 0) continue;
+        views.push(view);
       }
     }
     return views;

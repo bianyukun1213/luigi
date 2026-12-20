@@ -270,6 +270,7 @@ test('each view marks its own tab active and an interaction detail keeps Interac
   assert.ok(interaction !== undefined);
 
   assertTabHeader(await viewHtml(base, '/admin/interactions', cookie), 'Interactions');
+  assertTabHeader(await viewHtml(base, '/admin/interactions?scope=all', cookie), 'Interactions');
   assertTabHeader(
     await viewHtml(base, `/admin/interactions/${encodeURIComponent(interaction.id)}`, cookie),
     'Interactions',
@@ -350,6 +351,7 @@ test('rendered admin pages contain the token in no link, form action, or script 
     '/admin/own-sites',
     '/admin/mappings',
     '/admin/interactions',
+    '/admin/interactions?scope=all',
     '/admin/tasks',
   ];
   const pages = [...readOnlyPages, `/admin/interactions/${encodeURIComponent(interaction.id)}`];
