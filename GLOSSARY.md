@@ -15,7 +15,7 @@ _Avoid_: origin, sender URL, account
 **source page**: The document served at a **source** URL, linked to its **target** by an exact-match link. `luigi` publishes source pages itself.
 _Avoid_: landing page, source document
 
-**target**: The URL a Webmention is sent *to*. Always a URL on a site the **user** has registered as their own.
+**target**: The URL a Webmention is sent *to*. Always a URL on one of the **user**'s **own sites**.
 _Avoid_: destination, endpoint, recipient
 
 **endpoint**: The URL a receiver advertises for accepting Webmentions. `luigi`'s own listening URL is an **inbound endpoint**.
@@ -47,16 +47,19 @@ _Avoid_: account, tenant, owner
 **own sites**: The domains the user lists in `luigi`'s configuration as theirs. A **target** is accepted only when its domain is an own site.
 _Avoid_: verified domains, registered domains, owned domains
 
-**interaction**: One thing someone did on a silo that concerns one of the user's own posts, such as a reply, like, boost, or quote. The unit that becomes at most one Webmention.
+**own-site post**: A post the **user** published on one of their **own sites**.
+_Avoid_: original post, home post, site post
+
+**interaction**: One thing someone did on a silo that concerns one of the user's **silo posts**, such as a reply, like, boost, or quote. The unit that becomes at most one Webmention.
 _Avoid_: response, activity, reaction, event
 
-**direct comment**: A comment whose immediate parent on its silo is one of the user's **own posts**. A direct comment can become an interaction.
+**direct comment**: A comment whose immediate parent on its silo is one of the user's **silo posts**. A direct comment can become an interaction.
 _Avoid_: top-level reply, direct mention
 
 **nested reply**: A comment whose immediate parent on its silo is another comment. It never becomes an interaction and gets no source page.
 _Avoid_: sub-comment, child mention
 
-**normalization**: An extension's pure, network-free transformation of one silo-native item into an **interaction**. The same input always yields the same output.
+**normalization**: An extension's pure, network-free transformation of one silo-native item into the normalized values of an **interaction** or a **silo post**. The same input always yields the same output.
 _Avoid_: conversion, mapping, adaptation
 
 **author native id**: A silo's stable identifier for one author, supplied by the extension: a Mastodon account's `<instance host>:<account.id>` or a Telegram user's numeric id. It survives changes to the author's handle, display name and avatar.
@@ -95,7 +98,7 @@ _Avoid_: avatar URL, download link
 **avatar job**: A durable unit of pending avatar work for one **author**, either a download named by an **avatar descriptor** or an upload of validated image bytes. It keeps retry state and is removed when it completes or a newer observation supersedes it.
 _Avoid_: upload queue entry, thumbnail task
 
-**classification**: The step that decides whether a fetched silo item is a propagatable **interaction**, one of the user's **own posts**, or neither. An outcome of neither produces no record.
+**classification**: The outcome of deciding whether a fetched silo item is a propagatable **interaction**, one of the user's **silo posts**, or neither; also the step that makes that decision. An outcome of neither produces no record.
 _Avoid_: filtering, screening, type inference
 
 **silo item id**: An extension's stable identifier for one item on its silo, unchanged across polls, restarts, and edits. It is never a URL or the internal id.
@@ -104,16 +107,19 @@ _Avoid_: post id, native id, external id
 **cursor**: An extension's native marker for how far it has read, such as a Mastodon `min_id` or a Telegram `update_id`. Opaque to the core, which persists it verbatim and hands it back unread.
 _Avoid_: offset, checkpoint, watermark
 
-**own post**: One of the **user**'s own posts on a silo, fetched because **interactions** on it can become Webmentions. It is distinct from an item classified as neither.
-_Avoid_: original, source post
+**silo post**: One of the **user**'s posts on a silo, fetched because **interactions** on it can become Webmentions. It is distinct from an item classified as neither.
+_Avoid_: own post, original post, source post
 
-**silo permalink**: The public address of the silo-native post carrying one **interaction**. The same address can identify an **own post** when other interactions happen on that post.
-_Avoid_: original post, original URL, source URL
+**silo permalink**: The public address on the silo of the post carrying one **interaction**: the reply post for a reply, the interacted post for a like or boost. The same address identifies a **silo post** when the interaction concerns that post.
+_Avoid_: original post, original URL, source URL, silo URL
 
 **boost**: Mastodon's and Bluesky's term for reshaping someone else's post into one's own timeline. It maps to the `repost-of` interaction type.
 _Avoid_: retweet, share, reblog
 
-**syndication mapping**: A persisted pair of a copied post URL on a silo and the URL of the user's own-site post it syndicates. A mapping is active while a manual import or a discovery reading claims it.
+**silo copy**: One of the **user**'s **silo posts** that a **syndication mapping** claims is a copy of one **own-site post**.
+_Avoid_: copy post, mirrored post
+
+**syndication mapping**: A persisted pair of a **silo copy** and the **own-site post** it syndicates. A mapping is active while a manual import or a discovery reading claims it.
 _Avoid_: link map, alias, original link
 
 ## Admin terms
@@ -142,4 +148,4 @@ Each of these was overloaded in the prior art this project draws on. The middle 
 | endpoint | A receiver's Webmention endpoint | `luigi`'s inbound endpoint; a silo API base URL |
 | domains | A user's configured own-site domains | Display URLs, or any origin list |
 | response | Unused — say **interaction** | A persisted record, or a reaction object |
-| original (post) | Unused — say **own post**, or **target** when a Webmention is sent to it | The prior art's word for both at once |
+| original (post) | Unused — say **silo post**, **own-site post**, or **target** when a Webmention is sent to it | The prior art's word for both at once |
