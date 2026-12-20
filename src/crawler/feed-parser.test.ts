@@ -26,7 +26,7 @@ test('malformed XML yields an empty usable document', () => {
   assert.deepEqual(result, { feedUrls: [], entries: [], syndicationUrls: [] });
 });
 
-test('a prefixed Atom feed keeps alternate-first permalinks, id fallback, CDATA, entities and timestamps', () => {
+test('a prefixed Atom feed keeps alternate-first own-site URLs, id fallback, CDATA, entities and timestamps', () => {
   const body = [
     '<?xml version="1.0" encoding="utf-8"?>',
     '<atom:feed xmlns:atom="http://www.w3.org/2005/Atom">',
@@ -65,7 +65,7 @@ test('a prefixed Atom feed keeps alternate-first permalinks, id fallback, CDATA,
     feedUrls: [],
     entries: [
       {
-        permalink: 'https://own.example/blog/posts/one?utm=1&x=2',
+        ownSiteUrl: 'https://own.example/blog/posts/one?utm=1&x=2',
         syndicationUrls: [
           'https://silo.example/copy/1',
           'https://silo.example/copy/2?a=1&b=2',
@@ -74,12 +74,12 @@ test('a prefixed Atom feed keeps alternate-first permalinks, id fallback, CDATA,
         publishedAt: '2026-01-01T00:00:00Z',
       },
       {
-        permalink: 'https://own.example/blog/posts/two-empty-rel',
+        ownSiteUrl: 'https://own.example/blog/posts/two-empty-rel',
         syndicationUrls: [],
         publishedAt: '2026-01-04T00:00:00Z',
       },
       {
-        permalink: 'https://own.example/blog/00123',
+        ownSiteUrl: 'https://own.example/blog/00123',
         syndicationUrls: [],
         updatedAt: '2026-01-03T00:00:00Z',
       },
@@ -103,7 +103,7 @@ test('a namespace-prefixed Atom feed without an XML declaration is still recogni
 
   assert.deepEqual(result, {
     feedUrls: [],
-    entries: [{ permalink: 'https://own.example/blog/posts/prefixed-root', syndicationUrls: [] }],
+    entries: [{ ownSiteUrl: 'https://own.example/blog/posts/prefixed-root', syndicationUrls: [] }],
     syndicationUrls: [],
   });
 });
@@ -123,7 +123,7 @@ test('leading whitespace and a BOM before the XML declaration still produce entr
     feedUrls: [],
     entries: [
       {
-        permalink: 'https://own.example/blog/posts/after-whitespace',
+        ownSiteUrl: 'https://own.example/blog/posts/after-whitespace',
         syndicationUrls: [],
         updatedAt: '2026-02-02T00:00:00Z',
       },
@@ -145,7 +145,7 @@ test('leading whitespace and a BOM before the XML declaration still produce entr
     feedUrls: [],
     entries: [
       {
-        permalink: 'https://own.example/posts/after-leading-whitespace',
+        ownSiteUrl: 'https://own.example/posts/after-leading-whitespace',
         syndicationUrls: [],
         publishedAt: '2026-02-03T00:00:00Z',
       },
@@ -166,7 +166,7 @@ test('leading whitespace and a BOM before the XML declaration still produce entr
     feedUrls: [],
     entries: [
       {
-        permalink: 'https://own.example/posts/after-leading-space-bom',
+        ownSiteUrl: 'https://own.example/posts/after-leading-space-bom',
         syndicationUrls: [],
       },
     ],
@@ -187,7 +187,7 @@ test('a single Atom entry is still a one-item list', () => {
 
   assert.deepEqual(result, {
     feedUrls: [],
-    entries: [{ permalink: 'https://own.example/posts/only', syndicationUrls: [] }],
+    entries: [{ ownSiteUrl: 'https://own.example/posts/only', syndicationUrls: [] }],
     syndicationUrls: [],
   });
 });
@@ -249,12 +249,12 @@ test('an RSS feed keeps link text/href alternates, guid isPermaLink rules, syndi
     feedUrls: [],
     entries: [
       {
-        permalink: 'https://own.example/blog/posts/rss-guid-true',
+        ownSiteUrl: 'https://own.example/blog/posts/rss-guid-true',
         syndicationUrls: [],
         updatedAt: '2026-01-07T00:00:00Z',
       },
       {
-        permalink: 'https://own.example/blog/posts/rss-one?a=1&b=2',
+        ownSiteUrl: 'https://own.example/blog/posts/rss-one?a=1&b=2',
         syndicationUrls: [
           'https://silo.example/copy/1',
           'https://silo.example/copy/2?from=rss&x=3',
@@ -264,17 +264,17 @@ test('an RSS feed keeps link text/href alternates, guid isPermaLink rules, syndi
         publishedAt: 'Fri, 02 Jan 2026 00:00:00 GMT',
       },
       {
-        permalink: 'https://own.example/blog/posts/rss-two',
+        ownSiteUrl: 'https://own.example/blog/posts/rss-two',
         syndicationUrls: ['https://silo.example/copy/4'],
         publishedAt: '2026-01-04T00:00:00Z',
       },
       {
-        permalink: 'https://own.example/blog/posts/rss-date',
+        ownSiteUrl: 'https://own.example/blog/posts/rss-date',
         syndicationUrls: [],
         publishedAt: '2026-01-03T00:00:00Z',
       },
       {
-        permalink: 'https://own.example/blog/posts/rss-guid-cdata?a=1&b=2',
+        ownSiteUrl: 'https://own.example/blog/posts/rss-guid-cdata?a=1&b=2',
         syndicationUrls: [],
       },
     ],
@@ -304,7 +304,7 @@ test('XML pagination prefers a feed/channel next link and otherwise uses the HTT
 
   assert.deepEqual(documentDriven, {
     feedUrls: [],
-    entries: [{ permalink: 'https://own.example/blog/posts/one', syndicationUrls: [] }],
+    entries: [{ ownSiteUrl: 'https://own.example/blog/posts/one', syndicationUrls: [] }],
     syndicationUrls: [],
     nextPageUrl: 'https://own.example/blog/rss-page-2',
   });
@@ -322,7 +322,7 @@ test('XML pagination prefers a feed/channel next link and otherwise uses the HTT
 
   assert.deepEqual(headerDriven, {
     feedUrls: [],
-    entries: [{ permalink: 'https://own.example/blog/posts/two', syndicationUrls: [] }],
+    entries: [{ ownSiteUrl: 'https://own.example/blog/posts/two', syndicationUrls: [] }],
     syndicationUrls: [],
     nextPageUrl: 'https://own.example/blog/atom-page-2',
   });
@@ -344,14 +344,14 @@ test('a feed-level next link after entries still paginates while entry next link
   assert.deepEqual(result, {
     feedUrls: [],
     entries: [
-      { permalink: 'https://own.example/blog/posts/one', syndicationUrls: [] },
+      { ownSiteUrl: 'https://own.example/blog/posts/one', syndicationUrls: [] },
     ],
     syndicationUrls: [],
     nextPageUrl: 'https://own.example/blog/feed.xml?page=2',
   });
 });
 
-test('XML entries merge by permalink, keep first occurrence order on timestamp ties, and sort newest first', () => {
+test('XML entries merge by own-site URL, keep first occurrence order on timestamp ties, and sort newest first', () => {
   const body = [
     '<?xml version="1.0"?>',
     '<feed xmlns="http://www.w3.org/2005/Atom">',
@@ -396,17 +396,17 @@ test('XML entries merge by permalink, keep first occurrence order on timestamp t
     feedUrls: [],
     entries: [
       {
-        permalink: 'https://own.example/posts/tie-a',
+        ownSiteUrl: 'https://own.example/posts/tie-a',
         syndicationUrls: ['https://silo.example/s4'],
         publishedAt: '2026-01-05T00:00:00Z',
       },
       {
-        permalink: 'https://own.example/posts/tie-b',
+        ownSiteUrl: 'https://own.example/posts/tie-b',
         syndicationUrls: [],
         updatedAt: '2026-01-05T00:00:00Z',
       },
       {
-        permalink: 'https://own.example/posts/dup',
+        ownSiteUrl: 'https://own.example/posts/dup',
         syndicationUrls: [
           'https://silo.example/s1',
           'https://silo.example/s2',
@@ -416,7 +416,7 @@ test('XML entries merge by permalink, keep first occurrence order on timestamp t
         publishedAt: '2026-01-01T00:00:00Z',
       },
       {
-        permalink: 'https://own.example/posts/no-time',
+        ownSiteUrl: 'https://own.example/posts/no-time',
         syndicationUrls: ['https://silo.example/s5'],
       },
     ],
@@ -506,7 +506,7 @@ test('the parser worker returns XML results and resolves malformed XML to an emp
       feedUrls: [],
       entries: [
         {
-          permalink: 'https://own.example/blog/posts/worker',
+          ownSiteUrl: 'https://own.example/blog/posts/worker',
           syndicationUrls: ['https://silo.example/worker'],
           updatedAt: '2026-02-01T00:00:00Z',
         },

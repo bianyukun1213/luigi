@@ -1258,13 +1258,13 @@ thread and processed before the next page is fetched.
 
 Entries are ordered by update time, then publication time. A syndication link
 on the feed copy (`u-syndication` or `<link rel="syndication">`) is used without
-fetching the permalink; when the feed copy has none, the crawler fetches the
-permalink and reads both its `rel="syndication"` links and its h-entry
-`u-syndication` links. Examined permalinks and their readings are persisted: a
-page found to have no syndication link is not fetched again while its feed entry
-is unchanged, and a changed feed update stamp re-checks it. A removed link
-retracts its discovered claim, a post that disappears from the feed is
-re-checked, and existing mapping, interaction, source-page, and target rows
+fetching the own-site post URL; when the feed copy has none, the crawler fetches
+that URL and reads both its `rel="syndication"` links and its h-entry
+`u-syndication` links. Examined own-site post pages and their readings are
+persisted: a page found to have no syndication link is not fetched again while
+its feed entry is unchanged, and a changed feed update stamp re-checks it. A
+removed link retracts its discovered claim, a post that disappears from the feed
+is re-checked, and existing mapping, interaction, source-page, and target rows
 survive.
 
 The admin home page reports the mapping count and the time of the last

@@ -261,7 +261,7 @@ test('each summary formatter renders a short readable result and tolerates an un
       documentsFetched: 3,
       feedsProcessed: 1,
       entriesExamined: 12,
-      permalinksFetched: 2,
+      ownSitePagesFetched: 2,
       mappingsSeen: 4,
     }),
     '3 documents fetched, 12 entries examined, 4 mappings seen',

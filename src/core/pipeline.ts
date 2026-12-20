@@ -60,8 +60,8 @@ import type { Logger } from './logger.ts';
 import { silentLogger } from './logger.ts';
 import type { OpaqueIdFactory } from './opaque-id.ts';
 import { randomOpaqueId, sourceUrlFor } from './opaque-id.ts';
-import type { OwnDomains } from './own-sites.ts';
-import { ownDomainsFrom } from './own-sites.ts';
+import type { OwnSiteDomains } from './own-sites.ts';
+import { ownSiteDomainsFrom } from './own-sites.ts';
 import { ExtensionRegistrationCoordinator } from './registrations.ts';
 import type { CoreServices } from './services.ts';
 import type { SourcePageView } from './source-page.ts';
@@ -209,7 +209,7 @@ export class Pipeline implements AuthorAvatarObserver {
   readonly #cipher: CredentialCipher;
   readonly #signal: AbortSignal;
   readonly #baseUrl: string;
-  readonly #ownDomains: OwnDomains;
+  readonly #ownSiteDomains: OwnSiteDomains;
   readonly #avatarStorage: AvatarUploader | undefined;
   readonly #onAvatarWork: (() => void) | undefined;
   readonly #random: () => number;
@@ -238,7 +238,7 @@ export class Pipeline implements AuthorAvatarObserver {
     this.#cipher = options.credentialCipher;
     this.#signal = options.signal ?? new AbortController().signal;
     this.#baseUrl = options.baseUrl;
-    this.#ownDomains = ownDomainsFrom(options.ownSites);
+    this.#ownSiteDomains = ownSiteDomainsFrom(options.ownSites);
     this.#avatarStorage = options.avatarStorage;
     this.#onAvatarWork = options.onAvatarWork;
     this.#random = options.random ?? Math.random;
@@ -1117,7 +1117,7 @@ export class Pipeline implements AuthorAvatarObserver {
       authorAvatarUrl: interaction.authorAvatarUrl,
       siloPermalink: interaction.siloPermalink,
       publishedAt: interaction.publishedAt,
-      targetUrls: computeTargets(interaction.links, this.#ownDomains, {
+      targetUrls: computeTargets(interaction.links, this.#ownSiteDomains, {
         siloPermalink: interaction.siloPermalink,
         mappings: targetContext.mappings,
         canonicalizeSiloUrl: targetContext.canonicalizeSiloUrl,
@@ -1332,7 +1332,7 @@ export class Pipeline implements AuthorAvatarObserver {
     // Target computation consults the current active mappings even when the
     // interaction is unchanged: a mapping imported or discovered after the
     // interaction was recorded must still add its target row.
-    const computed = computeTargets(normalized.links, this.#ownDomains, {
+    const computed = computeTargets(normalized.links, this.#ownSiteDomains, {
       siloPermalink: normalized.siloPermalink,
       mappings: targetContext.mappings,
       canonicalizeSiloUrl: targetContext.canonicalizeSiloUrl,
@@ -1786,7 +1786,7 @@ export class Pipeline implements AuthorAvatarObserver {
       for (const interaction of await this.#repo.listInteractions(account.id)) {
         const page = await this.#repo.findSourcePageByInteraction(interaction.id);
         if (page === undefined || page.state !== 'live') continue;
-        const computed = computeTargets(interaction.links, this.#ownDomains, {
+        const computed = computeTargets(interaction.links, this.#ownSiteDomains, {
           siloPermalink: interaction.siloPermalink,
           mappings,
           canonicalizeSiloUrl,

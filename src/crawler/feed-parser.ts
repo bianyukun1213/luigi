@@ -9,8 +9,9 @@ import { parseLinkHeader } from '../delivery/endpoint-discovery.ts';
  * This module is the payload of the parser worker (ADR-0007): it has no I/O,
  * no clock, and no access to the repository. A feed document is whatever the
  * crawler fetched — an HTML identity page, an HTML h-feed, an Atom/RSS feed, or
- * an entry permalink — and the result is everything the crawler needs from that
- * one page. Entries are ordered newest first by update, then publication time.
+ * an own-site post page — and the result is everything the crawler needs from
+ * that one page. Entries are ordered newest first by update, then publication
+ * time.
  */
 
 export interface FeedDocumentInput {
@@ -19,15 +20,15 @@ export interface FeedDocumentInput {
   readonly contentType?: string;
   readonly linkHeader?: string;
   /**
-   * Set when this is an entry's permalink page. The parser then selects only
-   * that entry's u-syndication (plus the page's rel=syndication) instead of
+   * Set when this is an own-site post's page. The parser then selects only that
+   * entry's u-syndication (plus the page's rel=syndication) instead of
    * attributing linked entries on the same page to the requested post.
    */
-  readonly permalink?: string;
+  readonly ownSiteUrl?: string;
 }
 
 export interface ParsedFeedEntry {
-  readonly permalink: string;
+  readonly ownSiteUrl: string;
   readonly syndicationUrls: readonly string[];
   readonly updatedAt?: string;
   readonly publishedAt?: string;
@@ -98,7 +99,7 @@ interface HtmlEntryFact {
 }
 
 interface MutableEntry {
-  readonly permalink: string;
+  readonly ownSiteUrl: string;
   readonly syndication: Set<string>;
   readonly order: number;
   updatedAt?: string;
@@ -113,7 +114,7 @@ export function parseFeedDocument(input: FeedDocumentInput): ParsedFeedDocument 
   const isHtml =
     contentType.includes('html') || /^(?:<!doctype\s+html|<html\b)/i.test(trimmed);
   if (isHtml) {
-    return parseHtmlDocument(body, input.url, input.linkHeader, input.permalink);
+    return parseHtmlDocument(body, input.url, input.linkHeader, input.ownSiteUrl);
   }
 
   const isXml =
@@ -126,14 +127,14 @@ export function parseFeedDocument(input: FeedDocumentInput): ParsedFeedDocument 
     return parseXmlDocument(trimmed, input.url, input.linkHeader);
   }
 
-  return parseHtmlDocument(body, input.url, input.linkHeader, input.permalink);
+  return parseHtmlDocument(body, input.url, input.linkHeader, input.ownSiteUrl);
 }
 
 function parseHtmlDocument(
   body: string,
   url: string,
   linkHeader: string | undefined,
-  requestedPermalink: string | undefined,
+  requestedOwnSiteUrl: string | undefined,
 ): ParsedFeedDocument {
   let parsed: Mf2Document;
   try {
@@ -193,10 +194,10 @@ function parseHtmlDocument(
 
   const rawEntries: ParsedFeedEntry[] = [];
   for (const fact of entryFacts) {
-    const permalink = fact.urls[0];
-    if (permalink === undefined) continue;
+    const ownSiteUrl = fact.urls[0];
+    if (ownSiteUrl === undefined) continue;
     rawEntries.push({
-      permalink,
+      ownSiteUrl,
       syndicationUrls: fact.syndicationUrls,
       ...(fact.updatedAt === undefined ? {} : { updatedAt: fact.updatedAt }),
       ...(fact.publishedAt === undefined ? {} : { publishedAt: fact.publishedAt }),
@@ -208,11 +209,11 @@ function parseHtmlDocument(
     if (!relation.toLowerCase().split(/\s+/).includes('syndication')) continue;
     for (const value of resolvedValues(urls, url, false)) pageSyndication.add(value);
   }
-  const chosenForPermalink =
-    requestedPermalink === undefined
+  const chosenForOwnSiteUrl =
+    requestedOwnSiteUrl === undefined
       ? entryFacts
-      : matchingEntryFacts(entryFacts, requestedPermalink);
-  for (const fact of chosenForPermalink) {
+      : matchingEntryFacts(entryFacts, requestedOwnSiteUrl);
+  for (const fact of chosenForOwnSiteUrl) {
     for (const syndication of fact.syndicationUrls) pageSyndication.add(syndication);
   }
 
@@ -246,9 +247,9 @@ function isAlternateFeedType(type: string | undefined): boolean {
 
 function matchingEntryFacts(
   facts: readonly HtmlEntryFact[],
-  requestedPermalink: string,
+  requestedOwnSiteUrl: string,
 ): readonly HtmlEntryFact[] {
-  const matching = facts.filter((fact) => fact.urls.includes(requestedPermalink));
+  const matching = facts.filter((fact) => fact.urls.includes(requestedOwnSiteUrl));
   if (matching.length > 0) return matching;
   return facts.length === 1 ? facts : [];
 }
@@ -305,18 +306,18 @@ function emptyXmlDocument(
 
 function parseAtomEntry(entry: JsonRecord, base: string): ParsedFeedEntry {
   const children = xmlChildrenOf(entry);
-  const { permalink: linkedPermalink, syndication } = scanEntryLinks(children, base, false);
-  let permalink = linkedPermalink;
+  const { ownSiteUrl: linkedOwnSiteUrl, syndication } = scanEntryLinks(children, base, false);
+  let ownSiteUrl = linkedOwnSiteUrl;
 
-  if (permalink === undefined) {
-    permalink = resolveHttpUrl(xmlElementText(children, 'id'), base, false);
+  if (ownSiteUrl === undefined) {
+    ownSiteUrl = resolveHttpUrl(xmlElementText(children, 'id'), base, false);
   }
 
   const updatedAt = optionalText(xmlElementText(children, 'updated'));
   const publishedAt = optionalText(xmlElementText(children, 'published'));
 
   return {
-    permalink: permalink ?? '',
+    ownSiteUrl: ownSiteUrl ?? '',
     syndicationUrls: [...syndication],
     ...(updatedAt === undefined ? {} : { updatedAt }),
     ...(publishedAt === undefined ? {} : { publishedAt }),
@@ -325,16 +326,16 @@ function parseAtomEntry(entry: JsonRecord, base: string): ParsedFeedEntry {
 
 function parseRssEntry(item: JsonRecord, base: string): ParsedFeedEntry {
   const children = xmlChildrenOf(item);
-  const { permalink: linkedPermalink, syndication } = scanEntryLinks(children, base, true);
-  let permalink = linkedPermalink;
+  const { ownSiteUrl: linkedOwnSiteUrl, syndication } = scanEntryLinks(children, base, true);
+  let ownSiteUrl = linkedOwnSiteUrl;
 
-  if (permalink === undefined) {
+  if (ownSiteUrl === undefined) {
     const guid = firstXmlElement(children, 'guid');
     if (
       guid !== undefined &&
       (xmlAttributes(guid).get('ispermalink') ?? 'true').toLowerCase() !== 'false'
     ) {
-      permalink = resolveHttpUrl(xmlTextOf(xmlChildrenOf(guid)), base, false);
+      ownSiteUrl = resolveHttpUrl(xmlTextOf(xmlChildrenOf(guid)), base, false);
     }
   }
 
@@ -345,7 +346,7 @@ function parseRssEntry(item: JsonRecord, base: string): ParsedFeedEntry {
   const updatedAt = optionalText(xmlElementText(children, 'updated'));
 
   return {
-    permalink: permalink ?? '',
+    ownSiteUrl: ownSiteUrl ?? '',
     syndicationUrls: [...syndication],
     ...(updatedAt === undefined ? {} : { updatedAt }),
     ...(publishedAt === undefined ? {} : { publishedAt }),
@@ -356,26 +357,26 @@ function scanEntryLinks(
   entryChildren: readonly unknown[],
   base: string,
   allowLinkText: boolean,
-): { readonly permalink?: string; readonly syndication: Set<string> } {
+): { readonly ownSiteUrl?: string; readonly syndication: Set<string> } {
   const syndication = new Set<string>();
-  let permalink: string | undefined;
+  let ownSiteUrl: string | undefined;
 
   for (const link of collectXmlElements(entryChildren, 'link')) {
     const attributes = xmlAttributes(link);
     const relation = (attributes.get('rel') ?? '').toLowerCase();
     const href = attributes.get('href');
     if (href === undefined) {
-      if (!allowLinkText || relation !== '' || permalink !== undefined) continue;
+      if (!allowLinkText || relation !== '' || ownSiteUrl !== undefined) continue;
       const resolved = resolveHttpUrl(xmlTextOf(xmlChildrenOf(link)), base, false);
-      if (resolved !== undefined) permalink = resolved;
+      if (resolved !== undefined) ownSiteUrl = resolved;
       continue;
     }
     const resolved = resolveHttpUrl(href, base, false);
     if (resolved === undefined) continue;
     if (relation === 'syndication') {
       syndication.add(resolved);
-    } else if (permalink === undefined && (relation === '' || relation === 'alternate')) {
-      permalink = resolved;
+    } else if (ownSiteUrl === undefined && (relation === '' || relation === 'alternate')) {
+      ownSiteUrl = resolved;
     }
   }
 
@@ -385,25 +386,25 @@ function scanEntryLinks(
   }
 
   return {
-    ...(permalink === undefined ? {} : { permalink }),
+    ...(ownSiteUrl === undefined ? {} : { ownSiteUrl }),
     syndication,
   };
 }
 
 function mergeAndOrderEntries(entries: readonly ParsedFeedEntry[]): ParsedFeedEntry[] {
-  const byPermalink = new Map<string, MutableEntry>();
+  const byOwnSiteUrl = new Map<string, MutableEntry>();
   let order = 0;
   for (const entry of entries) {
-    if (entry.permalink === '') continue;
-    const existing = byPermalink.get(entry.permalink);
+    if (entry.ownSiteUrl === '') continue;
+    const existing = byOwnSiteUrl.get(entry.ownSiteUrl);
     if (existing !== undefined) {
       for (const syndication of entry.syndicationUrls) existing.syndication.add(syndication);
       existing.updatedAt = laterTimestamp(existing.updatedAt, entry.updatedAt);
       existing.publishedAt = laterTimestamp(existing.publishedAt, entry.publishedAt);
       continue;
     }
-    byPermalink.set(entry.permalink, {
-      permalink: entry.permalink,
+    byOwnSiteUrl.set(entry.ownSiteUrl, {
+      ownSiteUrl: entry.ownSiteUrl,
       syndication: new Set(entry.syndicationUrls),
       ...(entry.updatedAt === undefined ? {} : { updatedAt: entry.updatedAt }),
       ...(entry.publishedAt === undefined ? {} : { publishedAt: entry.publishedAt }),
@@ -411,13 +412,13 @@ function mergeAndOrderEntries(entries: readonly ParsedFeedEntry[]): ParsedFeedEn
     });
   }
 
-  return [...byPermalink.values()]
+  return [...byOwnSiteUrl.values()]
     .sort((left, right) => {
       const byTime = entryTime(right) - entryTime(left);
       return byTime !== 0 ? byTime : left.order - right.order;
     })
     .map((entry) => ({
-      permalink: entry.permalink,
+      ownSiteUrl: entry.ownSiteUrl,
       syndicationUrls: [...entry.syndication],
       ...(entry.updatedAt === undefined ? {} : { updatedAt: entry.updatedAt }),
       ...(entry.publishedAt === undefined ? {} : { publishedAt: entry.publishedAt }),
