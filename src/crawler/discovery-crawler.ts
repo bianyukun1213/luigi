@@ -2,8 +2,8 @@ import type { Clock } from '../core/clock.ts';
 import { systemClock } from '../core/clock.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
-import type { OwnDomains } from '../core/own-sites.ts';
-import { domainOf, isOwnSiteUrl, ownDomainsFrom } from '../core/own-sites.ts';
+import type { OwnSiteDomains } from '../core/own-sites.ts';
+import { domainOf, isOwnSiteUrl, ownSiteDomainsFrom } from '../core/own-sites.ts';
 import type { Pipeline } from '../core/pipeline.ts';
 import type {
   CrawledPageRecord,
@@ -19,13 +19,13 @@ import { WorkerFeedParser } from './worker-feed-parser.ts';
  *
  * A run fetches each configured own site's identity page, follows rel=feed and
  * feed-like alternate links, and processes paginated feeds one page at a time.
- * A feed entry's own syndication links are read without fetching its permalink;
- * when the feed copy carries none, the permalink is examined instead. A
- * permalink that was examined and carried no syndication link is remembered as
- * a negative result, so an unchanged feed does not cause it to be fetched
- * again. A page that previously carried links stays eligible for re-checking,
- * and an active discovered mapping whose entry disappeared from the feed is
- * re-checked so a removed link stops being used.
+ * A feed entry's own syndication links are read without fetching its own-site
+ * page; when the feed copy carries none, the own-site page is examined instead.
+ * An own-site page that was examined and carried no syndication link is
+ * remembered as a negative result, so an unchanged feed does not cause it to
+ * be fetched again. A page that previously carried links stays eligible for
+ * re-checking, and an active discovered mapping whose entry disappeared from
+ * the feed is re-checked so a removed link stops being used.
  *
  * Parsing happens in a worker thread. This class only performs network and
  * repository I/O, and releases each parsed page before fetching the next.
@@ -50,13 +50,13 @@ export interface DiscoveryCrawlerOptions {
 
 export interface DiscoveryResult {
   readonly ranAt: Date;
-  /** Identity, feed and permalink pages fetched, excluding failed requests. */
+  /** Identity, feed and own-site pages fetched, excluding failed requests. */
   readonly documentsFetched: number;
   /** Feed-link targets that were fetched (the identity page is not counted). */
   readonly feedsProcessed: number;
   readonly entriesExamined: number;
-  /** Permalink fallback / reconciliation fetches. */
-  readonly permalinksFetched: number;
+  /** Own-site page fallback / reconciliation fetches. */
+  readonly ownSitePagesFetched: number;
   /** Discovered mapping pairs seen in this run's readings. */
   readonly mappingsSeen: number;
 }
@@ -65,7 +65,7 @@ export interface DiscoveryResult {
 export interface DiscoveryRunOptions {
   /**
    * Set aside the persisted no-syndication negative result so every own-site
-   * fallback permalink is fetched and parsed again. Feed discovery, paging,
+   * fallback page is fetched and parsed again. Feed discovery, paging,
    * mapping updates and retractions, and run-time recording stay the same.
    */
   readonly force?: boolean;
@@ -96,7 +96,7 @@ interface PendingUpdate extends DiscoveredSyndicationUpdate {
 export class DiscoveryCrawler {
   readonly #pipeline: Pipeline;
   readonly #repository: Repository;
-  readonly #ownDomains: OwnDomains;
+  readonly #ownSiteDomains: OwnSiteDomains;
   readonly #identityPages: readonly string[];
   readonly #fetch: typeof globalThis.fetch;
   readonly #clock: Clock;
@@ -107,10 +107,10 @@ export class DiscoveryCrawler {
   constructor(options: DiscoveryCrawlerOptions) {
     this.#pipeline = options.pipeline;
     this.#repository = options.repository;
-    this.#ownDomains = ownDomainsFrom(options.ownSites);
+    this.#ownSiteDomains = ownSiteDomainsFrom(options.ownSites);
     this.#identityPages =
       options.identityPages ??
-      [...this.#ownDomains].map((domain) => `https://${domain}/`);
+      [...this.#ownSiteDomains].map((domain) => `https://${domain}/`);
     this.#fetch = options.fetch;
     this.#clock = options.clock ?? systemClock;
     this.#logger = options.logger ?? silentLogger;
@@ -140,14 +140,14 @@ export class DiscoveryCrawler {
       (await this.#repository.listSyndicationMappings({ activeOnly: true }))
         .filter(
           (mapping) =>
-            mapping.discovered && isOwnSiteUrl(mapping.ownSiteUrl, this.#ownDomains),
+            mapping.discovered && isOwnSiteUrl(mapping.ownSiteUrl, this.#ownSiteDomains),
         )
         .map((mapping) => mapping.ownSiteUrl),
     );
 
     const visitedDocuments = new Set<string>();
     const seenMappingUrls = new Set<string>();
-    const successfulOwnDomains = new Set<string>();
+    const successfulOwnSiteDomains = new Set<string>();
     const feedQueue: string[] = [];
     const pendingUpdates = new Map<string, PendingUpdate>();
     const pendingPages = new Map<string, CrawledPageRecord>();
@@ -155,7 +155,7 @@ export class DiscoveryCrawler {
     let documentsFetched = 0;
     let feedsProcessed = 0;
     let entriesExamined = 0;
-    let permalinksFetched = 0;
+    let ownSitePagesFetched = 0;
     let mappingsSeen = 0;
 
     const enqueueFeed = (url: string): void => {
@@ -249,7 +249,7 @@ export class DiscoveryCrawler {
 
     const parseDocument = async (
       document: Extract<FetchedDocument, { kind: 'ok' }>,
-      permalink?: string,
+      ownSiteUrl?: string,
     ): Promise<ParsedFeedDocument | undefined> => {
       this.#throwIfAborted();
       try {
@@ -258,7 +258,7 @@ export class DiscoveryCrawler {
           body: document.body,
           ...(document.contentType === undefined ? {} : { contentType: document.contentType }),
           ...(document.linkHeader === undefined ? {} : { linkHeader: document.linkHeader }),
-          ...(permalink === undefined ? {} : { permalink }),
+          ...(ownSiteUrl === undefined ? {} : { ownSiteUrl }),
         });
       } catch (error) {
         this.#throwIfAborted();
@@ -270,23 +270,23 @@ export class DiscoveryCrawler {
       }
     };
 
-    const examinePermalink = async (
-      permalink: string,
+    const examineOwnSitePost = async (
+      ownSiteUrl: string,
       feedVersion?: string,
     ): Promise<void> => {
-      const fetched = await fetchDocument(permalink);
+      const fetched = await fetchDocument(ownSiteUrl);
       if (fetched.kind === 'failed') return;
-      permalinksFetched += 1;
+      ownSitePagesFetched += 1;
 
       let siloCopyUrls: string[] = [];
       if (fetched.kind === 'ok') {
-        const parsed = await parseDocument(fetched, permalink);
+        const parsed = await parseDocument(fetched, ownSiteUrl);
         if (parsed === undefined) return;
         siloCopyUrls = cleanSyndicationUrls(parsed.syndicationUrls);
       }
-      setUpdate(permalink, siloCopyUrls);
+      setUpdate(ownSiteUrl, siloCopyUrls);
       markPage({
-        ownSiteUrl: permalink,
+        ownSiteUrl,
         hasSyndication: siloCopyUrls.length > 0,
         ...(feedVersion === undefined ? {} : { feedVersion }),
         lastExaminedAt: examinedAt,
@@ -296,18 +296,18 @@ export class DiscoveryCrawler {
     const processEntries = async (entries: ParsedFeedDocument['entries']): Promise<void> => {
       for (const entry of entries) {
         this.#throwIfAborted();
-        const permalink = entry.permalink;
-        if (!isOwnSiteUrl(permalink, this.#ownDomains)) continue;
-        if (priorMappingUrls.has(permalink)) seenMappingUrls.add(permalink);
+        const ownSiteUrl = entry.ownSiteUrl;
+        if (!isOwnSiteUrl(ownSiteUrl, this.#ownSiteDomains)) continue;
+        if (priorMappingUrls.has(ownSiteUrl)) seenMappingUrls.add(ownSiteUrl);
         entriesExamined += 1;
         const feedVersion = entryFeedVersion(entry);
 
         const syndicationUrls = cleanSyndicationUrls(entry.syndicationUrls);
         if (syndicationUrls.length > 0) {
-          // The feed copy carried the link: no permalink request is needed.
-          setUpdate(permalink, syndicationUrls);
+          // The feed copy carried the link: no own-site page request is needed.
+          setUpdate(ownSiteUrl, syndicationUrls);
           markPage({
-            ownSiteUrl: permalink,
+            ownSiteUrl,
             hasSyndication: true,
             ...(feedVersion === undefined ? {} : { feedVersion }),
             lastExaminedAt: examinedAt,
@@ -315,7 +315,7 @@ export class DiscoveryCrawler {
           continue;
         }
 
-        const prior = await this.#repository.getCrawledPage(permalink);
+        const prior = await this.#repository.getCrawledPage(ownSiteUrl);
         if (
           !force &&
           prior !== undefined &&
@@ -325,7 +325,7 @@ export class DiscoveryCrawler {
           // A previous run examined this page and found no syndication link.
           continue;
         }
-        await examinePermalink(permalink, feedVersion);
+        await examineOwnSitePost(ownSiteUrl, feedVersion);
       }
     };
 
@@ -355,8 +355,8 @@ export class DiscoveryCrawler {
         const parsed = await parseDocument(fetched);
         if (parsed === undefined) break;
         if (discoverFeeds) {
-          if (ownerDomain !== undefined && this.#ownDomains.has(ownerDomain)) {
-            successfulOwnDomains.add(ownerDomain);
+          if (ownerDomain !== undefined && this.#ownSiteDomains.has(ownerDomain)) {
+            successfulOwnSiteDomains.add(ownerDomain);
           }
           for (const feedUrl of parsed.feedUrls) enqueueFeed(feedUrl);
         } else {
@@ -385,14 +385,14 @@ export class DiscoveryCrawler {
 
       // If a post disappeared from the feed, its old mapping must not stay in
       // use forever. Only reconcile when its own site's identity page was read
-      // successfully this run, and confirm against the permalink rather than
+      // successfully this run, and confirm against the own-site page rather than
       // treating absence from one feed as removal.
       const reconciled = new Set<string>();
       for (const ownSiteUrl of priorMappingUrls) {
         if (seenMappingUrls.has(ownSiteUrl) || reconciled.has(ownSiteUrl)) continue;
-        if (!isOwnSiteUrl(ownSiteUrl, this.#ownDomains)) continue;
+        if (!isOwnSiteUrl(ownSiteUrl, this.#ownSiteDomains)) continue;
         const domain = domainOf(ownSiteUrl);
-        if (domain === null || !successfulOwnDomains.has(domain)) continue;
+        if (domain === null || !successfulOwnSiteDomains.has(domain)) continue;
         reconciled.add(ownSiteUrl);
 
         const prior = await this.#repository.getCrawledPage(ownSiteUrl);
@@ -400,7 +400,7 @@ export class DiscoveryCrawler {
           setUpdate(ownSiteUrl, []);
           continue;
         }
-        await examinePermalink(ownSiteUrl, prior?.feedVersion);
+        await examineOwnSitePost(ownSiteUrl, prior?.feedVersion);
       }
       await flush();
     } finally {
@@ -415,7 +415,7 @@ export class DiscoveryCrawler {
       documentsFetched,
       feedsProcessed,
       entriesExamined,
-      permalinksFetched,
+      ownSitePagesFetched,
       mappingsSeen,
     };
   }

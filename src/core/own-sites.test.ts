@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { canonicalDomain, domainOf, isOwnSiteUrl, ownDomainsFrom } from './own-sites.ts';
+import { canonicalDomain, domainOf, isOwnSiteUrl, ownSiteDomainsFrom } from './own-sites.ts';
 
 test('a URL is on an own site when its hostname is a configured domain', () => {
-  const own = ownDomainsFrom(['own.example']);
+  const own = ownSiteDomainsFrom(['own.example']);
 
   assert.equal(isOwnSiteUrl('https://own.example/post/1', own), true);
   assert.equal(isOwnSiteUrl('http://own.example/', own), true);
@@ -12,14 +12,14 @@ test('a URL is on an own site when its hostname is a configured domain', () => {
 });
 
 test('a subdomain is not the configured domain', () => {
-  const own = ownDomainsFrom(['own.example']);
+  const own = ownSiteDomainsFrom(['own.example']);
 
   assert.equal(isOwnSiteUrl('https://blog.own.example/post', own), false);
   assert.equal(isOwnSiteUrl('https://own.example.evil.test/post', own), false);
 });
 
 test('a URL on someone else site is not a target, whatever its scheme', () => {
-  const own = ownDomainsFrom(['own.example']);
+  const own = ownSiteDomainsFrom(['own.example']);
 
   assert.equal(isOwnSiteUrl('https://friend.example/post', own), false);
   assert.equal(isOwnSiteUrl('mailto:alice@own.example', own), false);
@@ -37,7 +37,7 @@ test('a domain is canonicalized however it was written', () => {
 });
 
 test('the configured set is canonical, so an oddly written domain still matches', () => {
-  const own = ownDomainsFrom(['https://Own.Example/', 'second.example.', 'own.example']);
+  const own = ownSiteDomainsFrom(['https://Own.Example/', 'second.example.', 'own.example']);
 
   assert.deepEqual([...own].sort(), ['own.example', 'second.example']);
   assert.equal(isOwnSiteUrl('https://own.example/post/1', own), true);

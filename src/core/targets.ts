@@ -1,5 +1,5 @@
 import type { LinkRef, LinkRole } from '../extension/interface.ts';
-import type { OwnDomains } from './own-sites.ts';
+import type { OwnSiteDomains } from './own-sites.ts';
 import { isOwnSiteUrl } from './own-sites.ts';
 
 /**
@@ -64,12 +64,12 @@ export interface TargetOptions {
  */
 export function computeTargets(
   links: readonly LinkRef[],
-  ownDomains: OwnDomains,
+  ownSiteDomains: OwnSiteDomains,
   options: TargetOptions = {},
 ): ComputedTarget[] {
   const directByUrl = new Map<string, ComputedTarget>();
   for (const link of links) {
-    if (!isOwnSiteUrl(link.url, ownDomains)) {
+    if (!isOwnSiteUrl(link.url, ownSiteDomains)) {
       continue;
     }
     const existing = directByUrl.get(link.url);
@@ -103,7 +103,7 @@ export function computeTargets(
     }
 
     for (const mapping of mappings) {
-      if (!isOwnSiteUrl(mapping.ownSiteUrl, ownDomains)) {
+      if (!isOwnSiteUrl(mapping.ownSiteUrl, ownSiteDomains)) {
         continue;
       }
       const triggerRole = triggerRoleByKey.get(
