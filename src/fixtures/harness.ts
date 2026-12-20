@@ -84,6 +84,8 @@ export interface WalkthroughOptions {
   readonly repo?: Repository;
   /** Supply the clock the supplied repository also uses. */
   readonly clock?: FakeClock;
+  /** The service shutdown signal; aborting it cancels background refreshes. */
+  readonly signal?: AbortSignal;
 }
 
 export interface Walkthrough {
@@ -203,6 +205,7 @@ export async function walkthrough(options: WalkthroughOptions = {}): Promise<Wal
     mintOpaqueId: options.mintOpaqueId ?? countingIds('opaque'),
     fetch: options.fetch ?? stubFetch(),
     credentialCipher,
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
     ...(options.avatarStorage === undefined ? {} : { avatarStorage: options.avatarStorage }),
     ...(options.onAvatarWork === undefined ? {} : { onAvatarWork: options.onAvatarWork }),
     ...(options.random === undefined ? {} : { random: options.random }),

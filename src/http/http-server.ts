@@ -172,12 +172,8 @@ export class LuigiHttpServer {
     // rather than becoming a 404 (ticket 07). A live page and a tombstone both
     // carry a validator over their exact bytes, and a matching If-None-Match
     // answers 304 without a body.
-    const validators: Record<string, string> = {};
-    if (page.etag !== undefined) validators['etag'] = page.etag;
-    if (
-      page.etag !== undefined &&
-      ifNoneMatchMatches(request.headers['if-none-match'], page.etag)
-    ) {
+    const validators: Record<string, string> = { etag: page.etag };
+    if (ifNoneMatchMatches(request.headers['if-none-match'], page.etag)) {
       response.writeHead(304, {
         ...validators,
         'cache-control': 'no-cache',

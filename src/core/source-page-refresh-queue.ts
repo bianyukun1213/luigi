@@ -67,11 +67,12 @@ export class SourcePageRefreshQueue {
   enqueue(work: SourcePageRefreshWork): boolean {
     if (this.#cancelled) return false;
     if (this.#pending.has(work.interactionId)) return false;
+    const now = this.#now();
+    // Prune lazily as requests arrive so the map holds only interactions whose
+    // TTL still suppresses a refresh.
+    pruneExpiredLastFinished(this.#lastFinished, now);
     const finishedAt = this.#lastFinished.get(work.interactionId);
-    if (
-      finishedAt !== undefined &&
-      this.#now() - finishedAt < SOURCE_PAGE_REFRESH_TTL_MS
-    ) {
+    if (finishedAt !== undefined && now - finishedAt < SOURCE_PAGE_REFRESH_TTL_MS) {
       return false;
     }
     this.#pending.add(work.interactionId);
@@ -119,11 +120,31 @@ export class SourcePageRefreshQueue {
           this.#running.delete(work.interactionId);
           this.#pending.delete(work.interactionId);
           // Every settled refresh starts the TTL, including unavailable and
-          // thrown-error outcomes.
-          this.#lastFinished.set(work.interactionId, this.#now());
+          // thrown-error outcomes. Pruning on settle keeps the map bounded to
+          // interactions some request could still be suppressed by.
+          const finishedAt = this.#now();
+          this.#lastFinished.set(work.interactionId, finishedAt);
+          pruneExpiredLastFinished(this.#lastFinished, finishedAt);
           // A freed slot starts the next interaction waiting in queue order.
           this.#drain();
         });
+    }
+  }
+}
+
+/**
+ * Drop last-finished entries that no longer suppress anything: an interaction
+ * whose last refresh finished at least the TTL ago is eligible again. An entry
+ * inside the TTL (even one millisecond before the boundary) stays, preserving
+ * the exact boundary rule that exactly 10 minutes allows the next refresh.
+ */
+export function pruneExpiredLastFinished(
+  lastFinished: Map<string, number>,
+  now: number,
+): void {
+  for (const [interactionId, finishedAt] of lastFinished) {
+    if (now - finishedAt >= SOURCE_PAGE_REFRESH_TTL_MS) {
+      lastFinished.delete(interactionId);
     }
   }
 }
