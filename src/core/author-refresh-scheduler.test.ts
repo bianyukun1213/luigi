@@ -431,6 +431,9 @@ test('automatic refresh skips an author whose source pages are all tombstones wi
   assert.ok(interaction !== undefined);
   const page = await f.w.repo.findSourcePageByInteraction(interaction.id);
   assert.ok(page !== undefined);
+  const requested = await f.w.pipeline.renderSourcePage(page.opaqueId);
+  assert.equal(requested?.statusCode, 200, 'the triggering request serves the stored snapshot');
+  await settle();
   assert.equal((await f.w.pipeline.renderSourcePage(page.opaqueId))?.statusCode, 410);
   const ticked = await f.tick(due);
   assert.equal(f.lookups.length, 0, 'a tombstoned-only author causes no silo lookup');

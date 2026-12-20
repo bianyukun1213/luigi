@@ -13,6 +13,7 @@ import {
   erroredOutcome,
   failedOutcome,
   sentOutcome,
+  settle,
   skippedOutcome,
   type OutcomeScript,
 } from '../fixtures/test-doubles.ts';
@@ -318,11 +319,13 @@ test('a live source page fetch applies an edit from the silo and re-notifies its
       links: [link(`${OWN}/post/1`)],
     }),
   ]);
-  const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
-  assert.ok(rendered !== undefined);
-  assert.equal(rendered.state, 'live');
-  assert.ok(rendered.html.includes('edited on the silo'));
-  assert.equal(rendered.html.includes(`${OWN}/post/2`), false);
+  const triggering = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(triggering !== undefined);
+  assert.equal(triggering.state, 'live');
+  assert.ok(triggering.html.includes('original'));
+  assert.ok(triggering.html.includes(`${OWN}/post/2`), 'the triggering response is the stored snapshot');
+  assert.equal(transport.requests.length, 2, 'the background refresh has not delivered yet');
+  await settle();
 
   assert.equal(transport.requests.length, 4);
   const targets = await w.repo.listTargets(page.id);
@@ -331,6 +334,11 @@ test('a live source page fetch applies an edit from the silo and re-notifies its
     assert.equal(target.attempts, 2);
     assert.equal(target.state, 'sent');
   }
+  const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(rendered.html.includes('edited on the silo'));
+  assert.equal(rendered.html.includes(`${OWN}/post/2`), false);
+  await settle();
 });
 
 test('deleting the subject tombstones the page and re-notifies every target ever attempted', async () => {
@@ -371,13 +379,16 @@ test('deleting the subject tombstones the page and re-notifies every target ever
   const renderedBefore = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(renderedBefore !== undefined);
   assert.equal(transport.requests.length, 4);
+  await settle();
 
   // The silo no longer has the item, which is what fetchItem answers deleted to.
   w.extension.setItems([]);
-  const gone = await w.pipeline.renderSourcePage(page.opaqueId);
-  assert.ok(gone !== undefined);
-  assert.equal(gone.state, 'tombstone');
-  assert.equal(gone.sourceUrl, renderedBefore.sourceUrl);
+  const triggering = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(triggering !== undefined);
+  assert.equal(triggering.state, 'live');
+  assert.equal(triggering.sourceUrl, renderedBefore.sourceUrl);
+  assert.equal(transport.requests.length, 4, 'the deletion is applied in the background');
+  await settle();
 
   const storedPage = await w.repo.getSourcePage(page.id);
   assert.equal(storedPage?.state, 'tombstone');
@@ -394,6 +405,10 @@ test('deleting the subject tombstones the page and re-notifies every target ever
     assert.equal(stored?.state, 'sent');
   }
 
+  const gone = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(gone !== undefined);
+  assert.equal(gone.state, 'tombstone');
+  assert.equal(gone.sourceUrl, renderedBefore.sourceUrl);
   const again = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(again !== undefined);
   assert.equal(again.state, 'tombstone');
@@ -481,7 +496,7 @@ test('a targetless interaction has no page until a later edit adds a target, and
   assert.equal(transport.requests.length, 2);
 });
 
-test('a subject the silo reports temporarily unavailable renders an error and notifies nothing', async () => {
+test('a subject the silo reports temporarily unavailable keeps serving its live snapshot and notifies nothing', async () => {
   const original = item({ id: 'like-1', links: [link(`${OWN}/post/1`)] });
   let availability: 'ok' | 'unavailable' = 'ok';
   const extension = fakeExtension({
@@ -499,11 +514,13 @@ test('a subject the silo reports temporarily unavailable renders an error and no
   const targetBefore = await w.repo.listTargets(page.id);
 
   availability = 'unavailable';
-  const unavailable = await w.pipeline.renderSourcePage(page.opaqueId);
-  assert.ok(unavailable !== undefined);
-  assert.equal(unavailable.state, 'unavailable');
-  assert.notEqual(unavailable.state, 'tombstone');
-  assert.equal(unavailable.statusCode, 503);
+  const triggering = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(triggering !== undefined);
+  assert.equal(triggering.state, 'live');
+  assert.equal(triggering.statusCode, 200);
+  assert.ok(triggering.html.includes('What a lovely post.'));
+  assert.ok(triggering.html.includes(`${OWN}/post/1`));
+  await settle();
   assert.equal(transport.requests.length, 1, 'nothing was notified');
   assert.equal((await w.repo.getSourcePage(page.id))?.state, 'live');
   assert.deepEqual(await w.repo.listTargets(page.id), targetBefore);
@@ -512,6 +529,10 @@ test('a subject the silo reports temporarily unavailable renders an error and no
   const healed = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(healed !== undefined);
   assert.equal(healed.state, 'live');
+  assert.equal(healed.statusCode, 200);
+  assert.equal(healed.html, triggering.html);
+  assert.equal(healed.etag, triggering.etag);
+  await settle();
   assert.equal(transport.requests.length, 1);
 });
 
@@ -621,15 +642,21 @@ test('a deletion interrupted before the tombstone is committed repeats on the ne
     return realUpdate(sourcePage);
   };
 
-  await assert.rejects(
-    () => w.pipeline.renderSourcePage(page.opaqueId),
-    /simulated write failure/,
-  );
+  const triggering = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(triggering !== undefined);
+  assert.equal(triggering.statusCode, 200);
+  await settle();
   assert.equal((await w.repo.getSourcePage(page.id))?.state, 'live');
   const staged = await w.repo.listTargets(page.id);
   assert.equal(staged[0]?.state, 'unsent', 'the target was staged before the tombstone');
   assert.equal(transport.requests.length, 1, 'the failed deletion sent nothing yet');
 
+  // A capped queue may require the TTL to pass before the next eligible request.
+  w.clock.advance(10 * 60 * 1_000);
+  const retried = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(retried !== undefined);
+  assert.equal(retried.state, 'live', 'the retrying request still serves the stored snapshot');
+  await settle();
   const gone = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(gone !== undefined);
   assert.equal(gone.state, 'tombstone');

@@ -6,6 +6,7 @@ import {
   link,
   walkthrough,
 } from '../fixtures/harness.ts';
+import { settle } from '../fixtures/test-doubles.ts';
 
 /**
  * Ticket 02 at the pipeline seam: recording an interaction with an
@@ -217,7 +218,9 @@ test('an author survives all of its source pages becoming tombstones and is stil
   // The source item is gone on the silo; rendering the live page tombstones it.
   w.extension.setItems([]);
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
-  assert.equal(rendered?.statusCode, 410);
+  assert.equal(rendered?.statusCode, 200, 'the triggering request serves the stored snapshot');
+  await settle();
+  assert.equal((await w.pipeline.renderSourcePage(page.opaqueId))?.statusCode, 410);
   assert.equal((await w.repo.getSourcePage(page.id))?.state, 'tombstone');
 
   assert.deepEqual(await w.repo.listAuthors(), [author]);

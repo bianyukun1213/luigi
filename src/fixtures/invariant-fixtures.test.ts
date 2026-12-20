@@ -20,7 +20,7 @@ import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 import { startServer } from './local-server.ts';
 import type { LocalServer } from './local-server.ts';
 import { BASE_URL, countingIds, testCredentialCipher, walkthrough } from './harness.ts';
-import { CollectingLogger, FakeClock, ScriptedTransport } from './test-doubles.ts';
+import { CollectingLogger, FakeClock, ScriptedTransport, settle } from './test-doubles.ts';
 import { hasElementWithClass } from './html-dom.ts';
 import {
   REFERENCE_CAPABILITIES,
@@ -50,6 +50,19 @@ import {
 
 const OWN = 'https://own.example';
 const ADMIN_TOKEN = 'management-secret';
+
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  what: string,
+  timeoutMs = 8_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await predicate()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
 
 const REFERENCE_IDENTITY: SiloIdentity = {
   accountId: '@alice@reference.example',
@@ -488,6 +501,10 @@ test('the reference fixture poll runs through the shared pipeline with the decry
   assert.ok(rendered !== undefined);
   assert.ok(hasElementWithClass(rendered.html, 'u-in-reply-to'));
   assert.ok(rendered.html.includes(recordedItem().body));
+  await waitFor(
+    () => world.logger.entries.some((entry) => entry.message === 'source page refresh finished'),
+    'the background source page refresh',
+  );
   assert.equal(
     lastAuthorization(world.server, '/api/items/reply-1'),
     `Bearer ${state.token}`,
@@ -524,6 +541,14 @@ test('the reference fixture single-item capability is honoured when a source pag
   assert.equal(world.transport.requests.length, 1);
 
   state.items = [recordedItem({ id: 'reply-1', body: 'The body edited in the application' })];
+  const triggeringEdit = await world.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(triggeringEdit !== undefined);
+  assert.equal(triggeringEdit.statusCode, 200);
+  assert.ok(triggeringEdit.html.includes('The first body'), 'the triggering response is the stored snapshot');
+  await waitFor(
+    () => world.logger.entries.filter((entry) => entry.message === 'source page refresh finished').length >= 1,
+    'the edit refresh to finish',
+  );
   const edited = await world.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(edited !== undefined);
   assert.equal(edited.sourceUrl, sourceUrl);
@@ -531,14 +556,26 @@ test('the reference fixture single-item capability is honoured when a source pag
   assert.ok(edited.html.includes('The body edited in the application'));
   assert.equal(world.server.seen('GET', '/api/items/reply-1').length >= 1, true);
   assert.equal(world.transport.requests.length, 2, 'the edit re-notified the target');
+  await waitFor(
+    () => world.logger.entries.filter((entry) => entry.message === 'source page refresh finished').length >= 2,
+    'the unchanged refresh to finish before the next change',
+  );
 
   state.items = [];
+  const triggeringDelete = await world.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(triggeringDelete !== undefined);
+  assert.equal(triggeringDelete.statusCode, 200, 'the triggering response is the stored snapshot');
+  await waitFor(
+    () => world.logger.entries.filter((entry) => entry.message === 'source page refresh finished').length >= 3,
+    'the deletion refresh to finish',
+  );
   const gone = await world.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(gone !== undefined);
   assert.equal(gone.statusCode, 410);
   assert.equal(gone.state, 'tombstone');
   assert.equal(gone.sourceUrl, sourceUrl);
   assert.equal(world.transport.requests.length, 3, 'deletion re-notified the target');
+  await settle();
 });
 
 test('the reference fixture poll bounds and error mapping shape the cadence from its floor to its ceiling', async (t) => {

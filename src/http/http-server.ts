@@ -168,13 +168,6 @@ export class LuigiHttpServer {
       return;
     }
 
-    // A subject the silo reports temporarily unavailable is an error response
-    // and leaves the stored page live; it must never read as a gone report.
-    if (page.state === 'unavailable') {
-      sendBody(response, method, page.statusCode, page.contentType, page.html);
-      return;
-    }
-
     // A tombstone still has a permanent URL; it reports the subject is gone
     // rather than becoming a 404 (ticket 07). A live page and a tombstone both
     // carry a validator over their exact bytes, and a matching If-None-Match

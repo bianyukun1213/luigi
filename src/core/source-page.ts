@@ -328,18 +328,3 @@ export function sourcePageEtag(html: string): string {
   const digest = createHash('sha256').update(html, 'utf8').digest('base64url');
   return `"${digest}"`;
 }
-
-/**
- * The page served while the silo reports the subject temporarily unavailable.
- *
- * It is an error page, not a tombstone: it deliberately carries no h-entry and
- * no target links, and the source page stays live so a later fetch can serve
- * the interaction again.
- */
-export function renderUnavailableSourcePage(sourceUrl: string): string {
-  return htmlDocument('Source temporarily unavailable', { url: sourceUrl, refresh: false }, [
-    '<article class="card">',
-    '<p class="notice">This interaction is temporarily unavailable on the application it came from. Try again later.</p>',
-    '</article>',
-  ]);
-}

@@ -1,7 +1,7 @@
 /**
  * The one self-contained stylesheet shared by every public source page state.
  *
- * It is injected inline by `renderSourcePage` and `renderUnavailableSourcePage`.
+ * It is injected inline by `renderSourcePage`.
  * The style leaves visible whitespace to the browser's normal HTML rendering:
  * it sets no `white-space` declaration, so adding the reading style does not
  * newly preserve or normalize the entry text.

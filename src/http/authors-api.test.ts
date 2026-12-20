@@ -6,6 +6,19 @@ import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { item, link } from '../fixtures/harness.ts';
 import { ADMIN_TOKEN, authHeaders, runningService } from '../fixtures/running-service.ts';
 
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  what: string,
+  timeoutMs = 8_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await predicate()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 /**
  * Ticket 02's authors listing on the existing authenticated local admin API:
  * current profile values only, optional extension filter, and a record that
@@ -267,6 +280,12 @@ test('the authors API lists current profiles, filters by extension and survives 
     for (const interaction of await service.repository.listInteractions(account.id)) {
       const page = await service.repository.findSourcePageByInteraction(interaction.id);
       assert.ok(page !== undefined);
+      const triggering = await service.pipeline.renderSourcePage(page.opaqueId);
+      assert.equal(triggering?.statusCode, 200, 'the triggering request serves the stored snapshot');
+      await waitFor(
+        async () => (await service.repository.getSourcePage(page.id))?.state === 'tombstone',
+        `the background deletion refresh for ${page.opaqueId}`,
+      );
       const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
       assert.equal(rendered?.statusCode, 410);
     }
