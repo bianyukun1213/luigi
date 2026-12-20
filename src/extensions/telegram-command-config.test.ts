@@ -12,6 +12,7 @@ import { REQUIRED_COMMAND_MESSAGES } from './command-message-fixtures.ts';
  */
 
 const PATH = 'extensions.telegram.commandMessages';
+const MENU_DESCRIPTION_KEYS = ['webmentionOff', 'webmentionOn', 'help'] as const;
 const REPLY_KEYS = [
   'webmentionDisabled',
   'webmentionAlreadyDisabled',
@@ -20,13 +21,16 @@ const REPLY_KEYS = [
 ] as const;
 
 type Plain = Record<string, unknown>;
-
-function validMessages(): {
-  default: { menuDescription: string; replies: Record<string, string> };
-} {
-  return JSON.parse(JSON.stringify(REQUIRED_COMMAND_MESSAGES)) as {
-    default: { menuDescription: string; replies: Record<string, string> };
+type MessagesShape = {
+  default: {
+    menuDescriptions: { webmentionOff: string; webmentionOn: string; help: string };
+    helpText: string;
+    replies: Record<string, string>;
   };
+};
+
+function validMessages(): MessagesShape {
+  return JSON.parse(JSON.stringify(REQUIRED_COMMAND_MESSAGES)) as MessagesShape;
 }
 
 function configText(...args: [] | [unknown]): string {
@@ -64,9 +68,35 @@ function assertSettingError(extensions: unknown, setting: string): void {
   );
 }
 
+function defaultBlock(messages: MessagesShape): Plain {
+  return messages.default as unknown as Plain;
+}
+
+function defaultDescriptions(messages: MessagesShape): Plain {
+  return defaultBlock(messages)['menuDescriptions'] as Plain;
+}
+
 function withDefaultField(name: string, value: unknown): unknown {
-  const messages = validMessages() as unknown as { default: Plain };
-  messages.default[name] = value;
+  const messages = validMessages();
+  defaultBlock(messages)[name] = value;
+  return { telegram: { commandMessages: messages } };
+}
+
+function withDescription(key: string, value: unknown): unknown {
+  const messages = validMessages();
+  defaultDescriptions(messages)[key] = value;
+  return { telegram: { commandMessages: messages } };
+}
+
+function withoutDescription(key: string): unknown {
+  const messages = validMessages();
+  delete defaultDescriptions(messages)[key];
+  return { telegram: { commandMessages: messages } };
+}
+
+function withExtraDescription(key: string, value: unknown): unknown {
+  const messages = validMessages();
+  defaultDescriptions(messages)[key] = value;
   return { telegram: { commandMessages: messages } };
 }
 
@@ -77,20 +107,26 @@ function withReply(key: string, value: unknown): unknown {
 }
 
 function withoutReply(key: string): unknown {
-  const messages = validMessages() as { default: { replies: Record<string, string> } };
+  const messages = validMessages();
   delete messages.default.replies[key];
   return { telegram: { commandMessages: messages } };
 }
 
 function withExtraReply(key: string, value: unknown): unknown {
-  const messages = validMessages() as { default: { replies: Record<string, unknown> } };
-  messages.default.replies[key] = value;
+  const messages = validMessages();
+  (messages.default.replies as Record<string, unknown>)[key] = value;
   return { telegram: { commandMessages: messages } };
 }
 
 test('a default-only Telegram command message block is accepted and stored verbatim', () => {
   const messages = validMessages();
-  messages.default.menuDescription = '  Use /webmention off or /webmention on.\n*not markdown*  ';
+  messages.default.menuDescriptions.webmentionOff =
+    '  Turn /webmention_off on.\n*not markdown*  ';
+  messages.default.menuDescriptions.webmentionOn =
+    '  Turn /webmention_on on.\n*not markdown*  ';
+  messages.default.menuDescriptions.help =
+    '  Show commands.\n<plain> help text  ';
+  messages.default.helpText = '  Line one: /help\nLine two: *not markdown*\n  ';
   messages.default.replies['webmentionDisabled'] = '  Off: <b>no markup</b>\nsecond line  ';
   messages.default.replies['webmentionAlreadyDisabled'] = 'Already off.\n\nStill off.';
   messages.default.replies['webmentionEnabled'] = 'On: [plain] *text*';
@@ -124,28 +160,90 @@ test('the default language block is required and must be an object', () => {
   }
 });
 
-test('menuDescription is required, non-blank and within the Telegram 3-256 character limit', () => {
-  const messages = validMessages() as unknown as { default: Plain };
-  delete messages.default['menuDescription'];
+test('menuDescriptions is a required object naming the three commands', () => {
+  const messages = validMessages();
+  delete defaultBlock(messages)['menuDescriptions'];
   assertSettingError(
     { telegram: { commandMessages: messages } },
+    `${PATH}.default.menuDescriptions`,
+  );
+  for (const value of [null, 7, true, [], 'text']) {
+    assertSettingError(
+      withDefaultField('menuDescriptions', value),
+      `${PATH}.default.menuDescriptions`,
+    );
+  }
+  for (const key of MENU_DESCRIPTION_KEYS) {
+    assertSettingError(withoutDescription(key), `${PATH}.default.menuDescriptions.${key}`);
+  }
+  assertSettingError(
+    withExtraDescription('extra', 'Extra description'),
+    `${PATH}.default.menuDescriptions.extra`,
+  );
+  assertSettingError(
+    withExtraDescription('WebmentionOff', 'Wrong case'),
+    `${PATH}.default.menuDescriptions.WebmentionOff`,
+  );
+});
+
+test('each menu description is non-blank and within the Telegram 3-256 character limit', () => {
+  for (const key of MENU_DESCRIPTION_KEYS) {
+    const setting = `${PATH}.default.menuDescriptions.${key}`;
+    for (const value of [null, 7, true, [], {}, '', '   ', '\n\t\n', 'ab', 'a'.repeat(257)]) {
+      assertSettingError(withDescription(key, value), setting);
+    }
+    for (const value of ['abc', 'a'.repeat(256), '  \npunctuation! é 中文  ']) {
+      const config = parseConfiguration(
+        configText(withDescription(key, value)),
+      );
+      const block = (config.extensions?.['telegram'] as Plain)['commandMessages'] as {
+        default: { menuDescriptions: Record<string, string> };
+      };
+      assert.equal(block.default.menuDescriptions[key], value);
+    }
+  }
+});
+
+test('helpText is required, non-blank, a string, at most 4096 characters and stored verbatim', () => {
+  const messages = validMessages();
+  delete defaultBlock(messages)['helpText'];
+  assertSettingError(
+    { telegram: { commandMessages: messages } },
+    `${PATH}.default.helpText`,
+  );
+  for (const value of [null, 7, true, [], {}, '', '   ', '\n\t\n', 'x'.repeat(4097)]) {
+    assertSettingError(withDefaultField('helpText', value), `${PATH}.default.helpText`);
+  }
+  for (const value of ['x', 'x'.repeat(4096), '  Line one\nLine two: *not markdown*  ']) {
+    const config = parseConfiguration(configText(withDefaultField('helpText', value)));
+    const block = (config.extensions?.['telegram'] as Plain)['commandMessages'] as {
+      default: { helpText: string };
+    };
+    assert.equal(block.default.helpText, value);
+  }
+});
+
+test('a missing help description names its complete path', () => {
+  const messages = validMessages();
+  delete defaultDescriptions(messages)['help'];
+  assertSettingError(
+    { telegram: { commandMessages: messages } },
+    `${PATH}.default.menuDescriptions.help`,
+  );
+});
+
+test('the old singular menuDescription is rejected as an unknown field naming its complete path', () => {
+  assertSettingError(
+    withDefaultField('menuDescription', 'Use /webmention off or /webmention on.'),
     `${PATH}.default.menuDescription`,
   );
-  for (const value of [null, 7, true, [], {}, '']) {
-    assertSettingError(withDefaultField('menuDescription', value), `${PATH}.default.menuDescription`);
-  }
-  for (const value of ['   ', '\n\t\n', 'ab', 'a'.repeat(257)]) {
-    assertSettingError(withDefaultField('menuDescription', value), `${PATH}.default.menuDescription`);
-  }
-  for (const value of ['abc', 'a'.repeat(256), '  \npunctuation! é 中文  ']) {
-    const config = parseConfiguration(
-      configText(withDefaultField('menuDescription', value)),
-    );
-    const block = (config.extensions?.['telegram'] as Plain)['commandMessages'] as {
-      default: { menuDescription: string };
-    };
-    assert.equal(block.default.menuDescription, value);
-  }
+  const onlyOld = validMessages();
+  delete defaultBlock(onlyOld)['menuDescriptions'];
+  defaultBlock(onlyOld)['menuDescription'] = 'Use /webmention off or /webmention on.';
+  assertSettingError(
+    { telegram: { commandMessages: onlyOld } },
+    `${PATH}.default.menuDescription`,
+  );
 });
 
 test('an unknown key in a language block names the complete path', () => {
@@ -153,8 +251,8 @@ test('an unknown key in a language block names the complete path', () => {
 });
 
 test('replies is required, must be an object and accepts only the four outcome keys', () => {
-  const messages = validMessages() as unknown as { default: Plain };
-  delete messages.default['replies'];
+  const messages = validMessages();
+  delete defaultBlock(messages)['replies'];
   assertSettingError({ telegram: { commandMessages: messages } }, `${PATH}.default.replies`);
   for (const value of [null, [], 'text', 7, true]) {
     assertSettingError(withDefaultField('replies', value), `${PATH}.default.replies`);
@@ -187,7 +285,12 @@ test('each of the four replies is required, non-blank and fits the 4096 characte
 test('optional two-letter language blocks are accepted beside default and stored verbatim', () => {
   const messages = validMessages() as unknown as Plain;
   messages['zh'] = {
-    menuDescription: '发送 /webmention off 或 /webmention on。',
+    menuDescriptions: {
+      webmentionOff: '关闭未来评论的 Webmention。',
+      webmentionOn: '重新开启未来评论的 Webmention。',
+      help: '查看可用命令。',
+    },
+    helpText: '使用 /webmention_off 关闭。\n使用 /webmention_on 重新开启。',
     replies: {
       webmentionDisabled: '已关闭。\n第二行',
       webmentionAlreadyDisabled: '本来已关闭。',
@@ -196,7 +299,12 @@ test('optional two-letter language blocks are accepted beside default and stored
     },
   };
   messages['en'] = {
-    menuDescription: 'Use /webmention off or /webmention on.',
+    menuDescriptions: {
+      webmentionOff: 'Turn future Webmentions off.',
+      webmentionOn: 'Turn future Webmentions on.',
+      help: 'Show the available commands.',
+    },
+    helpText: 'Use /webmention_off to stop.\nUse /webmention_on to resume.',
     replies: {
       webmentionDisabled: 'Off.',
       webmentionAlreadyDisabled: 'Already off.',
@@ -271,22 +379,86 @@ test('an optional language block is all-or-nothing and every error names the com
   };
   const zh = () =>
     JSON.parse(JSON.stringify(validMessages().default)) as {
-      menuDescription: string;
-      replies: Record<string, string>;
+      menuDescriptions: Record<string, unknown>;
+      helpText: unknown;
+      replies: Record<string, unknown>;
     };
 
   assertSettingError(make(null), `${PATH}.zh`);
   assertSettingError(make([]), `${PATH}.zh`);
   assertSettingError(make('text'), `${PATH}.zh`);
 
-  const noMenu = zh() as unknown as Plain;
-  delete noMenu['menuDescription'];
-  assertSettingError(make(noMenu), `${PATH}.zh.menuDescription`);
-  for (const value of [null, 7, true, [], {}, '', '   ', 'ab', 'a'.repeat(257)]) {
+  const noMenuDescriptions = zh() as unknown as Plain;
+  delete noMenuDescriptions['menuDescriptions'];
+  assertSettingError(make(noMenuDescriptions), `${PATH}.zh.menuDescriptions`);
+  for (const value of [null, 7, true, [], 'text']) {
     const block = zh() as unknown as Plain;
-    block['menuDescription'] = value;
-    assertSettingError(make(block), `${PATH}.zh.menuDescription`);
+    block['menuDescriptions'] = value;
+    assertSettingError(make(block), `${PATH}.zh.menuDescriptions`);
   }
+  for (const key of MENU_DESCRIPTION_KEYS) {
+    const missing = zh();
+    delete missing.menuDescriptions[key];
+    assertSettingError(make(missing), `${PATH}.zh.menuDescriptions.${key}`);
+    for (const value of [null, 7, true, [], {}, '', '   ', 'ab', 'a'.repeat(257)]) {
+      const block = zh();
+      block.menuDescriptions[key] = value;
+      assertSettingError(make(block), `${PATH}.zh.menuDescriptions.${key}`);
+    }
+    for (const value of ['abc', 'a'.repeat(256), '  \npunctuation! é 中文  ']) {
+      const block = zh();
+      block.menuDescriptions[key] = value;
+      const config = parseConfiguration(configText(make(block)));
+      const stored = (config.extensions?.['telegram'] as Plain)['commandMessages'] as {
+        zh: { menuDescriptions: Record<string, string> };
+      };
+      assert.equal(stored.zh.menuDescriptions[key], value);
+    }
+  }
+  const unknownMenu = zh();
+  unknownMenu.menuDescriptions['extra'] = 'Extra description';
+  assertSettingError(make(unknownMenu), `${PATH}.zh.menuDescriptions.extra`);
+
+  const missingHelp = zh();
+  delete missingHelp.menuDescriptions['help'];
+  assertSettingError(make(missingHelp), `${PATH}.zh.menuDescriptions.help`);
+  for (const value of [null, 7, true, [], {}, '', '   ', 'ab', 'a'.repeat(257)]) {
+    const block = zh();
+    block.menuDescriptions['help'] = value;
+    assertSettingError(make(block), `${PATH}.zh.menuDescriptions.help`);
+  }
+  for (const value of ['abc', 'a'.repeat(256), '  \npunctuation! é 中文  ']) {
+    const block = zh();
+    block.menuDescriptions['help'] = value;
+    const config = parseConfiguration(configText(make(block)));
+    const stored = (config.extensions?.['telegram'] as Plain)['commandMessages'] as {
+      zh: { menuDescriptions: Record<string, string> };
+    };
+    assert.equal(stored.zh.menuDescriptions['help'], value);
+  }
+
+  const noHelpText = zh();
+  delete noHelpText.helpText;
+  assertSettingError(make(noHelpText), `${PATH}.zh.helpText`);
+  for (const value of [null, 7, true, [], {}, '', '   ', '\n\t\n', 'x'.repeat(4097)]) {
+    const block = zh();
+    block.helpText = value;
+    assertSettingError(make(block), `${PATH}.zh.helpText`);
+  }
+  for (const value of ['x', 'x'.repeat(4096), '  Line one\n*plain* <help>  ']) {
+    const block = zh();
+    block.helpText = value;
+    const config = parseConfiguration(configText(make(block)));
+    const stored = (config.extensions?.['telegram'] as Plain)['commandMessages'] as {
+      zh: { helpText: string };
+    };
+    assert.equal(stored.zh.helpText, value);
+  }
+
+  const oldSingular = zh() as unknown as Plain;
+  delete oldSingular['menuDescriptions'];
+  oldSingular['menuDescription'] = 'Use /webmention off or /webmention on.';
+  assertSettingError(make(oldSingular), `${PATH}.zh.menuDescription`);
 
   const extra = zh() as unknown as Plain;
   extra['extra'] = 'value';
@@ -300,7 +472,7 @@ test('an optional language block is all-or-nothing and every error names the com
     block['replies'] = value;
     assertSettingError(make(block), `${PATH}.zh.replies`);
   }
-  const unknownReply = zh() as { replies: Record<string, unknown> };
+  const unknownReply = zh();
   unknownReply.replies['unknownOutcome'] = 'text';
   assertSettingError(make(unknownReply), `${PATH}.zh.replies.unknownOutcome`);
 
@@ -310,7 +482,7 @@ test('an optional language block is all-or-nothing and every error names the com
     assertSettingError(make(missing), `${PATH}.zh.replies.${key}`);
     for (const value of [null, 7, true, [], {}, '', '   ', 'x'.repeat(4097)]) {
       const block = zh();
-      block.replies[key] = value as string;
+      block.replies[key] = value;
       assertSettingError(make(block), `${PATH}.zh.replies.${key}`);
     }
   }

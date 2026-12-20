@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mf2 } from 'microformats-parser';
 
 import { siloItemId } from '../extension/interface.ts';
-import type { AuthorProfile } from '../extension/interface.ts';
+import type { AuthorProfile, ConfiguredReplyRequest } from '../extension/interface.ts';
 import { CREDENTIAL_REENTRY_REASON } from './credential-cipher.ts';
 import { InvalidClassificationError } from './errors.ts';
 import { INTERACTION_TYPES } from './interaction-types.ts';
@@ -13,8 +13,9 @@ import {
   hasClass,
   hasElementWithClass,
 } from '../fixtures/html-dom.ts';
-import { ScriptedTransport } from '../fixtures/test-doubles.ts';
+import { ScriptedTransport, fields, one } from '../fixtures/test-doubles.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
+import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { stubFetch } from '../fixtures/test-doubles.ts';
 
 const OWN = 'https://own.example';
@@ -812,4 +813,192 @@ test('an own post may store its author profile without gaining a source page', a
   assert.equal(own.authorDisplayName, 'Alice');
   assert.equal(own.authorHandle, '@alice@fake.example');
   assert.equal(await w.repo.findSourcePageByInteraction(own.id), undefined);
+});
+
+test('a configured-reply stream entry is written back at its stream position, never counts as fetched, and never touches blocklist state', async () => {
+  const first = item({
+    id: 'first-reply',
+    classified: 'in-reply-to',
+    links: [link(`${OWN}/post/1`)],
+  });
+  const second = item({ id: 'second-reply', classified: 'like-of', links: [link(`${OWN}/post/1`)] });
+  const received: ConfiguredReplyRequest[] = [];
+  const extension = fakeExtension({
+    items: [first, second],
+    stream: [
+      { kind: 'item', item: { itemId: siloItemId(first.id), item: first } },
+      {
+        kind: 'configured-reply',
+        request: {
+          authorIdentity: '@bob@fake.example',
+          replyKind: 'greeting',
+          replyRef: 'opaque-reply-ref',
+        },
+      },
+      { kind: 'item', item: { itemId: siloItemId(second.id), item: second } },
+    ],
+    writeConfiguredReply: async (_ctx, _identity, request) => {
+      received.push(request);
+    },
+  });
+  const w = await walkthrough({ extension });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+
+  assert.equal(poll.fetched, 2, 'only ordinary items count as fetched');
+  assert.equal(poll.created, 2);
+  assert.equal(poll.suppressed, 0);
+  assert.deepEqual(received, [
+    { authorIdentity: '@bob@fake.example', replyKind: 'greeting', replyRef: 'opaque-reply-ref' },
+  ]);
+  const methods = w.log.methods();
+  const replyIndex = methods.indexOf('writeConfiguredReply');
+  assert.ok(replyIndex > 0, 'the configured reply write-back ran');
+  assert.equal(
+    methods.slice(0, replyIndex).filter((method) => method === 'classify').length,
+    1,
+    'the first item precedes the configured reply',
+  );
+  assert.equal(
+    methods.slice(replyIndex + 1).filter((method) => method === 'classify').length,
+    1,
+    'the later item follows the configured reply',
+  );
+  assert.deepEqual(await w.repo.listBlocklistEntries(), []);
+  assert.deepEqual(
+    w.logger.entries.filter((entry) => entry.message === 'account blocklist control applied'),
+    [],
+  );
+  assert.deepEqual(
+    w.logger.entries.filter((entry) => entry.message === 'account control event applied'),
+    [],
+  );
+  const receivedLog = one(w.logger.entries, 'configured reply event received');
+  assert.equal(receivedLog.level, 'info');
+  const receivedFields = fields(receivedLog);
+  assert.equal(receivedFields['authorIdentity'], '@bob@fake.example');
+  assert.equal(receivedFields['replyKind'], 'greeting');
+  assert.equal(receivedFields['extensionId'], 'fake');
+  assert.equal(receivedFields['siloAccountId'], w.account.id);
+});
+
+test('a configured reply without an extension write-back warns and is consumed without blocking later items', async () => {
+  const after = item({ id: 'after-reply', classified: 'like-of', links: [link(`${OWN}/post/1`)] });
+  const extension = fakeExtension({
+    items: [after],
+    stream: [
+      {
+        kind: 'configured-reply',
+        request: { authorIdentity: '@bob@fake.example', replyKind: 'greeting' },
+      },
+      { kind: 'item', item: { itemId: siloItemId(after.id), item: after } },
+    ],
+  });
+  const w = await walkthrough({ extension });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+
+  assert.equal(poll.fetched, 1);
+  assert.equal(poll.created, 1);
+  const warning = one(w.logger.entries, 'configured reply is not supported by the extension');
+  assert.equal(warning.level, 'warn');
+  const warningFields = fields(warning);
+  assert.equal(warningFields['siloAccountId'], w.account.id);
+  assert.equal(warningFields['extensionId'], 'fake');
+  assert.equal(warningFields['authorIdentity'], '@bob@fake.example');
+  assert.equal(warningFields['replyKind'], 'greeting');
+  assert.equal(
+    w.logger.entries.filter((entry) => entry.message === 'configured reply event received').length,
+    1,
+    'the unsupported reply is still logged as received',
+  );
+});
+
+test('a thrown configured-reply write-back is caught, logged with metadata only, and later stream elements continue', async () => {
+  const after = item({ id: 'after-failure', classified: 'like-of', links: [link(`${OWN}/post/1`)] });
+  const extension = fakeExtension({
+    items: [after],
+    stream: [
+      {
+        kind: 'configured-reply',
+        request: { authorIdentity: '@bob@fake.example', replyKind: 'greeting', replyRef: 'ref' },
+      },
+      { kind: 'item', item: { itemId: siloItemId(after.id), item: after } },
+    ],
+    writeConfiguredReply: async () => {
+      throw new Error('PRIVATE-REPLY-DIAGNOSTIC');
+    },
+  });
+  const w = await walkthrough({ extension });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+
+  assert.equal(poll.fetched, 1);
+  assert.equal(poll.created, 1, 'the later item still processes after the reply failure');
+  const warning = one(w.logger.entries, 'configured reply failed');
+  assert.equal(warning.level, 'warn');
+  const warningFields = fields(warning);
+  assert.equal(warningFields['siloAccountId'], w.account.id);
+  assert.equal(warningFields['extensionId'], 'fake');
+  assert.equal(warningFields['authorIdentity'], '@bob@fake.example');
+  assert.equal(warningFields['replyKind'], 'greeting');
+  assert.equal('error' in warningFields, false, 'the core logs no extension-owned error text');
+  assert.equal(JSON.stringify(w.logger.entries).includes('PRIVATE-REPLY-DIAGNOSTIC'), false);
+  assert.equal(
+    w.logger.entries.filter((entry) => entry.message === 'configured reply event received').length,
+    1,
+    'the failed reply is logged as received, never as applied',
+  );
+});
+
+test('an earlier thrown account-control transition propagates before cursor save and leaves a later configured reply unwritten', async () => {
+  const later = item({
+    id: 'after-transition-failure',
+    classified: 'like-of',
+    author: '@carol@fake.example',
+    links: [link(`${OWN}/post/1`)],
+  });
+  let replies = 0;
+  const extension = fakeExtension({
+    items: [later],
+    stream: [
+      {
+        kind: 'account-control',
+        request: { authorIdentity: '@bob@fake.example', intent: 'disable' },
+      },
+      {
+        kind: 'configured-reply',
+        request: { authorIdentity: '@bob@fake.example', replyKind: 'greeting', replyRef: 'ref' },
+      },
+      { kind: 'item', item: { itemId: siloItemId(later.id), item: later } },
+    ],
+    writeConfiguredReply: async () => {
+      replies += 1;
+    },
+  });
+  const w = await walkthrough({ extension });
+  const original = w.repo.addBlocklistEntry.bind(w.repo);
+  let failOnce = true;
+  const patched = w.repo as unknown as {
+    addBlocklistEntry: typeof w.repo.addBlocklistEntry;
+  };
+  patched.addBlocklistEntry = async (entry) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error('simulated blocklist transition failure');
+    }
+    return original(entry);
+  };
+  const cursorBefore = (await w.repo.getSiloAccount(w.account.id))?.cursor;
+  await assert.rejects(
+    () => w.pipeline.recordPoll(w.account.id),
+    /simulated blocklist transition failure/,
+  );
+  assert.equal(replies, 0, 'the later configured reply was not reached');
+  assert.equal((await w.repo.getSiloAccount(w.account.id))?.cursor, cursorBefore);
+  assert.deepEqual(await w.repo.listBlocklistEntries(), []);
+  assert.equal((await w.repo.listInteractions(w.account.id)).length, 0);
+
+  const retried = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(retried.fetched, 1);
+  assert.equal(retried.created, 1);
+  assert.equal(replies, 1, 'the retried batch reaches the configured reply once');
+  assert.equal((await w.repo.listBlocklistEntries()).length, 1);
 });

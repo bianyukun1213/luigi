@@ -211,22 +211,47 @@ export interface AccountControlRequest {
 }
 
 /**
- * One element of the ordered fetch stream: an ordinary fetched item or a
- * generic account-control request. Extensions that emit only items keep using
- * `FetchResult.items` and may leave the stream absent.
+ * An extension-reported request for one extension-owned configured reply that
+ * is independent of blocklist state. The core never learns the wording, the
+ * silo's command syntax or its message shape; it only asks the extension to
+ * write the reply at the request's stream position.
+ */
+export interface ConfiguredReplyRequest {
+  /** Canonical author identity of the authenticated sender. */
+  readonly authorIdentity: string;
+  /**
+   * Extension-owned opaque token naming the kind of reply, such as a help
+   * reply. The core may log it as metadata and never interprets it.
+   */
+  readonly replyKind: string;
+  /**
+   * Extension-owned opaque reference the core hands back unchanged when it asks
+   * for the reply, e.g. the reply chat and language. The core never
+   * interprets it.
+   */
+  readonly replyRef?: string;
+}
+
+/**
+ * One element of the ordered fetch stream: an ordinary fetched item, a generic
+ * account-control request, or a generic extension-owned configured reply.
+ * Extensions that emit only items keep using `FetchResult.items` and may leave
+ * the stream absent.
  */
 export type FetchStreamEntry<Item> =
   | { readonly kind: 'item'; readonly item: Fetched<Item> }
-  | { readonly kind: 'account-control'; readonly request: AccountControlRequest };
+  | { readonly kind: 'account-control'; readonly request: AccountControlRequest }
+  | { readonly kind: 'configured-reply'; readonly request: ConfiguredReplyRequest };
 
 export interface FetchResult<Item> {
   readonly items: readonly Fetched<Item>[];
   /**
-   * Optional ordered stream of ordinary items and account-control requests.
-   * When present, the core consumes this stream in order instead of `items`;
-   * an earlier element is never affected by a later control request. `items`
-   * still lists the ordinary fetched items in the same order. An extension
-   * that emits only items leaves this absent and remains valid.
+   * Optional ordered stream of ordinary items, account-control requests and
+   * configured replies. When present, the core consumes this stream in order
+   * instead of `items`; an earlier element is never affected by a later
+   * control request or reply. `items` still lists the ordinary fetched items
+   * in the same order. An extension that emits only items leaves this absent
+   * and remains valid.
    */
   readonly stream?: readonly FetchStreamEntry<Item>[];
   /**
@@ -520,6 +545,24 @@ export interface SiloExtension<Item> {
     identity: SiloIdentity,
     request: AccountControlRequest,
     outcome: AccountControlOutcome,
+    credential: string,
+  ): Promise<void>;
+
+  /**
+   * Optional write-back of an extension-owned configured reply the core
+   * consumed from the ordered stream. The core supplies the original request
+   * (including its opaque `replyRef` and `replyKind`) and never learns the
+   * wording, command syntax or message shape. The extension selects any
+   * configured text and performs its own silo/API call; it owns redacting its
+   * diagnostics. A thrown failure is caught by the core, logged with metadata
+   * only, and must not fail the poll or block later stream elements. Extensions
+   * that never emit configured-reply events may omit this method; the core
+   * warns and consumes such an event.
+   */
+  writeConfiguredReply?(
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    request: ConfiguredReplyRequest,
     credential: string,
   ): Promise<void>;
 

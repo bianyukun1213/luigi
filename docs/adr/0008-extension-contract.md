@@ -30,6 +30,12 @@ control events and send their configured confirmations. The core still owns
 the blocklist and computes every transition and outcome; the extension gains
 no capability to read or change blocklist state.
 
+Amended by ADR-0027 for clickable private-chat commands and `/help`: the fetch
+stream may carry a generic extension-owned configured reply beside ordinary
+items and account-control events, and an extension may implement the optional
+`writeConfiguredReply` operation. The core supplies the originating request and
+never learns the wording, command syntax or message shape.
+
 ## Context
 
 ADR-0002 fixed the split — the extension normalizes, the core interprets and delivers. This records the contract's actual shape, which was settled by five follow-on decisions about where individual judgements live.
@@ -122,6 +128,10 @@ already-recorded interaction stays untouched by a later block.
 ### Author profile lookup is an optional operation
 
 An extension may implement `fetchAuthorProfile(ctx, identity, authorNativeId, credential)`. The core hands it the stable author native id an earlier normalized interaction supplied and the account's current decrypted credential, and the extension returns either `{ kind: 'ok', profile }` carrying the existing `AuthorProfile` shape or `{ kind: 'unavailable' }` for a permanently missing or disabled author. A thrown error is a retryable failure, not a permanent answer. The lookup uses only the injected client, so the guarded transport, proxy, timeout and error classification apply unchanged, and `ctx.avatarsEnabled` gates every avatar network request exactly as it does for the fetch methods. The handle is never the lookup key. Extensions without the operation remain valid: their authors are recorded and listed but not refreshable.
+
+### Configured replies are extension-owned and optional
+
+An extension may report a third ordered fetch-stream entry kind, a generic configured reply, carrying the authenticated sender's canonical author identity, an extension-owned opaque reply reference and an extension-owned `replyKind` discriminator the core may log. The core consumes the entry at its stream position, never counts it as a fetched item and never performs a blocklist operation for it. The core hands the unchanged request to the extension's optional `writeConfiguredReply(ctx, identity, request, credential)`; the extension selects any configured text, performs its own API call and owns redaction of its diagnostics. An extension without the method is warned and the entry is consumed; a thrown write-back is caught and logged with metadata only so later stream elements and the poll continue. Extensions that never emit configured replies remain valid.
 
 ## Consequences
 

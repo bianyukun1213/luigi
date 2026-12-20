@@ -5,6 +5,7 @@ import type {
   AccountControlOutcome,
   AccountControlRequest,
   AuthorAvatar,
+  ConfiguredReplyRequest,
   ExtensionContext,
   FetchStreamEntry,
   LossWindow,
@@ -526,6 +527,10 @@ export class Pipeline implements AuthorAvatarObserver {
         await this.#applyAccountControl(account, extension, event.request, credential);
         continue;
       }
+      if (event.kind === 'configured-reply') {
+        await this.#applyConfiguredReply(account, extension, event.request, credential);
+        continue;
+      }
       fetchedCount += 1;
       const fetchedItem = event.item;
       const classification = extension.classify(fetchedItem.item, account.identity);
@@ -747,34 +752,90 @@ export class Pipeline implements AuthorAvatarObserver {
       channelScope: formatChannelScope({ extensionId: account.extensionId, channelKey: '*' }),
     });
     const writeConfirmation = extension.writeAccountControlConfirmation;
-    if (writeConfirmation === undefined) {
-      this.#logger.warn('account control confirmation is not supported by the extension', {
+    await this.#writeBackBestEffort(
+      writeConfirmation === undefined
+        ? undefined
+        : () =>
+            writeConfirmation.call(
+              extension,
+              this.#extensionContext(),
+              account.identity,
+              request,
+              outcome,
+              credential,
+            ),
+      {
+        unsupported: 'account control confirmation is not supported by the extension',
+        failed: 'account control confirmation failed',
+      },
+      {
         siloAccountId: account.id,
         extensionId: account.extensionId,
         authorIdentity: request.authorIdentity,
         outcome,
-      });
+      },
+    );
+  }
+
+  /**
+   * Ask the extension to write one extension-owned configured reply. The core
+   * never reads or changes blocklist state here and never learns the wording
+   * or silo message shape. A missing write-back method or a thrown write-back
+   * is logged with metadata only and consumed, so the poll and later stream
+   * elements continue.
+   */
+  async #applyConfiguredReply(
+    account: SiloAccountRecord,
+    extension: AnyExtension,
+    request: ConfiguredReplyRequest,
+    credential: string,
+  ): Promise<void> {
+    const fields = {
+      siloAccountId: account.id,
+      extensionId: account.extensionId,
+      authorIdentity: request.authorIdentity,
+      replyKind: request.replyKind,
+    };
+    this.#logger.info('configured reply event received', fields);
+    const writeReply = extension.writeConfiguredReply;
+    await this.#writeBackBestEffort(
+      writeReply === undefined
+        ? undefined
+        : () =>
+            writeReply.call(
+              extension,
+              this.#extensionContext(),
+              account.identity,
+              request,
+              credential,
+            ),
+      {
+        unsupported: 'configured reply is not supported by the extension',
+        failed: 'configured reply failed',
+      },
+      fields,
+    );
+  }
+
+  /**
+   * Run one optional, best-effort extension write-back. A missing method or a
+   * thrown call is logged with the caller's metadata only and consumed, so the
+   * poll and later stream elements continue. The extension owns redaction of
+   * its own diagnostics; the core never logs the thrown error.
+   */
+  async #writeBackBestEffort(
+    write: (() => Promise<void>) | undefined,
+    messages: { readonly unsupported: string; readonly failed: string },
+    fields: Record<string, unknown>,
+  ): Promise<void> {
+    if (write === undefined) {
+      this.#logger.warn(messages.unsupported, fields);
       return;
     }
     try {
-      await writeConfirmation.call(
-        extension,
-        this.#extensionContext(),
-        account.identity,
-        request,
-        outcome,
-        credential,
-      );
+      await write();
     } catch {
-      // The extension owns redaction of its own confirmation diagnostics; the
-      // core logs only the author, outcome and scope so an unexpected error
-      // cannot copy private text or a credential.
-      this.#logger.warn('account control confirmation failed', {
-        siloAccountId: account.id,
-        extensionId: account.extensionId,
-        authorIdentity: request.authorIdentity,
-        outcome,
-      });
+      this.#logger.warn(messages.failed, fields);
     }
   }
 

@@ -1,7 +1,9 @@
 import type { AccountControlOutcome } from '../extension/interface.ts';
 
 /**
- * Operator-configured text for the Telegram blocklist commands.
+ * Operator-configured text for the Telegram private-chat commands: the menu
+ * descriptions for `/webmention_off`, `/webmention_on` and `/help`, the
+ * read-only help reply, and the four blocklist-command confirmations.
  *
  * `default` is required. Beside it, an operator may supply complete blocks
  * keyed by any two-letter lowercase ISO 639-1 language code. Every block is
@@ -20,6 +22,32 @@ export const TELEGRAM_COMMAND_REPLY_KEYS = [
 
 export type TelegramCommandReplyKey = (typeof TELEGRAM_COMMAND_REPLY_KEYS)[number];
 
+/**
+ * The single ordered Telegram private-chat command vocabulary: the Bot API
+ * command name without its slash, the menu-description configuration key and
+ * the recognized verb. Parsing, recognition and menu registration all iterate
+ * this table in this order.
+ */
+export const TELEGRAM_COMMANDS = [
+  { command: 'webmention_off', descriptionKey: 'webmentionOff', verb: 'off' },
+  { command: 'webmention_on', descriptionKey: 'webmentionOn', verb: 'on' },
+  { command: 'help', descriptionKey: 'help', verb: 'help' },
+] as const;
+
+export type TelegramCommandVerb = (typeof TELEGRAM_COMMANDS)[number]['verb'];
+
+export type TelegramCommandMenuDescriptionKey =
+  (typeof TELEGRAM_COMMANDS)[number]['descriptionKey'];
+
+export const TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS: readonly TelegramCommandMenuDescriptionKey[] =
+  TELEGRAM_COMMANDS.map((entry) => entry.descriptionKey);
+
+export interface TelegramCommandMenuDescriptions {
+  readonly webmentionOff: string;
+  readonly webmentionOn: string;
+  readonly help: string;
+}
+
 export interface TelegramCommandReplies {
   readonly webmentionDisabled: string;
   readonly webmentionAlreadyDisabled: string;
@@ -28,7 +56,8 @@ export interface TelegramCommandReplies {
 }
 
 export interface TelegramCommandLanguageBlock {
-  readonly menuDescription: string;
+  readonly menuDescriptions: TelegramCommandMenuDescriptions;
+  readonly helpText: string;
   readonly replies: TelegramCommandReplies;
 }
 
@@ -136,24 +165,45 @@ function parseLanguageBlock(
   if (!isPlainObject(value)) {
     throw new TelegramCommandMessagesError(
       path,
-      `${path} must be an object with menuDescription and replies`,
+      `${path} must be an object with menuDescriptions, helpText and replies`,
     );
   }
   for (const key of Object.keys(value)) {
-    if (key !== 'menuDescription' && key !== 'replies') {
+    if (key !== 'menuDescriptions' && key !== 'helpText' && key !== 'replies') {
       const setting = `${path}.${key}`;
       throw new TelegramCommandMessagesError(
         setting,
-        `${setting} is not a recognized command message setting; allowed settings are menuDescription, replies`,
+        `${setting} is not a recognized command message setting; allowed settings are menuDescriptions, helpText, replies`,
       );
     }
   }
-  const menuDescription = parseBoundedText(
-    value['menuDescription'],
-    `${path}.menuDescription`,
-    3,
-    256,
-  );
+  const menuDescriptionsValue = value['menuDescriptions'];
+  const menuDescriptionsPath = `${path}.menuDescriptions`;
+  if (!isPlainObject(menuDescriptionsValue)) {
+    throw new TelegramCommandMessagesError(
+      menuDescriptionsPath,
+      `${menuDescriptionsPath} must be an object with the three command descriptions`,
+    );
+  }
+  for (const key of Object.keys(menuDescriptionsValue)) {
+    if (!(TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS as readonly string[]).includes(key)) {
+      const setting = `${menuDescriptionsPath}.${key}`;
+      throw new TelegramCommandMessagesError(
+        setting,
+        `${setting} is not a recognized menu description key; allowed keys are ${TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS.join(', ')}`,
+      );
+    }
+  }
+  const menuDescriptions = {} as Record<TelegramCommandMenuDescriptionKey, string>;
+  for (const key of TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS) {
+    menuDescriptions[key] = parseBoundedText(
+      menuDescriptionsValue[key],
+      `${menuDescriptionsPath}.${key}`,
+      3,
+      256,
+    );
+  }
+  const helpText = parseBoundedText(value['helpText'], `${path}.helpText`, 1, 4096);
   const repliesValue = value['replies'];
   const repliesPath = `${path}.replies`;
   if (!isPlainObject(repliesValue)) {
@@ -176,7 +226,12 @@ function parseLanguageBlock(
     replies[key] = parseBoundedText(repliesValue[key], `${repliesPath}.${key}`, 1, 4096);
   }
   return {
-    menuDescription,
+    menuDescriptions: {
+      webmentionOff: menuDescriptions.webmentionOff,
+      webmentionOn: menuDescriptions.webmentionOn,
+      help: menuDescriptions.help,
+    },
+    helpText,
     replies: {
       webmentionDisabled: replies.webmentionDisabled,
       webmentionAlreadyDisabled: replies.webmentionAlreadyDisabled,

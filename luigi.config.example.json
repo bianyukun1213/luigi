@@ -8,7 +8,12 @@
     "telegram": {
       "commandMessages": {
         "default": {
-          "menuDescription": "Use /webmention off or /webmention on to control Webmentions for your comments.",
+          "menuDescriptions": {
+            "webmentionOff": "Stop sending Webmentions for your comments.",
+            "webmentionOn": "Start sending Webmentions for your comments again.",
+            "help": "Show the available commands."
+          },
+          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /help to show this message.",
           "replies": {
             "webmentionDisabled": "Webmentions are now off for your comments.",
             "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
@@ -17,7 +22,12 @@
           }
         },
         "zh": {
-          "menuDescription": "发送 /webmention off 或 /webmention on，控制你的评论是否发送 Webmention。",
+          "menuDescriptions": {
+            "webmentionOff": "停止为你的评论发送 Webmention。",
+            "webmentionOn": "重新为你的评论开启 Webmention。",
+            "help": "查看可用的命令。"
+          },
+          "helpText": "使用 /webmention_off 停止为你的评论发送 Webmention。\n使用 /webmention_on 重新开启。\n使用 /help 显示这条说明。",
           "replies": {
             "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
             "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",

@@ -2,12 +2,14 @@ import type {
   AuthorProfileResult,
   Capabilities,
   Classification,
+  ConfiguredReplyRequest,
   CredentialFlow,
   DeferredAvatarResult,
   ErrorDisposition,
   ExtensionContext,
   Fetched,
   FetchResult,
+  FetchStreamEntry,
   ItemAvailability,
   PollBounds,
   SiloExtension,
@@ -71,6 +73,18 @@ export interface FakeExtensionOptions {
     authorNativeId: string,
     credential: string,
   ) => Promise<AuthorProfileResult>;
+  /**
+   * Ordered stream returned by `fetchItems` alongside `items`. Absent keeps the
+   * original item-only result shape.
+   */
+  readonly stream?: readonly FetchStreamEntry<FakeItem>[];
+  /** Configured-reply write-back. Absent leaves the optional method unimplemented. */
+  readonly writeConfiguredReply?: (
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    request: ConfiguredReplyRequest,
+    credential: string,
+  ) => Promise<void>;
 }
 
 export interface FakeExtension extends SiloExtension<FakeItem> {
@@ -96,6 +110,7 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
   const find = (id: string): FakeItem | undefined => items.find((entry) => entry.id === id);
   const fetchAvatar = options.fetchAvatar;
   const fetchAuthorProfile = options.fetchAuthorProfile;
+  const writeConfiguredReply = options.writeConfiguredReply;
 
   return {
     id: options.id ?? 'fake',
@@ -133,9 +148,11 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
         itemId: siloItemId(item.id),
         item,
       }));
-      return options.nextCursor === undefined
-        ? { items: fetched }
-        : { items: fetched, nextCursor: options.nextCursor };
+      return {
+        items: fetched,
+        ...(options.nextCursor === undefined ? {} : { nextCursor: options.nextCursor }),
+        ...(options.stream === undefined ? {} : { stream: options.stream }),
+      };
     },
 
     async fetchItem(ctx, who, id, credential): Promise<ItemAvailability<FakeItem>> {
@@ -184,6 +201,27 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
               ...collectStrings(ctx),
             ]);
             return fetchAuthorProfile(ctx, who, authorNativeId, credential);
+          },
+        }),
+
+    ...(writeConfiguredReply === undefined
+      ? {}
+      : {
+          async writeConfiguredReply(
+            ctx: ExtensionContext,
+            who: SiloIdentity,
+            request: ConfiguredReplyRequest,
+            credential: string,
+          ): Promise<void> {
+            log.record('writeConfiguredReply', [
+              request.authorIdentity,
+              request.replyKind,
+              request.replyRef,
+              who.accountId,
+              credential,
+              ...collectStrings(ctx),
+            ]);
+            return writeConfiguredReply(ctx, who, request, credential);
           },
         }),
 
