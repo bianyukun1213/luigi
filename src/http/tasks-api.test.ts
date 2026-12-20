@@ -401,19 +401,19 @@ test('running and pending-wake states show up in the API and page, and meta refr
   const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
-  const siloUrl = 'https://silo.example/items';
+  const fetchedUrl = 'https://silo.example/items';
   const gate = deferred();
   let siloCalls = 0;
   const fetchImpl: typeof globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url === siloUrl) {
+    if (url === fetchedUrl) {
       const first = siloCalls === 0;
       siloCalls += 1;
       if (first) await gate.promise;
     }
     return new Response('', { status: 200 });
   };
-  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [fetchedUrl] });
   const { base } = await running.start({
     extension,
     service: {
@@ -834,7 +834,7 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const siloUrl = 'https://silo.example/items';
+  const fetchedUrl = 'https://silo.example/items';
   const gate = deferred();
   let hold = false;
   let siloCalls = 0;
@@ -842,7 +842,7 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
   let maxActivePolls = 0;
   const fetchImpl: typeof globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url === siloUrl) {
+    if (url === fetchedUrl) {
       siloCalls += 1;
       activePolls += 1;
       maxActivePolls = Math.max(maxActivePolls, activePolls);
@@ -854,7 +854,7 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
     }
     return new Response('', { status: 200 });
   };
-  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [fetchedUrl] });
   const { service, base } = await running.start({
     extension,
     service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger },
@@ -1279,14 +1279,14 @@ test('Run now on poll wakes an ordinary pass: the due account is polled and the 
   const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
-  const siloUrl = 'https://silo.example/items';
+  const fetchedUrl = 'https://silo.example/items';
   let siloCalls = 0;
   const fetchImpl: typeof globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url === siloUrl) siloCalls += 1;
+    if (url === fetchedUrl) siloCalls += 1;
     return new Response('', { status: 200 });
   };
-  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [fetchedUrl] });
   const { service, base } = await running.start({
     extension,
     service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl },
@@ -2590,14 +2590,14 @@ test('POST /admin/api/tasks/poll/run with force true polls a not-due account thr
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const siloUrl = 'https://silo.example/items';
+  const fetchedUrl = 'https://silo.example/items';
   let siloCalls = 0;
   const fetchImpl: typeof globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url === siloUrl) siloCalls += 1;
+    if (url === fetchedUrl) siloCalls += 1;
     return new Response('', { status: 200 });
   };
-  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [fetchedUrl] });
   const { service, base } = await running.start({
     extension,
     service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger },
@@ -2690,14 +2690,14 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const siloUrl = 'https://silo.example/items';
+  const fetchedUrl = 'https://silo.example/items';
   let siloCalls = 0;
   const fetchImpl: typeof globalThis.fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url === siloUrl) siloCalls += 1;
+    if (url === fetchedUrl) siloCalls += 1;
     return new Response('', { status: 200 });
   };
-  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [siloUrl] });
+  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [fetchedUrl] });
   const { base } = await running.start({
     extension,
     service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger },
