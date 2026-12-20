@@ -130,13 +130,15 @@ export interface ExaminedItem {
   readonly examinedAt: Date;
 }
 
-/** Raised when a target that is not failed or errored is asked to be resent. */
+/** Raised when a target that is not failed, errored, or sent is asked to be resent. */
 export class TargetNotResendableError extends Error {
   readonly targetId: string;
   readonly state: DeliveryState;
 
   constructor(target: TargetRecord) {
-    super(`target ${target.id} is ${target.state}; only failed or errored targets can be resent`);
+    super(
+      `target ${target.id} is ${target.state}; only failed, errored, or sent targets can be resent`,
+    );
     this.name = 'TargetNotResendableError';
     this.targetId = target.id;
     this.state = target.state;
@@ -948,10 +950,10 @@ export class Pipeline implements AuthorAvatarObserver {
   }
 
   /**
-   * Make one failed or errored target due now and attempt it immediately,
-   * without waiting for its retry time or an interaction edit. Only this
-   * target's row is changed; it runs on the same queue as ordinary delivery
-   * runs so two attempts cannot overlap.
+   * Make one failed, errored, or sent target due now and attempt it
+   * immediately, without waiting for its retry time or an interaction edit.
+   * Only this target's row is changed; it runs on the same queue as ordinary
+   * delivery runs so two attempts cannot overlap.
    */
   resendTarget(targetId: string): Promise<TargetRecord | undefined> {
     return this.#queueDelivery(async () => {
@@ -959,7 +961,7 @@ export class Pipeline implements AuthorAvatarObserver {
       if (target === undefined) {
         return undefined;
       }
-      if (target.state !== 'failed' && target.state !== 'error') {
+      if (target.state !== 'failed' && target.state !== 'error' && target.state !== 'sent') {
         throw new TargetNotResendableError(target);
       }
       // Staging the target as due clears the previous attempt's outcome, so a
