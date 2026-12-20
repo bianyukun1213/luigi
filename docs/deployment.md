@@ -1173,8 +1173,20 @@ the gap.
 
 Source pages are served from the configured listener at `/i/<opaqueId>` and, when
 `publicUrl` has a subdirectory, at `<subdirectory>/i/<opaqueId>` with no token.
-The URL rendered in each page is built from `publicUrl`. The URL is minted even
-when an interaction has no targets and never changes or redirects.
+The URL rendered in each page is built from `publicUrl`. An admitted interaction
+is recorded first; while it has no own-site target it is targetless, with no
+source page, public URL, target row or delivery. The first target creates the
+live page and all of its first target rows in one atomic write. From then on the
+URL is permanent and never changes or redirects; removing a link or retracting a
+mapping later leaves the page and its target rows in place.
+When a mapping or startup recalculation would promote a targetless interaction
+without a fresh silo observation, an extension that supports single-item fetch
+is asked for the item first. A deleted result records a gone interaction with
+no source page, public URL, target row or delivery; later recalculations skip
+it. A temporarily unavailable result defers promotion to the next
+recalculation, while an extension without single-item fetch proceeds from the
+stored interaction data. A fresh observation or edit already carries the item
+and skips that availability check.
 A served page carries a strong `ETag`; a conditional request with a matching
 validator gets `304`. Editing an interaction updates the page and
 re-notifies every target row it ever had, including a target the edit stopped
@@ -1200,9 +1212,15 @@ existing add and per-row remove forms carry the canonical wildcard scope like
 any other row. A submitted wildcard scope for another extension re-renders the
 page as an HTML `400` naming the problem and writes nothing.
 
-`<admin root>/interactions` lists what `luigi` examined and delivered, and each
-interaction's view shows every target with its delivery state, attempts, last
-reason or error, status code, and endpoint. The view distinguishes a missing
+`<admin root>/interactions` defaults to recorded interactions with at least one
+target row. The stateless `?scope=all` view lists every recorded interaction,
+including targetless and gone ones; the Examined without a Webmention table is
+visible in both views. A zero-target interaction shows the waiting wording
+"No own-site target yet; no source page has been created." A gone interaction
+shows its explicit deleted-before-page wording in the all-interactions list
+and its detail page. Each interaction's view shows every target with its
+delivery state, attempts, last reason or error, status code, and endpoint. The
+view distinguishes a missing
 Webmention endpoint, a rejection by the receiver, and temporary unreachability,
 and explains interactions that produced no Webmention. Interactions refused
 before a record is made are shown in a recent, process-local explanation window
@@ -1390,9 +1408,15 @@ The operational events are:
   `silo account reconnected`, and `silo account disconnected`. An interaction
   log is `interaction created` or `interaction updated`, with its id, account,
   extension, `type`, author identity, `siloPermalink`, source page, and target
-  counts. A source
-  page logs `source page minted` and `source page tombstoned`, with the
-  interaction, opaque id, public `sourceUrl`, and previous/current state. A new
+  counts; the source-page fields are `null` while the interaction is targetless.
+  A source page logs `source page minted` when its first target creates it and
+  `source page tombstoned`, with the interaction, opaque id, public `sourceUrl`,
+  and previous/current state. A targetless interaction logs no mint. A new
+  targetless interaction found deleted during a mapping or startup promotion
+  logs `interaction marked gone` with the interaction, account, extension,
+  `siloItemId`, previous state `targetless`, state `gone` and the reason; a
+  promotion deferred by an unavailable or failed availability check logs a
+  `warn` event. A new
   target logs `target created`; a target made due again logs `target queued for
   redelivery` with `previousState`, `state: "unsent"`, target id, source page,
   and `cause` (`interaction edited`, `subject deleted`, or `manual resend`).
@@ -1434,7 +1458,7 @@ The operational events are:
   `mappingId`, `siloCopyUrl`, `ownSiteUrl`, and `claim`. `syndication mapping
   reading applied` records discovery's `ownSiteUrl`, `siloCopyUrls`, `claim`,
   and `state` for one own-site post. `initialized database schema` records
-  creation of the fresh version 16 schema at startup.
+  creation of the fresh version 17 schema at startup.
   Avatar work logs `avatar job enqueued`, `avatar download attempted` /
   `failed` / `recovered`, `avatar upload attempted` / `failed` / `recovered`,
   and `avatar permanently discarded`, with job, interaction, account, mode,
@@ -1486,13 +1510,15 @@ node --test src/demo/local-demo.test.ts src/service/deployment.test.ts src/servi
 
 ## Data lifetime
 
-Schema version 16 is the current schema version and the migration baseline. An
-empty data directory is initialized directly at the current single-user schema,
-including the `silo_posts` table and the `extension_registration_ledger` table
-that stores the per-bot language codes luigi registered. There is no v15
-upgrade path and no data migration: a version 15 database, any database older
-than version 16, and any database newer than the running build (version 16) are
-refused without modification.
+Schema version 17 is the current schema version; version 16 remains the
+migration baseline. An empty data directory is initialized directly at the
+current single-user version 17 schema, including the `silo_posts` table, the
+`extension_registration_ledger` table that stores the per-bot language codes
+luigi registered, and the `gone_at` interaction column. A populated version 16
+database is upgraded in place inside a transaction by the explicit forward
+migration that adds `gone_at`; existing rows are preserved. A version 15
+database, any database older than the version 16 baseline, and any database
+newer than the running build (version 17) are refused without modification.
 
 Recovering such a database means stopping the service, deleting the data
 directory, starting the service again, and connecting the silo accounts again.

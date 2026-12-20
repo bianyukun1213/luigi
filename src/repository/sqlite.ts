@@ -46,6 +46,7 @@ import type {
   SiloAccountRecord,
   SiloPostRecord,
   SourcePageRecord,
+  SourcePageWithTargets,
   SyndicationMappingRecord,
   TargetRecord,
 } from './interface.ts';
@@ -534,8 +535,9 @@ export class SqliteRepository implements Repository {
                (id, silo_account_id, silo_item_id, type, author_identity, author_id,
                 author_display_name, author_handle, author_profile_url,
                 author_avatar_url, avatar_version, body,
-                silo_permalink, published_at, links_json, content_hash, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                silo_permalink, published_at, links_json, content_hash, created_at, updated_at,
+                gone_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -556,6 +558,7 @@ export class SqliteRepository implements Repository {
             interaction.contentHash,
             now,
             now,
+            interaction.goneAt === undefined ? null : toEpoch(interaction.goneAt),
           );
       } catch (error) {
         if (!isUniqueViolationOn(error, 'interactions.silo_account_id, interactions.silo_item_id')) {
@@ -605,7 +608,7 @@ export class SqliteRepository implements Repository {
              author_display_name = ?, author_handle = ?, author_profile_url = ?,
              author_avatar_url = ?, avatar_version = ?, body = ?, silo_permalink = ?,
              published_at = ?, links_json = ?, content_hash = ?,
-             updated_at = ?
+             updated_at = ?, gone_at = ?
            WHERE id = ?`,
         )
         .run(
@@ -627,6 +630,7 @@ export class SqliteRepository implements Repository {
           // The record's own `updatedAt` is the repository's to mint, matching
           // the in-memory implementation.
           toEpoch(this.#clock.now()),
+          interaction.goneAt === undefined ? null : toEpoch(interaction.goneAt),
           interaction.id,
         );
       requireChanged(result, 'interaction', interaction.id);
@@ -869,6 +873,83 @@ export class SqliteRepository implements Repository {
         throw new UniqueViolationError('source page for interaction', page.interactionId);
       }
       return this.#must(this.#readSourcePage(id), 'source page', id);
+    });
+  }
+
+  async createSourcePageWithTargets(
+    page: NewSourcePage,
+    targetUrls: readonly string[],
+  ): Promise<SourcePageWithTargets> {
+    if (targetUrls.length === 0) {
+      throw new Error('a source page requires at least one target');
+    }
+    return this.#write(() => {
+      if (this.#readInteraction(page.interactionId) === undefined) {
+        throw new NoSuchRecordError('interaction', page.interactionId);
+      }
+      const pageId = this.#newId();
+      const now = toEpoch(this.#clock.now());
+      try {
+        this.#db
+          .prepare(
+            `INSERT INTO source_pages
+               (id, interaction_id, opaque_id, state, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .run(pageId, page.interactionId, page.opaqueId, page.state, now, now);
+      } catch (error) {
+        // Two constraints guard this table, and they mean different things: one
+        // page per interaction, and one page per opaque identifier.
+        if (isUniqueViolationOn(error, 'source_pages.opaque_id')) {
+          throw new UniqueViolationError('source page at', page.opaqueId);
+        }
+        if (!isUniqueViolationOn(error, 'source_pages.interaction_id')) {
+          throw error;
+        }
+        throw new UniqueViolationError('source page for interaction', page.interactionId);
+      }
+
+      // A later target failing throws out of this transaction, rolling back
+      // the page and every target row written before it.
+      const insertTarget = this.#db.prepare(
+        `INSERT INTO targets
+           (id, source_page_id, target_url, state, attempts, last_attempt_at,
+            endpoint, status_code, status_url, last_reason, last_error, next_attempt_at,
+            created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const targets: TargetRecord[] = [];
+      for (const targetUrl of targetUrls) {
+        const targetId = this.#newId();
+        try {
+          insertTarget.run(
+            targetId,
+            pageId,
+            targetUrl,
+            'unsent',
+            0,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            now,
+            now,
+          );
+        } catch (error) {
+          if (!isUniqueViolationOn(error, 'targets.source_page_id, targets.target_url')) {
+            throw error;
+          }
+          throw new UniqueViolationError('target', targetUrl);
+        }
+        targets.push(this.#must(this.#readTarget(targetId), 'target', targetId));
+      }
+      return {
+        page: this.#must(this.#readSourcePage(pageId), 'source page', pageId),
+        targets,
+      };
     });
   }
 
@@ -1514,6 +1595,7 @@ function toInteraction(row: Row): InteractionRecord {
   const authorProfileUrl = optionalTextAt(row, 'author_profile_url');
   const authorAvatarUrl = optionalTextAt(row, 'author_avatar_url');
   const authorId = optionalTextAt(row, 'author_id');
+  const goneAt = optionalInstantAt(row, 'gone_at');
   return {
     id: textAt(row, 'id'),
     siloAccountId: textAt(row, 'silo_account_id'),
@@ -1525,6 +1607,7 @@ function toInteraction(row: Row): InteractionRecord {
     ...(authorHandle === undefined ? {} : { authorHandle }),
     ...(authorProfileUrl === undefined ? {} : { authorProfileUrl }),
     ...(authorAvatarUrl === undefined ? {} : { authorAvatarUrl }),
+    ...(goneAt === undefined ? {} : { goneAt }),
     avatarVersion: integerAt(row, 'avatar_version'),
     body: textAt(row, 'body'),
     siloPermalink: optionalTextAt(row, 'silo_permalink'),

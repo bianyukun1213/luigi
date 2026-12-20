@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  entriesFor,
   erroredOutcome,
   failedOutcome,
   fields,
@@ -13,7 +14,6 @@ import {
 import { item, link, walkthrough } from '../fixtures/harness.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
-import type { LogEntry } from '../fixtures/test-doubles.ts';
 import {
   RETIRED_COUNT_FIELD,
   RETIRED_LINK_FIELDS,
@@ -26,10 +26,6 @@ import {
  * why did this interaction produce nothing?". The assertions read only the
  * logger seam, which is what an operator reads from stderr.
  */
-
-function entriesFor(entries: readonly LogEntry[], message: string): LogEntry[] {
-  return entries.filter((entry) => entry.message === message);
-}
 
 test('a poll logs its totals and explains every item that produced no Webmention', async () => {
   const w = await walkthrough({
@@ -141,7 +137,11 @@ test('a poll logs its totals and explains every item that produced no Webmention
   assert.equal(fields(noTargets)['siloAccountId'], w.account.id);
   assert.match(String(fields(noTargets)['reason']), /own-site/i);
 
-  assert.equal(entriesFor(entries, 'source page minted').length, 2);
+  assert.equal(
+    entriesFor(entries, 'source page minted').length,
+    1,
+    'only the target-bearing interaction minted a source page',
+  );
   const targetCreated = one(entries, 'target created');
   assert.equal(fields(targetCreated)['targetUrl'], 'https://own.example/post/1');
   assert.equal(fields(targetCreated)['state'], 'unsent');

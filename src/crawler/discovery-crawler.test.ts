@@ -135,7 +135,7 @@ function ownSitePageGets(server: LocalServer): string[] {
     .filter((path) => path.startsWith('/posts/'));
 }
 
-test('a feed discovered through rel=feed fills the mapping store, and an existing like is retargeted and delivered', async (t) => {
+test('a feed discovered through rel=feed fills the mapping store and promotes the targetless like into a delivered page and target', async (t) => {
   const siteFixture = await site(t);
   siteFixture.page(
     '/',
@@ -166,13 +166,29 @@ test('a feed discovered through rel=feed fills the mapping store, and an existin
   const [interaction] = await w.repo.listInteractions(w.account.id);
   assert.ok(interaction !== undefined);
   const sourcePage = await w.repo.findSourcePageByInteraction(interaction.id);
-  assert.ok(sourcePage !== undefined);
+  assert.ok(sourcePage !== undefined, 'mapping discovery promotes the targetless interaction');
+  assert.equal(sourcePage.state, 'live');
   const targets = await w.repo.listTargets(sourcePage.id);
   assert.equal(targets.length, 1);
   assert.equal(targets[0]?.targetUrl, post);
   assert.equal(targets[0]?.state, 'sent');
-  assert.ok(w.transport instanceof ScriptedTransport);
-  assert.deepEqual(w.transport.requests.map((request) => request.target), [post]);
+  assert.equal(targets[0]?.attempts, 1);
+  const scripted = w.transport as ScriptedTransport;
+  assert.deepEqual(
+    scripted.requests.map((request) => [request.source, request.target]),
+    [[`${w.baseUrl}/i/${sourcePage.opaqueId}`, post]],
+  );
+
+  // A subsequent unchanged poll sees the promoted page and duplicates nothing.
+  const after = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(after.created, 0);
+  assert.equal(after.updated, 0);
+  assert.equal(after.unchanged, 1);
+  assert.deepEqual(after.sourcePagesMinted, []);
+  assert.deepEqual(after.targetsCreated, []);
+  assert.equal(scripted.requests.length, 1);
+  assert.equal((await w.repo.findSourcePageByInteraction(interaction.id))?.opaqueId, sourcePage.opaqueId);
+  assert.deepEqual(await w.repo.listTargets(sourcePage.id), targets);
 });
 
 test('a feed discovered only through an alternate Atom link is found and used', async (t) => {

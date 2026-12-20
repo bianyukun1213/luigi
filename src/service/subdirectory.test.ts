@@ -177,6 +177,18 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
       `action="/luigi/admin/targets/${encodeURIComponent(target.id)}/resend"`,
     ),
   );
+  const allInteractions = await fetch(`${base}/luigi/admin/interactions?scope=all`, {
+    headers: { cookie },
+  });
+  assert.equal(allInteractions.status, 200);
+  const allInteractionsHtml = await allInteractions.text();
+  assert.ok(allInteractionsHtml.includes('href="/luigi/admin/interactions?scope=all"'));
+  assert.ok(allInteractionsHtml.includes('href="/luigi/admin/interactions"'));
+  assert.equal(
+    allInteractionsHtml.includes('href="/admin/interactions'),
+    false,
+    'scope links keep the subdirectory prefix',
+  );
 
   const resend = await fetch(
     `${base}/luigi/admin/targets/${encodeURIComponent(target.id)}/resend`,

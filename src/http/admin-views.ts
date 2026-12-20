@@ -57,6 +57,9 @@ export interface AdminInteractionView {
   readonly targets: readonly TargetRecord[];
 }
 
+/** Which recorded interactions the Interactions list shows. */
+export type InteractionScope = 'default' | 'all';
+
 /** One examined item that produced no Webmention, with the account it came from. */
 export interface AdminExaminedView {
   readonly item: ExaminedItem;
@@ -118,9 +121,13 @@ const LOCAL_TIME_SCRIPT = [
   '})();',
 ].join('\n');
 
-/** The phrase shown for a propagatable interaction whose links matched no own site. */
+/** The waiting wording for a recorded interaction that has no own-site target yet. */
 export const NO_TARGETS_EXPLANATION =
-  'This interaction was examined, but it produced no Webmention: no target matched the configured own sites.';
+  'No own-site target yet; no source page has been created.';
+
+/** The explicit wording for a targetless interaction whose silo subject was deleted. */
+export const GONE_EXPLANATION =
+  'Gone: the silo subject was deleted before any source page was created.';
 
 /** The path of one interaction view. */
 export function interactionPath(interactionId: string, adminRoot = '/admin'): string {
@@ -480,13 +487,29 @@ export function renderInteractionsPage(
   interactions: readonly AdminInteractionView[],
   examined: readonly AdminExaminedView[],
   adminRoot = '/admin',
+  scope: InteractionScope = 'default',
 ): string {
+  const scopeNavigation =
+    '<nav class="interaction-scope" aria-label="Interaction scope">' +
+    filterLink(
+      'Own-site interactions',
+      `${adminRoot}/interactions`,
+      scope === 'default',
+    ) +
+    ' ' +
+    filterLink(
+      'All interactions',
+      `${adminRoot}/interactions?scope=all`,
+      scope === 'all',
+    ) +
+    '</nav>';
   return page(
     'Interactions',
     '<h1>Interactions and deliveries</h1>' +
       '<p class="intro">Read-only view of what <code>luigi</code> examined and delivered. ' +
       'Open an interaction to see each target and resend a failed or errored delivery.</p>' +
-      interactionsTable(interactions, adminRoot) +
+      scopeNavigation +
+      interactionsTable(interactions, adminRoot, scope) +
       '<h2>Examined without a Webmention</h2>' +
       '<p class="intro">A recent, process-local window of interactions <code>luigi</code> examined ' +
       'that produced no Webmention. They have no stored interaction record; this window keeps the ' +
@@ -500,10 +523,13 @@ export function renderInteractionsPage(
 function interactionsTable(
   interactions: readonly AdminInteractionView[],
   adminRoot: string,
+  scope: InteractionScope,
 ): string {
   const rows =
     interactions.length === 0
-      ? '<tr><td colspan="5">No interactions have been recorded yet.</td></tr>'
+      ? scope === 'all'
+        ? '<tr><td colspan="5">No interactions have been recorded yet.</td></tr>'
+        : '<tr><td colspan="5">No own-site interactions have been recorded yet.</td></tr>'
       : interactions.map((view) => renderInteractionRow(view, adminRoot)).join('');
   return (
     '<table class="interactions">' +
@@ -559,7 +585,12 @@ export function renderInteractionPage(
 
   let sourcePage: string;
   if (view.sourcePage === undefined) {
-    sourcePage = '<p class="source-page">No source page has been minted for this item.</p>';
+    sourcePage =
+      '<p class="source-page">No source page has been minted for this item.' +
+      (interaction.goneAt === undefined
+        ? ''
+        : ` <span class="interaction-state gone">${escapeHtml(GONE_EXPLANATION)}</span>`) +
+      '</p>';
   } else {
     const localPath = `/i/${encodeURIComponent(view.sourcePage.opaqueId)}`;
     const publicUrl = view.sourceUrl;
@@ -573,7 +604,9 @@ export function renderInteractionPage(
 
   let targetRows: string;
   if (view.targets.length === 0) {
-    targetRows = `<tr class="no-targets"><td colspan="9">${escapeHtml(NO_TARGETS_EXPLANATION)}</td></tr>`;
+    const explanation =
+      interaction.goneAt === undefined ? NO_TARGETS_EXPLANATION : GONE_EXPLANATION;
+    targetRows = `<tr class="no-targets"><td colspan="9">${escapeHtml(explanation)}</td></tr>`;
   } else {
     targetRows = view.targets.map((target) => renderTargetRow(target, adminRoot)).join('');
   }
@@ -653,6 +686,7 @@ export function describeTargetReason(target: TargetRecord): string {
 
 function renderInteractionRow(view: AdminInteractionView, adminRoot: string): string {
   const interaction = view.interaction;
+  const gone = interaction.goneAt !== undefined;
   const author = `<span class="author">${escapeHtml(interaction.authorIdentity)}</span>`;
   let account: string;
   if (view.extensionName !== undefined || view.extensionId !== undefined) {
@@ -668,7 +702,9 @@ function renderInteractionRow(view: AdminInteractionView, adminRoot: string): st
   }
   const targetStates =
     view.targets.length === 0
-      ? '<span class="never">no targets</span>'
+      ? gone
+        ? '<span class="never">gone</span>'
+        : '<span class="never">no targets</span>'
       : view.targets
           .map(
             (target) =>
@@ -680,7 +716,9 @@ function renderInteractionRow(view: AdminInteractionView, adminRoot: string): st
           .join('<br>');
   const outcome =
     view.targets.length === 0
-      ? `<span class="no-webmention">${escapeHtml(NO_TARGETS_EXPLANATION)}</span>`
+      ? gone
+        ? `<span class="gone-state">${escapeHtml(GONE_EXPLANATION)}</span>`
+        : `<span class="no-webmention">${escapeHtml(NO_TARGETS_EXPLANATION)}</span>`
       : `<span class="target-count">${view.targets.length} target${view.targets.length === 1 ? '' : 's'}</span>`;
   return (
     `<tr class="interaction" data-interaction-id="${escapeHtml(interaction.id)}">` +

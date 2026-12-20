@@ -43,6 +43,7 @@ import type {
   SiloAccountRecord,
   SiloPostRecord,
   SourcePageRecord,
+  SourcePageWithTargets,
   SyndicationMappingRecord,
   TargetRecord,
 } from './interface.ts';
@@ -541,6 +542,58 @@ export class InMemoryRepository implements Repository {
     this.#sourcePageByInteraction.set(record.interactionId, record.id);
     this.#sourcePageByOpaqueId.set(record.opaqueId, record.id);
     return copy(record);
+  }
+
+  async createSourcePageWithTargets(
+    page: NewSourcePage,
+    targetUrls: readonly string[],
+  ): Promise<SourcePageWithTargets> {
+    if (targetUrls.length === 0) {
+      throw new Error('a source page requires at least one target');
+    }
+    if (!this.#interactions.has(page.interactionId)) {
+      throw new NoSuchRecordError('interaction', page.interactionId);
+    }
+    if (this.#sourcePageByInteraction.has(page.interactionId)) {
+      throw new UniqueViolationError('source page for interaction', page.interactionId);
+    }
+    if (this.#sourcePageByOpaqueId.has(page.opaqueId)) {
+      throw new UniqueViolationError('source page at', page.opaqueId);
+    }
+    const seen = new Set<string>();
+    for (const targetUrl of targetUrls) {
+      if (seen.has(targetUrl)) {
+        throw new UniqueViolationError('target', targetUrl);
+      }
+      seen.add(targetUrl);
+    }
+
+    // Every check has passed, so the writes below cannot fail partway.
+    const now = this.#clock.now();
+    const record: SourcePageRecord = {
+      ...copy(page),
+      id: this.#newId(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const targets = targetUrls.map((targetUrl): TargetRecord => ({
+      id: this.#newId(),
+      sourcePageId: record.id,
+      targetUrl,
+      state: 'unsent',
+      attempts: 0,
+      createdAt: now,
+      updatedAt: now,
+    }));
+
+    this.#sourcePages.set(record.id, record);
+    this.#sourcePageByInteraction.set(record.interactionId, record.id);
+    this.#sourcePageByOpaqueId.set(record.opaqueId, record.id);
+    for (const target of targets) {
+      this.#targets.set(target.id, target);
+      this.#targetByUrl.set(target.sourcePageId + SEP + target.targetUrl, target.id);
+    }
+    return { page: copy(record), targets: targets.map((target) => copy(target)) };
   }
 
   async getSourcePage(id: string): Promise<SourcePageRecord | undefined> {

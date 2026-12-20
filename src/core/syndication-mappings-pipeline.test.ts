@@ -12,6 +12,7 @@ import {
   BASE_URL,
   countingIds,
   item,
+  link,
   testCredentialCipher,
   walkthrough,
 } from '../fixtures/harness.ts';
@@ -69,9 +70,12 @@ test('a mapping to a URL outside the configured own sites never becomes a target
   assert.deepEqual((w.transport as ScriptedTransport).requests, []);
   const [interaction] = await w.repo.listInteractions(w.account.id);
   assert.ok(interaction !== undefined);
-  const page = await w.repo.findSourcePageByInteraction(interaction.id);
-  assert.ok(page !== undefined, 'a source page is still minted');
-  assert.deepEqual(await w.repo.listTargets(page.id), []);
+  assert.equal(
+    await w.repo.findSourcePageByInteraction(interaction.id),
+    undefined,
+    'with no target there is no source page either',
+  );
+  assert.deepEqual(await w.repo.listPendingDeliveryTargets(), []);
 });
 
 test('an interaction with no mapping and no own-site link still produces no target', async () => {
@@ -139,23 +143,40 @@ test('manual and discovered claims for one pair are one mapping; a retracted dis
   assert.deepEqual(third.targetsCreated.map((target) => target.targetUrl), [OWN_POST]);
 });
 
-test('a mapping imported after an interaction was recorded reaches that existing interaction', async () => {
+test('a mapping imported after a target-bearing interaction was recorded adds its own-site target to the existing live page', async () => {
   const w = await walkthrough({ ownSites: ['own.example'] });
-  w.extension.setItems([item({ id: 'like-1', classified: 'like-of', siloPermalink: COPY, links: [] })]);
+  w.extension.setItems([
+    item({
+      id: 'like-1',
+      classified: 'like-of',
+      siloPermalink: COPY,
+      links: [link('https://own.example/posts/other')],
+    }),
+  ]);
   const before = await w.pipeline.recordPoll(w.account.id);
-  assert.deepEqual(before.targetsCreated, []);
-  assert.deepEqual((w.transport as ScriptedTransport).requests, []);
+  assert.deepEqual(before.targetsCreated.map((target) => target.targetUrl), [
+    'https://own.example/posts/other',
+  ]);
+  assert.equal((w.transport as ScriptedTransport).requests.length, 1);
   const [interaction] = await w.repo.listInteractions(w.account.id);
-  const page = await w.repo.findSourcePageByInteraction(interaction!.id);
+            const page = await w.repo.findSourcePageByInteraction(interaction!.id);
   assert.ok(page !== undefined);
 
   await w.pipeline.importSyndicationMappings([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]);
 
   const targets = await w.repo.listTargets(page.id);
-  assert.equal(targets.length, 1);
-  assert.equal(targets[0]?.targetUrl, OWN_POST);
-  assert.equal(targets[0]?.state, 'sent');
-  assert.deepEqual((w.transport as ScriptedTransport).requests.map((request) => request.target), [OWN_POST]);
+  assert.equal(targets.length, 2);
+  const mapped = targets.find((target) => target.targetUrl === OWN_POST);
+  assert.equal(mapped?.state, 'sent');
+  assert.equal(
+    (await w.repo.findSourcePageByInteraction(interaction!.id))?.opaqueId,
+    page.opaqueId,
+    'adding the mapped target leaves the permanent URL unchanged',
+  );
+  assert.deepEqual((w.transport as ScriptedTransport).requests.map((request) => request.target), [
+    'https://own.example/posts/other',
+    OWN_POST,
+  ]);
   assert.match((await w.pipeline.renderSourcePage(page.opaqueId))?.html ?? '', /href="https:\/\/own\.example\/posts\/1"/);
 });
 

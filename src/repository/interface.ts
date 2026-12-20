@@ -108,6 +108,13 @@ export interface InteractionRecord {
   readonly links: readonly LinkRef[];
   /** Over the fields that matter for re-sending. Drives resend. */
   readonly contentHash: string;
+  /**
+   * When the silo reported this interaction's subject deleted before any
+   * source page existed. A gone interaction keeps its record for operator
+   * inspection but is skipped by later promotion attempts and never receives
+   * a source page, target row or delivery.
+   */
+  readonly goneAt?: Date;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }
@@ -231,6 +238,12 @@ export interface SourcePageRecord {
   readonly state: SourcePageState;
   readonly createdAt: Date;
   readonly updatedAt: Date;
+}
+
+/** A source page together with the complete batch of first targets created with it. */
+export interface SourcePageWithTargets {
+  readonly page: SourcePageRecord;
+  readonly targets: readonly TargetRecord[];
 }
 
 /**
@@ -521,8 +534,8 @@ export interface Repository {
   listInteractionsByAuthor(authorId: string): Promise<InteractionRecord[]>;
   /**
    * Whether this author has at least one live source page for a recorded
-   * interaction. Only interactions have source pages, so tombstoned pages are
-   * the only exclusion.
+   * interaction. Targetless interactions have no source page, and tombstoned
+   * pages are not live, so neither counts.
    */
   authorHasLiveSourcePage(authorId: string): Promise<boolean>;
   /**
@@ -625,6 +638,16 @@ export interface Repository {
 
   // Source pages.
   createSourcePage(page: NewSourcePage): Promise<SourcePageRecord>;
+  /**
+   * Atomically create a live source page and its complete first batch of target
+   * rows. Every target starts `unsent` with zero attempts. Target URLs must be
+   * distinct, and the list must not be empty: a source page exists only with at
+   * least one target. A failure leaves neither the page nor any target row.
+   */
+  createSourcePageWithTargets(
+    page: NewSourcePage,
+    targetUrls: readonly string[],
+  ): Promise<SourcePageWithTargets>;
   getSourcePage(id: string): Promise<SourcePageRecord | undefined>;
   findSourcePageByInteraction(interactionId: string): Promise<SourcePageRecord | undefined>;
   findSourcePageByOpaqueId(opaqueId: string): Promise<SourcePageRecord | undefined>;
