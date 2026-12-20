@@ -184,9 +184,9 @@ export function runningService<E extends object = Record<string, FakeExtension>>
       };
       const raw: Record<string, unknown> = {
         ownSites: ['own.example'],
-        publicUrl,
         dataDir: dataDirectory,
         listen: '127.0.0.1:0',
+        publicUrl,
         extensions: REQUIRED_EXTENSIONS,
         ...(avatarStorage === undefined
           ? {}
@@ -194,10 +194,10 @@ export function runningService<E extends object = Record<string, FakeExtension>>
               avatarStorage: {
                 endpoint: avatarStorage.endpoint,
                 bucket: avatarStorage.bucket ?? 'bucket-name',
-                publicBaseUrl: avatarStorage.publicBaseUrl,
                 ...(avatarStorage.forcePathStyle === undefined
                   ? {}
                   : { forcePathStyle: avatarStorage.forcePathStyle }),
+                publicBaseUrl: avatarStorage.publicBaseUrl,
               },
             }),
         ...options.config,
@@ -225,9 +225,9 @@ export function runningService<E extends object = Record<string, FakeExtension>>
         configPath,
         JSON.stringify({
           ownSites: ['own.example'],
-          publicUrl,
           dataDir: dataDirectory,
           listen: `127.0.0.1:${service.address.port}`,
+          publicUrl,
           extensions: REQUIRED_EXTENSIONS,
         }),
         'utf8',

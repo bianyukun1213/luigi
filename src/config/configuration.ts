@@ -46,10 +46,10 @@ export interface ListenAddress {
 export interface AvatarStorageSettings {
   readonly endpoint: string;
   readonly bucket: string;
-  readonly publicBaseUrl: string;
   readonly region: string;
   readonly keyPrefix: string;
   readonly forcePathStyle: boolean;
+  readonly publicBaseUrl: string;
   readonly credentials: AvatarStorageCredentials;
 }
 
@@ -80,33 +80,33 @@ export const DEFAULT_LOG_ZIPPED_ARCHIVE = true;
 export interface Configuration {
   /** Canonical own-site domains, deduplicated, in configured order. */
   readonly ownSites: readonly string[];
-  /** The public origin and optional subdirectory source-page URLs are built from. */
-  readonly publicUrl: string;
   /** Absolute path of the data directory. */
   readonly dataDir: string;
   readonly listen: ListenAddress;
-  /**
-   * Management token read verbatim from `LUIGI_ADMIN_TOKEN` (ADR-0028). Used
-   * in the Authorization header and the admin browser link.
-   */
-  readonly adminToken: string;
-  /** Parsed, always present; only `serve` builds file transports from it. */
-  readonly logging: LoggingSettings;
-  /**
-   * Optional per-extension settings, keyed by registry id. The core validates
-   * only that this is an object; an extension reads its own key.
-   */
-  readonly extensions?: Readonly<Record<string, unknown>>;
+  /** The public origin and optional subdirectory source-page URLs are built from. */
+  readonly publicUrl: string;
   /**
    * Optional HTTP proxy carrying silo extension requests. Webmention delivery
    * and own-site discovery keep using the direct guarded client.
    */
   readonly outboundProxy?: OutboundProxy;
   /**
+   * Optional per-extension settings, keyed by registry id. The core validates
+   * only that this is an object; an extension reads its own key.
+   */
+  readonly extensions?: Readonly<Record<string, unknown>>;
+  /**
    * Optional avatar storage. Absent means no avatar work is performed at all;
    * the credentials come only from the environment, never from this file.
    */
   readonly avatarStorage?: AvatarStorageSettings;
+  /** Parsed, always present; only `serve` builds file transports from it. */
+  readonly logging: LoggingSettings;
+  /**
+   * Management token read verbatim from `LUIGI_ADMIN_TOKEN` (ADR-0028). Used
+   * in the Authorization header and the admin browser link.
+   */
+  readonly adminToken: string;
 }
 
 /** A configuration value that cannot be used, naming the setting to fix. */
@@ -180,14 +180,14 @@ export function parseConfiguration(
 
   return {
     ownSites,
-    publicUrl,
     dataDir,
     listen,
-    adminToken,
-    logging,
-    ...(extensions === undefined ? {} : { extensions }),
+    publicUrl,
     ...(outboundProxy === undefined ? {} : { outboundProxy }),
+    ...(extensions === undefined ? {} : { extensions }),
     ...(avatarStorage === undefined ? {} : { avatarStorage }),
+    logging,
+    adminToken,
   };
 }
 
@@ -605,7 +605,7 @@ function parseAvatarStorage(
   if (typeof value !== 'object' || Array.isArray(value)) {
     throw new ConfigurationError(
       'avatarStorage',
-      'avatarStorage must be a JSON object with endpoint, bucket, and publicBaseUrl',
+      'avatarStorage must be a JSON object: required endpoint, bucket, and publicBaseUrl; optional region, keyPrefix, and forcePathStyle',
     );
   }
   const object = value as Record<string, unknown>;
@@ -621,10 +621,10 @@ function parseAvatarStorage(
   return {
     endpoint,
     bucket,
-    publicBaseUrl,
     region,
     keyPrefix,
     forcePathStyle,
+    publicBaseUrl,
     credentials,
   };
 }

@@ -62,9 +62,9 @@ function configText(...args: [] | [unknown]): string {
     args.length === 0 ? { telegram: { commandMessages: validMessages() } } : args[0];
   return JSON.stringify({
     ownSites: ['own.example'],
-    publicUrl: 'https://luigi.example',
     dataDir: 'data',
     listen: '127.0.0.1:3000',
+    publicUrl: 'https://luigi.example',
     ...(extensions === undefined ? {} : { extensions }),
   });
 }

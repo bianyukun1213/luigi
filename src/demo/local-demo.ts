@@ -280,9 +280,9 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
       `${JSON.stringify(
         {
           ownSites: ['own.example'],
-          publicUrl: serviceUrl,
           dataDir,
           listen: `127.0.0.1:${servicePort}`,
+          publicUrl: serviceUrl,
           extensions: EXAMPLE_EXTENSION_SETTINGS,
         },
         null,

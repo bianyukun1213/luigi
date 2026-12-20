@@ -289,11 +289,11 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
         ? undefined
         : new S3AvatarStorage({
             endpoint: config.avatarStorage.endpoint,
-            region: config.avatarStorage.region,
             bucket: config.avatarStorage.bucket,
-            publicBaseUrl: config.avatarStorage.publicBaseUrl,
+            region: config.avatarStorage.region,
             keyPrefix: config.avatarStorage.keyPrefix,
             forcePathStyle: config.avatarStorage.forcePathStyle,
+            publicBaseUrl: config.avatarStorage.publicBaseUrl,
             credentials: config.avatarStorage.credentials,
             guarded: siloGuarded,
             timeoutMs: options.requestTimeoutMs,

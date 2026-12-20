@@ -25,9 +25,9 @@ const ENV = { ...ADMIN_ENV, ...AWS_ENV };
 function text(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     ownSites: ['own.example'],
-    publicUrl: 'https://luigi.example',
     dataDir: 'data',
     listen: '127.0.0.1:3000',
+    publicUrl: 'https://luigi.example',
     extensions: REQUIRED_EXTENSIONS,
     ...overrides,
   });

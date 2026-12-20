@@ -38,9 +38,10 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
 ```json
 {
   "ownSites": ["example.com"],
-  "publicUrl": "https://luigi.example.com",
   "dataDir": "./data",
   "listen": "127.0.0.1:8731",
+  "publicUrl": "https://luigi.example.com",
+  "outboundProxy": null,
   "extensions": {
     "mastodon": {
       "instanceUrl": "https://mastodon.social",
@@ -49,6 +50,23 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
     "telegram": {
       "commandMessages": {
         "default": {
+          "menuDescriptions": {
+            "webmentionOff": "Stop sending Webmentions for your comments.",
+            "webmentionOn": "Start sending Webmentions for your comments again.",
+            "webmentionStatus": "Check whether Webmentions are on or off for your comments.",
+            "help": "Show the available commands."
+          },
+          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /webmention_status to check whether they are on or off.\nUse /help to show this message.",
+          "replies": {
+            "webmentionDisabled": "Webmentions are now off for your comments.",
+            "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
+            "webmentionEnabled": "Webmentions are now on for your comments.",
+            "webmentionAlreadyEnabled": "Webmentions are already on for your comments.",
+            "webmentionStatusDisabled": "Webmentions are off for your comments.",
+            "webmentionStatusEnabled": "Webmentions are on for your comments."
+          }
+        },
+        "en": {
           "menuDescriptions": {
             "webmentionOff": "Stop sending Webmentions for your comments.",
             "webmentionOn": "Start sending Webmentions for your comments again.",
@@ -81,9 +99,42 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
             "webmentionStatusDisabled": "你的评论目前不会发送 Webmention。",
             "webmentionStatusEnabled": "你的评论目前会发送 Webmention。"
           }
+        },
+        "ru": {
+          "menuDescriptions": {
+            "webmentionOff": "Прекратите отправлять веб-упоминания для ваших комментариев.",
+            "webmentionOn": "Снова начните отправлять веб-упоминания для ваших комментариев.",
+            "webmentionStatus": "Проверьте, включены или выключены веб-упоминания для ваших комментариев.",
+            "help": "Показать доступные команды."
+          },
+          "helpText": "Используйте /webmention_off, чтобы прекратить отправку Webmention для ваших комментариев.\nИспользуйте /webmention_on, чтобы начать отправку их снова.\nИспользуйте /webmention_status, чтобы проверить, включены они или нет.\nИспользуйте /help, чтобы показать это сообщение.",
+          "replies": {
+            "webmentionDisabled": "Веб-упоминания для ваших комментариев теперь отключены.",
+            "webmentionAlreadyDisabled": "Веб-упоминания для ваших комментариев уже отключены.",
+            "webmentionEnabled": "Ваши комментарии теперь включены в веб-упоминания.",
+            "webmentionAlreadyEnabled": "Веб-упоминания для ваших комментариев уже включены.",
+            "webmentionStatusDisabled": "Веб-упоминания для ваших комментариев отключены.",
+            "webmentionStatusEnabled": "Ваши комментарии включены в веб-упоминания."
+          }
         }
       }
     }
+  },
+  "avatarStorage": {
+    "endpoint": "https://account-id.r2.cloudflarestorage.com",
+    "bucket": "luigi-avatars",
+    "region": "auto",
+    "keyPrefix": "avatars/",
+    "forcePathStyle": false,
+    "publicBaseUrl": "https://avatars.example.com"
+  },
+  "logging": {
+    "directory": "./data/logs",
+    "fileName": "luigi-%DATE%.log",
+    "level": "info",
+    "maxSize": "20m",
+    "maxFiles": "14d",
+    "zippedArchive": true
   }
 }
 ```
@@ -91,7 +142,7 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
 The `extensions.telegram.commandMessages.default` block is required by every
 `luigi serve` configuration, even when no Telegram account is connected. Beside
 it, you can add optional dedicated blocks keyed by two-letter lowercase ISO
-639-1 language codes such as `zh` or `en`. Every configured block contains all
+639-1 language codes such as `en`, `zh` or `ru`. Every configured block contains all
  eleven values: `menuDescriptions.webmentionOff`, `menuDescriptions.webmentionOn`,
  `menuDescriptions.webmentionStatus`, `menuDescriptions.help`, `helpText` and
  the six replies. The old singular `menuDescription` field is rejected.

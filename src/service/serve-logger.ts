@@ -97,9 +97,9 @@ export function createServeLogger(
   let fileTransport: DailyRotateFile | undefined;
   try {
     fileTransport = new DailyRotateFile({
-      level: settings.level,
       dirname: settings.directory,
       filename: settings.fileName,
+      level: settings.level,
       datePattern: 'YYYY-MM-DD',
       maxSize: settings.maxSize,
       maxFiles: settings.maxFiles,

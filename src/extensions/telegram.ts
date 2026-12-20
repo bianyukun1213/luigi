@@ -261,8 +261,6 @@ export type TelegramItem =
     };
 
 export interface TelegramExtensionOptions {
-  /** The Bot API origin. Overridable for tests or a local Bot API server. */
-  readonly apiBaseUrl?: string;
   /**
    * Required operator-configured command text: the `default` language block
    * and any optional two-letter language blocks. Each block supplies its menu
@@ -270,6 +268,8 @@ export interface TelegramExtensionOptions {
    * this extension.
    */
   readonly commandMessages: TelegramCommandMessages;
+  /** The Bot API origin. Overridable for tests or a local Bot API server. */
+  readonly apiBaseUrl?: string;
   /**
    * Long-poll timeout in seconds. Capped at 10 so the request settles inside
    * the injected HTTP client's default timeout.
@@ -313,6 +313,7 @@ export function telegramExtension(
   options: TelegramExtensionOptions,
 ): SiloExtension<TelegramItem> {
   const apiBase = normalizedApiBase(options.apiBaseUrl);
+  const commandMessages = parseTelegramCommandMessages(options.commandMessages);
   const id = options.id ?? TELEGRAM_EXTENSION_ID;
   const displayName = options.displayName ?? TELEGRAM_DISPLAY_NAME;
   const longPollTimeoutSeconds = clampInteger(
@@ -323,7 +324,6 @@ export function telegramExtension(
   );
   const pageSize = clampInteger(options.pageSize, DEFAULT_PAGE_SIZE, 1, 100);
   const now = options.now ?? (() => new Date());
-  const commandMessages = parseTelegramCommandMessages(options.commandMessages);
   const registrationKeys: readonly string[] = [
     'default',
     ...Object.keys(commandMessages).filter((code) => code !== 'default'),

@@ -54,7 +54,7 @@ function telegramSettings(value: unknown): TelegramExtensionOptions {
   const string = (name: string): string | undefined =>
     typeof record[name] === 'string' ? record[name] : undefined;
   return {
-    apiBaseUrl: string('apiBaseUrl'),
     commandMessages: parseTelegramCommandMessages(record['commandMessages']),
+    apiBaseUrl: string('apiBaseUrl'),
   };
 }

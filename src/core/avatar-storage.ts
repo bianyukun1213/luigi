@@ -54,11 +54,11 @@ export interface AvatarStorageCredentials {
 
 export interface S3AvatarStorageOptions {
   readonly endpoint: string;
-  readonly region: string;
   readonly bucket: string;
-  readonly publicBaseUrl: string;
+  readonly region: string;
   readonly keyPrefix: string;
   readonly forcePathStyle: boolean;
+  readonly publicBaseUrl: string;
   readonly credentials: AvatarStorageCredentials;
   /** The proxy-aware guarded client. */
   readonly guarded: GuardedFetch;
@@ -81,11 +81,11 @@ export class AvatarUploadError extends Error {
 
 export class S3AvatarStorage implements AvatarUploader {
   readonly #endpoint: string;
-  readonly #region: string;
   readonly #bucket: string;
-  readonly #publicBaseUrl: string;
+  readonly #region: string;
   readonly #keyPrefix: string;
   readonly #forcePathStyle: boolean;
+  readonly #publicBaseUrl: string;
   readonly #credentials: AvatarStorageCredentials;
   readonly #guarded: GuardedFetch;
   readonly #timeoutMs: number;
@@ -94,11 +94,11 @@ export class S3AvatarStorage implements AvatarUploader {
 
   constructor(options: S3AvatarStorageOptions) {
     this.#endpoint = options.endpoint;
-    this.#region = options.region;
     this.#bucket = options.bucket;
-    this.#publicBaseUrl = options.publicBaseUrl;
+    this.#region = options.region;
     this.#keyPrefix = options.keyPrefix;
     this.#forcePathStyle = options.forcePathStyle;
+    this.#publicBaseUrl = options.publicBaseUrl;
     this.#credentials = options.credentials;
     this.#guarded = options.guarded;
     this.#timeoutMs = options.timeoutMs ?? defaultAvatarUploadTimeoutMs;

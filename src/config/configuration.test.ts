@@ -31,9 +31,9 @@ const ADMIN_ENV = adminEnvironment();
 function valid(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     ownSites: ['own.example'],
-    publicUrl: 'https://luigi.example',
     dataDir: 'data',
     listen: '127.0.0.1:3000',
+    publicUrl: 'https://luigi.example',
     extensions: {
       [REQUIRED_EXTENSION_ID]: { commandMessages: REQUIRED_COMMAND_MESSAGES },
     },

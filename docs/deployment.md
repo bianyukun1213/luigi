@@ -32,8 +32,9 @@ temporary directory.
    the required
    `extensions.telegram.commandMessages.default` block and replace its sample
    wording with the menu descriptions, help text and confirmation text you
-   approve; add optional two-letter
-   language blocks such as `zh` when you want dedicated translations. The
+   approve; the starter also carries `en`, `zh` and `ru` translations, and you
+   can add optional two-letter language blocks such as those when you want
+   dedicated translations. The
    default config path is `./luigi.config.json`; pass `--config <path>` (or
    `-c <path>`) to `serve` and to every client command to use another file.
 
@@ -141,12 +142,12 @@ top-level settings are read once at startup.
 | Setting | Required | Purpose and accepted value |
 | --- | --- | --- |
 | `ownSites` | Yes | Non-empty array of the site owner's own domains. A bare domain or an `http(s)` URL on it both name the domain. Each entry is lowercased with a trailing dot removed. Matching is exact at the URL hostname, so a subdomain stays outside the own-site set. Own sites come from this list; no verification fetch or login exists. |
-| `publicUrl` | Yes | Absolute `http(s)` base used to build permanent source-page URLs: `<publicUrl>/i/<opaqueId>`. It may include a subdirectory, for example `https://example.com/luigi` or `https://luigi.example.com`; trailing slashes are removed. The same normalized pathname prefixes the admin root as `<pathname>/admin`. A query string, fragment, credentials, or a raw semicolon in the pathname fail startup naming `publicUrl`; write a semicolon as `%3B`. |
 | `dataDir` | Yes | Non-empty directory path holding the SQLite database. A relative path is resolved against the config file's directory. It is created if absent. One process at a time may hold this directory. |
 | `listen` | Yes | `host:port` for the single HTTP listener. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the unspecified wildcard `0.0.0.0` / `::`. Only the `host:port` syntax and port range are validated. Port `0` asks the operating system for a free port and is useful in tests. A wildcard bind accepts loopback connections; local management links and the OAuth callback use `127.0.0.1` or `::1`. The deployment's firewall, security group, or container network controls which networks can reach the listener. |
-| `extensions` | Yes | JSON object keyed by registered extension id. It must contain `telegram.commandMessages` with the required `default` block and any optional two-letter language blocks, even when no Telegram account is connected; see [Telegram command messages](#telegram-command-messages). `telegram` also reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint). `mastodon` and `mastodon-<name>` read `instanceUrl` and `clientId`; the matching OAuth application client secret comes from the environment, as described under [Deployment secrets and environment variables](#deployment-secrets-and-environment-variables). |
+| `publicUrl` | Yes | Absolute `http(s)` base used to build permanent source-page URLs: `<publicUrl>/i/<opaqueId>`. It may include a subdirectory, for example `https://example.com/luigi` or `https://luigi.example.com`; trailing slashes are removed. The same normalized pathname prefixes the admin root as `<pathname>/admin`. A query string, fragment, credentials, or a raw semicolon in the pathname fail startup naming `publicUrl`; write a semicolon as `%3B`. |
 | `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`; omit it or set it to `null` to keep direct connections, as the starter sample does. Port defaults to `80`. Credentials, a path, query, fragment, any other scheme, and port `0` fail startup naming `outboundProxy`. It carries extension traffic and configured avatar uploads; see [Outbound proxy for silo traffic](#outbound-proxy-for-silo-traffic). |
-| `avatarStorage` | No | Optional S3-compatible store for immutable, content-addressed avatars. Requires `endpoint`, `bucket`, and `publicBaseUrl`; `region` defaults to `auto`, `keyPrefix` to `avatars/`, and `forcePathStyle` to `false`. Credentials come only from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with optional `AWS_SESSION_TOKEN`. Omit the block to disable avatar work while profile text still renders. See [Avatar storage](#avatar-storage-optional). |
+| `extensions` | Yes | JSON object keyed by registered extension id. `mastodon` and `mastodon-<name>` read `instanceUrl` and `clientId`; the matching OAuth application client secret comes from the environment, as described under [Deployment secrets and environment variables](#deployment-secrets-and-environment-variables). It must contain `telegram.commandMessages` with the required `default` block and any optional two-letter language blocks, even when no Telegram account is connected; see [Telegram command messages](#telegram-command-messages). `telegram` also reads optional `apiBaseUrl` (default `https://api.telegram.org`; point it at a self-hosted Bot API server to avoid the public endpoint). |
+| `avatarStorage` | No | Optional S3-compatible store for immutable, content-addressed avatars. `endpoint` is the upload endpoint, `bucket` is the bucket name, `region` defaults to `auto`, `keyPrefix` to `avatars/`, `forcePathStyle` to `false`, and `publicBaseUrl` is the public origin for rendered avatar URLs; `endpoint`, `bucket`, and `publicBaseUrl` are required. Credentials come only from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with optional `AWS_SESSION_TOKEN`. Omit the block to disable avatar work while profile text still renders. See [Avatar storage](#avatar-storage-optional). |
 | `logging` | No | Optional object controlling the `serve` log files. Every field is optional: `directory` defaults to `<dataDir>/logs` (relative values resolve against the config file's directory, absolute paths are kept), `fileName` to `luigi-%DATE%.log` (a plain file name containing `%DATE%`), `level` to `info` (`debug`, `info`, `warn`, or `error`), `maxSize` to `20m`, `maxFiles` to `14d`, and `zippedArchive` to `true`. Omitting `logging` uses all defaults. See [Logs and diagnosis](#logs-and-diagnosis). |
 
 Invalid JSON, a missing required setting, an empty `ownSites`, malformed
@@ -193,7 +194,7 @@ under `LUIGI_ENCRYPTION_KEY`; no environment variable holds them.
 Every parsed configuration carries an `extensions` object with a
 `telegram.commandMessages` object. It must contain the `default` language
 block. Beside `default`, you may add any dedicated block keyed by a two-letter
-lowercase ISO 639-1 language code such as `zh` or `en`. Every block, including
+lowercase ISO 639-1 language code such as `en`, `zh` or `ru`. Every block, including
 each optional one, has a `menuDescriptions` object with the four command
 descriptions, a top-level `helpText` string, and a `replies` object with all
 six reply keys:
@@ -204,6 +205,23 @@ six reply keys:
     "telegram": {
       "commandMessages": {
         "default": {
+          "menuDescriptions": {
+            "webmentionOff": "Stop sending Webmentions for your comments.",
+            "webmentionOn": "Start sending Webmentions for your comments again.",
+            "webmentionStatus": "Check whether Webmentions are on or off for your comments.",
+            "help": "Show the available commands."
+          },
+          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /webmention_status to check whether they are on or off.\nUse /help to show this message.",
+          "replies": {
+            "webmentionDisabled": "Webmentions are now off for your comments.",
+            "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
+            "webmentionEnabled": "Webmentions are now on for your comments.",
+            "webmentionAlreadyEnabled": "Webmentions are already on for your comments.",
+            "webmentionStatusDisabled": "Webmentions are off for your comments.",
+            "webmentionStatusEnabled": "Webmentions are on for your comments."
+          }
+        },
+        "en": {
           "menuDescriptions": {
             "webmentionOff": "Stop sending Webmentions for your comments.",
             "webmentionOn": "Start sending Webmentions for your comments again.",
@@ -235,6 +253,23 @@ six reply keys:
             "webmentionAlreadyEnabled": "你的评论已经开启 Webmention。",
             "webmentionStatusDisabled": "你的评论目前不会发送 Webmention。",
             "webmentionStatusEnabled": "你的评论目前会发送 Webmention。"
+          }
+        },
+        "ru": {
+          "menuDescriptions": {
+            "webmentionOff": "Прекратите отправлять веб-упоминания для ваших комментариев.",
+            "webmentionOn": "Снова начните отправлять веб-упоминания для ваших комментариев.",
+            "webmentionStatus": "Проверьте, включены или выключены веб-упоминания для ваших комментариев.",
+            "help": "Показать доступные команды."
+          },
+          "helpText": "Используйте /webmention_off, чтобы прекратить отправку Webmention для ваших комментариев.\nИспользуйте /webmention_on, чтобы начать отправку их снова.\nИспользуйте /webmention_status, чтобы проверить, включены они или нет.\nИспользуйте /help, чтобы показать это сообщение.",
+          "replies": {
+            "webmentionDisabled": "Веб-упоминания для ваших комментариев теперь отключены.",
+            "webmentionAlreadyDisabled": "Веб-упоминания для ваших комментариев уже отключены.",
+            "webmentionEnabled": "Ваши комментарии теперь включены в веб-упоминания.",
+            "webmentionAlreadyEnabled": "Веб-упоминания для ваших комментариев уже включены.",
+            "webmentionStatusDisabled": "Веб-упоминания для ваших комментариев отключены.",
+            "webmentionStatusEnabled": "Ваши комментарии включены в веб-упоминания."
           }
         }
       }
@@ -430,24 +465,25 @@ through an EdgeOne cache in front of the bucket:
   "avatarStorage": {
     "endpoint": "https://<accountid>.r2.cloudflarestorage.com",
     "bucket": "luigi-avatars",
-    "publicBaseUrl": "https://bucket-eo.hollisdevhub.com",
     "region": "auto",
     "keyPrefix": "avatars/",
-    "forcePathStyle": false
+    "forcePathStyle": false,
+    "publicBaseUrl": "https://bucket-eo.hollisdevhub.com"
   }
 }
 ```
 
 - `endpoint` is the absolute HTTP(S) upload endpoint; a trailing slash is
   removed. `bucket` is a non-empty bucket name without whitespace, slashes, or
-  `..`. `publicBaseUrl` is the absolute public origin and optional path that
-  rendered `img.u-photo` URLs use; it rejects credentials, query strings and
-  fragments. Uploads go to the S3 endpoint while page URLs use `publicBaseUrl`,
-  so the cache/origin host can differ from the upload host.
+  `..`.
 - `region` defaults to `auto` (the R2 setting), `keyPrefix` defaults to
   `avatars/`, and `forcePathStyle` defaults to `false` (virtual-host style).
   Set `forcePathStyle` to `true` for endpoints such as a local MinIO that
   expect `/bucket/key` paths.
+- `publicBaseUrl` is the absolute public origin and optional path that
+  rendered `img.u-photo` URLs use; it rejects credentials, query strings and
+  fragments. Uploads go to the S3 endpoint while page URLs use `publicBaseUrl`,
+  so the cache/origin host can differ from the upload host.
 - Put the S3 credentials in the environment, never in the JSON file:
   `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are required when the block is
   present; `AWS_SESSION_TOKEN` is optional. A missing required variable fails
@@ -1056,8 +1092,8 @@ address or wildcard and point only the source location at it. For example:
 
 ```json
 {
-  "publicUrl": "https://example.com/luigi",
-  "listen": "192.168.1.10:8731"
+  "listen": "192.168.1.10:8731",
+  "publicUrl": "https://example.com/luigi"
 }
 ```
 
@@ -1074,8 +1110,8 @@ port, and path the reverse proxy serves:
 
 ```json
 {
-  "publicUrl": "https://example.com/luigi",
-  "listen": "127.0.0.1:8731"
+  "listen": "127.0.0.1:8731",
+  "publicUrl": "https://example.com/luigi"
 }
 ```
 
@@ -1191,7 +1227,6 @@ the optional base:
 {
   "extensions": {
     "telegram": {
-      "apiBaseUrl": "http://127.0.0.1:8081",
       "commandMessages": {
         "default": {
           "menuDescriptions": {
@@ -1210,7 +1245,8 @@ the optional base:
             "webmentionStatusEnabled": "Webmentions are on for your comments."
           }
         }
-      }
+      },
+      "apiBaseUrl": "http://127.0.0.1:8081"
     }
   }
 }
