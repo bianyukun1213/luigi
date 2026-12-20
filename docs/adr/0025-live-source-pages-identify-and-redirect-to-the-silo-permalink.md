@@ -5,7 +5,10 @@
 Accepted. Amends ADR-0003's choice that every entry-level `u-url` and canonical
 URL name the source page and that the page never navigates visitors onward. The
 Webmention `source` remains the permanent, `luigi`-owned page; the verification
-document, its target links and its HTTP response remain intact.
+document, its target links and its HTTP response remain intact. Further
+amended by ADR-0032: a request is answered from the stored snapshot, and the
+subject is re-observed in the background, so a temporarily unavailable silo
+leaves that snapshot in place instead of rendering an error page.
 
 ## Context
 

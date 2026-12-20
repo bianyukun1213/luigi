@@ -23,7 +23,7 @@ import {
   walkthrough,
 } from '../fixtures/harness.ts';
 import type { Walkthrough } from '../fixtures/harness.ts';
-import { FakeClock, ScriptedTransport, deferred } from '../fixtures/test-doubles.ts';
+import { FakeClock, ScriptedTransport, deferred, settle } from '../fixtures/test-doubles.ts';
 import type { Repository } from '../repository/interface.ts';
 import { InMemoryRepository } from '../repository/memory.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
@@ -702,7 +702,10 @@ test('manual refresh rejects an author with no live source page and an extension
   const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1');
   assert.ok(interaction !== undefined);
   const page = await pageOf(w, interaction.id);
-  assert.equal((await w.pipeline.renderSourcePage(page.opaqueId))?.statusCode, 410);
+  const requested = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.equal(requested?.statusCode, 200, 'the triggering request serves the stored snapshot');
+  await settle();
+  assert.equal((await w.repo.getSourcePage(page.id))?.state, 'tombstone');
   const deliveriesAfterTombstone = deliveries(w);
   const before = await authorOf(w);
   const beforeLookups = f.lookups.length;

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { renderSourcePage, renderUnavailableSourcePage } from './source-page.ts';
-import { SOURCE_URL, sourcePageView as view } from '../fixtures/source-page.ts';
+import { renderSourcePage } from './source-page.ts';
+import { sourcePageView as view } from '../fixtures/source-page.ts';
 import {
   attributeOf,
   attributesOfTag,
@@ -150,7 +150,6 @@ test('every public source page state shares one inline stylesheet and responsive
     ),
     'live fallback': renderSourcePage(view()),
     tombstone: renderSourcePage(view({ state: 'tombstone' })),
-    unavailable: renderUnavailableSourcePage(SOURCE_URL),
   };
   const styles = new Set<string>();
 
@@ -393,7 +392,6 @@ test('the styling is self-contained: the existing avatar is the only possible im
     'with avatar': withAvatar,
     'without avatar': withoutAvatar,
     tombstone: renderSourcePage(view({ state: 'tombstone' })),
-    unavailable: renderUnavailableSourcePage(SOURCE_URL),
   })) {
     assert.deepEqual(
       attributesOfTag(html, 'link').map((link) => link['rel']),
@@ -489,11 +487,6 @@ test('presentational wrappers preserve the visible wording and order of every pu
       name: 'tombstone',
       html: renderSourcePage(view({ state: 'tombstone' })),
       text: `${timestamp} @bob@fake.example luigi.example This interaction was deleted on the application it came from.`,
-    },
-    {
-      name: 'unavailable',
-      html: renderUnavailableSourcePage(SOURCE_URL),
-      text: 'This interaction is temporarily unavailable on the application it came from. Try again later.',
     },
   ];
 

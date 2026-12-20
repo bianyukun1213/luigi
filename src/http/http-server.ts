@@ -168,23 +168,12 @@ export class LuigiHttpServer {
       return;
     }
 
-    // A subject the silo reports temporarily unavailable is an error response
-    // and leaves the stored page live; it must never read as a gone report.
-    if (page.state === 'unavailable') {
-      sendBody(response, method, page.statusCode, page.contentType, page.html);
-      return;
-    }
-
     // A tombstone still has a permanent URL; it reports the subject is gone
     // rather than becoming a 404 (ticket 07). A live page and a tombstone both
     // carry a validator over their exact bytes, and a matching If-None-Match
     // answers 304 without a body.
-    const validators: Record<string, string> = {};
-    if (page.etag !== undefined) validators['etag'] = page.etag;
-    if (
-      page.etag !== undefined &&
-      ifNoneMatchMatches(request.headers['if-none-match'], page.etag)
-    ) {
+    const validators: Record<string, string> = { etag: page.etag };
+    if (ifNoneMatchMatches(request.headers['if-none-match'], page.etag)) {
       response.writeHead(304, {
         ...validators,
         'cache-control': 'no-cache',

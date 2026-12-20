@@ -6,6 +6,19 @@ import { interactionRow } from '../fixtures/html-dom.ts';
 import { runningService } from '../fixtures/running-service.ts';
 import { ScriptedTransport, failedOutcome, sentOutcome } from '../fixtures/test-doubles.ts';
 
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  what: string,
+  timeoutMs = 8_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await predicate()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 /**
  * Ticket 22 at the running-service seam: the Interactions admin page over a
  * real loopback HTTP listener, a fresh SQLite data directory, a fixture
@@ -418,7 +431,13 @@ test('target-bearing interactions keep their details and resend control and stay
   const afterResendHtml = await afterResend.text();
   assert.ok(afterResendHtml.includes('<span class="source-state">(live)</span>'));
   assert.match(afterResendHtml, /<tr class="target"[\s\S]*?<span class="delivery-state">sent<\/span>/);
-  assert.equal(/<form\b/i.test(afterResendHtml), false);
+  assert.ok(
+    afterResendHtml.includes(
+      `<form class="resend" method="post" action="/admin/targets/${failed.id}/resend">` +
+        '<button type="submit">Re-send anyway</button></form>',
+    ),
+    'a sent target offers the separately labelled Re-send anyway form',
+  );
 
   extension.setItems([targetBearingItem([link(`${FRIEND}/post/3`, 'in-body')]), waitingItem]);
   const edited = await started.service.pipeline.recordPoll(account.id);
@@ -444,6 +463,13 @@ test('target-bearing interactions keep their details and resend control and stay
   assert.equal(afterLinkRemovalHtml.includes(`data-interaction-id="${waiting.id}"`), false);
 
   extension.setItems([waitingItem]);
+  const triggeringPage = await fetch(`${started.base}/i/opaque-1`);
+  assert.equal(triggeringPage.status, 200, 'the triggering request serves the stored snapshot');
+  await triggeringPage.text();
+  await waitFor(
+    async () => (await repository.getSourcePage(page.id))?.state === 'tombstone',
+    'the background deletion refresh',
+  );
   const publicPage = await fetch(`${started.base}/i/opaque-1`);
   assert.equal(publicPage.status, 410);
   const tombstoned = await repository.getSourcePage(page.id);

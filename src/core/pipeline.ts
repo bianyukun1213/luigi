@@ -55,6 +55,7 @@ import type { ChannelScope } from './blocklist.ts';
 import { contentHash } from './content-hash.ts';
 import type { CredentialCipher } from './credential-cipher.ts';
 import { CredentialDecryptionError } from './credential-cipher.ts';
+import { isResendableTargetState } from './delivery-policy.ts';
 import { InvalidClassificationError } from './errors.ts';
 import type { Classification, InteractionType } from './interaction-types.ts';
 import { isClassification } from './interaction-types.ts';
@@ -68,7 +69,9 @@ import { ownSiteDomainsFrom } from './own-sites.ts';
 import { ExtensionRegistrationCoordinator } from './registrations.ts';
 import type { CoreServices } from './services.ts';
 import type { SourcePageView } from './source-page.ts';
-import { renderSourcePage, renderUnavailableSourcePage, sourcePageEtag } from './source-page.ts';
+import { renderSourcePage, sourcePageEtag } from './source-page.ts';
+import { SourcePageRefreshQueue } from './source-page-refresh-queue.ts';
+import type { SourcePageRefreshWork } from './source-page-refresh-queue.ts';
 import type { MappingPair } from './syndication-mappings.ts';
 import type { ComputedTarget } from './targets.ts';
 import { computeTargets } from './targets.ts';
@@ -94,12 +97,12 @@ export interface PollResult {
 export interface RenderedSourcePage {
   readonly opaqueId: string;
   readonly sourceUrl: string;
-  readonly state: SourcePageRecord['state'] | 'unavailable';
-  readonly statusCode: 200 | 410 | 503;
+  readonly state: SourcePageRecord['state'];
+  readonly statusCode: 200 | 410;
   readonly contentType: typeof HTML_CONTENT_TYPE;
   readonly html: string;
-  /** Strong validator over the rendered bytes, absent for an error page. */
-  readonly etag?: string;
+  /** Strong validator over the rendered stored-snapshot bytes. */
+  readonly etag: string;
 }
 
 export interface ConnectAccountInput {
@@ -128,13 +131,15 @@ export interface ExaminedItem {
   readonly examinedAt: Date;
 }
 
-/** Raised when a target that is not failed or errored is asked to be resent. */
+/** Raised when a target that is not failed, errored, or sent is asked to be resent. */
 export class TargetNotResendableError extends Error {
   readonly targetId: string;
   readonly state: DeliveryState;
 
   constructor(target: TargetRecord) {
-    super(`target ${target.id} is ${target.state}; only failed or errored targets can be resent`);
+    super(
+      `target ${target.id} is ${target.state}; only failed, errored, or sent targets can be resent`,
+    );
     this.name = 'TargetNotResendableError';
     this.targetId = target.id;
     this.state = target.state;
@@ -241,6 +246,8 @@ export class Pipeline implements AuthorAvatarObserver {
   #deliveryChain: Promise<void> = Promise.resolve();
   /** Per-author avatar writes are serialized so a completion cannot race an observation. */
   readonly #avatarChains = new Map<string, Promise<void>>();
+  /** Per-interaction single-flight for request-triggered background source page refreshes. */
+  readonly #sourcePageRefreshes: SourcePageRefreshQueue;
   #examined: ExaminedItem[] = [];
 
   constructor(options: PipelineOptions) {
@@ -276,6 +283,11 @@ export class Pipeline implements AuthorAvatarObserver {
       baseUrl: options.baseUrl,
       clock: this.#clock,
       logger: this.#logger,
+      signal: this.#signal,
+    });
+    this.#sourcePageRefreshes = new SourcePageRefreshQueue({
+      run: (work, signal) => this.#refreshSourcePage(work, signal),
+      now: () => this.#clock.now().getTime(),
       signal: this.#signal,
     });
     this.authorRefresh = new AuthorRefreshService({
@@ -941,10 +953,10 @@ export class Pipeline implements AuthorAvatarObserver {
   }
 
   /**
-   * Make one failed or errored target due now and attempt it immediately,
-   * without waiting for its retry time or an interaction edit. Only this
-   * target's row is changed; it runs on the same queue as ordinary delivery
-   * runs so two attempts cannot overlap.
+   * Make one failed, errored, or sent target due now and attempt it
+   * immediately, without waiting for its retry time or an interaction edit.
+   * Only this target's row is changed; it runs on the same queue as ordinary
+   * delivery runs so two attempts cannot overlap.
    */
   resendTarget(targetId: string): Promise<TargetRecord | undefined> {
     return this.#queueDelivery(async () => {
@@ -952,7 +964,7 @@ export class Pipeline implements AuthorAvatarObserver {
       if (target === undefined) {
         return undefined;
       }
-      if (target.state !== 'failed' && target.state !== 'error') {
+      if (!isResendableTargetState(target.state)) {
         throw new TargetNotResendableError(target);
       }
       // Staging the target as due clears the previous attempt's outcome, so a
@@ -968,119 +980,191 @@ export class Pipeline implements AuthorAvatarObserver {
     return this.#examined.map((item) => ({ ...item }));
   }
 
-  /** Serve one source page. `undefined` means no such page. */
+  /**
+   * Serve one source page from its stored snapshot. `undefined` means no such
+   * page. A live page with a usable account and single-item capability
+   * enqueues a background source page refresh; the response never waits for
+   * the silo, and a conditional 304 is still determined from this snapshot.
+   */
   async renderSourcePage(opaqueId: string): Promise<RenderedSourcePage | undefined> {
-    const page = await this.#repo.findSourcePageByOpaqueId(opaqueId);
+    const { page, interaction, account, eligible } =
+      await this.#lookupSourcePageRefreshContext(opaqueId);
     if (page === undefined) {
       return undefined;
     }
-    const interaction = await this.#repo.getInteraction(page.interactionId);
     if (interaction === undefined) {
       throw new Error(`source page ${page.id} has no interaction`);
     }
-    const sourceUrl = this.sourceUrl(page.opaqueId);
-    const unavailable = (): RenderedSourcePage => ({
-      opaqueId: page.opaqueId,
-      sourceUrl,
-      state: 'unavailable',
-      statusCode: 503,
-      contentType: HTML_CONTENT_TYPE,
-      html: renderUnavailableSourcePage(sourceUrl),
-    });
-
-    const account = await this.#repo.getSiloAccount(interaction.siloAccountId);
-    const extension =
-      account === undefined ? undefined : this.#registry.get(account.extensionId);
     const targetContext: TargetContext = {
       mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
       ...(account === undefined ? {} : { canonicalizeSiloUrl: this.#canonicalizeFor(account) }),
     };
 
-    if (page.state === 'live') {
-      // A disconnected, disabled, or unreadable account cannot be asked about
-      // the subject. Its permanent page still serves the last stored snapshot,
-      // which is the promise the URL makes for the interaction's lifetime.
+    if (eligible !== undefined) {
+      this.#sourcePageRefreshes.enqueue({
+        interactionId: interaction.id,
+        opaqueId: page.opaqueId,
+      });
+    }
+
+    return this.#renderStoredSourcePage(page, interaction, targetContext);
+  }
+
+  // -- internals -------------------------------------------------------------
+
+  /**
+   * Resolve the records behind one source page: the page, its interaction, the
+   * account of that interaction's silo and the registered extension, plus the
+   * single-item eligibility gate. The request path and the queued refresh both
+   * call this so they share one lookup and gate chain; the refresh calls it
+   * when its work starts, so it always sees the state at that moment.
+   */
+  async #lookupSourcePageRefreshContext(opaqueId: string): Promise<{
+    readonly page: SourcePageRecord | undefined;
+    readonly interaction: InteractionRecord | undefined;
+    readonly account: SiloAccountRecord | undefined;
+    readonly extension: AnyExtension | undefined;
+    readonly eligible:
+      | { readonly account: SiloAccountRecord; readonly extension: AnyExtension }
+      | undefined;
+  }> {
+    const page = await this.#repo.findSourcePageByOpaqueId(opaqueId);
+    const interaction =
+      page === undefined ? undefined : await this.#repo.getInteraction(page.interactionId);
+    const account =
+      interaction === undefined
+        ? undefined
+        : await this.#repo.getSiloAccount(interaction.siloAccountId);
+    const extension =
+      account === undefined ? undefined : this.#registry.get(account.extensionId);
+    const eligible =
+      page === undefined || interaction === undefined
+        ? undefined
+        : sourcePageRefreshEligibility(page, account, extension);
+    return { page, interaction, account, extension, eligible };
+  }
+
+  /**
+   * One background source page refresh. It re-observes a live page's subject
+   * through the existing single-item vocabulary and applies the ordinary
+   * recording, tombstone and delivery paths. Structured logs are the only
+   * observable refresh state; a failure is consumed here so it can never fail
+   * the already-served HTTP response.
+   *
+   * `signal` aborts when the service stops. Cancellation is checked after
+   * every await that precedes a write, a delivery request or the finished
+   * log, and the write chains (`#tombstoneSourcePage`, `#recordItem`) check it
+   * between their writes too, so an aborted refresh stops at the next safe
+   * point and logs no misleading outcome. A throw before the eligibility gate
+   * was passed still logs the started and failed-finished pair under the
+   * identifiers the request enqueued.
+   */
+  async #refreshSourcePage(work: SourcePageRefreshWork, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
+    const startedAt = this.#clock.now();
+    // The work names the interaction and page the request enqueued. Until the
+    // records load, those are the identifiers an early failure must log.
+    let opaqueId = work.opaqueId;
+    let interactionId = work.interactionId;
+    let startedLogged = false;
+    const logStarted = (): void => {
+      if (startedLogged) return;
+      startedLogged = true;
+      this.#logger.info('source page refresh started', { opaqueId, interactionId });
+    };
+    let outcome: 'ok' | 'deleted' | 'unavailable' | 'failed' = 'failed';
+    let failure: string | undefined;
+    try {
+      const { page, interaction, eligible } = await this.#lookupSourcePageRefreshContext(
+        work.opaqueId,
+      );
+      if (signal.aborted) return;
+      // A page that vanished, a replaced interaction or a page that is no
+      // longer eligible is skipped silently: this refresh never ran.
       if (
-        account !== undefined &&
-        extension !== undefined &&
-        extension.capabilities.supportsSingleItemFetch &&
-        account.credential !== '' &&
-        account.disabledAt === undefined &&
-        account.credentialError === undefined
+        page === undefined ||
+        interaction === undefined ||
+        interaction.id !== work.interactionId ||
+        eligible === undefined
       ) {
-        let credential: string | undefined;
-        try {
-          credential = await this.#credentialForExtensionCall(account);
-        } catch (error) {
-          if (!(error instanceof CredentialDecryptionError)) throw error;
-          // The account fault is recorded by the credential helper. The page
-          // itself still serves its stored snapshot.
-          credential = undefined;
+        return;
+      }
+      opaqueId = page.opaqueId;
+      interactionId = interaction.id;
+      const { account: currentAccount, extension: currentExtension } = eligible;
+      logStarted();
+      const credential = await this.#credentialForExtensionCall(currentAccount, signal);
+      if (signal.aborted) return;
+      const availability = await currentExtension.fetchItem(
+        { ...this.#extensionContext(), signal },
+        currentAccount.identity,
+        siloItemId(interaction.siloItemId),
+        credential,
+      );
+      // A cancelled refresh's late result must not write state, stage
+      // delivery or log a completion.
+      if (signal.aborted) return;
+      if (availability.kind === 'unavailable') {
+        outcome = 'unavailable';
+      } else if (availability.kind === 'deleted') {
+        outcome = 'deleted';
+        const becameTombstone = await this.#tombstoneSourcePage(page, signal);
+        if (becameTombstone && !signal.aborted) await this.deliverPending();
+      } else {
+        outcome = 'ok';
+        const targetContext: TargetContext = {
+          mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
+          canonicalizeSiloUrl: this.#canonicalizeFor(currentAccount),
+        };
+        if (signal.aborted) return;
+        const classification = currentExtension.classify(
+          availability.item,
+          currentAccount.identity,
+        );
+        if (!isClassification(classification)) {
+          throw new InvalidClassificationError(currentExtension.id, classification);
         }
-        if (credential !== undefined) {
-          let availability;
-          try {
-            availability = await extension.fetchItem(
-              this.#extensionContext(),
-              account.identity,
-              siloItemId(interaction.siloItemId),
-              credential,
+        if (classification !== null && classification !== 'silo-post') {
+          const normalized = currentExtension.normalize(
+            availability.item,
+            currentAccount.identity,
+          );
+          if (visibilityRefusal(normalized) === null) {
+            const recorded = await this.#recordItem(
+              currentAccount,
+              interaction.siloItemId,
+              classification,
+              normalized,
+              targetContext,
+              signal,
             );
-          } catch (error) {
-            // A fetch the silo did not answer is an error page, never a gone
-            // report: conflating them would re-notify every target during an
-            // outage and tombstone a page that is still live.
-            this.#logger.warn('refetching the subject of a source page failed', {
-              opaqueId: page.opaqueId,
-              siloItemId: interaction.siloItemId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            return unavailable();
-          }
-
-          if (availability.kind === 'unavailable') {
-            this.#logger.warn('the subject of a source page is temporarily unavailable', {
-              opaqueId: page.opaqueId,
-              siloItemId: interaction.siloItemId,
-            });
-            return unavailable();
-          }
-
-          if (availability.kind === 'deleted') {
-            const becameTombstone = await this.#tombstoneSourcePage(page);
-            if (becameTombstone) await this.deliverPending();
-          } else {
-            const classification = extension.classify(availability.item, account.identity);
-            if (!isClassification(classification)) {
-              throw new InvalidClassificationError(extension.id, classification);
-            }
-            if (classification !== null && classification !== 'silo-post') {
-              const normalized = extension.normalize(availability.item, account.identity);
-              if (visibilityRefusal(normalized) === null) {
-                const recorded = await this.#recordItem(
-                  account,
-                  interaction.siloItemId,
-                  classification,
-                  normalized,
-                  targetContext,
-                );
-                if (recorded.stagedForRedelivery || recorded.targets.length > 0) {
-                  await this.deliverPending();
-                }
-              }
+            if (
+              !signal.aborted &&
+              (recorded.stagedForRedelivery || recorded.targets.length > 0)
+            ) {
+              await this.deliverPending();
             }
           }
         }
       }
+    } catch (error) {
+      // An abort-triggered rejection is cancellation, not a refresh failure.
+      if (signal.aborted) return;
+      outcome = 'failed';
+      failure = error instanceof Error ? error.message : String(error);
     }
-
-    const currentPage = (await this.#repo.getSourcePage(page.id)) ?? page;
-    const currentInteraction =
-      (await this.#repo.getInteraction(page.interactionId)) ?? interaction;
-    return this.#renderStoredSourcePage(currentPage, currentInteraction, targetContext);
+    if (signal.aborted) return;
+    // A throw before the eligibility gate was reached still logs the pair of
+    // events, with the enqueued identifiers, so a failed refresh is diagnosable.
+    logStarted();
+    this.#logger.info('source page refresh finished', {
+      opaqueId,
+      interactionId,
+      outcome,
+      durationMs: this.#clock.now().getTime() - startedAt.getTime(),
+      ...(failure === undefined ? {} : { error: failure }),
+    });
   }
-
-  // -- internals -------------------------------------------------------------
 
   /**
    * Decrypt the stored credential only for the extension call that talks to
@@ -1091,20 +1175,27 @@ export class Pipeline implements AuthorAvatarObserver {
    * If a reconnect replaced the credential while this poll was starting, try
    * the fresh one instead of marking the new connection as faulted.
    */
-  async #credentialForExtensionCall(account: SiloAccountRecord): Promise<string> {
+  async #credentialForExtensionCall(
+    account: SiloAccountRecord,
+    signal?: AbortSignal,
+  ): Promise<string> {
     let current = account;
     for (;;) {
+      throwIfRefreshCancelled(signal);
       try {
         return this.#cipher.decrypt(current.credential);
       } catch (error) {
         if (!(error instanceof CredentialDecryptionError)) {
           throw error;
         }
+        throwIfRefreshCancelled(signal);
         const latest = (await this.#repo.getSiloAccount(current.id)) ?? current;
+        throwIfRefreshCancelled(signal);
         if (latest.credential !== current.credential) {
           current = latest;
           continue;
         }
+        throwIfRefreshCancelled(signal);
         await this.#repo.updateSiloAccount({
           ...latest,
           credentialError: error.message,
@@ -1124,8 +1215,10 @@ export class Pipeline implements AuthorAvatarObserver {
    * again. Returns whether this call performed the transition, so a repeated
    * fetch of an already-tombstoned page notifies nobody.
    */
-  async #tombstoneSourcePage(page: SourcePageRecord): Promise<boolean> {
+  async #tombstoneSourcePage(page: SourcePageRecord, signal?: AbortSignal): Promise<boolean> {
+    throwIfRefreshCancelled(signal);
     const latest = await this.#repo.getSourcePage(page.id);
+    throwIfRefreshCancelled(signal);
     if (latest === undefined || latest.state !== 'live') {
       return false;
     }
@@ -1133,29 +1226,41 @@ export class Pipeline implements AuthorAvatarObserver {
     // partway, the page is still live so the next fetch repeats the staging,
     // and the due rows are already durable for the delivery loop.
     const targets = await this.#repo.listTargets(page.id);
+    throwIfRefreshCancelled(signal);
     for (const target of targets) {
+      // A cancelled refresh stops before staging the next target. Rows staged
+      // before the abort stay durable for the ordinary delivery loop.
+      throwIfRefreshCancelled(signal);
       await this.#stageForRedelivery(target, 'subject deleted');
       this.#delivery.markForRediscovery(target.id);
     }
+    throwIfRefreshCancelled(signal);
     await this.#repo.updateSourcePage({ ...latest, state: 'tombstone' });
+    throwIfRefreshCancelled(signal);
     const interaction = await this.#repo.getInteraction(latest.interactionId);
+    throwIfRefreshCancelled(signal);
     const authorId = interaction?.authorId;
     const pendingAvatarWork =
       authorId === undefined ? undefined : await this.#repo.getAvatarJob(authorId);
+    throwIfRefreshCancelled(signal);
     if (
       authorId !== undefined &&
       (this.#avatarStorage !== undefined || pendingAvatarWork !== undefined) &&
       !(await this.#repo.authorHasLiveSourcePage(authorId))
     ) {
-      await this.#withAuthorAvatarLock(authorId, () =>
-        this.#cancelAuthorAvatarWork(
+      throwIfRefreshCancelled(signal);
+      await this.#withAuthorAvatarLock(authorId, () => {
+        throwIfRefreshCancelled(signal);
+        return this.#cancelAuthorAvatarWork(
           authorId,
           this.#avatarStorage === undefined
             ? 'the author has no live source page'
             : 'the source page was tombstoned',
-        ),
-      );
+          signal,
+        );
+      });
     }
+    throwIfRefreshCancelled(signal);
     this.#logger.info('source page tombstoned', {
       sourcePageId: latest.id,
       opaqueId: latest.opaqueId,
@@ -1260,14 +1365,21 @@ export class Pipeline implements AuthorAvatarObserver {
     type: InteractionType,
     normalized: NormalizedItem,
     targetContext: TargetContext,
+    signal?: AbortSignal,
   ): Promise<RecordOutcome> {
+    // Ordinary poll and author-refresh observations pass no signal; a queued
+    // source page refresh passes its cancellation signal so an aborted write
+    // chain stops before its next repository write.
+    throwIfRefreshCancelled(signal);
     const hash = normalizedItemContentHash(type, normalized);
 
     const existing = await this.#repo.findInteractionBySiloItem(account.id, siloItemId);
+    throwIfRefreshCancelled(signal);
     const existingPage =
       existing === undefined
         ? undefined
         : await this.#repo.findSourcePageByInteraction(existing.id);
+    throwIfRefreshCancelled(signal);
     // A tombstoned page keeps its last snapshot: avatar fan-out and observation
     // never rewrite its card.
     const snapshotFrozen = existingPage?.state === 'tombstone';
@@ -1276,12 +1388,15 @@ export class Pipeline implements AuthorAvatarObserver {
     // A recorded interaction with an extension-supplied stable author native id
     // creates or attaches to its one shared author record on this same
     // observation. Refused observations never reach this point.
-    let author = await this.#recordAuthor(account, normalized);
+    let author = await this.#recordAuthor(account, normalized, signal);
     if (author === undefined && existing?.authorId !== undefined) {
       // An extension that no longer supplies a native id still observes the
       // shared author its interaction already belongs to.
+      throwIfRefreshCancelled(signal);
       author = await this.#repo.getAuthor(existing.authorId);
+      throwIfRefreshCancelled(signal);
     }
+    throwIfRefreshCancelled(signal);
     const authorId = author?.id ?? existing?.authorId;
     const linkChanged = existing !== undefined && existing.authorId !== authorId;
     // The re-send hash covers the semantic interaction only. A profile is a
@@ -1354,6 +1469,7 @@ export class Pipeline implements AuthorAvatarObserver {
     // profile write here.
     let interaction: InteractionRecord;
     if (existing === undefined) {
+      throwIfRefreshCancelled(signal);
       interaction = await this.#repo.createInteraction({ ...fields, ...profileFields });
     } else if (authorId === undefined) {
       interaction = snapshotFrozen
@@ -1374,6 +1490,7 @@ export class Pipeline implements AuthorAvatarObserver {
     });
 
     let page = existingPage ?? (await this.#repo.findSourcePageByInteraction(interaction.id));
+    throwIfRefreshCancelled(signal);
     let minted: SourcePageRecord | undefined;
     /** Targets the page had before this observation; the rows an edit re-notifies. */
     let existingTargets: readonly TargetRecord[] = [];
@@ -1387,7 +1504,8 @@ export class Pipeline implements AuthorAvatarObserver {
         // The source page and its complete first target batch are one atomic
         // write. The rows start unsent; the poll's pending-delivery path sends
         // them only after that transaction commits.
-        const created = await this.#mintSourcePage(account, interaction, computed);
+        throwIfRefreshCancelled(signal);
+        const created = await this.#mintSourcePage(account, interaction, computed, signal);
         page = created.page;
         minted = page;
         targets = [...created.targets];
@@ -1397,10 +1515,11 @@ export class Pipeline implements AuthorAvatarObserver {
       // this branch once it computes a non-empty target set.
     } else {
       existingTargets = await this.#repo.listTargets(page.id);
+      throwIfRefreshCancelled(signal);
       // Target computation consults the current active mappings even when the
       // interaction is unchanged: a mapping imported or discovered after the
       // interaction was recorded must still add its target row.
-      targets = await this.#createMissingTargets(page.id, computed, existingTargets);
+      targets = await this.#createMissingTargets(page.id, computed, existingTargets, signal);
     }
 
     if (computed.length === 0 && (existing === undefined || contentChanged)) {
@@ -1423,10 +1542,14 @@ export class Pipeline implements AuthorAvatarObserver {
       // attempt was skipped or failed. The attempt history stays on the row.
       // A page minted by this observation has no earlier targets to stage.
       for (const target of existingTargets) {
+        // A cancelled refresh stops before staging the next target. Targets
+        // already staged stay durable for the ordinary delivery loop.
+        throwIfRefreshCancelled(signal);
         await this.#stageForRedelivery(target, 'interaction edited');
         this.#delivery.markForRediscovery(target.id);
       }
     }
+    throwIfRefreshCancelled(signal);
     if (
       existing !== undefined &&
       !unchanged &&
@@ -1438,19 +1561,27 @@ export class Pipeline implements AuthorAvatarObserver {
       await this.#repo.updateInteraction(interaction);
     }
 
+    throwIfRefreshCancelled(signal);
     // Avatar work is queued after the interaction and its targets are safely
     // recorded. It never blocks a poll's delivery path, and with no storage
     // configured every avatar input is ignored.
     if (author !== undefined) {
-      await this.#applyAvatarWork(author.id, account.id, normalized.authorProfile?.avatar);
+      await this.#applyAvatarWork(
+        author.id,
+        account.id,
+        normalized.authorProfile?.avatar,
+        signal,
+      );
     }
 
+    throwIfRefreshCancelled(signal);
     if (author !== undefined) {
       // The one shared internal write path for a successful profile
       // observation: replace the author's latest text profile and fan changed
       // fields into every live interaction snapshot of that author, atomically.
       // Later author refresh reuses this repository operation unchanged.
       const applied = await this.#repo.applyAuthorProfile(author.id, values);
+      throwIfRefreshCancelled(signal);
       if (applied.changed) {
         this.#logger.info('author profile observed', {
           authorId: applied.author.id,
@@ -1470,6 +1601,7 @@ export class Pipeline implements AuthorAvatarObserver {
         author.id,
         nextAuthorRefreshAt(this.#clock.now(), this.#random),
       );
+      throwIfRefreshCancelled(signal);
     }
 
     const outcome =
@@ -1523,13 +1655,17 @@ export class Pipeline implements AuthorAvatarObserver {
   async #recordAuthor(
     account: SiloAccountRecord,
     normalized: NormalizedItem,
+    signal?: AbortSignal,
   ): Promise<AuthorRecord | undefined> {
+    throwIfRefreshCancelled(signal);
     const nativeId = normalized.authorNativeId;
     if (nativeId === undefined || nativeId.trim() === '') return undefined;
     const values = authorProfileFromSnapshot(normalizedAuthorProfile(normalized.authorProfile));
     let author = await this.#repo.findAuthorByNativeId(account.extensionId, nativeId);
+    throwIfRefreshCancelled(signal);
     if (author === undefined) {
       try {
+        throwIfRefreshCancelled(signal);
         author = await this.#repo.createAuthor({
           extensionId: account.extensionId,
           authorNativeId: nativeId,
@@ -1552,6 +1688,7 @@ export class Pipeline implements AuthorAvatarObserver {
       } catch (error) {
         // Two observations of the same new author can race; the uniqueness of
         // the key is the arbiter and the loser joins the winner's record.
+        throwIfRefreshCancelled(signal);
         if (!(error instanceof UniqueViolationError)) throw error;
         author = await this.#repo.findAuthorByNativeId(account.extensionId, nativeId);
         if (author === undefined) throw error;
@@ -1606,13 +1743,17 @@ export class Pipeline implements AuthorAvatarObserver {
     authorId: string,
     siloAccountId: string | undefined,
     avatar: AuthorAvatar | undefined,
+    signal?: AbortSignal,
   ): Promise<AuthorAvatarObservation> {
+    throwIfRefreshCancelled(signal);
     const uploader = this.#avatarStorage;
     if (uploader === undefined) {
       return { outcome: 'skipped', reason: 'avatar storage is not configured' };
     }
     return this.#withAuthorAvatarLock(authorId, async (): Promise<AuthorAvatarObservation> => {
+      throwIfRefreshCancelled(signal);
       const current = await this.#repo.getAuthor(authorId);
+      throwIfRefreshCancelled(signal);
       if (current === undefined) {
         return { outcome: 'skipped', reason: 'the author no longer exists' };
       }
@@ -1621,11 +1762,17 @@ export class Pipeline implements AuthorAvatarObserver {
       if (!(await this.#repo.authorHasLiveSourcePage(authorId))) {
         return { outcome: 'skipped', reason: 'the author has no live source page' };
       }
+      throwIfRefreshCancelled(signal);
       const pending = await this.#repo.getAvatarJob(authorId);
+      throwIfRefreshCancelled(signal);
 
       if (avatar === undefined) {
         if (pending !== undefined) {
-          await this.#cancelAuthorAvatarWork(authorId, 'the new observation carries no avatar');
+          await this.#cancelAuthorAvatarWork(
+            authorId,
+            'the new observation carries no avatar',
+            signal,
+          );
           return { outcome: 'cancelled', reason: 'the new observation carries no avatar' };
         }
         return { outcome: 'none' };
@@ -1634,11 +1781,18 @@ export class Pipeline implements AuthorAvatarObserver {
         const descriptor =
           typeof avatar.descriptor === 'string' ? avatar.descriptor : '';
         if (descriptor.trim() === '') {
-          await this.#discardInvalidAvatar(siloAccountId, authorId, pending, {
-            mode: 'download',
-            reason: 'invalid-descriptor',
-            detail: 'an avatar download descriptor must be a non-empty string',
-          });
+          throwIfRefreshCancelled(signal);
+          await this.#discardInvalidAvatar(
+            siloAccountId,
+            authorId,
+            pending,
+            {
+              mode: 'download',
+              reason: 'invalid-descriptor',
+              detail: 'an avatar download descriptor must be a non-empty string',
+            },
+            signal,
+          );
           return { outcome: 'discarded', reason: 'invalid-descriptor' };
         }
         const samePendingDownload =
@@ -1649,6 +1803,7 @@ export class Pipeline implements AuthorAvatarObserver {
         if (samePendingDownload) {
           // Re-observing the same descriptor keeps the job id, attempts and
           // backoff. If it is already due, nudge the loop in case it is asleep.
+          throwIfRefreshCancelled(signal);
           if (pending.nextAttemptAt.getTime() <= this.#clock.now().getTime()) {
             this.#onAvatarWork?.();
           }
@@ -1659,13 +1814,16 @@ export class Pipeline implements AuthorAvatarObserver {
             version: pending.snapshotVersion,
           };
         }
+        throwIfRefreshCancelled(signal);
         const advanced = await this.#repo.advanceAuthorAvatarVersion(
           authorId,
           current.avatarVersion,
         );
+        throwIfRefreshCancelled(signal);
         if (advanced === undefined) {
           return { outcome: 'skipped', reason: 'the author avatar version moved on' };
         }
+        throwIfRefreshCancelled(signal);
         const job = await this.#repo.replaceAvatarJob({
           authorId,
           mode: 'download',
@@ -1694,20 +1852,36 @@ export class Pipeline implements AuthorAvatarObserver {
 
       const bytes = avatar.bytes;
       if (!(bytes instanceof Uint8Array)) {
-        await this.#discardInvalidAvatar(siloAccountId, authorId, pending, {
-          reason: 'unsupported-format',
-          detail: 'avatar bytes must be a Uint8Array',
-        });
+        throwIfRefreshCancelled(signal);
+        await this.#discardInvalidAvatar(
+          siloAccountId,
+          authorId,
+          pending,
+          {
+            reason: 'unsupported-format',
+            detail: 'avatar bytes must be a Uint8Array',
+          },
+          signal,
+        );
         return { outcome: 'discarded', reason: 'unsupported-format' };
       }
       const inspection = inspectAvatarImage(bytes, avatar.mediaType);
       if (!inspection.ok) {
-        await this.#discardInvalidAvatar(siloAccountId, authorId, pending, {
-          reason: inspection.reason,
-          detail: inspection.detail,
-          byteLength: bytes.byteLength,
-          ...(typeof avatar.mediaType === 'string' ? { declaredMediaType: avatar.mediaType } : {}),
-        });
+        throwIfRefreshCancelled(signal);
+        await this.#discardInvalidAvatar(
+          siloAccountId,
+          authorId,
+          pending,
+          {
+            reason: inspection.reason,
+            detail: inspection.detail,
+            byteLength: bytes.byteLength,
+            ...(typeof avatar.mediaType === 'string'
+              ? { declaredMediaType: avatar.mediaType }
+              : {}),
+          },
+          signal,
+        );
         return { outcome: 'discarded', reason: inspection.reason };
       }
       const inspected = inspection.avatar;
@@ -1718,9 +1892,11 @@ export class Pipeline implements AuthorAvatarObserver {
         // author is older or duplicate work and is stopped; the attempts of
         // a job are never reset.
         if (pending !== undefined) {
+          throwIfRefreshCancelled(signal);
           await this.#cancelAuthorAvatarWork(
             authorId,
             'the observation matches the already uploaded avatar',
+            signal,
           );
           return {
             outcome: 'cancelled',
@@ -1739,6 +1915,7 @@ export class Pipeline implements AuthorAvatarObserver {
       if (samePendingUpload) {
         // Identical bytes still awaiting upload keep their job id, attempts, and
         // backoff. If it is already due, nudge the loop in case it is sleeping.
+        throwIfRefreshCancelled(signal);
         if (pending.nextAttemptAt.getTime() <= this.#clock.now().getTime()) {
           this.#onAvatarWork?.();
         }
@@ -1750,13 +1927,16 @@ export class Pipeline implements AuthorAvatarObserver {
         };
       }
 
+      throwIfRefreshCancelled(signal);
       const advanced = await this.#repo.advanceAuthorAvatarVersion(
         authorId,
         current.avatarVersion,
       );
+      throwIfRefreshCancelled(signal);
       if (advanced === undefined) {
         return { outcome: 'skipped', reason: 'the author avatar version moved on' };
       }
+      throwIfRefreshCancelled(signal);
       const job = await this.#repo.replaceAvatarJob({
         authorId,
         mode: 'upload',
@@ -1793,13 +1973,21 @@ export class Pipeline implements AuthorAvatarObserver {
    * Delete an author's pending job and advance the author avatar version so
    * in-flight work is stale and every live snapshot records the new version.
    */
-  async #cancelAuthorAvatarWork(authorId: string, reason: string): Promise<void> {
+  async #cancelAuthorAvatarWork(
+    authorId: string,
+    reason: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    throwIfRefreshCancelled(signal);
     const current = await this.#repo.getAuthor(authorId);
+    throwIfRefreshCancelled(signal);
     if (current === undefined) return;
     const pending = await this.#repo.getAvatarJob(authorId);
+    throwIfRefreshCancelled(signal);
     if (pending !== undefined) {
       await this.#repo.deleteAvatarJob(pending.id);
     }
+    throwIfRefreshCancelled(signal);
     const advanced = await this.#repo.advanceAuthorAvatarVersion(authorId, current.avatarVersion);
     if (pending !== undefined) {
       this.#logger.info('avatar job discarded as stale', {
@@ -1824,10 +2012,17 @@ export class Pipeline implements AuthorAvatarObserver {
       readonly declaredMediaType?: string;
       readonly mode?: AvatarJobRecord['mode'];
     },
+    signal?: AbortSignal,
   ): Promise<void> {
+    throwIfRefreshCancelled(signal);
     if (pending !== undefined) {
-      await this.#cancelAuthorAvatarWork(authorId, 'the new observation is not a usable avatar');
+      await this.#cancelAuthorAvatarWork(
+        authorId,
+        'the new observation is not a usable avatar',
+        signal,
+      );
     }
+    throwIfRefreshCancelled(signal);
     this.#logger.warn('avatar permanently discarded', {
       authorId,
       siloAccountId: siloAccountId ?? null,
@@ -2048,7 +2243,9 @@ export class Pipeline implements AuthorAvatarObserver {
     account: SiloAccountRecord,
     interaction: InteractionRecord,
     computed: readonly ComputedTarget[],
+    signal?: AbortSignal,
   ): Promise<{ readonly page: SourcePageRecord; readonly targets: readonly TargetRecord[] }> {
+    throwIfRefreshCancelled(signal);
     const created = await this.#repo.createSourcePageWithTargets(
       {
         interactionId: interaction.id,
@@ -2107,11 +2304,14 @@ export class Pipeline implements AuthorAvatarObserver {
     sourcePageId: string,
     computed: readonly ComputedTarget[],
     existingTargets: readonly TargetRecord[],
+    signal?: AbortSignal,
   ): Promise<TargetRecord[]> {
+    throwIfRefreshCancelled(signal);
     const knownUrls = new Set(existingTargets.map((target) => target.targetUrl));
     const created: TargetRecord[] = [];
     for (const target of computed) {
       if (knownUrls.has(target.url)) continue;
+      throwIfRefreshCancelled(signal);
       const record = await this.#repo.createTarget({
         sourcePageId,
         targetUrl: target.url,
@@ -2274,6 +2474,18 @@ function dueForRedelivery(target: TargetRecord): TargetRecord {
   return { ...target, ...clearedAttemptFields() };
 }
 
+/**
+ * Stop a cancelled background source page refresh at its next safe point.
+ * Ordinary poll, resend and author-refresh work passes no signal, so its
+ * behaviour is unchanged. The refresh consumes this rejection as cancellation
+ * and logs no finished outcome for it.
+ */
+function throwIfRefreshCancelled(signal: AbortSignal | undefined): void {
+  if (signal?.aborted === true) {
+    throw new Error('source page refresh cancelled');
+  }
+}
+
 /** Drop the snapshot avatar fields so an author without an uploaded URL clears them. */
 function withoutAvatarSnapshot<T extends { authorAvatarUrl?: string }>(
   record: T,
@@ -2294,4 +2506,30 @@ function visibilityRefusal(normalized: NormalizedItem): string | null {
     return 'not public on the silo';
   }
   return null;
+}
+
+/**
+ * The single-item capability gate shared by the request trigger and the queued
+ * refresh: a live page, a registered extension that declares single-item fetch,
+ * and a connected account with a usable credential.
+ */
+function sourcePageRefreshEligibility(
+  page: SourcePageRecord,
+  account: SiloAccountRecord | undefined,
+  extension: AnyExtension | undefined,
+):
+  | { readonly account: SiloAccountRecord; readonly extension: AnyExtension }
+  | undefined {
+  if (
+    page.state !== 'live' ||
+    account === undefined ||
+    extension === undefined ||
+    extension.capabilities.supportsSingleItemFetch !== true ||
+    account.credential === '' ||
+    account.disabledAt !== undefined ||
+    account.credentialError !== undefined
+  ) {
+    return undefined;
+  }
+  return { account, extension };
 }

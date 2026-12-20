@@ -9,7 +9,7 @@ import {
   link,
   walkthrough,
 } from '../fixtures/harness.ts';
-import { ScriptedTransport } from '../fixtures/test-doubles.ts';
+import { ScriptedTransport, settle } from '../fixtures/test-doubles.ts';
 
 /**
  * Ticket 03 at the pipeline seam. The repository contract in
@@ -171,6 +171,9 @@ test('a poll of a tombstoned interaction without an author native id keeps its s
   // Tombstone the page through the source-page refetch path. It keeps this
   // card and its avatar snapshot forever, even though no author record exists.
   w.extension.setItems([]);
+  const requested = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.equal(requested?.statusCode, 200, 'the triggering request serves the stored snapshot');
+  await settle();
   const tombstoned = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.equal(tombstoned?.statusCode, 410);
   assert.equal(tombstoned?.state, 'tombstone');
@@ -235,15 +238,17 @@ test('a source-page refetch fans its changed profile out to every live page of t
     like: await w.repo.getInteraction(likePage.interactionId),
     replyRender: await w.pipeline.renderSourcePage(replyPage.opaqueId),
     likeRender: await w.pipeline.renderSourcePage(likePage.opaqueId),
-    fetches: w.log.calls.filter((call) => call.method === 'fetchItem').length,
-    requests: transport.requests.length,
   };
   assert.ok(
     before.reply !== undefined && before.like !== undefined &&
       before.replyRender !== undefined && before.likeRender !== undefined,
   );
+  await settle();
+  const fetchesBefore = w.log.calls.filter((call) => call.method === 'fetchItem').length;
+  const requestsBefore = transport.requests.length;
 
-  w.clock.advance(60_000);
+  // The ticket #26 refresh TTL has passed since the renders above finished.
+  w.clock.advance(10 * 60 * 1_000);
   // The silo now reports the renamed profile. Only reply-1's page is asked
   // for; like-2's stored snapshot must follow through fan-out alone.
   w.extension.setItems([
@@ -253,10 +258,12 @@ test('a source-page refetch fans its changed profile out to every live page of t
   ]);
   const refetched = await w.pipeline.renderSourcePage(replyPage.opaqueId);
   assert.ok(refetched !== undefined);
+  assert.ok(refetched.html.includes('Bob B.'), 'the triggering response is the stored snapshot');
+  await settle();
   const fetchesAfter = w.log.calls.filter((call) => call.method === 'fetchItem');
-  assert.equal(fetchesAfter.length, before.fetches + 1, 'only the rendered page is refetched');
+  assert.equal(fetchesAfter.length, fetchesBefore + 1, 'only the requested page is refetched');
   assert.equal(fetchesAfter[fetchesAfter.length - 1]?.values[0], 'reply-1');
-  assert.equal(transport.requests.length, before.requests, 'profile-only refetch delivers nothing');
+  assert.equal(transport.requests.length, requestsBefore, 'profile-only refetch delivers nothing');
 
   const author = await w.repo.findAuthorByNativeId('fake', NATIVE);
   assert.ok(author !== undefined);
@@ -275,16 +282,18 @@ test('a source-page refetch fans its changed profile out to every live page of t
   assert.equal(afterReply.contentHash, before.reply.contentHash);
   assert.equal(afterLike.contentHash, before.like.contentHash);
 
+  const afterReplyRender = await w.pipeline.renderSourcePage(replyPage.opaqueId);
   const afterLikeRender = await w.pipeline.renderSourcePage(likePage.opaqueId);
-  assert.ok(afterLikeRender !== undefined);
+  assert.ok(afterReplyRender !== undefined && afterLikeRender !== undefined);
   for (const [oldRender, newRender] of [
-    [before.replyRender, refetched],
+    [before.replyRender, afterReplyRender],
     [before.likeRender, afterLikeRender],
   ] as const) {
     assert.notEqual(newRender.html, oldRender.html, 'page bytes change');
     assert.notEqual(newRender.etag, oldRender.etag, 'page ETag changes');
     assert.ok(newRender.html.includes('Bobby'));
   }
+  await settle();
 });
 
 test('cleared profile fields render through the handle then identity fallback on stored pages', async () => {

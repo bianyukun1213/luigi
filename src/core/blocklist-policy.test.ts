@@ -23,6 +23,7 @@ import {
   fields,
   one,
   ScriptedTransport,
+  settle,
   stubFetch,
 } from '../fixtures/test-doubles.ts';
 import type { LogEntry } from '../fixtures/test-doubles.ts';
@@ -255,9 +256,15 @@ test('adding a block leaves an existing interaction updateable, refetchable and 
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.equal(rendered?.statusCode, 200);
   assert.match(rendered?.html ?? '', /edited body/);
+  await settle();
 
-  // A later deletion of the silo item still tombstones the page.
+  // A later deletion of the silo item still tombstones the page, once the
+  // ticket #26 refresh TTL since the previous refresh has passed.
+  w.clock.advance(10 * 60 * 1_000);
   w.extension.setItems([]);
+  const deleting = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.equal(deleting?.statusCode, 200, 'the triggering request serves the stored snapshot');
+  await settle();
   const deleted = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.equal(deleted?.statusCode, 410);
   assert.equal((await w.repo.getSourcePage(page.id))?.state, 'tombstone');
@@ -774,6 +781,7 @@ test('an extension-wide entry is prospective, preserves existing records and ETa
   assert.equal(renderedBefore.statusCode, 200);
   assert.ok(typeof renderedBefore.etag === 'string' && renderedBefore.etag.length > 0);
   assert.equal(transport.requests.length, 1);
+  await settle();
 
   await w.pipeline.blocklist.add({ scope: 'fake:*', authorIdentity: BOB });
 
@@ -784,6 +792,7 @@ test('an extension-wide entry is prospective, preserves existing records and ETa
   assert.equal(renderedAfter?.etag, renderedBefore.etag);
   assert.equal(renderedAfter?.html, renderedBefore.html);
   assert.equal(transport.requests.length, 1, 'adding the entry sends no new Webmention');
+  await settle();
 
   // The already-recorded interaction keeps updating, re-rendering and
   // delivering through its ordinary lifecycle.
@@ -798,6 +807,7 @@ test('an extension-wide entry is prospective, preserves existing records and ETa
   assert.equal(rerendered?.statusCode, 200);
   assert.match(rerendered?.html ?? '', /edited body/);
   assert.notEqual(rerendered?.etag, renderedBefore.etag, 'the edited page gets its own ETag');
+  await settle();
 
   // A new observation of the same author in that channel is refused with no
   // record, page, target or Webmention.

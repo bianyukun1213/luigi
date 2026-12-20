@@ -40,6 +40,7 @@ import {
   ScriptedTransport,
   fields,
   one,
+  settle,
 } from '../fixtures/test-doubles.ts';
 import {
   adminEnvironment,
@@ -981,6 +982,23 @@ function localExtension(fake: FakeMastodon): ReturnType<typeof mastodonExtension
   });
 }
 
+async function waitForRefreshFinished(
+  logger: CollectingLogger,
+  count: number,
+): Promise<void> {
+  const deadline = Date.now() + 8_000;
+  for (;;) {
+    const finished = logger.entries.filter(
+      (entry) => entry.message === 'source page refresh finished',
+    ).length;
+    if (finished >= count) return;
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for ${count} source page refresh finished logs`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 interface MastodonPipelineOptions {
   readonly fetch?: typeof globalThis.fetch;
   readonly logger?: CollectingLogger;
@@ -1612,6 +1630,7 @@ test('Mastodon interactions reach the own site through the pipeline: a like, a b
   assert.ok(kinds.some((page) => hasElementWithClass(page?.html ?? '', 'u-like-of')));
   assert.ok(kinds.some((page) => hasElementWithClass(page?.html ?? '', 'u-repost-of')));
   assert.ok(kinds.some((page) => hasElementWithClass(page?.html ?? '', 'u-in-reply-to')));
+  await waitForRefreshFinished(logger, 3);
 
   const requestsBeforeQuiet = fake.server.requests.length;
   const transportBeforeQuiet = transport.requests.length;
@@ -1771,6 +1790,7 @@ test('Mastodon admits public self-reply, self-favourite and self-boost as ordina
   assert.equal(refusalLogs.length, 1);
   assert.equal(fields(refusalLogs[0]!)['siloItemId'], '205');
   assert.equal(fields(refusalLogs[0]!)['reason'], 'not public on the silo');
+  await waitForRefreshFinished(logger, 3);
 
   const requestsBeforeQuiet = fake.server.requests.length;
   const transportBeforeQuiet = transport.requests.length;
@@ -1798,6 +1818,7 @@ test('after a Mastodon username change the same reply, favourite and boost keep 
   const registry = new ExtensionRegistry();
   registry.register(ext);
   const transport = new ScriptedTransport();
+  const logger = new CollectingLogger();
   const pipeline = new Pipeline({
     repo,
     registry,
@@ -1806,6 +1827,7 @@ test('after a Mastodon username change the same reply, favourite and boost keep 
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
+    logger,
     fetch: globalThis.fetch,
     mintOpaqueId: countingIds('opaque'),
   });
@@ -1868,6 +1890,14 @@ test('after a Mastodon username change the same reply, favourite and boost keep 
   // their stable ids and identities, updates only presentation, and stages no
   // Webmention redelivery.
   const requestsBeforeRefetch = transport.requests.length;
+  for (const opaqueId of opaqueIds.values()) {
+    const triggering = await pipeline.renderSourcePage(opaqueId);
+    assert.ok(triggering !== undefined);
+    assert.equal(triggering.opaqueId, opaqueId);
+    assert.equal(triggering.state, 'live');
+    assert.equal(triggering.statusCode, 200);
+  }
+  await waitForRefreshFinished(logger, 3);
   for (const [interactionId, opaqueId] of opaqueIds) {
     const rendered = await pipeline.renderSourcePage(opaqueId);
     assert.ok(rendered !== undefined);
@@ -1892,6 +1922,12 @@ test('after a Mastodon username change the same reply, favourite and boost keep 
     );
   }
   assert.equal(transport.requests.length, requestsBeforeRefetch, 'refetch stages no redelivery');
+  await settle();
+  assert.equal(
+    logger.entries.filter((entry) => entry.message === 'source page refresh finished').length,
+    3,
+    'rendering the refreshed pages inside the TTL enqueues no second refresh',
+  );
 
   // A later poll re-reads the renamed reply and reaction lists. The same
   // three interactions stay current, with no edit, duplicate or redelivery.

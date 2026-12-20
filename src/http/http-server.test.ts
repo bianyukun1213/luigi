@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { link, item, walkthrough } from '../fixtures/harness.ts';
-import { ScriptedTransport } from '../fixtures/test-doubles.ts';
+import { ScriptedTransport, settle } from '../fixtures/test-doubles.ts';
 import { sourcePageEtag } from '../core/source-page.ts';
 import {
   attributeOf,
@@ -376,6 +376,7 @@ test('a conditional request with a matching validator returns 304, and an edit o
   });
   assert.equal(headMatching.status, 304);
   assert.equal(await headMatching.text(), '');
+  await settle();
 
   w.extension.setItems([
     item({
@@ -395,8 +396,15 @@ test('a conditional request with a matching validator returns 304, and an edit o
   const editedHtml = await afterEdit.text();
   assert.ok(editedHtml.includes('edited body'));
   assert.equal(editedHtml.includes('post/2'), false);
+  await settle();
 
+  // The ticket #26 refresh TTL since the first request's refresh has passed.
+  w.clock.advance(10 * 60 * 1_000);
   w.extension.setItems([]);
+  const triggering = await fetch(url, { redirect: 'manual' });
+  assert.equal(triggering.status, 200, 'the request that triggers deletion serves the stored snapshot');
+  assert.equal(await triggering.text(), editedHtml);
+  await settle();
   const gone = await fetch(url, { redirect: 'manual' });
   assert.equal(gone.status, 410);
   assert.equal(gone.headers.get('location'), null);
@@ -415,7 +423,7 @@ test('a conditional request with a matching validator returns 304, and an edit o
   assert.equal(await goneAgain.text(), goneHtml);
 });
 
-test('a source page whose subject is temporarily unavailable returns an error, not gone, and notifies nothing', async (t) => {
+test('a temporarily unavailable subject keeps serving the live snapshot with 200 and notifies nothing', async (t) => {
   const original = item({
     id: 'like-1',
     classified: 'like-of',
@@ -442,16 +450,16 @@ test('a source page whose subject is temporarily unavailable returns an error, n
 
   unavailable = true;
   const response = await fetch(url, { redirect: 'manual' });
-  assert.equal(response.status, 503);
+  assert.equal(response.status, 200);
   assert.notEqual(response.status, 410);
   assert.equal(response.headers.get('location'), null);
   const body = await response.text();
   assert.doesNotMatch(body, /deleted on the application/);
-  assert.match(body, /temporarily unavailable/i);
-  assert.equal(refreshContentOf(body), undefined, 'availability errors never refresh');
-  assert.equal(hasElementWithClass(body, 'h-entry'), false);
-  assert.equal(hasElementWithClass(body, 'u-url'), false);
-  assert.equal(canonicalOf(body), `https://luigi.example/i/${page.opaqueId}`);
+  assert.equal(hasElementWithClass(body, 'h-entry'), true, 'the stored microformats2 snapshot is served');
+  assert.equal(hasElementWithClass(body, 'u-url'), true);
+  assert.equal(response.headers.get('etag'), sourcePageEtag(body));
+  assert.equal(canonicalOf(body), 'https://fake.example/@bob/1');
+  await settle();
   assert.equal(transport.requests.length, requestsBefore, 'nothing was notified');
   assert.equal((await w.repo.getSourcePage(page.id))?.state, 'live');
   assert.deepEqual(await w.repo.listTargets(page.id), targetBefore);
@@ -459,10 +467,12 @@ test('a source page whose subject is temporarily unavailable returns an error, n
   unavailable = false;
   const healed = await fetch(url);
   assert.equal(healed.status, 200);
+  assert.equal(await healed.text(), body);
+  await settle();
   assert.equal(transport.requests.length, requestsBefore);
 });
 
-test('a live page, its tombstone, and a temporarily unavailable response keep their statuses and validators over their final bytes', async (t) => {
+test('a live page and its tombstone keep their statuses and validators over their final bytes, and a failed refresh keeps the live validator', async (t) => {
   const original = item({
     id: 'like-1',
     classified: 'like-of',
@@ -494,6 +504,7 @@ test('a live page, its tombstone, and a temporarily unavailable response keep th
   const liveEtag = live.headers.get('etag') ?? '';
   assert.ok(liveEtag.length > 0, 'the live page offers a validator');
   assert.equal(live.headers.get('etag'), sourcePageEtag(liveHtml));
+  await settle();
 
   await w.repo.updateSourcePage({ ...page, state: 'tombstone' });
   const tombstone = await fetch(url, { redirect: 'manual' });
@@ -512,11 +523,13 @@ test('a live page, its tombstone, and a temporarily unavailable response keep th
   await w.repo.updateSourcePage({ ...page, state: 'live' });
   unavailable = true;
   const error = await fetch(url, { redirect: 'manual' });
-  assert.equal(error.status, 503);
+  assert.equal(error.status, 200);
   assert.equal(error.headers.get('location'), null);
   assert.match(error.headers.get('content-type') ?? '', /^text\/html/);
   const errorHtml = await error.text();
-  assert.equal(hasElementWithClass(errorHtml, 'h-entry'), false);
-  assert.equal(refreshContentOf(errorHtml), undefined);
+  assert.equal(errorHtml, liveHtml, 'the last good live snapshot is served');
+  assert.equal(error.headers.get('etag'), liveEtag);
+  assert.equal(hasElementWithClass(errorHtml, 'h-entry'), true);
+  await settle();
   assert.equal((await w.repo.getSourcePage(page.id))?.state, 'live');
 });

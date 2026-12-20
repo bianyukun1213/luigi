@@ -7,7 +7,9 @@ interaction's **silo permalink** when one is usable and navigates browser
 visitors there with an HTML `meta refresh`. `luigi` continues to own and serve
 the page, and a Webmention's `source` remains that `luigi` URL. Further amended
 by ADR-0030: an interaction is recorded as targetless first, and its permanent
-source page is created when its first own-site target appears.
+source page is created when its first own-site target appears. Further amended
+by ADR-0032: a live source page is answered from its stored snapshot, and its
+subject is re-observed by a background source page refresh.
 
 ## Context
 

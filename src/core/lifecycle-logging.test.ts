@@ -8,6 +8,7 @@ import {
   fields,
   one,
   ScriptedTransport,
+  settle,
   skippedOutcome,
   sentOutcome,
 } from '../fixtures/test-doubles.ts';
@@ -268,6 +269,9 @@ test('editing and deleting log why every prior target was queued again, and the 
   assert.equal(fields(editQueue)['state'], 'unsent');
 
   w.extension.setItems([]);
+  const triggering = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.equal(triggering?.statusCode, 200, 'the triggering request serves the stored snapshot');
+  await settle();
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.equal(rendered?.statusCode, 410);
 

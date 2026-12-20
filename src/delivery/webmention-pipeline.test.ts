@@ -36,6 +36,19 @@ async function receiver(responder: Parameters<typeof startServer>[0]): Promise<L
   return server;
 }
 
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  what: string,
+  timeoutMs = 5_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await predicate()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 function transport(): WebmentionTransport {
   return new WebmentionTransport({
     isAddressAllowed: isLoopbackAddress,
@@ -198,6 +211,13 @@ test('deleting the subject rediscovers the endpoint instead of reusing the cache
 
   advertise('/wm-new');
   w.extension.setItems([]); // the silo now reports the item deleted
+  const triggering = await withDeadline(w.pipeline.renderSourcePage(page.opaqueId));
+  assert.ok(triggering !== undefined);
+  assert.equal(triggering.state, 'live', 'the triggering request serves the stored snapshot');
+  await waitFor(
+    async () => (await w.repo.getTarget(target.id))?.attempts === 2,
+    'the deletion refresh to re-deliver the target',
+  );
   const rendered = await withDeadline(w.pipeline.renderSourcePage(page.opaqueId));
   assert.ok(rendered !== undefined);
   assert.equal(rendered.state, 'tombstone');

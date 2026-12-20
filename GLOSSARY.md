@@ -15,6 +15,9 @@ _Avoid_: origin, sender URL, account
 **source page**: The document served at a **source** URL, linked to its **target** by an exact-match link. `luigi` publishes source pages itself. An **interaction** is recorded first; its source page is created when the interaction first has a **target**, and its URL stays permanent from then on.
 _Avoid_: landing page, source document
 
+**source page refresh**: A background re-observation of a live **source page**'s **subject** on its **silo**, triggered by a request for the page and not awaited by the response. An available result updates the stored snapshot; a deleted result tombstones the page; temporary unavailability or failure leaves the snapshot in place.
+_Avoid_: page reload, re-render, page refresh
+
 **target**: The URL a Webmention is sent *to*. Always a URL on one of the **user**'s **own sites**.
 _Avoid_: destination, endpoint, recipient
 
