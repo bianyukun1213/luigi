@@ -298,7 +298,13 @@ for the exact grammar, localization, menu ownership and failure behavior.
 The link printed by `luigi link` opens the admin web UI on the configured
 listener. Its tabs show Accounts, Interactions, Mappings, Own sites, Blocklist,
 and Tasks; an interaction view explains its targets, delivery state, and resend
-controls. The Blocklist tab and the shared admin API and CLI manage per-channel
+controls, including a `Re-send anyway` control for a `sent` target whose
+receiver failed verification after accepting the POST. A live source page is
+answered from its stored microformats2 snapshot; a request schedules a
+background source page refresh when its TTL has passed, which updates the
+snapshot and drives edit and deletion notification (see
+[ADR-0032](docs/adr/0032-serve-source-pages-from-snapshots-and-refresh-in-the-background.md)).
+The Blocklist tab and the shared admin API and CLI manage per-channel
 entries and extension-wide entries such as `telegram:*`, which refuses an
 author's newly observed Telegram comments in every tracked channel. The operator
 reference describes

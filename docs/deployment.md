@@ -524,7 +524,7 @@ profile URL (absent when the latest observation omitted them), the latest
 uploaded `avatarUrl` and `avatarVersion`, and refresh bookkeeping; no alias
 history is stored. Silo posts, refused observations and extensions without a
 native id create no author record. Interactions keep rendering their own
-profile snapshot. Polls, source-page refetches and author refreshes fan changed
+profile snapshot. Polls, source page refreshes and author refreshes fan changed
 profile text out to every live interaction snapshot of that author; tombstoned
 pages keep their snapshots, and presentation changes never stage Webmention
 redelivery. An author with no live source page is skipped by automatic refresh,
@@ -1023,7 +1023,7 @@ and log, with the unchanged reason `author is blocklisted for this channel`.
 
 Blocking is prospective. Adding an entry does not delete or alter existing
 interactions, source pages, targets or delivery states and triggers no resend;
-existing interactions keep updating, refetching, tombstoning and delivering
+existing interactions keep updating, refreshing, tombstoning and delivering
 normally. Removing an entry does not resurrect anything that was refused, but
 a later observation of the same item can be recorded (a Mastodon poll may see
 the same item again; Telegram's update stream is one-shot in the ordinary
@@ -1146,7 +1146,7 @@ interaction: the reply's immediate parent (`in_reply_to_id`) must be one of
 your tracked silo posts. A reply to another comment stays in the poll but is
 classified as nothing, so it counts in the poll's `dropped` total and creates
 no interaction, source page, target, avatar job or delivery. This rule applies
-to polls and single-item page refreshes. Favourites and boosts remain `like-of`
+to polls and source page refreshes. Favourites and boosts remain `like-of`
 and `repost-of` interactions, and a direct comment that also quotes another
 status remains one `in-reply-to` interaction with its quote links. Nested-reply
 pages published before this rule keep their permanent URLs, stored profiles,
@@ -1274,18 +1274,40 @@ URL is permanent and never changes or redirects; removing a link or retracting a
 mapping later leaves the page and its target rows in place.
 When a mapping or startup recalculation would promote a targetless interaction
 without a fresh silo observation, an extension that supports single-item fetch
-is asked for the item first. A deleted result records a gone interaction with
-no source page, public URL, target row or delivery; later recalculations skip
-it. A temporarily unavailable result defers promotion to the next
+is asked for the item first. This promotion check is synchronous and separate
+from the source page refresh below. A deleted result records a gone interaction
+with no source page, public URL, target row or delivery; later recalculations
+skip it. A temporarily unavailable result defers promotion to the next
 recalculation, while an extension without single-item fetch proceeds from the
 stored interaction data. A fresh observation or edit already carries the item
 and skips that availability check.
-A served page carries a strong `ETag`; a conditional request with a matching
-validator gets `304`. Editing an interaction updates the page and
+
+A served page carries a strong `ETag` over its stored snapshot; a conditional
+request with a matching validator gets `304`. A live source page is answered
+from its stored snapshot without waiting for the silo. Its subject is
+re-observed in the background by a source page refresh. Any GET or HEAD of a
+live page, including a conditional request answered with 304 and a visit
+through the admin source-page link, enqueues a refresh when none for that
+interaction is pending or running and 10 minutes have passed since its last
+refresh finished. Refreshes are coalesced per interaction and at most two run
+at once. The pending and last-finished state is in memory only: there is no
+periodic refresh task, no persisted timestamp and no schema change. After a
+restart the first eligible request enqueues a refresh. Remaining refresh work
+is cancelled when the service stops.
+
+An available refresh result updates the stored snapshot and uses the ordinary
+edit and author-profile rules: editing an interaction updates the page and
 re-notifies every target row it ever had, including a target the edit stopped
-linking. Deleting the subject tombstones the page at the same URL (`410`) and
-re-notifies those rows with freshly discovered endpoints. A subject the silo
-reports temporarily unavailable renders a `503` error page and notifies nobody.
+linking, while a profile-only change refreshes page bytes and ETag without
+staging redelivery. Deleting the subject tombstones the page at the same URL
+(`410`) and re-notifies those rows with freshly discovered endpoints. A subject
+the silo reports temporarily unavailable, or a refresh that throws, leaves the
+stored snapshot and page state in place and notifies nobody; a later eligible
+request retries after the TTL. A live source page no longer serves a `503`
+error page. Each refresh logs `source page refresh started` and `source page
+refresh finished` with the opaque id, interaction id, outcome (`ok`, `deleted`,
+`unavailable` or `failed`) and duration; a failure also logs the error. The
+admin views and Tasks page show no refresh state.
 
 The management link printed by `luigi link` opens the admin web UI on
 the configured listener. Call its management root `<admin root>`: that is
@@ -1320,6 +1342,10 @@ before a record is made are shown in a recent, process-local explanation window
 that is kept in memory and cleared on restart. A failed or errored target has a
 `Resend` form that posts to `<admin root>/targets/…/resend`, makes the target
 due immediately, and attempts it without an edit or a wait for its retry time.
+A `sent` target has a separately labelled `Re-send anyway` form posting to the
+same route, for when the receiver accepted the POST but verification failed
+later. `skipped` targets cannot be resent, and the delivery task's Force full
+run still selects only `unsent` and `error` targets.
 Resend authenticates with the same browser cookie; its form action carries no
 token.
 
@@ -1504,7 +1530,11 @@ The operational events are:
   counts; the source-page fields are `null` while the interaction is targetless.
   A source page logs `source page minted` when its first target creates it and
   `source page tombstoned`, with the interaction, opaque id, public `sourceUrl`,
-  and previous/current state. A targetless interaction logs no mint. A new
+  and previous/current state. A targetless interaction logs no mint. A
+  background source page refresh logs `source page refresh started` and
+  `source page refresh finished` with the interaction, opaque id, outcome
+  (`ok`, `deleted`, `unavailable` or `failed`) and duration; a failure also
+  carries the error. A new
   targetless interaction found deleted during a mapping or startup promotion
   logs `interaction marked gone` with the interaction, account, extension,
   `siloItemId`, previous state `targetless`, state `gone` and the reason; a

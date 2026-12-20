@@ -43,6 +43,11 @@ to write the reply for the computed `enabled` or `disabled` status; the
 extension still never reads or writes blocklist state and never learns more
 than that computed status.
 
+Amended by ADR-0032: a live source page is served from its stored snapshot,
+and `fetchItem` runs later as a background source page refresh. An
+`unavailable` result leaves the snapshot in place and is retried by a later
+refresh instead of rendering an error page.
+
 Amended for long-poll extensions: an extension may declare
 `pollingMode: 'long-poll'`. The core then re-arms every successful poll at the
 floor of the declared bounds, including a quiet poll, while failures and rate
