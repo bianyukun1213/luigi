@@ -8,8 +8,9 @@ import { inTransaction } from './sqlite-transaction.ts';
  * An empty database is created at the current version. Every later schema
  * change increments it and adds an explicit forward migration from the previous
  * version (ADR-0026, ADR-0029). Version 16 is the baseline of the forward
- * chain: a database at 16 migrates in place, while an older or newer marker is
- * refused with instructions to delete the data directory.
+ * chain and version 17 is current: a database at 16 migrates in place through
+ * the forward migrations, while an older or newer marker is refused with
+ * instructions to delete the data directory.
  */
 export const SCHEMA_BASELINE_VERSION = 16;
 export const SCHEMA_VERSION = 17;
@@ -258,9 +259,11 @@ export interface SchemaInitialization {
 }
 
 /**
- * Create the schema on an empty database, accept a current one, and refuse any
- * other database without modifying it. The caller owns closing the database on
- * failure.
+ * Create the schema on an empty database, migrate a supported older database
+ * forward in place inside a transaction, and accept a current one without
+ * modification. A database older than the migration baseline or newer than
+ * this build is refused unchanged with instructions to delete the data
+ * directory. The caller owns closing the database on failure.
  */
 export function initializeSchema(
   db: DatabaseSync,

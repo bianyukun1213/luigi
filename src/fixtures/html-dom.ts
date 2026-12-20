@@ -40,6 +40,15 @@ export function attributesOfTag(html: string, tagName: string): Record<string, s
   return elementsOfTag(html, tagName).map(attributesOf);
 }
 
+/** The Interactions list `<tr>` for one interaction id, failing when it is absent. */
+export function interactionRow(html: string, interactionId: string): string {
+  const row = new RegExp(
+    `<tr class="interaction" data-interaction-id="${interactionId}">[\\s\\S]*?</tr>`,
+  ).exec(html);
+  assert.ok(row !== null, `the interaction row for ${interactionId} is present`);
+  return row[0];
+}
+
 export function attributeOf(element: HtmlElement, name: string): string | undefined {
   return element.attrs.find((attribute) => attribute.name === name)?.value;
 }

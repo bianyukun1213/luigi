@@ -182,7 +182,15 @@ interface RecordOutcome {
   readonly stagedForRedelivery: boolean;
 }
 
-type PromotionAvailability = 'available' | 'deleted' | 'unavailable';
+/**
+ * What a recalculation decided about promoting a dormant targetless
+ * interaction before it has a source page. `proceed` allows minting: either the
+ * extension explicitly has no single-item fetch and the stored record is used
+ * optimistically, or a supporting extension answered that the item still
+ * exists. `gone` means the extension reported the subject deleted. `defer`
+ * leaves the interaction targetless until a later recalculation.
+ */
+type PromotionVerdict = 'proceed' | 'gone' | 'defer';
 
 /** Everything target computation needs beyond the interaction itself. */
 interface TargetContext {
@@ -1229,13 +1237,21 @@ export class Pipeline implements AuthorAvatarObserver {
     // A tombstoned page keeps its rendered card, so a different observed
     // profile is not a change to that interaction (whether or not it has an
     // author record).
+    // Shared-author profile fan-out and avatar completion write only live
+    // source pages. A page-less interaction keeps its creation-time snapshot
+    // (and a tombstoned page keeps its last snapshot), so a difference from
+    // the author record is not a change to this interaction. Interactions
+    // without a shared author still write their own snapshot on observation.
+    const authorOwnsSnapshot = authorId === undefined || existingPage?.state === 'live';
     const profileChanged =
       existing !== undefined &&
+      authorOwnsSnapshot &&
       !snapshotFrozen &&
       !sameAuthorProfileText(existing, profileFields);
     const avatarSnapshotChanged =
       existing !== undefined &&
       author !== undefined &&
+      authorOwnsSnapshot &&
       !snapshotFrozen &&
       (existing.authorAvatarUrl !== author.avatarUrl ||
         existing.avatarVersion !== author.avatarVersion);
@@ -1313,46 +1329,14 @@ export class Pipeline implements AuthorAvatarObserver {
         // A gone interaction never gains a source page, even when a fresh
         // observation reports it again or supplies a link. The record still
         // updates, so operator views explain the gone subject.
-        if (computed.length > 0) {
-          this.#logger.info('gone interaction produced no targets', {
-            interactionId: interaction.id,
-            siloAccountId: account.id,
-            extensionId: account.extensionId,
-            siloItemId,
-            siloPermalink: normalized.siloPermalink,
-            reason: 'the interaction is gone and never receives a source page',
-            remainingTargetCount: 0,
-            previouslyNotifiedTargetCount: existingTargets.length,
-          });
-        }
       } else if (computed.length > 0) {
         // The source page and its complete first target batch are one atomic
         // write. The rows start unsent; the poll's pending-delivery path sends
         // them only after that transaction commits.
-        const created = await this.#repo.createSourcePageWithTargets(
-          {
-            interactionId: interaction.id,
-            opaqueId: this.#mintOpaqueId(),
-            state: 'live',
-          },
-          computed.map((target) => target.url),
-        );
+        const created = await this.#mintSourcePage(account, interaction, computed);
         page = created.page;
         minted = page;
         targets = [...created.targets];
-        this.#logger.info('source page minted', {
-          sourcePageId: page.id,
-          interactionId: interaction.id,
-          siloAccountId: account.id,
-          extensionId: account.extensionId,
-          siloItemId,
-          opaqueId: page.opaqueId,
-          sourceUrl: this.sourceUrl(page.opaqueId),
-          state: page.state,
-        });
-        for (const target of targets) {
-          this.#logTargetCreated(target);
-        }
       }
       // An empty target set leaves the interaction targetless: no source page,
       // no target row and no delivery. A later observation or edit retries
@@ -1829,19 +1813,9 @@ export class Pipeline implements AuthorAvatarObserver {
         });
         if (computed.length === 0) continue;
         if (page === undefined) {
-          const availability = await this.#promotionAvailability(account, interaction);
-          if (availability === 'unavailable') {
-            this.#logger.warn('promotion deferred: the silo subject is temporarily unavailable', {
-              interactionId: interaction.id,
-              siloAccountId: account.id,
-              extensionId: account.extensionId,
-              siloItemId: interaction.siloItemId,
-              state: 'targetless',
-              reason: 'the availability result was temporarily unavailable or failed',
-            });
-            continue;
-          }
-          if (availability === 'deleted') {
+          const verdict = await this.#promotionAvailability(account, interaction);
+          if (verdict === 'defer') continue;
+          if (verdict === 'gone') {
             await this.#markInteractionGone(account, interaction);
             continue;
           }
@@ -1858,24 +1832,62 @@ export class Pipeline implements AuthorAvatarObserver {
   }
 
   /**
-   * Ask a capable extension whether a dormant targetless interaction's subject
-   * still exists before a mapping or startup recalculation gives it a page.
-   * Extensions without single-item fetch, and accounts whose stored snapshot
-   * is all that can be used, proceed optimistically from stored data. A silo
-   * failure defers the promotion to a later recalculation.
+   * Decide whether a dormant targetless interaction may be promoted by a
+   * recalculation that has no fresh silo observation. Only a registered
+   * extension that explicitly declares no single-item fetch may `proceed`
+   * without asking, using stored data optimistically; a supporting extension
+   * proceeds only after an `ok` answer. An unregistered extension, an
+   * undeclared capability, a disconnected account with an empty credential, an
+   * unreadable credential, a temporary `unavailable` answer and a thrown fetch
+   * all `defer` promotion instead of minting a page from data that may belong
+   * to a deleted subject. A `deleted` answer is `gone`.
    */
   async #promotionAvailability(
     account: SiloAccountRecord,
     interaction: InteractionRecord,
-  ): Promise<PromotionAvailability> {
+  ): Promise<PromotionVerdict> {
     const extension = this.#registry.get(account.extensionId);
-    if (extension === undefined || extension.capabilities.supportsSingleItemFetch !== true) {
-      return 'available';
+    if (extension === undefined) {
+      this.#logger.warn('promotion deferred: the extension is not registered', {
+        interactionId: interaction.id,
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        siloItemId: interaction.siloItemId,
+        state: 'targetless',
+        reason: 'no registered extension can check whether the subject still exists',
+      });
+      return 'defer';
+    }
+    if (extension.capabilities.supportsSingleItemFetch === false) {
+      // The extension explicitly has no single-item fetch: stored data is the
+      // best available source and the interaction proceeds optimistically.
+      return 'proceed';
+    }
+    if (extension.capabilities.supportsSingleItemFetch !== true) {
+      // An undeclared capability is not an explicit lack of single-item fetch.
+      this.#logger.warn('promotion deferred: single-item fetch capability is not declared', {
+        interactionId: interaction.id,
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        siloItemId: interaction.siloItemId,
+        state: 'targetless',
+        reason: 'the extension does not explicitly declare whether it can fetch a single item',
+      });
+      return 'defer';
     }
     if (account.credential === '') {
-      // A disconnected account has no credential to ask its silo; use the
-      // stored interaction data as the source-page snapshot path already does.
-      return 'available';
+      // A disconnected account has no credential to ask its silo, so the
+      // subject cannot be confirmed alive. Defer rather than mint a page for a
+      // subject that may have been deleted.
+      this.#logger.warn('promotion deferred: the account is disconnected', {
+        interactionId: interaction.id,
+        siloAccountId: account.id,
+        extensionId: account.extensionId,
+        siloItemId: interaction.siloItemId,
+        state: 'targetless',
+        reason: 'the account has no credential to check whether the subject still exists',
+      });
+      return 'defer';
     }
     let credential: string;
     try {
@@ -1889,7 +1901,8 @@ export class Pipeline implements AuthorAvatarObserver {
         siloItemId: interaction.siloItemId,
         reason: 'the promotion is deferred until the credential is usable',
       });
-      return 'unavailable';
+      this.#logPromotionDeferred(account, interaction);
+      return 'defer';
     }
     let availability;
     try {
@@ -1907,11 +1920,27 @@ export class Pipeline implements AuthorAvatarObserver {
         siloItemId: interaction.siloItemId,
         error: error instanceof Error ? error.message : String(error),
       });
-      return 'unavailable';
+      this.#logPromotionDeferred(account, interaction);
+      return 'defer';
     }
-    if (availability.kind === 'deleted') return 'deleted';
-    if (availability.kind === 'unavailable') return 'unavailable';
-    return 'available';
+    if (availability.kind === 'deleted') return 'gone';
+    if (availability.kind === 'unavailable') {
+      this.#logPromotionDeferred(account, interaction);
+      return 'defer';
+    }
+    return 'proceed';
+  }
+
+  /** Log one silo availability answer that leaves a dormant interaction waiting. */
+  #logPromotionDeferred(account: SiloAccountRecord, interaction: InteractionRecord): void {
+    this.#logger.warn('promotion deferred: the silo subject is temporarily unavailable', {
+      interactionId: interaction.id,
+      siloAccountId: account.id,
+      extensionId: account.extensionId,
+      siloItemId: interaction.siloItemId,
+      state: 'targetless',
+      reason: 'the availability result was temporarily unavailable or failed',
+    });
   }
 
   /**
@@ -1952,6 +1981,20 @@ export class Pipeline implements AuthorAvatarObserver {
     computed: readonly ComputedTarget[],
   ): Promise<void> {
     await this.#refreshPromotedPresentation(interaction);
+    await this.#mintSourcePage(account, interaction, computed);
+  }
+
+  /**
+   * Atomically create a live source page and its complete first target batch,
+   * then log the mint and every created target. The repository write is the
+   * transaction boundary: nothing is logged unless it committed. Shared by the
+   * observation path and recalculation-driven promotion.
+   */
+  async #mintSourcePage(
+    account: SiloAccountRecord,
+    interaction: InteractionRecord,
+    computed: readonly ComputedTarget[],
+  ): Promise<{ readonly page: SourcePageRecord; readonly targets: readonly TargetRecord[] }> {
     const created = await this.#repo.createSourcePageWithTargets(
       {
         interactionId: interaction.id,
@@ -1973,6 +2016,7 @@ export class Pipeline implements AuthorAvatarObserver {
     for (const target of created.targets) {
       this.#logTargetCreated(target);
     }
+    return { page: created.page, targets: [...created.targets] };
   }
 
   /**

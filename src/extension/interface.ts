@@ -105,7 +105,10 @@ export interface Capabilities {
   readonly canEnumerateReactions: boolean;
   /** False where no history method exists, e.g. a bot API without message history. */
   readonly canBackfillHistory: boolean;
-  /** True where the core can refetch one item cheaply for a source-page render. */
+  /**
+   * True where the core can refetch one item cheaply for a source-page render
+   * and to check a dormant targetless interaction before promotion.
+   */
   readonly supportsSingleItemFetch: boolean;
   /**
    * True where operator blocklist management accepts an extension-wide entry
@@ -282,12 +285,17 @@ export interface LossWindow {
 }
 
 /**
- * The result of fetching one item for a source-page render.
+ * The result of fetching one item for a live source-page render or to check a
+ * dormant targetless interaction before its first page is promoted.
  *
- * `deleted` and `unavailable` are deliberately distinct: the first triggers a
- * 410 and a re-send to every previously sent target; the second renders an
- * error page and retries later. Conflating them either sends a spurious re-send
- * during a silo outage, or omits a required one after a real deletion.
+ * On a live source-page render, `deleted` triggers a 410 and a re-send to every
+ * previously sent target; `unavailable` renders an error page and retries
+ * later. On a dormant promotion before any page exists, `deleted` records a
+ * gone interaction with no page, target, tombstone or notification; it never
+ * tombstones a page or notifies a target there. `unavailable` defers promotion
+ * to a later recalculation. Conflating the two would send a spurious re-send
+ * during a silo outage, omit a required one after a real deletion, or publish
+ * a deleted subject from stale stored data.
  */
 export type ItemAvailability<Item> =
   | { readonly kind: 'ok'; readonly item: Item }
@@ -506,8 +514,13 @@ export interface SiloExtension<Item> {
   ): Promise<FetchResult<Item>>;
 
   /**
-   * Refetch one item. On the source-page verification path. `credential` is
-   * the decrypted credential for the account, exactly as for `fetchItems`.
+   * Refetch one item for a live source-page verification render or to check a
+   * dormant targetless interaction before a recalculation promotes it to its
+   * first page. On a live page `deleted` tombstones the page; before the first
+   * page `deleted` only records the interaction as gone, with no tombstone or
+   * notification. `credential` is the decrypted credential for the account,
+   * exactly as for `fetchItems`. `supportsSingleItemFetch` must be true for
+   * the core to call this method.
    */
   fetchItem(
     ctx: ExtensionContext,

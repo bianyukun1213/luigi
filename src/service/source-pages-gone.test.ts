@@ -5,6 +5,7 @@ import type { ItemAvailability } from '../extension/interface.ts';
 import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { countingIds, item, link } from '../fixtures/harness.ts';
+import { interactionRow } from '../fixtures/html-dom.ts';
 import { authHeaders, runningService } from '../fixtures/running-service.ts';
 import { stubFetch } from '../fixtures/test-doubles.ts';
 import {
@@ -27,14 +28,6 @@ const LATER_POST = `${LATER}/posts/1`;
 
 function fetchItemCalls(extension: FakeExtension): number {
   return extension.log.calls.filter((call) => call.method === 'fetchItem').length;
-}
-
-function interactionRow(html: string, interactionId: string): string {
-  const row = new RegExp(
-    `<tr class="interaction" data-interaction-id="${interactionId}">[\\s\\S]*?</tr>`,
-  ).exec(html);
-  assert.ok(row !== null, `the interaction row for ${interactionId} is present`);
-  return row[0];
 }
 
 async function adminHtml(base: string, cookie: string, path: string): Promise<string> {
@@ -101,6 +94,15 @@ test('a mapping-triggered promotion whose single-item fetch reports deleted pers
 
   const defaultHtml = await adminHtml(first.base, first.cookie, '/admin/interactions');
   assert.equal(defaultHtml.includes(`data-interaction-id="${interaction.id}"`), false);
+  assert.ok(
+    defaultHtml.includes('No own-site interactions have been recorded yet.'),
+    'the empty default view says no own-site interactions are recorded',
+  );
+  assert.equal(
+    defaultHtml.includes('No interactions have been recorded yet.'),
+    false,
+    'the empty default view does not claim that no interactions were recorded at all',
+  );
   assert.match(defaultHtml, /<h2>Examined without a Webmention<\/h2>/);
   assert.equal(defaultHtml.includes(GONE_EXPLANATION), false);
 

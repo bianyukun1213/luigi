@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { countingIds, item, link } from '../fixtures/harness.ts';
+import { interactionRow } from '../fixtures/html-dom.ts';
 import { runningService } from '../fixtures/running-service.ts';
 import { ScriptedTransport, failedOutcome, sentOutcome } from '../fixtures/test-doubles.ts';
 
@@ -13,14 +14,6 @@ import { ScriptedTransport, failedOutcome, sentOutcome } from '../fixtures/test-
 
 const OWN = 'https://own.example';
 const FRIEND = 'https://friend.example';
-
-function interactionRow(html: string, interactionId: string): string {
-  const row = new RegExp(
-    `<tr class="interaction" data-interaction-id="${interactionId}">[\\s\\S]*?</tr>`,
-  ).exec(html);
-  assert.ok(row !== null, `the interaction row for ${interactionId} is present`);
-  return row[0];
-}
 
 test('the default Interactions view lists target-bearing interactions and keeps the examined table while omitting targetless interactions', async (t) => {
   const fixture = runningService(t, {
