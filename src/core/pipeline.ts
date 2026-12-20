@@ -53,7 +53,7 @@ import { contentHash } from './content-hash.ts';
 import type { CredentialCipher } from './credential-cipher.ts';
 import { CredentialDecryptionError } from './credential-cipher.ts';
 import { InvalidClassificationError } from './errors.ts';
-import type { InteractionType } from './interaction-types.ts';
+import type { Classification, InteractionType } from './interaction-types.ts';
 import { isClassification } from './interaction-types.ts';
 import { parseLossWindow } from './loss-windows.ts';
 import type { Logger } from './logger.ts';
@@ -1147,14 +1147,7 @@ export class Pipeline implements AuthorAvatarObserver {
     siloItemId: string,
     normalized: NormalizedItem,
   ): Promise<void> {
-    const hash = contentHash({
-      kind: 'silo-post',
-      authorIdentity: normalized.authorIdentity,
-      body: normalized.body,
-      siloPermalink: normalized.siloPermalink,
-      publishedAt: normalized.publishedAt,
-      links: normalized.links,
-    });
+    const hash = normalizedItemContentHash('silo-post', normalized);
     const fields = {
       siloAccountId: account.id,
       siloItemId,
@@ -1200,14 +1193,7 @@ export class Pipeline implements AuthorAvatarObserver {
     normalized: NormalizedItem,
     targetContext: TargetContext,
   ): Promise<RecordOutcome> {
-    const hash = contentHash({
-      kind: type,
-      authorIdentity: normalized.authorIdentity,
-      body: normalized.body,
-      siloPermalink: normalized.siloPermalink,
-      publishedAt: normalized.publishedAt,
-      links: normalized.links,
-    });
+    const hash = normalizedItemContentHash(type, normalized);
 
     const existing = await this.#repo.findInteractionBySiloItem(account.id, siloItemId);
     const existingPage =
@@ -1911,6 +1897,22 @@ export class Pipeline implements AuthorAvatarObserver {
       (item) => item.siloAccountId === siloAccountId && item.siloItemId === siloItemId,
     );
   }
+}
+
+/**
+ * The semantic hash of one normalized item, shared by the silo-post and
+ * interaction write paths. `kind` is the classification the item was observed
+ * as, so a reclassification changes the hash.
+ */
+function normalizedItemContentHash(kind: Classification, normalized: NormalizedItem): string {
+  return contentHash({
+    kind,
+    authorIdentity: normalized.authorIdentity,
+    body: normalized.body,
+    siloPermalink: normalized.siloPermalink,
+    publishedAt: normalized.publishedAt,
+    links: normalized.links,
+  });
 }
 
 /** Bound on the in-memory explanation feed; it is a view aid, not a store. */

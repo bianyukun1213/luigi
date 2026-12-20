@@ -108,7 +108,7 @@ _Avoid_: post id, native id, external id
 _Avoid_: offset, checkpoint, watermark
 
 **silo post**: One of the **user**'s posts on a silo, fetched because **interactions** on it can become Webmentions. It is distinct from an item classified as neither.
-_Avoid_: original post, source post
+_Avoid_: original post, source post, any wording calling a silo post "own"
 
 **silo permalink**: The public address on the silo of the post carrying one **interaction**: the reply post for a reply, the interacted post for a like or boost. The same address identifies a **silo post** when the interaction concerns that post.
 _Avoid_: original post, original URL, source URL, silo URL

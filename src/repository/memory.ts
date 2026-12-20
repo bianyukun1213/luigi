@@ -415,6 +415,20 @@ export class InMemoryRepository implements Repository {
 
   async updateSiloPost(siloPost: SiloPostRecord): Promise<void> {
     this.#require(this.#siloPosts, siloPost.id, 'silo post');
+    const existing = this.#siloPosts.get(siloPost.id) as SiloPostRecord;
+    const oldKey = existing.siloAccountId + SEP + existing.siloItemId;
+    const newKey = siloPost.siloAccountId + SEP + siloPost.siloItemId;
+    const holder = this.#siloPostBySiloItem.get(newKey);
+    if (holder !== undefined && holder !== siloPost.id) {
+      throw new UniqueViolationError(
+        'silo post for silo item',
+        `${siloPost.siloAccountId} ${siloPost.siloItemId}`,
+      );
+    }
+    if (oldKey !== newKey && this.#siloPostBySiloItem.get(oldKey) === siloPost.id) {
+      this.#siloPostBySiloItem.delete(oldKey);
+    }
+    this.#siloPostBySiloItem.set(newKey, siloPost.id);
     this.#siloPosts.set(siloPost.id, { ...copy(siloPost), updatedAt: this.#clock.now() });
   }
 

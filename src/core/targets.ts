@@ -89,7 +89,7 @@ export function computeTargets(
     const triggerRoleByKey = new Map<string, LinkRole>();
     const noteTrigger = (url: string, role: LinkRole): void => {
       if (role !== 'reply-to' && role !== 'quoted-post') return;
-      const key = siloCopyUrlKey(url, options.canonicalizeSiloUrl);
+      const key = siloLinkComparisonKey(url, options.canonicalizeSiloUrl);
       const existing = triggerRoleByKey.get(key);
       if (existing === undefined || ROLE_PRIORITY[role] < ROLE_PRIORITY[existing]) {
         triggerRoleByKey.set(key, role);
@@ -107,7 +107,7 @@ export function computeTargets(
         continue;
       }
       const triggerRole = triggerRoleByKey.get(
-        siloCopyUrlKey(mapping.siloCopyUrl, options.canonicalizeSiloUrl),
+        siloLinkComparisonKey(mapping.siloCopyUrl, options.canonicalizeSiloUrl),
       );
       if (triggerRole === undefined) {
         continue;
@@ -143,12 +143,14 @@ export function computeTargets(
 }
 
 /**
- * The key under which a silo URL is compared with a mapping's silo copy URL. A
- * canonical silo item id is preferred when the extension recognizes the URL;
- * the raw URL is its own key, so an extension with no canonicalizer (or a URL
- * on another instance) still matches an exactly equal mapping.
+ * The key under which any silo-side link being compared is matched against a
+ * mapping's silo copy URL: the interaction's silo permalink, a reply or quoted
+ * link, or the mapping's silo copy URL itself. A canonical silo item id is
+ * preferred when the extension recognizes the URL; the raw URL is its own key,
+ * so an extension with no canonicalizer (or a URL on another instance) still
+ * matches an exactly equal mapping.
  */
-function siloCopyUrlKey(url: string, canonicalize?: (url: string) => string | null): string {
+function siloLinkComparisonKey(url: string, canonicalize?: (url: string) => string | null): string {
   if (canonicalize !== undefined) {
     const canonical = canonicalize(url);
     if (canonical !== null && canonical !== '') {
