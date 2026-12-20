@@ -1,4 +1,6 @@
 import type {
+  AccountStatus,
+  AccountStatusRequest,
   AuthorProfileResult,
   Capabilities,
   Classification,
@@ -85,6 +87,14 @@ export interface FakeExtensionOptions {
     request: ConfiguredReplyRequest,
     credential: string,
   ) => Promise<void>;
+  /** Account-status reply write-back. Absent leaves the optional method unimplemented. */
+  readonly writeAccountStatusReply?: (
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    request: AccountStatusRequest,
+    status: AccountStatus,
+    credential: string,
+  ) => Promise<void>;
 }
 
 export interface FakeExtension extends SiloExtension<FakeItem> {
@@ -111,6 +121,7 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
   const fetchAvatar = options.fetchAvatar;
   const fetchAuthorProfile = options.fetchAuthorProfile;
   const writeConfiguredReply = options.writeConfiguredReply;
+  const writeAccountStatusReply = options.writeAccountStatusReply;
 
   return {
     id: options.id ?? 'fake',
@@ -222,6 +233,28 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
               ...collectStrings(ctx),
             ]);
             return writeConfiguredReply(ctx, who, request, credential);
+          },
+        }),
+
+    ...(writeAccountStatusReply === undefined
+      ? {}
+      : {
+          async writeAccountStatusReply(
+            ctx: ExtensionContext,
+            who: SiloIdentity,
+            request: AccountStatusRequest,
+            status: AccountStatus,
+            credential: string,
+          ): Promise<void> {
+            log.record('writeAccountStatusReply', [
+              request.authorIdentity,
+              request.replyRef,
+              status,
+              who.accountId,
+              credential,
+              ...collectStrings(ctx),
+            ]);
+            return writeAccountStatusReply(ctx, who, request, status, credential);
           },
         }),
 

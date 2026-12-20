@@ -4,6 +4,8 @@ import type { DeliveryTransport } from '../delivery/transport.ts';
 import type {
   AccountControlOutcome,
   AccountControlRequest,
+  AccountStatus,
+  AccountStatusRequest,
   AuthorAvatar,
   ConfiguredReplyRequest,
   ExtensionContext,
@@ -542,6 +544,10 @@ export class Pipeline implements AuthorAvatarObserver {
         await this.#applyAccountControl(account, extension, event.request, credential);
         continue;
       }
+      if (event.kind === 'account-status') {
+        await this.#applyAccountStatus(account, extension, event.request, credential);
+        continue;
+      }
       if (event.kind === 'configured-reply') {
         await this.#applyConfiguredReply(account, extension, event.request, credential);
         continue;
@@ -783,6 +789,54 @@ export class Pipeline implements AuthorAvatarObserver {
         authorIdentity: request.authorIdentity,
         outcome,
       },
+    );
+  }
+
+  /**
+   * Read one extension-reported account-status request and ask the extension
+   * to write the reply for the computed status. The read is authoritative: a
+   * thrown repository read propagates out of `recordPoll` before the cursor is
+   * saved so the update is retried, and no reply is written. The reply
+   * write-back is best effort: a failure is logged with metadata only and
+   * later stream elements continue. No blocklist state is written here.
+   */
+  async #applyAccountStatus(
+    account: SiloAccountRecord,
+    extension: AnyExtension,
+    request: AccountStatusRequest,
+    credential: string,
+  ): Promise<void> {
+    const disabled = await this.blocklist.isAccountDisabled(
+      account.extensionId,
+      request.authorIdentity,
+    );
+    const status: AccountStatus = disabled ? 'disabled' : 'enabled';
+    const fields = {
+      siloAccountId: account.id,
+      extensionId: account.extensionId,
+      authorIdentity: request.authorIdentity,
+      status,
+      channelScope: formatChannelScope({ extensionId: account.extensionId, channelKey: '*' }),
+    };
+    this.#logger.info('account status event read', fields);
+    const writeReply = extension.writeAccountStatusReply;
+    await this.#writeBackBestEffort(
+      writeReply === undefined
+        ? undefined
+        : () =>
+            writeReply.call(
+              extension,
+              this.#extensionContext(),
+              account.identity,
+              request,
+              status,
+              credential,
+            ),
+      {
+        unsupported: 'account status reply is not supported by the extension',
+        failed: 'account status reply failed',
+      },
+      fields,
     );
   }
 

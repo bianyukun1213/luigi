@@ -230,6 +230,17 @@ export class BlocklistService {
   }
 
   /**
+   * Whether one author is disabled extension-wide for one extension: true only
+   * when the reserved `*` entry exists for that exact extension and author.
+   * Per-channel rows never count as extension-wide disabled, matching the
+   * state `/webmention_off` and `/webmention_on` report.
+   */
+  async isAccountDisabled(extensionId: string, authorIdentity: string): Promise<boolean> {
+    const key = controlEntryInput(extensionId, authorIdentity);
+    return this.#repo.isBlocklisted(key);
+  }
+
+  /**
    * Apply the extension-wide disable transition for one author of one
    * extension: atomically check for the reserved `*` entry and insert it when
    * absent. A newly inserted row reports `newlyDisabled`; an existing row is

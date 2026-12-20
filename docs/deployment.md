@@ -194,9 +194,9 @@ Every parsed configuration carries an `extensions` object with a
 `telegram.commandMessages` object. It must contain the `default` language
 block. Beside `default`, you may add any dedicated block keyed by a two-letter
 lowercase ISO 639-1 language code such as `zh` or `en`. Every block, including
-each optional one, has a `menuDescriptions` object with the three command
+each optional one, has a `menuDescriptions` object with the four command
 descriptions, a top-level `helpText` string, and a `replies` object with all
-four outcome keys:
+six reply keys:
 
 ```json
 {
@@ -207,28 +207,34 @@ four outcome keys:
           "menuDescriptions": {
             "webmentionOff": "Stop sending Webmentions for your comments.",
             "webmentionOn": "Start sending Webmentions for your comments again.",
+            "webmentionStatus": "Check whether Webmentions are on or off for your comments.",
             "help": "Show the available commands."
           },
-          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /help to show this message.",
+          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /webmention_status to check whether they are on or off.\nUse /help to show this message.",
           "replies": {
             "webmentionDisabled": "Webmentions are now off for your comments.",
             "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
             "webmentionEnabled": "Webmentions are now on for your comments.",
-            "webmentionAlreadyEnabled": "Webmentions are already on for your comments."
+            "webmentionAlreadyEnabled": "Webmentions are already on for your comments.",
+            "webmentionStatusDisabled": "Webmentions are off for your comments.",
+            "webmentionStatusEnabled": "Webmentions are on for your comments."
           }
         },
         "zh": {
           "menuDescriptions": {
             "webmentionOff": "停止为你的评论发送 Webmention。",
             "webmentionOn": "重新为你的评论开启 Webmention。",
+            "webmentionStatus": "查询你的评论是否开启 Webmention。",
             "help": "查看可用的命令。"
           },
-          "helpText": "使用 /webmention_off 停止为你的评论发送 Webmention。\n使用 /webmention_on 重新开启。\n使用 /help 显示这条说明。",
+          "helpText": "使用 /webmention_off 停止为你的评论发送 Webmention。\n使用 /webmention_on 重新开启。\n使用 /webmention_status 查询当前状态。\n使用 /help 显示这条说明。",
           "replies": {
             "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
             "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",
             "webmentionEnabled": "现在开始，你的评论会恢复发送 Webmention。",
-            "webmentionAlreadyEnabled": "你的评论已经开启 Webmention。"
+            "webmentionAlreadyEnabled": "你的评论已经开启 Webmention。",
+            "webmentionStatusDisabled": "你的评论目前不会发送 Webmention。",
+            "webmentionStatusEnabled": "你的评论目前会发送 Webmention。"
           }
         }
       }
@@ -247,9 +253,10 @@ including the language code and field (for example
 `extensions.telegram.commandMessages.zh.menuDescriptions.webmentionOn`). Fields in one
 language block never fall back independently to another block.
 
-`menuDescriptions` is a required object with exactly the three keys
-`webmentionOff` (for `/webmention_off`), `webmentionOn` (for `/webmention_on`)
-and `help` (for `/help`). Each description must contain at least one
+`menuDescriptions` is a required object with exactly the four keys
+`webmentionOff` (for `/webmention_off`), `webmentionOn` (for `/webmention_on`),
+`webmentionStatus` (for `/webmention_status`) and `help` (for `/help`). Each
+description must contain at least one
 non-whitespace character and be 3–256 characters long, and is stored and sent
 verbatim. Missing, blank, wrong-typed, unknown or overlong description fields
 name the complete path, such as
@@ -273,29 +280,39 @@ limit.
 `webmentionDisabled`, `webmentionAlreadyDisabled`, `webmentionEnabled` and
 `webmentionAlreadyEnabled` mean: this command added `telegram:*`; `telegram:*`
 already existed; this command removed at least one Telegram entry; and this
-author had no Telegram entries to remove. All four outcome replies are used.
+author had no Telegram entries to remove. `webmentionStatusDisabled` and
+`webmentionStatusEnabled` are the read-only replies to `/webmention_status`:
+the sender's exact `telegram:*` entry exists, or it does not. All six replies
+are used.
+Existing configurations must add `menuDescriptions.webmentionStatus`,
+`replies.webmentionStatusDisabled` and `replies.webmentionStatusEnabled` to
+every language block before starting this version; otherwise startup fails
+naming the first missing setting path, for example
+`extensions.telegram.commandMessages.zh.replies.webmentionStatusDisabled`.
 No default wording exists in code: configured strings are stored and sent
 verbatim.
 
 #### Language selection and menus
 
-For a confirmation or a help reply, luigi reads `from.language_code` on the
+For a confirmation, status or help reply, luigi reads `from.language_code` on the
 incoming private message, lowercases it and takes its primary subtag before `-`
 or `_`, so `zh-hans` uses the configured `zh` block and `en-GB` uses `en`. A
 missing, unconfigured or unrecognized value uses `default`, including when
 `default` is not English. Language is read fresh for every command and never
 stored for an author. The selected language block supplies that command's menu
-description, help text and confirmation reply together. The syntax stays fixed
-in every language: `/webmention_off`, `/webmention_on` and `/help` accept no
-translated aliases or hyphen spellings.
+description, help text, status reply and confirmation reply together. The syntax
+stays fixed in every language: `/webmention_off`, `/webmention_on`,
+`/webmention_status` and `/help` accept no translated aliases or hyphen
+spellings.
 
-For every connected Telegram bot account, luigi registers exactly three
+For every connected Telegram bot account, luigi registers exactly four
 `all_private_chats` commands in one `setMyCommands` call per language: first
 `webmention_off` with that block's `menuDescriptions.webmentionOff`, then
-`webmention_on` with its `menuDescriptions.webmentionOn`, then `help` with its
-`menuDescriptions.help`. The call for
+`webmention_on` with its `menuDescriptions.webmentionOn`, then
+`webmention_status` with its `menuDescriptions.webmentionStatus`, then `help`
+with its `menuDescriptions.help`. The call for
 `default` omits `language_code`; each configured dedicated code is sent with
-its own `language_code`. Each call sets a complete three-entry command list.
+its own `language_code`. Each call sets a complete four-entry command list.
 This **replaces operator-configured private-chat command lists, including an
 old `/webmention` menu, in those managed languages and scopes**; there is no
 read-and-merge of existing commands. Group scopes, other scopes and dedicated
@@ -685,8 +702,9 @@ problem.
 ### Telegram private-chat commands
 
 A real Telegram user can send the bot a newly sent, non-forwarded private
-message containing `/webmention_off`, `/webmention_on` or `/help`, or tap the
-matching private-chat menu entry. The two blocklist commands use the sender's own canonical author
+message containing `/webmention_off`, `/webmention_on`, `/webmention_status`
+or `/help`, or tap the matching private-chat menu entry. The two blocklist
+commands use the sender's own canonical author
 identity (`telegram:<numeric user id>`) and operate the same account blocklist
 as the admin page, API and CLI; no separate author preference is stored. An
 operator can use the commands for their own Telegram author identity.
@@ -698,21 +716,25 @@ the same exact author identity in one atomic transition. Operator-added entries
 are ordinary rows with no origin or provenance, so `/webmention_on` removes
 them exactly like command-added ones. Other authors, other extensions such as
 Mastodon, and the sender's other or differently-cased identities are untouched.
-`/help` is a read-only command: it returns the configured help text and changes
-no blocklist entry, interaction, source page, target or delivery.
+`/webmention_status` and `/help` are read-only commands. `/webmention_status`
+returns the configured localized status reply for that sender's current
+extension-wide state and changes no blocklist entry, interaction, source page,
+target or delivery. `/help` returns the configured help text and changes
+nothing.
 
 Only a `message` in a private chat from a real, non-bot `from` user and not
 forwarded is eligible. `edited_message`, group and channel messages,
 forwarded copies, channel posts and other update kinds never become control
-requests or help requests. A group message whose text looks like the command stays on the
+requests, status requests or help requests. A group message whose text looks like the command stays on the
 ordinary comment path, and a channel post whose text looks like the command
 stays an ordinary silo post.
 
 The grammar is fixed English tokens in every language. Trim surrounding
 whitespace and split on whitespace; exactly one token is required. That token
-is `/webmention_off`, `/webmention_on` or `/help`, ASCII case-insensitively, optionally
-with Telegram's attached bot suffix `@<username>` immediately after the command
-token. A bare command always targets the bot it is sent to. A suffixed command
+is `/webmention_off`, `/webmention_on`, `/webmention_status` or `/help`, ASCII
+case-insensitively, optionally with Telegram's attached bot suffix
+`@<username>` immediately after the command token. A bare command always
+targets the bot it is sent to. A suffixed command
 is accepted only when the suffix matches the username returned by this bot's
 `getMe` call, ASCII case-insensitively; a bot without a username accepts only
 the bare form. Wrong bot suffixes, a suffix after an argument, extra tokens,
@@ -726,7 +748,7 @@ fixed English syntax in every configured language; only the menu descriptions
 and configured replies are localized. See
 [Language selection and menus](#language-selection-and-menus) for how the
 reply block is selected and how luigi registers the private-chat
-`webmention_off`, `webmention_on` and `help` menu.
+`webmention_off`, `webmention_on`, `webmention_status` and `help` menu.
 
 An eligible `/help` sends exactly one plain-text private `sendMessage` to the
 sender containing the selected language block's `helpText` verbatim. No
@@ -740,6 +762,22 @@ language comes from the eligible message's `from.language_code` through the
 same lowercase primary-subtag selection and `default` fallback as confirmations,
 read fresh for every command and never stored on the author. The fixed token
 `/help` is identical in every language.
+
+An eligible `/webmention_status` sends exactly one plain-text private
+`sendMessage` to the sender: only `chat_id` and `text`, with no `parse_mode`,
+reply quoting, `reply_markup`, interpolation or generated prefix or suffix.
+The text is the selected language block's `webmentionStatusDisabled` when the
+sender's exact extension-wide `telegram:*` entry exists, and
+`webmentionStatusEnabled` otherwise. Per-channel entries alone report enabled;
+entries for other authors, identities and extensions never affect the answer.
+The same author's `telegram:*` entry is shared across every connected Telegram
+bot and every tracked channel of this instance, so a query through any bot
+reports that one state. The command works before the author's first comment,
+for enabled or disabled authors, and for every eligible real user including
+the operator. It is read-only: it reads only that one extension-wide entry and
+changes no blocklist row, interaction, source page, target or delivery. Language
+selection uses the same fresh `from.language_code` primary-subtag rule and
+`default` fallback as confirmations and help.
 
 The core applies each transition in Telegram `update_id` order as it consumes
 the poll's ordered stream. `/webmention_off` atomically checks for the sender's
@@ -761,8 +799,12 @@ the disable command can be admitted, one between the commands is refused, and
 one after the enable command is admitted.
 A later command never retroactively affects an earlier item, and the final
 state of a batch is never applied retroactively to earlier comments. `/help`
-is handled at its own ascending update position alongside comments and the two
-blocklist commands, and it never changes the state seen by later elements.
+and `/webmention_status` are handled at their own ascending update positions
+alongside comments and the two blocklist commands; neither changes the state
+seen by later elements. A status query observes the state left by commands
+earlier in the batch and never the effect of later commands. If reading that
+state fails, the error propagates before the cursor is saved: no reply is
+sent, the update stays unconsumed and the batch retries on a later poll.
 
 After the transition returns, the Telegram extension sends exactly one
 `sendMessage` to the private sender: `webmentionDisabled` after a new wildcard
@@ -796,6 +838,15 @@ elements continue, and there is no automatic retry on later idles. Repeating
 same batch still aborts the poll before its cursor is saved, so the later
 `/help` update stays unconsumed and is retried with the batch.
 
+A `/webmention_status` send failure through a network error, a rate limit or a
+Bot API rejection is caught: the extension logs the token-redacted warning
+`Telegram status reply failed` with the author identity and computed `status`,
+the update is consumed, later valid batch elements continue, and there is no
+automatic retry on later idles. Repeating `/webmention_status` makes a fresh
+attempt. A failed read or a failed blocklist transition earlier in the same
+batch still aborts the poll before its cursor is saved, so the status update
+stays unconsumed and is retried with the batch.
+
 The effect is prospective for both commands, exactly like operator-managed
 entries. Already recorded interactions keep their source pages, ETags, targets
 and delivery states; pending retries, edit-triggered redelivery and manual
@@ -808,10 +859,13 @@ service restart, and `/webmention_off` covers Telegram channels tracked later.
 
 Structured logs may name the author identity, outcome, scope and affected or
 removed entries, but never the raw private-message text, configured
-confirmation text, configured help text or bot token. A `/help` request logs a
-generic configured-reply event with the author identity and reply kind. The
-confirmation and help failure warnings use the extension's existing token
-redaction for Bot API diagnostics.
+confirmation text, configured status reply text, configured help text or bot
+token. A `/help` request logs a generic configured-reply event with the author
+identity and reply kind. A `/webmention_status` request logs the core's
+`account status event read` with the author identity, computed status and
+extension-wide scope; it logs no blocklist control event and never logs the
+opaque reply reference. The confirmation, status and help failure warnings use
+the extension's existing token redaction for Bot API diagnostics.
 
 ### Suppressing your own interactions
 
@@ -1143,14 +1197,17 @@ the optional base:
           "menuDescriptions": {
             "webmentionOff": "Stop sending Webmentions for your comments.",
             "webmentionOn": "Start sending Webmentions for your comments again.",
+            "webmentionStatus": "Check whether Webmentions are on or off for your comments.",
             "help": "Show the available commands."
           },
-          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /help to show this message.",
+          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /webmention_status to check whether they are on or off.\nUse /help to show this message.",
           "replies": {
             "webmentionDisabled": "Webmentions are now off for your comments.",
             "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
             "webmentionEnabled": "Webmentions are now on for your comments.",
-            "webmentionAlreadyEnabled": "Webmentions are already on for your comments."
+            "webmentionAlreadyEnabled": "Webmentions are already on for your comments.",
+            "webmentionStatusDisabled": "Webmentions are off for your comments.",
+            "webmentionStatusEnabled": "Webmentions are on for your comments."
           }
         }
       }
@@ -1433,17 +1490,26 @@ The operational events are:
   `channelScope: "telegram:*"`, and the stored `entry` with `created` for
   disable or the `removed` entries for enable; the pipeline also logs `account
   control event applied` with the account, author identity, intent, outcome
-  and extension-wide scope. A `/help` request logs the pipeline's `configured
-  reply event applied` with the account, extension, author identity and
-  `replyKind: "help"`; a missing extension write-back logs `configured reply is
-  not supported by the extension`, and an unexpected thrown write-back logs
-  `configured reply failed` with metadata only. A confirmation that cannot be
-  sent logs the `warn` event `Telegram command confirmation failed` with the
-  author identity, outcome and token-redacted Bot API diagnostic; a `/help`
-  reply that cannot be sent logs the `warn` event `Telegram help reply failed`
-  with the author identity, `replyKind: "help"` and token-redacted Bot API
-  diagnostic. None of these events contains raw private-message text,
-  configured confirmation text, configured help text or the bot token.
+  and extension-wide scope. A `/webmention_status` request reads the blocklist
+  without writing it and logs `account status event read` with the account,
+  extension, author identity, `status` (`"enabled"` or `"disabled"`) and
+  extension-wide scope; it logs no blocklist control event and never logs the
+  opaque reply reference. Its missing extension write-back logs `account status
+  reply is not supported by the extension`, and an unexpected thrown write-back
+  logs `account status reply failed` with metadata only. A `/help` request logs
+  the pipeline's `configured reply event received` with the account, extension,
+  author identity and `replyKind: "help"`; a missing extension write-back logs
+  `configured reply is not supported by the extension`, and an unexpected thrown
+  write-back logs `configured reply failed` with metadata only. A confirmation
+  that cannot be sent logs the `warn` event `Telegram command confirmation
+  failed` with the author identity, outcome and token-redacted Bot API
+  diagnostic; a `/help` reply that cannot be sent logs the `warn` event
+  `Telegram help reply failed` with the author identity, `replyKind: "help"` and
+  token-redacted Bot API diagnostic; a status reply that cannot be sent logs
+  `Telegram status reply failed` with the author identity, computed `status`
+  and token-redacted Bot API diagnostic. None of these events contains raw
+  private-message text, configured confirmation text, configured status reply
+  text, configured help text or the bot token.
 - **Delivery attempts.** Every attempt ends with an `info` event named
   `delivery attempt`. It carries `targetId`, source-page id/opaque id/source
   URL, `targetUrl`, `previousState`, `state`, `attempts`, `endpoint`,

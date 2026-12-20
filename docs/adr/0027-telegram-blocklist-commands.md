@@ -21,6 +21,14 @@ state. The blocklist transitions, prospective effect, ordering, outcomes,
 confirmations, localization, failure handling and menu ownership below remain
 accepted.
 
+Amended by ADR-0031: the managed private-chat vocabulary gains the read-only
+`/webmention_status` command, every language block also requires
+`menuDescriptions.webmentionStatus`, `replies.webmentionStatusDisabled` and
+`replies.webmentionStatusEnabled`, and the managed private-chat menu now has
+four commands with `webmention_status` before `help`. References below to a
+three-command menu, three descriptions or four configured replies are
+superseded by ADR-0031.
+
 ## Context
 
 The **account blocklist** exists for the Telegram case: an author should be

@@ -53,6 +53,7 @@ const DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: 'DEFAULT menu: turn Webmentions off.',
     webmentionOn: 'DEFAULT menu: turn Webmentions on.',
+    webmentionStatus: 'DEFAULT menu: check Webmention status.',
     help: 'DEFAULT menu: show help.',
   },
   helpText: 'DEFAULT help:\nUse /webmention_off and /webmention_on.',
@@ -61,12 +62,15 @@ const DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
     webmentionAlreadyDisabled: 'DEFAULT already disabled.',
     webmentionEnabled: 'DEFAULT enabled.',
     webmentionAlreadyEnabled: 'DEFAULT already enabled.',
+    webmentionStatusDisabled: 'DEFAULT status off.',
+    webmentionStatusEnabled: 'DEFAULT status on.',
   },
 };
 const ZH_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: '中文菜单：关闭 Webmention。',
     webmentionOn: '中文菜单：开启 Webmention。',
+    webmentionStatus: '中文菜单：查询 Webmention 状态。',
     help: '中文菜单：查看帮助。',
   },
   helpText: '中文帮助：\n使用 /webmention_off 关闭，使用 /webmention_on 开启。',
@@ -75,12 +79,15 @@ const ZH_BLOCK: TelegramCommandMessages['default'] = {
     webmentionAlreadyDisabled: '中文：本来已关闭。',
     webmentionEnabled: '中文：已开启。',
     webmentionAlreadyEnabled: '中文：本来已开启。',
+    webmentionStatusDisabled: '中文：状态已关闭。',
+    webmentionStatusEnabled: '中文：状态已开启。',
   },
 };
 const EN_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: 'English menu: turn Webmentions off.',
     webmentionOn: 'English menu: turn Webmentions on.',
+    webmentionStatus: 'English menu: check Webmention status.',
     help: 'English menu: show help.',
   },
   helpText: 'English help:\nUse /webmention_off and /webmention_on.',
@@ -89,12 +96,15 @@ const EN_BLOCK: TelegramCommandMessages['default'] = {
     webmentionAlreadyDisabled: 'English already disabled.',
     webmentionEnabled: 'English enabled.',
     webmentionAlreadyEnabled: 'English already enabled.',
+    webmentionStatusDisabled: 'English status off.',
+    webmentionStatusEnabled: 'English status on.',
   },
 };
 const NON_ENGLISH_DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: 'Par défaut : désactiver les Webmentions.',
     webmentionOn: 'Par défaut : activer les Webmentions.',
+    webmentionStatus: 'Par défaut : vérifier l’état des Webmentions.',
     help: 'Par défaut : afficher l’aide.',
   },
   helpText: 'Aide par défaut :\nUtilisez /webmention_off et /webmention_on.',
@@ -103,6 +113,8 @@ const NON_ENGLISH_DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
     webmentionAlreadyDisabled: 'Par défaut : déjà désactivé.',
     webmentionEnabled: 'Par défaut : activé.',
     webmentionAlreadyEnabled: 'Par défaut : déjà activé.',
+    webmentionStatusDisabled: 'Par défaut : état désactivé.',
+    webmentionStatusEnabled: 'Par défaut : état activé.',
   },
 };
 
@@ -167,6 +179,7 @@ function commandsFor(block: TelegramCommandMessages['default']) {
   return [
     { command: 'webmention_off', description: block.menuDescriptions.webmentionOff },
     { command: 'webmention_on', description: block.menuDescriptions.webmentionOn },
+    { command: 'webmention_status', description: block.menuDescriptions.webmentionStatus },
     { command: 'help', description: block.menuDescriptions.help },
   ];
 }
@@ -243,7 +256,7 @@ function logText(logger: { readonly entries: readonly unknown[] }): string {
   return JSON.stringify(logger.entries);
 }
 
-test('connecting a multi-language Telegram bot registers the default and each configured language private-chat menu with the ordered /webmention_off, /webmention_on and /help entries', async (t) => {
+test('connecting a multi-language Telegram bot registers the default and each configured language private-chat menu with the ordered off, on, status and help entries', async (t) => {
   const api = await startFakeTelegramBotApi(t);
   const running = runningTelegramService(t, api, { commandMessages: MULTILINGUAL });
   const started = await running.start();
@@ -278,10 +291,10 @@ test('connecting a multi-language Telegram bot registers the default and each co
 
   assert.deepEqual(
     commandsFor(DEFAULT_BLOCK).map((entry) => entry.command),
-    ['webmention_off', 'webmention_on', 'help'],
+    ['webmention_off', 'webmention_on', 'webmention_status', 'help'],
   );
   // Observe the real serialized Bot API parameters: default omits language_code,
-  // dedicated codes send it, and each list is exactly the ordered three entries.
+  // dedicated codes send it, and each list is exactly the ordered four entries.
   const setCalls = api.calls.filter((call) => call.method === 'setMyCommands');
   assert.equal(setCalls.length, 3);
   assert.equal(setCalls[0]?.params.get('scope'), '{"type":"all_private_chats"}');
@@ -370,12 +383,12 @@ test('registration replaces operator private-chat lists only in managed language
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }),
     commandsFor(DEFAULT_BLOCK),
-    'the managed private default list is replaced with the three commands',
+    'the managed private default list is replaced with the four commands',
   );
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'zh'),
     commandsFor(ZH_BLOCK),
-    'the managed private Chinese list is replaced with the three commands',
+    'the managed private Chinese list is replaced with the four commands',
   );
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }, 'ru'),
@@ -425,6 +438,7 @@ test('startup reasserts menus for an existing connected bot with changed text an
     menuDescriptions: {
       webmentionOff: 'Updated default off menu text.',
       webmentionOn: 'Updated default on menu text.',
+      webmentionStatus: 'Updated default status menu text.',
       help: 'Updated default help menu text.',
     },
     helpText: 'Updated default help text.',
@@ -909,7 +923,7 @@ test('a 403 menu failure is permanent for the menu only: the account stays enabl
   assert.equal(setCalls().length, 4, 'the reconnected languages are not resent on polls');
 });
 
-test('each configured primary language and every fallback case selects one complete block for all four confirmation outcomes', async (t) => {
+test('each configured primary language and every fallback case selects one complete block for all four confirmation outcomes and both status replies', async (t) => {
   const api = await startFakeTelegramBotApi(t);
   const running = runningTelegramService(t, api, {
     commandMessages: NON_ENGLISH_FALLBACK,
@@ -939,9 +953,13 @@ test('each configured primary language and every fallback case selects one compl
   ];
   const outcomeOrder = [
     { command: '/webmention_off', reply: 'webmentionDisabled' },
+    { command: '/webmention_status', reply: 'webmentionStatusDisabled' },
     { command: '/webmention_off', reply: 'webmentionAlreadyDisabled' },
+    { command: '/webmention_status', reply: 'webmentionStatusDisabled' },
     { command: '/webmention_on', reply: 'webmentionEnabled' },
+    { command: '/webmention_status', reply: 'webmentionStatusEnabled' },
     { command: '/webmention_on', reply: 'webmentionAlreadyEnabled' },
+    { command: '/webmention_status', reply: 'webmentionStatusEnabled' },
   ] as const;
   let messageId = 3_000;
   for (const entry of cases) {
@@ -1006,9 +1024,13 @@ test('language is read afresh for each command and never stored on the author', 
     readonly expected: string;
   }> = [
     { text: '/webmention_off', languageCode: 'zh-hans', expected: ZH_BLOCK.replies.webmentionDisabled },
+    { text: '/webmention_status', languageCode: 'en-GB', expected: EN_BLOCK.replies.webmentionStatusDisabled },
     { text: '/webmention_off', languageCode: 'en-GB', expected: EN_BLOCK.replies.webmentionAlreadyDisabled },
+    { text: '/webmention_status', languageCode: 'zh', expected: ZH_BLOCK.replies.webmentionStatusDisabled },
     { text: '/webmention_on', expected: NON_ENGLISH_DEFAULT_BLOCK.replies.webmentionEnabled },
+    { text: '/webmention_status', languageCode: 'fr', expected: NON_ENGLISH_DEFAULT_BLOCK.replies.webmentionStatusEnabled },
     { text: '/webmention_on', languageCode: 'fr', expected: NON_ENGLISH_DEFAULT_BLOCK.replies.webmentionAlreadyEnabled },
+    { text: '/webmention_status', languageCode: 'zh-hans', expected: ZH_BLOCK.replies.webmentionStatusEnabled },
   ];
   let messageId = 4_000;
   for (const command of commands) {

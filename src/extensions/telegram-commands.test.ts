@@ -65,6 +65,9 @@ const REPLY_DISABLED = REQUIRED_COMMAND_MESSAGES.default.replies.webmentionDisab
 const REPLY_ALREADY_DISABLED = REQUIRED_COMMAND_MESSAGES.default.replies.webmentionAlreadyDisabled;
 const REPLY_ENABLED = REQUIRED_COMMAND_MESSAGES.default.replies.webmentionEnabled;
 const REPLY_ALREADY_ENABLED = REQUIRED_COMMAND_MESSAGES.default.replies.webmentionAlreadyEnabled;
+const REPLY_STATUS_DISABLED =
+  REQUIRED_COMMAND_MESSAGES.default.replies.webmentionStatusDisabled;
+const REPLY_STATUS_ENABLED = REQUIRED_COMMAND_MESSAGES.default.replies.webmentionStatusEnabled;
 const HELP_TEXT = REQUIRED_COMMAND_MESSAGES.default.helpText;
 
 function entitiesFor(text: string, url: string): TelegramMessageEntity[] {
@@ -288,7 +291,7 @@ interface AcceptedCommandGrammarSpec {
   readonly mixedCase: string;
   readonly firstId: number;
   readonly reply: string;
-  readonly effect: 'disables' | 'enables' | 'no-blocklist-change';
+  readonly effect: 'disables' | 'enables' | 'reports-status' | 'no-blocklist-change';
 }
 
 async function runAcceptedCommandGrammar(
@@ -303,7 +306,7 @@ async function runAcceptedCommandGrammar(
     credential: TOKEN,
   });
   const cases = acceptedCommandForms(spec.command, spec.mixedCase, spec.firstId);
-  if (spec.effect === 'enables') {
+  if (spec.effect === 'enables' || spec.effect === 'reports-status') {
     for (const entry of cases) {
       assert.equal(
         (await apiAdd(started.base, 'telegram:*', `telegram:${entry.id}`)).status,
@@ -344,6 +347,12 @@ async function runAcceptedCommandGrammar(
       cases.map((entry) => `telegram:* telegram:${entry.id} ${NOW}`).sort(),
       `${spec.command}: each accepted form disables its own sender`,
     );
+  } else if (spec.effect === 'reports-status') {
+    assert.deepEqual(
+      await entryLabels(started.base),
+      cases.map((entry) => `telegram:* telegram:${entry.id}`).sort(),
+      `${spec.command}: reading status leaves every sender's entry unchanged`,
+    );
   } else {
     assert.deepEqual(
       await entryLabels(started.base),
@@ -363,7 +372,7 @@ async function runAcceptedCommandGrammar(
     2,
     `${spec.command}: connect plus one memoized username lookup for the suffixed batch`,
   );
-  if (spec.effect === 'no-blocklist-change') {
+  if (spec.effect === 'no-blocklist-change' || spec.effect === 'reports-status') {
     const idle = await started.service.pipeline.recordPoll(account.id);
     assert.equal(idle.fetched, 0, `${spec.command}: an idle poll fetches nothing`);
     assert.equal(sendMessageCalls(api).length, cases.length, `${spec.command}: replies are consumed`);
@@ -1456,6 +1465,7 @@ test('configured confirmation text with newlines, markup-like punctuation and su
       menuDescriptions: {
         webmentionOff: '  Turn off: /webmention_off\n*not markup*  ',
         webmentionOn: '  Turn on: /webmention_on\n*not markup*  ',
+        webmentionStatus: '  Check status: /webmention_status\n*not markup*  ',
         help: '  Show help: /help\n*not markup*  ',
       },
       helpText: '  Help line one.\nHelp line two with *stars*.\n  ',
@@ -1464,6 +1474,8 @@ test('configured confirmation text with newlines, markup-like punctuation and su
         webmentionAlreadyDisabled: '\nAlready off: {name} $1 _under_\n',
         webmentionEnabled: 'On: **not bold**',
         webmentionAlreadyEnabled: 'Already on: <i>plain</i>',
+        webmentionStatusDisabled: '  Status off: <b>plain</b>\nsecond line  ',
+        webmentionStatusEnabled: 'Status on: *plain*',
       },
     },
   };
@@ -1722,6 +1734,7 @@ test('the shipped registry receives the parsed default commandMessages and the e
       menuDescriptions: {
         webmentionOff: 'Shipped registry off description',
         webmentionOn: 'Shipped registry on description',
+        webmentionStatus: 'Shipped registry status description',
         help: 'Shipped registry help description',
       },
       helpText: 'Shipped registry help text.\nSecond line.',
@@ -1730,6 +1743,8 @@ test('the shipped registry receives the parsed default commandMessages and the e
         webmentionAlreadyDisabled: 'Shipped registry: already off.',
         webmentionEnabled: 'Shipped registry: on now.',
         webmentionAlreadyEnabled: 'Shipped registry: already on.',
+        webmentionStatusDisabled: 'Shipped registry: status off.',
+        webmentionStatusEnabled: 'Shipped registry: status on.',
       },
     },
   };
@@ -1773,6 +1788,7 @@ test('newly enabled and already enabled confirmation text with newlines, markup-
       menuDescriptions: {
         webmentionOff: 'Menu off description',
         webmentionOn: 'Menu on description',
+        webmentionStatus: 'Status menu description',
         help: 'Help menu description',
       },
       helpText: 'Help text for the verbatim test.',
@@ -1781,6 +1797,8 @@ test('newly enabled and already enabled confirmation text with newlines, markup-
         webmentionAlreadyDisabled: 'Already off text',
         webmentionEnabled: '  **On** <b>plain</b>\nline two {name} $1 _under_\n  ',
         webmentionAlreadyEnabled: '\nAlready on: <i>plain</i> *stars*\n',
+        webmentionStatusDisabled: 'Status off text',
+        webmentionStatusEnabled: 'Status on text',
       },
     },
   };
@@ -2079,6 +2097,17 @@ test('the same Telegram author extension-wide entry covers two connected bot acc
   assert.equal(secondIdle.fetched, 0);
   assert.equal(sendMessageCalls(api).length, 1);
 
+  // The same shared entry makes the second bot report the disabled state that
+  // the first bot's author command created.
+  api.push({ message: privateMessage(BOB, '/webmention_status') }, SECOND_TOKEN);
+  const secondStatus = await started.service.pipeline.recordPoll(secondAccount.id);
+  assert.equal(secondStatus.fetched, 0);
+  sends = sendMessageCalls(api);
+  assert.equal(sends.length, 2);
+  assert.equal(sends[1]?.token, SECOND_TOKEN);
+  assert.equal(sends[1]?.params.get('chat_id'), String(BOB.id));
+  assert.equal(sends[1]?.params.get('text'), REPLY_STATUS_DISABLED);
+
   // A comment seen through the second bot is refused by the wildcard the first bot's author added.
   api.push(
     { message: directComment(a, 971, BOB, 'Bob comment seen by the second bot while off') },
@@ -2097,9 +2126,19 @@ test('the same Telegram author extension-wide entry covers two connected bot acc
   await started.service.pipeline.recordPoll(secondAccount.id);
   assert.deepEqual(await entryLabels(started.base), []);
   sends = sendMessageCalls(api);
-  assert.equal(sends.length, 2);
-  assert.equal(sends[1]?.token, SECOND_TOKEN);
-  assert.equal(sends[1]?.params.get('text'), REPLY_ENABLED);
+  assert.equal(sends.length, 3);
+  assert.equal(sends[2]?.token, SECOND_TOKEN);
+  assert.equal(sends[2]?.params.get('text'), REPLY_ENABLED);
+
+  // After the second bot removed the entry, the first bot reports enabled too.
+  api.push({ message: privateMessage(BOB, '/webmention_status') }, FIRST_TOKEN);
+  const firstStatus = await started.service.pipeline.recordPoll(firstAccount.id);
+  assert.equal(firstStatus.fetched, 0);
+  sends = sendMessageCalls(api);
+  assert.equal(sends.length, 4);
+  assert.equal(sends[3]?.token, FIRST_TOKEN);
+  assert.equal(sends[3]?.params.get('chat_id'), String(BOB.id));
+  assert.equal(sends[3]?.params.get('text'), REPLY_STATUS_ENABLED);
 
   // The first bot now admits Bob's next newly observed comment.
   api.push(
@@ -2110,6 +2149,7 @@ test('the same Telegram author extension-wide entry covers two connected bot acc
   assert.equal(firstAdmitted.created, 1);
   assert.equal(firstAdmitted.suppressed, 0);
   assert.equal(started.transport.requests.length, 1);
+  assert.equal(sendMessageCalls(api).length, 4, 'the comment sends no extra status reply');
   assert.deepEqual(
     (await started.service.repository.listInteractions(firstAccount.id))
 
@@ -2662,6 +2702,10 @@ test('/help for a bot without a username accepts only the bare form while the me
         description: REQUIRED_COMMAND_MESSAGES.default.menuDescriptions.webmentionOn,
       },
       {
+        command: 'webmention_status',
+        description: REQUIRED_COMMAND_MESSAGES.default.menuDescriptions.webmentionStatus,
+      },
+      {
         command: 'help',
         description: REQUIRED_COMMAND_MESSAGES.default.menuDescriptions.help,
       },
@@ -2989,4 +3033,399 @@ test('/help is handled at its own ascending update position alongside comments a
   );
   assert.deepEqual(await entryLabels(started.base), [`telegram:* ${BOB_IDENTITY}`]);
   assert.equal(started.transport.requests.length, 2);
+});
+
+test('/webmention_status reports each sender\'s extension-wide state as configured plain text and changes no blocklist, interaction, page, target or delivery state', async (t) => {
+  const api = await startFakeTelegramBotApi(t);
+  const running = runningTelegramService(t, api);
+  const started = await running.start();
+  const repository = started.service.repository;
+  const account = await started.service.pipeline.connectAccount({
+    extensionId: 'telegram',
+    credential: TOKEN,
+  });
+  const a = CHANNEL_FIXTURES.a;
+
+  // Before any comment or entry exists, a real user already learns the enabled state.
+  api.push({ message: privateMessage(BOB, '/webmention_status') });
+  const fresh = await started.service.pipeline.recordPoll(account.id);
+  assert.equal(fresh.fetched, 0, 'status is never counted as a fetched item');
+  assert.equal(fresh.siloPosts, 0);
+  assert.equal(fresh.created, 0);
+  assert.equal(fresh.suppressed, 0);
+  let sends = sendMessageCalls(api);
+  assert.equal(sends.length, 1);
+  assert.deepEqual([...sends[0]!.params.keys()].sort(), ['chat_id', 'text']);
+  assert.equal(sends[0]?.params.get('chat_id'), String(BOB.id));
+  assert.equal(sends[0]?.params.get('text'), REPLY_STATUS_ENABLED);
+  assert.equal(sends[0]?.params.has('parse_mode'), false);
+  assert.deepEqual(await repository.listBlocklistEntries(), []);
+
+  // Give the remaining assertions recorded state to preserve.
+  api.push({ channel_post: a.post });
+  api.push({ message: directComment(a, 1201, CAROL, 'Carol recorded before status queries') });
+  await started.service.pipeline.recordPoll(account.id);
+  assert.equal(started.transport.requests.length, 1);
+  assert.equal((await apiAdd(started.base, 'telegram:*', BOB_IDENTITY)).status, 200);
+  assert.equal((await apiAdd(started.base, SCOPE_A, DAVE_IDENTITY)).status, 200);
+
+  const entriesBefore = await apiList(started.base);
+  const interactionsBefore = structuredClone(await repository.listInteractions(account.id));
+  assert.equal(interactionsBefore.length, 1);
+  const page = await repository.findSourcePageByInteraction(interactionsBefore[0]!.id);
+  assert.ok(page !== undefined);
+  const pageBefore = structuredClone(page);
+  const targetsBefore = structuredClone(await repository.listTargets(page.id));
+  const requestsBefore = started.transport.requests.length;
+  const sendsBefore = sendMessageCalls(api).length;
+
+  api.push({ message: privateMessage(BOB, '/webmention_status') });
+  api.push({ message: privateMessage(CAROL, '/webmention_status') });
+  api.push({ message: privateMessage(DAVE, '/webmention_status') });
+  api.push({ message: privateMessage(BOB, '/webmention_status', { message_id: 1202 }) });
+  api.push({
+    message: privateMessage(
+      { id: 4799, is_bot: false, first_name: 'Secret' },
+      'PRIVATE-SECRET-PHRASE /webmention_status',
+    ),
+  });
+  const poll = await started.service.pipeline.recordPoll(account.id);
+  assert.equal(poll.fetched, 0);
+  assert.equal(poll.created, 0);
+  assert.equal(poll.suppressed, 0);
+  sends = sendMessageCalls(api);
+  const statusSends = sends.slice(sendsBefore);
+  assert.deepEqual(
+    statusSends.map((call) => [call.params.get('chat_id'), call.params.get('text')]),
+    [
+      [String(BOB.id), REPLY_STATUS_DISABLED],
+      [String(CAROL.id), REPLY_STATUS_ENABLED],
+      [String(DAVE.id), REPLY_STATUS_ENABLED],
+      [String(BOB.id), REPLY_STATUS_DISABLED],
+    ],
+    'a wildcard disables only its own author; a per-channel row alone leaves the account-wide status enabled',
+  );
+  for (const call of statusSends) {
+    assert.deepEqual([...call.params.keys()].sort(), ['chat_id', 'text']);
+    assert.equal(call.params.has('parse_mode'), false);
+    assert.equal(call.params.has('reply_to_message_id'), false);
+    assert.equal(call.params.has('reply_markup'), false);
+  }
+
+  // Read-only: entries, interactions, the page, targets and delivery are unchanged.
+  assert.deepEqual(await apiList(started.base), entriesBefore);
+  assert.deepEqual(await repository.listInteractions(account.id), interactionsBefore);
+  assert.deepEqual(await repository.getSourcePage(page.id), pageBefore);
+  assert.deepEqual(await repository.listTargets(page.id), targetsBefore);
+  assert.equal(started.transport.requests.length, requestsBefore);
+
+  const logText = JSON.stringify(started.logger.entries);
+  assert.equal(logText.includes(TOKEN), false);
+  assert.equal(logText.includes(encodeURIComponent(TOKEN)), false);
+  assert.equal(logText.includes('/webmention_status'), false, 'raw private text never appears in logs');
+  assert.equal(logText.includes('PRIVATE-SECRET-PHRASE'), false);
+  assert.equal(logText.includes(REPLY_STATUS_DISABLED), false);
+  assert.equal(logText.includes(REPLY_STATUS_ENABLED), false);
+  assert.equal(
+    started.logger.entries.some((entry) => entry.message === 'account control event applied'),
+    false,
+  );
+  assert.equal(
+    started.logger.entries.some((entry) => entry.message === 'account blocklist control applied'),
+    false,
+  );
+  const statusLogs = started.logger.entries.filter(
+    (entry) => entry.message === 'account status event read',
+  );
+  assert.equal(statusLogs.length, 5, 'each eligible status request logs one metadata-only read');
+  assert.deepEqual(
+    statusLogs.map((entry) => {
+      const data = fields(entry);
+      return [data['authorIdentity'], data['status'], data['channelScope'], data['extensionId']];
+    }),
+    [
+      [BOB_IDENTITY, 'enabled', 'telegram:*', 'telegram'],
+      [BOB_IDENTITY, 'disabled', 'telegram:*', 'telegram'],
+      [CAROL_IDENTITY, 'enabled', 'telegram:*', 'telegram'],
+      [DAVE_IDENTITY, 'enabled', 'telegram:*', 'telegram'],
+      [BOB_IDENTITY, 'disabled', 'telegram:*', 'telegram'],
+    ],
+  );
+
+  // Consumed: an idle poll resends no status reply.
+  const idle = await started.service.pipeline.recordPoll(account.id);
+  assert.equal(idle.fetched, 0);
+  assert.equal(sendMessageCalls(api).length, sendsBefore + 4);
+});
+
+test('/webmention_status is read at its own ascending update position between comments and state-changing commands', async (t) => {
+  const api = await startFakeTelegramBotApi(t);
+  const running = runningTelegramService(t, api);
+  const started = await running.start();
+  const account = await started.service.pipeline.connectAccount({
+    extensionId: 'telegram',
+    credential: TOKEN,
+  });
+  const a = CHANNEL_FIXTURES.a;
+  api.push({ channel_post: a.post });
+  await started.service.pipeline.recordPoll(account.id);
+
+  api.push({ message: directComment(a, 1301, BOB, 'Bob before status in the batch') });
+  api.push({ message: privateMessage(BOB, '/webmention_status') });
+  api.push({ message: privateMessage(BOB, '/webmention_off') });
+  api.push({ message: directComment(a, 1302, BOB, 'Bob between off and status in the batch') });
+  api.push({ message: privateMessage(BOB, '/webmention_status') });
+  api.push({ message: privateMessage(BOB, '/webmention_on') });
+  api.push({ message: privateMessage(CAROL, '/webmention_status') });
+  api.push({ message: directComment(a, 1303, BOB, 'Bob after on in the batch') });
+  const poll = await started.service.pipeline.recordPoll(account.id);
+  assert.equal(poll.fetched, 3, 'only the three comments are ordinary fetched items');
+  assert.equal(poll.created, 2, 'the comments before off and after on are admitted');
+  assert.equal(poll.suppressed, 1, 'the comment between off and on is refused');
+  const bodies = (await started.service.repository.listInteractions(account.id))
+    .map((interaction) => interaction.body)
+    .sort();
+  assert.deepEqual(
+    bodies,
+    ['Bob after on in the batch', 'Bob before status in the batch'].sort(),
+  );
+  assert.deepEqual(await entryLabels(started.base), [], 'the final state is enabled');
+  assert.deepEqual(
+    sendMessageCalls(api).map((call) => [call.params.get('chat_id'), call.params.get('text')]),
+    [
+      [String(BOB.id), REPLY_STATUS_ENABLED],
+      [String(BOB.id), REPLY_DISABLED],
+      [String(BOB.id), REPLY_STATUS_DISABLED],
+      [String(BOB.id), REPLY_ENABLED],
+      [String(CAROL.id), REPLY_STATUS_ENABLED],
+    ],
+    'each status reply reflects the commands earlier in the stream and precedes later replies',
+  );
+  assert.equal(started.transport.requests.length, 2);
+});
+
+test('every accepted ASCII case, whitespace and bot-username spelling of /webmention_status reports its own sender status and leaves entries unchanged', async (t) => {
+  await runAcceptedCommandGrammar(t, {
+    command: 'webmention_status',
+    mixedCase: 'WebMention_Status',
+    firstId: 5101,
+    reply: REPLY_STATUS_DISABLED,
+    effect: 'reports-status',
+  });
+});
+
+test('wrong suffixes, extra tokens, punctuation, abbreviations, translated and hyphen spellings of /webmention_status stay silent, change nothing and are consumed', async (t) => {
+  await runInvalidCommandGrammar(t, {
+    commandLabel: '/webmention_status',
+    firstId: 5200,
+    seedEntries: [{ scope: 'telegram:*', authorIdentity: DAVE_IDENTITY }],
+    texts: [
+      '/webmention_status now',
+      '/webmention_status please',
+      '/webmention_status extra tokens',
+      '/webmention_status@luigi_test_bot extra',
+      '/webmention_status@luigi_test_bot now',
+      'webmention_status',
+      'status',
+      '/status',
+      '/Status Me',
+      '/WEBMENTION_STATUS!',
+      '/webmention_status!',
+      '/webmention_status.',
+      '/webmention_status,',
+      '/webmention_status?',
+      '/webmention_status:',
+      '/webmention_status;',
+      "/webmention_status'",
+      '"/webmention_status"',
+      '/webmention_statu',
+      '/webmention_stat',
+      '/webmention_s',
+      '/webmention_statuses',
+      '/webmention_statusx',
+      '/webmention_status_',
+      '/_webmention_status',
+      '/webmention_status-on',
+      '/webmention_status-off',
+      '/webmention-status',
+      '/webmention_status@other_bot',
+      '/webmention_status@luigi_test_bot_extra',
+      '/webmention_status@',
+      '/webmention_status@@luigi_test_bot',
+      '/webmention_status@luigi_test_bot@luigi_test_bot',
+      '/webmention status',
+      '/webmention_status/status',
+      '/webmention_status /webmention_status',
+      '/webmention_状态',
+      '/webmention_状态查询',
+      '/状态',
+      '/statut',
+      '/estado',
+      '/zustand',
+      '/stato',
+      '/статус',
+      'PRIVATE-SECRET-PHRASE /webmention_status',
+      '',
+      '   ',
+      '\n\t\n',
+    ],
+  });
+});
+
+for (const statusFailure of CONFIRMATION_FAILURES) {
+  test(`a /webmention_status sendMessage ${statusFailure.name} is caught, logged token-redacted with status, consumes the update, does not retry automatically, lets later elements continue, and a repeat makes a fresh attempt`, async (t) => {
+    const api = await startFakeTelegramBotApi(t);
+    const running = runningTelegramService(t, api);
+    const started = await running.start();
+    const account = await started.service.pipeline.connectAccount({
+      extensionId: 'telegram',
+      credential: TOKEN,
+    });
+    const a = CHANNEL_FIXTURES.a;
+    api.push({ channel_post: a.post });
+    await started.service.pipeline.recordPoll(account.id);
+
+    api.failNext('sendMessage', statusFailure.failure);
+    api.push({ message: privateMessage(BOB, '/webmention_status') });
+    // Later valid batch elements still process after the failed status send.
+    api.push({ message: privateMessage(CAROL, '/webmention_status') });
+    api.push({ message: privateMessage(DAVE, '/webmention_off') });
+    api.push({
+      message: directComment(a, 1401, CAROL, 'Carol after the failed status send'),
+    });
+    api.push({
+      message: privateMessage(
+        { id: 4800, is_bot: false, first_name: 'Secret' },
+        'PRIVATE-SECRET-PHRASE /webmention_status',
+      ),
+    });
+    const poll = await started.service.pipeline.recordPoll(account.id);
+    assert.equal(poll.fetched, 1, 'only the comment is an ordinary fetched item');
+    assert.equal(poll.created, 1);
+    assert.equal(poll.suppressed, 0);
+    assert.equal(started.transport.requests.length, 1);
+
+    const sends = sendMessageCalls(api);
+    assert.equal(sends.length, 3, 'Bob attempted status, Carol got status, Dave got his confirmation');
+    assert.deepEqual(
+      sends.map((call) => [call.params.get('chat_id'), call.params.get('text')]),
+      [
+        [String(BOB.id), REPLY_STATUS_ENABLED],
+        [String(CAROL.id), REPLY_STATUS_ENABLED],
+        [String(DAVE.id), REPLY_DISABLED],
+      ],
+    );
+    for (const call of sends) {
+      assert.deepEqual([...call.params.keys()].sort(), ['chat_id', 'text']);
+    }
+
+    const warnings = started.logger.entries.filter(
+      (entry) => entry.message === 'Telegram status reply failed',
+    );
+    assert.equal(warnings.length, 1);
+    const warning = warnings[0];
+    assert.ok(warning !== undefined);
+    const warningFields = fields(warning);
+    assert.equal(warningFields['authorIdentity'], BOB_IDENTITY);
+    assert.equal(warningFields['status'], 'enabled');
+    assert.equal(typeof warningFields['error'], 'string');
+    assert.equal(String(warningFields['error']).includes(TOKEN), false);
+    assert.equal(String(warningFields['error']).includes(encodeURIComponent(TOKEN)), false);
+
+    const logText = JSON.stringify(started.logger.entries);
+    assert.equal(logText.includes(TOKEN), false, 'the bot token never appears in logs');
+    assert.equal(logText.includes(encodeURIComponent(TOKEN)), false);
+    assert.equal(
+      logText.includes('/webmention_status'),
+      false,
+      'raw private text and configured status text never appear in logs',
+    );
+    assert.equal(logText.includes('PRIVATE-SECRET-PHRASE'), false);
+    assert.equal(logText.includes(REPLY_STATUS_ENABLED), false);
+    assert.equal(logText.includes(REPLY_STATUS_DISABLED), false);
+    const statusLogs = started.logger.entries.filter(
+      (entry) => entry.message === 'account status event read',
+    );
+    assert.equal(statusLogs.length, 2, 'both status requests are consumed as status events');
+    assert.deepEqual(
+      statusLogs.map((entry) => [fields(entry)['authorIdentity'], fields(entry)['status']]),
+      [
+        [BOB_IDENTITY, 'enabled'],
+        [CAROL_IDENTITY, 'enabled'],
+      ],
+    );
+
+    // The failed update was consumed: a later idle poll repeats nothing.
+    const idle = await started.service.pipeline.recordPoll(account.id);
+    assert.equal(idle.fetched, 0);
+    assert.equal(sendMessageCalls(api).length, 3);
+
+    // Repeating /webmention_status makes a fresh attempt.
+    api.push({ message: privateMessage(BOB, '/webmention_status') });
+    await started.service.pipeline.recordPoll(account.id);
+    const repeated = sendMessageCalls(api);
+    assert.equal(repeated.length, 4);
+    assert.equal(repeated[3]?.params.get('chat_id'), String(BOB.id));
+    assert.equal(repeated[3]?.params.get('text'), REPLY_STATUS_ENABLED);
+    assert.equal(
+      started.logger.entries.filter((entry) => entry.message === 'Telegram status reply failed')
+        .length,
+      1,
+      'the successful repeat adds no failure warning',
+    );
+    assert.deepEqual(await entryLabels(started.base), [`telegram:* ${DAVE_IDENTITY}`]);
+  });
+}
+
+test('a status read failure sends no reply and leaves the cursor unchanged so the whole batch retries on the next poll', async (t) => {
+  const api = await startFakeTelegramBotApi(t);
+  const running = runningTelegramService(t, api);
+  const started = await running.start();
+  const repository = started.service.repository;
+  const account = await started.service.pipeline.connectAccount({
+    extensionId: 'telegram',
+    credential: TOKEN,
+  });
+  const a = CHANNEL_FIXTURES.a;
+  api.push({ channel_post: a.post });
+  await started.service.pipeline.recordPoll(account.id);
+
+  const originalIsBlocklisted = repository.isBlocklisted.bind(repository);
+  let failOnce = true;
+  const patched = repository as unknown as {
+    isBlocklisted: typeof repository.isBlocklisted;
+  };
+  patched.isBlocklisted = async (entry) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error('simulated blocklist read failure');
+    }
+    return originalIsBlocklisted(entry);
+  };
+
+  const cursorBefore = (await repository.getSiloAccount(account.id))?.cursor;
+  api.push({ message: privateMessage(BOB, '/webmention_status') });
+  api.push({ message: privateMessage(DAVE, '/webmention_off') });
+  api.push({ message: directComment(a, 1501, CAROL, 'Carol after the failed status read') });
+  await assert.rejects(
+    () => started.service.pipeline.recordPoll(account.id),
+    /simulated blocklist read failure/,
+  );
+  assert.equal(sendMessageCalls(api).length, 0, 'no status reply or later confirmation was sent');
+  assert.deepEqual(await entryLabels(started.base), []);
+  assert.equal((await repository.getSiloAccount(account.id))?.cursor, cursorBefore);
+  assert.equal((await repository.listInteractions(account.id)).length, 0);
+
+  const retried = await started.service.pipeline.recordPoll(account.id);
+  assert.equal(retried.fetched, 1);
+  assert.equal(retried.created, 1);
+  assert.deepEqual(await entryLabels(started.base), [`telegram:* ${DAVE_IDENTITY}`]);
+  assert.deepEqual(
+    sendMessageCalls(api).map((call) => [call.params.get('chat_id'), call.params.get('text')]),
+    [
+      [String(BOB.id), REPLY_STATUS_ENABLED],
+      [String(DAVE.id), REPLY_DISABLED],
+    ],
+  );
+  assert.notEqual((await repository.getSiloAccount(account.id))?.cursor, cursorBefore);
 });

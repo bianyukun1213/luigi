@@ -213,6 +213,26 @@ export interface AccountControlRequest {
   readonly replyRef?: string;
 }
 
+/** The read-only, extension-wide blocklist state of one author. */
+export type AccountStatus = 'enabled' | 'disabled';
+
+/**
+ * An extension-reported read-only request to report the extension-wide
+ * blocklist state of the author who sent it. The extension never reads
+ * blocklist state itself: the core computes the status and supplies it back
+ * when it asks the extension to write the reply.
+ */
+export interface AccountStatusRequest {
+  /** Canonical author identity of the authenticated sender. */
+  readonly authorIdentity: string;
+  /**
+   * Extension-owned opaque reference the core hands back unchanged when it asks
+   * for the reply, e.g. the reply chat and language. The core never
+   * interprets it.
+   */
+  readonly replyRef?: string;
+}
+
 /**
  * An extension-reported request for one extension-owned configured reply that
  * is independent of blocklist state. The core never learns the wording, the
@@ -237,24 +257,26 @@ export interface ConfiguredReplyRequest {
 
 /**
  * One element of the ordered fetch stream: an ordinary fetched item, a generic
- * account-control request, or a generic extension-owned configured reply.
- * Extensions that emit only items keep using `FetchResult.items` and may leave
- * the stream absent.
+ * account-control request, a read-only account-status request, or a generic
+ * extension-owned configured reply. Extensions that emit only items keep using
+ * `FetchResult.items` and may leave the stream absent.
  */
 export type FetchStreamEntry<Item> =
   | { readonly kind: 'item'; readonly item: Fetched<Item> }
   | { readonly kind: 'account-control'; readonly request: AccountControlRequest }
+  | { readonly kind: 'account-status'; readonly request: AccountStatusRequest }
   | { readonly kind: 'configured-reply'; readonly request: ConfiguredReplyRequest };
 
 export interface FetchResult<Item> {
   readonly items: readonly Fetched<Item>[];
   /**
    * Optional ordered stream of ordinary items, account-control requests and
-   * configured replies. When present, the core consumes this stream in order
-   * instead of `items`; an earlier element is never affected by a later
-   * control request or reply. `items` still lists the ordinary fetched items
-   * in the same order. An extension that emits only items leaves this absent
-   * and remains valid.
+   * other events such as account-status requests and configured replies. When
+   * present, the core consumes this stream in order instead of `items`; an
+   * earlier element is never affected by a later control request, status
+   * request or reply. `items` still lists the ordinary fetched items in the
+   * same order. An extension that emits only items leaves this absent and
+   * remains valid.
    */
   readonly stream?: readonly FetchStreamEntry<Item>[];
   /**
@@ -579,6 +601,26 @@ export interface SiloExtension<Item> {
     identity: SiloIdentity,
     request: AccountControlRequest,
     outcome: AccountControlOutcome,
+    credential: string,
+  ): Promise<void>;
+
+  /**
+   * Optional write-back of the reply for an account-status request the core
+   * read. The core calls this after reading the author's extension-wide
+   * blocklist state, with the original request (including its opaque
+   * `replyRef`) and the computed status, and never writes blocklist state for
+   * such a request. The extension selects any configured text and performs its
+   * own silo/API call; the core supplies no wording and never learns the
+   * silo's command syntax or message shape. A thrown failure is caught by the
+   * core, logged with metadata only, and must not fail the poll or block later
+   * stream elements. Extensions that never emit account-status requests may
+   * omit this method.
+   */
+  writeAccountStatusReply?(
+    ctx: ExtensionContext,
+    identity: SiloIdentity,
+    request: AccountStatusRequest,
+    status: AccountStatus,
     credential: string,
   ): Promise<void>;
 

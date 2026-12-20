@@ -1,9 +1,10 @@
-import type { AccountControlOutcome } from '../extension/interface.ts';
+import type { AccountControlOutcome, AccountStatus } from '../extension/interface.ts';
 
 /**
  * Operator-configured text for the Telegram private-chat commands: the menu
- * descriptions for `/webmention_off`, `/webmention_on` and `/help`, the
- * read-only help reply, and the four blocklist-command confirmations.
+ * descriptions for `/webmention_off`, `/webmention_on`, `/webmention_status`
+ * and `/help`, the read-only help reply, the two read-only status replies and
+ * the four blocklist-command confirmations.
  *
  * `default` is required. Beside it, an operator may supply complete blocks
  * keyed by any two-letter lowercase ISO 639-1 language code. Every block is
@@ -18,6 +19,8 @@ export const TELEGRAM_COMMAND_REPLY_KEYS = [
   'webmentionAlreadyDisabled',
   'webmentionEnabled',
   'webmentionAlreadyEnabled',
+  'webmentionStatusDisabled',
+  'webmentionStatusEnabled',
 ] as const;
 
 export type TelegramCommandReplyKey = (typeof TELEGRAM_COMMAND_REPLY_KEYS)[number];
@@ -31,6 +34,7 @@ export type TelegramCommandReplyKey = (typeof TELEGRAM_COMMAND_REPLY_KEYS)[numbe
 export const TELEGRAM_COMMANDS = [
   { command: 'webmention_off', descriptionKey: 'webmentionOff', verb: 'off' },
   { command: 'webmention_on', descriptionKey: 'webmentionOn', verb: 'on' },
+  { command: 'webmention_status', descriptionKey: 'webmentionStatus', verb: 'status' },
   { command: 'help', descriptionKey: 'help', verb: 'help' },
 ] as const;
 
@@ -45,6 +49,7 @@ export const TELEGRAM_COMMAND_MENU_DESCRIPTION_KEYS: readonly TelegramCommandMen
 export interface TelegramCommandMenuDescriptions {
   readonly webmentionOff: string;
   readonly webmentionOn: string;
+  readonly webmentionStatus: string;
   readonly help: string;
 }
 
@@ -53,6 +58,8 @@ export interface TelegramCommandReplies {
   readonly webmentionAlreadyDisabled: string;
   readonly webmentionEnabled: string;
   readonly webmentionAlreadyEnabled: string;
+  readonly webmentionStatusDisabled: string;
+  readonly webmentionStatusEnabled: string;
 }
 
 export interface TelegramCommandLanguageBlock {
@@ -85,6 +92,14 @@ export const TELEGRAM_COMMAND_REPLY_KEY_BY_OUTCOME: Readonly<
   alreadyDisabled: 'webmentionAlreadyDisabled',
   newlyEnabled: 'webmentionEnabled',
   alreadyEnabled: 'webmentionAlreadyEnabled',
+};
+
+/** The read-only account-status keys are stable configuration keys, mapped to their status. */
+export const TELEGRAM_COMMAND_STATUS_REPLY_KEY_BY_STATUS: Readonly<
+  Record<AccountStatus, TelegramCommandReplyKey>
+> = {
+  disabled: 'webmentionStatusDisabled',
+  enabled: 'webmentionStatusEnabled',
 };
 
 /** The complete ISO 639-1 two-letter language code set. */
@@ -182,7 +197,7 @@ function parseLanguageBlock(
   if (!isPlainObject(menuDescriptionsValue)) {
     throw new TelegramCommandMessagesError(
       menuDescriptionsPath,
-      `${menuDescriptionsPath} must be an object with the three command descriptions`,
+      `${menuDescriptionsPath} must be an object with the four command descriptions`,
     );
   }
   for (const key of Object.keys(menuDescriptionsValue)) {
@@ -209,7 +224,7 @@ function parseLanguageBlock(
   if (!isPlainObject(repliesValue)) {
     throw new TelegramCommandMessagesError(
       repliesPath,
-      `${repliesPath} must be an object with the four outcome replies`,
+      `${repliesPath} must be an object with the six replies`,
     );
   }
   for (const key of Object.keys(repliesValue)) {
@@ -229,6 +244,7 @@ function parseLanguageBlock(
     menuDescriptions: {
       webmentionOff: menuDescriptions.webmentionOff,
       webmentionOn: menuDescriptions.webmentionOn,
+      webmentionStatus: menuDescriptions.webmentionStatus,
       help: menuDescriptions.help,
     },
     helpText,
@@ -237,6 +253,8 @@ function parseLanguageBlock(
       webmentionAlreadyDisabled: replies.webmentionAlreadyDisabled,
       webmentionEnabled: replies.webmentionEnabled,
       webmentionAlreadyEnabled: replies.webmentionAlreadyEnabled,
+      webmentionStatusDisabled: replies.webmentionStatusDisabled,
+      webmentionStatusEnabled: replies.webmentionStatusEnabled,
     },
   };
 }

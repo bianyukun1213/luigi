@@ -17,18 +17,30 @@ import { REQUIRED_COMMAND_MESSAGES } from './command-message-fixtures.ts';
 
 const PATH = 'extensions.telegram.commandMessages';
 const ADMIN_ENV = adminEnvironment();
-const MENU_DESCRIPTION_KEYS = ['webmentionOff', 'webmentionOn', 'help'] as const;
+const MENU_DESCRIPTION_KEYS = [
+  'webmentionOff',
+  'webmentionOn',
+  'webmentionStatus',
+  'help',
+] as const;
 const REPLY_KEYS = [
   'webmentionDisabled',
   'webmentionAlreadyDisabled',
   'webmentionEnabled',
   'webmentionAlreadyEnabled',
+  'webmentionStatusDisabled',
+  'webmentionStatusEnabled',
 ] as const;
 
 type Plain = Record<string, unknown>;
 type MessagesShape = {
   default: {
-    menuDescriptions: { webmentionOff: string; webmentionOn: string; help: string };
+    menuDescriptions: {
+      webmentionOff: string;
+      webmentionOn: string;
+      webmentionStatus: string;
+      help: string;
+    };
     helpText: string;
     replies: Record<string, string>;
   };
@@ -135,6 +147,8 @@ test('a default-only Telegram command message block is accepted and stored verba
     '  Turn /webmention_off on.\n*not markdown*  ';
   messages.default.menuDescriptions.webmentionOn =
     '  Turn /webmention_on on.\n*not markdown*  ';
+  messages.default.menuDescriptions.webmentionStatus =
+    '  Check /webmention_status.\n*not markdown*  ';
   messages.default.menuDescriptions.help =
     '  Show commands.\n<plain> help text  ';
   messages.default.helpText = '  Line one: /help\nLine two: *not markdown*\n  ';
@@ -142,6 +156,8 @@ test('a default-only Telegram command message block is accepted and stored verba
   messages.default.replies['webmentionAlreadyDisabled'] = 'Already off.\n\nStill off.';
   messages.default.replies['webmentionEnabled'] = 'On: [plain] *text*';
   messages.default.replies['webmentionAlreadyEnabled'] = 'Already on.';
+  messages.default.replies['webmentionStatusDisabled'] = 'Status off: <b>plain</b>';
+  messages.default.replies['webmentionStatusEnabled'] = 'Status on.\nSecond line.';
   const config = parseConfiguration(
     configText({ telegram: { commandMessages: messages } }),
   );
@@ -171,7 +187,7 @@ test('the default language block is required and must be an object', () => {
   }
 });
 
-test('menuDescriptions is a required object naming the three commands', () => {
+test('menuDescriptions is a required object naming the four commands', () => {
   const messages = validMessages();
   delete defaultBlock(messages)['menuDescriptions'];
   assertSettingError(
@@ -261,7 +277,7 @@ test('an unknown key in a language block names the complete path', () => {
   assertSettingError(withDefaultField('extra', 'value'), `${PATH}.default.extra`);
 });
 
-test('replies is required, must be an object and accepts only the four outcome keys', () => {
+test('replies is required, must be an object and accepts only the six reply keys', () => {
   const messages = validMessages();
   delete defaultBlock(messages)['replies'];
   assertSettingError({ telegram: { commandMessages: messages } }, `${PATH}.default.replies`);
@@ -271,7 +287,7 @@ test('replies is required, must be an object and accepts only the four outcome k
   assertSettingError(withExtraReply('unknownOutcome', 'text'), `${PATH}.default.replies.unknownOutcome`);
 });
 
-test('each of the four replies is required, non-blank and fits the 4096 character limit', () => {
+test('each of the six replies is required, non-blank and fits the 4096 character limit', () => {
   for (const key of REPLY_KEYS) {
     const setting = `${PATH}.default.replies.${key}`;
     assertSettingError(withoutReply(key), setting);
@@ -299,6 +315,7 @@ test('optional two-letter language blocks are accepted beside default and stored
     menuDescriptions: {
       webmentionOff: '关闭未来评论的 Webmention。',
       webmentionOn: '重新开启未来评论的 Webmention。',
+      webmentionStatus: '查询 Webmention 是否开启。',
       help: '查看可用命令。',
     },
     helpText: '使用 /webmention_off 关闭。\n使用 /webmention_on 重新开启。',
@@ -307,12 +324,15 @@ test('optional two-letter language blocks are accepted beside default and stored
       webmentionAlreadyDisabled: '本来已关闭。',
       webmentionEnabled: '已开启。',
       webmentionAlreadyEnabled: '本来已开启。',
+      webmentionStatusDisabled: '目前关闭。',
+      webmentionStatusEnabled: '目前开启。',
     },
   };
   messages['en'] = {
     menuDescriptions: {
       webmentionOff: 'Turn future Webmentions off.',
       webmentionOn: 'Turn future Webmentions on.',
+      webmentionStatus: 'Check whether Webmentions are on.',
       help: 'Show the available commands.',
     },
     helpText: 'Use /webmention_off to stop.\nUse /webmention_on to resume.',
@@ -321,6 +341,8 @@ test('optional two-letter language blocks are accepted beside default and stored
       webmentionAlreadyDisabled: 'Already off.',
       webmentionEnabled: 'On.',
       webmentionAlreadyEnabled: 'Already on.',
+      webmentionStatusDisabled: 'Currently off.',
+      webmentionStatusEnabled: 'Currently on.',
     },
   };
   const config = parseConfiguration(

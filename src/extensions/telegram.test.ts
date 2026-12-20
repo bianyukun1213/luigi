@@ -1105,6 +1105,73 @@ test('a recognized /help is a configured-reply stream entry at its ascending upd
   );
 });
 
+test('a recognized /webmention_status is an account-status stream entry and its write-back sends the configured status reply', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      {
+        update_id: 101,
+        message: {
+          message_id: 530,
+          date: 1_002,
+          chat: { id: 501, type: 'private' },
+          from: { ...BOB, language_code: 'zh-hans' },
+          text: '/webmention_status',
+        },
+      },
+      {
+        update_id: 102,
+        message: {
+          message_id: 531,
+          date: 1_003,
+          chat: { id: 502, type: 'private' },
+          from: { ...CAROL, language_code: 'en-GB' },
+          text: '/webmention_status@luigi_test_bot',
+        },
+      },
+    ],
+  });
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  assert.deepEqual(
+    (fetched.stream ?? []).map((entry) => entry.kind),
+    ['account-status', 'account-status'],
+    'status requests keep their own ascending update positions',
+  );
+  assert.deepEqual(fetched.items, [], 'recognized status commands never become ordinary items');
+  const first = fetched.stream?.[0];
+  assert.ok(first !== undefined && first.kind === 'account-status');
+  assert.equal(first.request.authorIdentity, 'telegram:501');
+  assert.deepEqual(JSON.parse(first.request.replyRef ?? '{}'), {
+    chatId: 501,
+    languageCode: 'zh-hans',
+  });
+  const second = fetched.stream?.[1];
+  assert.ok(second !== undefined && second.kind === 'account-status');
+  assert.equal(second.request.authorIdentity, 'telegram:502');
+  assert.deepEqual(JSON.parse(second.request.replyRef ?? '{}'), {
+    chatId: 502,
+    languageCode: 'en-GB',
+  });
+
+  await extension.writeAccountStatusReply?.(context(), identity, first.request, 'disabled', TOKEN);
+  await extension.writeAccountStatusReply?.(context(), identity, second.request, 'enabled', TOKEN);
+  const sends = fake.calls.filter((call) => call.method === 'sendMessage');
+  assert.equal(sends.length, 2);
+  for (const send of sends) {
+    assert.deepEqual([...send.params.keys()].sort(), ['chat_id', 'text']);
+    assert.equal(send.params.has('parse_mode'), false);
+  }
+  assert.deepEqual(
+    sends.map((send) => [send.params.get('chat_id'), send.params.get('text')]),
+    [
+      ['501', REQUIRED_COMMAND_MESSAGES.default.replies.webmentionStatusDisabled],
+      ['502', REQUIRED_COMMAND_MESSAGES.default.replies.webmentionStatusEnabled],
+    ],
+  );
+});
+
 test('Telegram classifies replies to the channel post itself, its automatic-forward copy, and a channel-origin external reply as direct comments', async (t) => {
   const fake = await startFakeTelegram(t, {
     updates: [

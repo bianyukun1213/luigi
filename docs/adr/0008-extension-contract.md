@@ -36,6 +36,13 @@ items and account-control events, and an extension may implement the optional
 `writeConfiguredReply` operation. The core supplies the originating request and
 never learns the wording, command syntax or message shape.
 
+Amended by ADR-0031: the fetch stream may carry a read-only account-status
+request. The core reads the exact extension-wide blocklist entry for the
+requesting author and asks the extension's optional `writeAccountStatusReply`
+to write the reply for the computed `enabled` or `disabled` status; the
+extension still never reads or writes blocklist state and never learns more
+than that computed status.
+
 Amended for long-poll extensions: an extension may declare
 `pollingMode: 'long-poll'`. The core then re-arms every successful poll at the
 floor of the declared bounds, including a quiet poll, while failures and rate
@@ -138,7 +145,11 @@ An extension may implement `fetchAuthorProfile(ctx, identity, authorNativeId, cr
 
 ### Configured replies are extension-owned and optional
 
-An extension may report a third ordered fetch-stream entry kind, a generic configured reply, carrying the authenticated sender's canonical author identity, an extension-owned opaque reply reference and an extension-owned `replyKind` discriminator the core may log. The core consumes the entry at its stream position, never counts it as a fetched item and never performs a blocklist operation for it. The core hands the unchanged request to the extension's optional `writeConfiguredReply(ctx, identity, request, credential)`; the extension selects any configured text, performs its own API call and owns redaction of its diagnostics. An extension without the method is warned and the entry is consumed; a thrown write-back is caught and logged with metadata only so later stream elements and the poll continue. Extensions that never emit configured replies remain valid.
+An extension may report an ordered configured-reply fetch-stream entry, carrying the authenticated sender's canonical author identity, an extension-owned opaque reply reference and an extension-owned `replyKind` discriminator the core may log. The core consumes the entry at its stream position, never counts it as a fetched item and never performs a blocklist operation for it. The core hands the unchanged request to the extension's optional `writeConfiguredReply(ctx, identity, request, credential)`; the extension selects any configured text, performs its own API call and owns redaction of its diagnostics. An extension without the method is warned and the entry is consumed; a thrown write-back is caught and logged with metadata only so later stream elements and the poll continue. Extensions that never emit configured replies remain valid.
+
+### Account status is a read-only core-computed reply
+
+An extension may report an ordered account-status entry carrying the authenticated sender's canonical author identity and an extension-owned opaque reply reference. The core consumes it at its stream position, never counts it as a fetched item and never writes blocklist state for it. The core reads only the exact extension-wide `*` entry for that author and the polled account's extension, computes `enabled` or `disabled`, and hands the unchanged request and computed status to the extension's optional `writeAccountStatusReply(ctx, identity, request, status, credential)`. The extension owns configured text selection, the silo API call and redaction of its diagnostics. A read failure propagates before cursor save so the batch retries with no reply written; a missing or thrown write-back is warned or caught with metadata only so later elements continue. The extension receives no general blocklist-reading capability.
 
 ## Consequences
 

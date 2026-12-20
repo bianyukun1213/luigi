@@ -3,6 +3,8 @@ import { errorText, fetchAvatarBytes, retryAfterMs, trimmedText } from './avatar
 import type {
   AccountControlOutcome,
   AccountControlRequest,
+  AccountStatus,
+  AccountStatusRequest,
   AuthorAvatar,
   AuthorProfile,
   AuthorProfileResult,
@@ -29,6 +31,7 @@ import type {
 import {
   TELEGRAM_COMMANDS,
   TELEGRAM_COMMAND_REPLY_KEY_BY_OUTCOME,
+  TELEGRAM_COMMAND_STATUS_REPLY_KEY_BY_STATUS,
   parseTelegramCommandMessages,
   selectTelegramCommandLanguage,
 } from './command-messages.ts';
@@ -706,6 +709,27 @@ export function telegramExtension(
       );
     },
 
+    async writeAccountStatusReply(
+      ctx: ExtensionContext,
+      identity: SiloIdentity,
+      request: AccountStatusRequest,
+      status: AccountStatus,
+      credential: string,
+    ): Promise<void> {
+      void identity;
+      await sendTelegramCommandReply(
+        ctx,
+        credential,
+        request.replyRef,
+        (block) => block.replies[TELEGRAM_COMMAND_STATUS_REPLY_KEY_BY_STATUS[status]],
+        {
+          missingReference: 'Telegram status reply has no valid reply reference',
+          failed: 'Telegram status reply failed',
+        },
+        { authorIdentity: request.authorIdentity, status },
+      );
+    },
+
     async writeConfiguredReply(
       ctx: ExtensionContext,
       identity: SiloIdentity,
@@ -1123,6 +1147,12 @@ async function telegramCommandRequest(
     return {
       kind: 'configured-reply',
       request: { authorIdentity, replyKind: 'help', replyRef },
+    };
+  }
+  if (verb === 'status') {
+    return {
+      kind: 'account-status',
+      request: { authorIdentity, replyRef },
     };
   }
   return {

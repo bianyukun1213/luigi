@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { mf2 } from 'microformats-parser';
 
 import { siloItemId } from '../extension/interface.ts';
-import type { AuthorProfile, ConfiguredReplyRequest } from '../extension/interface.ts';
+import type {
+  AccountStatus,
+  AccountStatusRequest,
+  AuthorProfile,
+  ConfiguredReplyRequest,
+} from '../extension/interface.ts';
 import { CREDENTIAL_REENTRY_REASON } from './credential-cipher.ts';
 import { InvalidClassificationError } from './errors.ts';
 import { INTERACTION_TYPES } from './interaction-types.ts';
@@ -1088,4 +1093,206 @@ test('an earlier thrown account-control transition propagates before cursor save
   assert.equal(retried.created, 1);
   assert.equal(replies, 1, 'the retried batch reaches the configured reply once');
   assert.equal((await w.repo.listBlocklistEntries()).length, 1);
+});
+
+test('an account-status stream entry reads only the exact extension-wide state, replies at its stream position, never counts as fetched and writes no blocklist entry', async () => {
+  const first = item({
+    id: 'before-status',
+    classified: 'in-reply-to',
+    links: [link(`${OWN}/post/1`)],
+  });
+  const second = item({
+    id: 'after-status',
+    classified: 'like-of',
+    links: [link(`${OWN}/post/1`)],
+  });
+  const received: Array<{
+    readonly request: AccountStatusRequest;
+    readonly status: AccountStatus;
+  }> = [];
+  const extension = fakeExtension({
+    items: [first, second],
+    stream: [
+      { kind: 'item', item: { itemId: siloItemId(first.id), item: first } },
+      {
+        kind: 'account-status',
+        request: { authorIdentity: '@bob@fake.example', replyRef: 'opaque-status-ref' },
+      },
+      { kind: 'item', item: { itemId: siloItemId(second.id), item: second } },
+    ],
+    writeAccountStatusReply: async (_ctx, _identity, request, status) => {
+      received.push({ request, status });
+    },
+  });
+  const w = await walkthrough({ extension });
+  // Rows that must not count as @bob@fake.example being disabled extension-wide.
+  await w.repo.addBlocklistEntry({
+    scope: { extensionId: 'fake', channelKey: 'channel:1' },
+    authorIdentity: '@bob@fake.example',
+  });
+  await w.repo.addBlocklistEntry({
+    scope: { extensionId: 'fake', channelKey: '*' },
+    authorIdentity: '@carol@fake.example',
+  });
+  await w.repo.addBlocklistEntry({
+    scope: { extensionId: 'other', channelKey: '*' },
+    authorIdentity: '@bob@fake.example',
+  });
+  const entriesBefore = await w.repo.listBlocklistEntries();
+
+  const enabledPoll = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(enabledPoll.fetched, 2, 'only ordinary items count as fetched');
+  assert.equal(enabledPoll.created, 2);
+  assert.equal(enabledPoll.suppressed, 0);
+  assert.deepEqual(received, [
+    {
+      request: { authorIdentity: '@bob@fake.example', replyRef: 'opaque-status-ref' },
+      status: 'enabled',
+    },
+  ]);
+  assert.deepEqual(await w.repo.listBlocklistEntries(), entriesBefore, 'reading status writes nothing');
+  const methods = w.log.methods();
+  const replyIndex = methods.indexOf('writeAccountStatusReply');
+  assert.ok(replyIndex > 0, 'the status reply write-back ran');
+  assert.equal(
+    methods.slice(0, replyIndex).filter((method) => method === 'classify').length,
+    1,
+    'the first item precedes the status request',
+  );
+  assert.equal(
+    methods.slice(replyIndex + 1).filter((method) => method === 'classify').length,
+    1,
+    'the later item follows the status request',
+  );
+  assert.equal(
+    w.logger.entries.some((entry) => entry.message === 'account blocklist control applied'),
+    false,
+  );
+  assert.equal(
+    w.logger.entries.some((entry) => entry.message === 'account control event applied'),
+    false,
+  );
+  const statusLog = one(w.logger.entries, 'account status event read');
+  assert.equal(statusLog.level, 'info');
+  const statusFields = fields(statusLog);
+  assert.equal(statusFields['authorIdentity'], '@bob@fake.example');
+  assert.equal(statusFields['status'], 'enabled');
+  assert.equal(statusFields['channelScope'], 'fake:*');
+  assert.equal(statusFields['extensionId'], 'fake');
+  assert.equal(statusFields['siloAccountId'], w.account.id);
+  assert.equal('replyRef' in statusFields, false, 'the opaque reply reference is not logged');
+
+  await w.repo.addBlocklistEntry({
+    scope: { extensionId: 'fake', channelKey: '*' },
+    authorIdentity: '@bob@fake.example',
+  });
+  const entriesDisabled = await w.repo.listBlocklistEntries();
+  await w.pipeline.recordPoll(w.account.id);
+  assert.deepEqual(received.at(-1), {
+    request: { authorIdentity: '@bob@fake.example', replyRef: 'opaque-status-ref' },
+    status: 'disabled',
+  });
+  assert.deepEqual(
+    await w.repo.listBlocklistEntries(),
+    entriesDisabled,
+    'a disabled status reply never adds, removes or rewrites an entry',
+  );
+});
+
+test('a thrown or missing account-status reply write-back is caught with metadata only and later stream elements continue', async () => {
+  for (const variant of ['thrown', 'missing'] as const) {
+    const after = item({
+      id: `after-status-${variant}`,
+      classified: 'like-of',
+      links: [link(`${OWN}/post/1`)],
+    });
+    const extension = fakeExtension({
+      items: [after],
+      stream: [
+        {
+          kind: 'account-status',
+          request: { authorIdentity: '@bob@fake.example', replyRef: 'opaque-status-ref' },
+        },
+        { kind: 'item', item: { itemId: siloItemId(after.id), item: after } },
+      ],
+      ...(variant === 'thrown'
+        ? {
+            writeAccountStatusReply: async (): Promise<void> => {
+              throw new Error('PRIVATE-STATUS-DIAGNOSTIC');
+            },
+          }
+        : {}),
+    });
+    const w = await walkthrough({ extension });
+    const poll = await w.pipeline.recordPoll(w.account.id);
+
+    assert.equal(poll.fetched, 1, variant);
+    assert.equal(poll.created, 1, `${variant}: the later item still processes`);
+    const warning = one(
+      w.logger.entries,
+      variant === 'thrown'
+        ? 'account status reply failed'
+        : 'account status reply is not supported by the extension',
+    );
+    assert.equal(warning.level, 'warn');
+    const warningFields = fields(warning);
+    assert.equal(warningFields['siloAccountId'], w.account.id, variant);
+    assert.equal(warningFields['extensionId'], 'fake', variant);
+    assert.equal(warningFields['authorIdentity'], '@bob@fake.example', variant);
+    assert.equal(warningFields['status'], 'enabled', variant);
+    assert.equal(warningFields['channelScope'], 'fake:*', variant);
+    assert.equal('error' in warningFields, false, 'the core logs no extension-owned error text');
+    assert.equal(JSON.stringify(w.logger.entries).includes('PRIVATE-STATUS-DIAGNOSTIC'), false);
+    assert.equal(JSON.stringify(w.logger.entries).includes('opaque-status-ref'), false);
+  }
+});
+
+test('an account-status read failure propagates before cursor save, writes no reply and retries the batch', async () => {
+  const later = item({
+    id: 'after-status-read-failure',
+    classified: 'like-of',
+    links: [link(`${OWN}/post/1`)],
+  });
+  const received: AccountStatus[] = [];
+  const extension = fakeExtension({
+    items: [later],
+    nextCursor: 'next-cursor',
+    stream: [
+      {
+        kind: 'account-status',
+        request: { authorIdentity: '@bob@fake.example', replyRef: 'ref' },
+      },
+      { kind: 'item', item: { itemId: siloItemId(later.id), item: later } },
+    ],
+    writeAccountStatusReply: async (_ctx, _identity, _request, status) => {
+      received.push(status);
+    },
+  });
+  const w = await walkthrough({ extension });
+  const original = w.repo.isBlocklisted.bind(w.repo);
+  let failOnce = true;
+  const patched = w.repo as unknown as {
+    isBlocklisted: typeof w.repo.isBlocklisted;
+  };
+  patched.isBlocklisted = async (entry) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error('simulated blocklist read failure');
+    }
+    return original(entry);
+  };
+  const cursorBefore = (await w.repo.getSiloAccount(w.account.id))?.cursor;
+  await assert.rejects(
+    () => w.pipeline.recordPoll(w.account.id),
+    /simulated blocklist read failure/,
+  );
+  assert.deepEqual(received, [], 'no status reply was written for the failed read');
+  assert.equal((await w.repo.getSiloAccount(w.account.id))?.cursor, cursorBefore);
+  assert.equal((await w.repo.listInteractions(w.account.id)).length, 0);
+
+  const retried = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(retried.fetched, 1);
+  assert.equal(retried.created, 1);
+  assert.deepEqual(received, ['enabled']);
+  assert.notEqual((await w.repo.getSiloAccount(w.account.id))?.cursor, cursorBefore);
 });

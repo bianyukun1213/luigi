@@ -49,6 +49,7 @@ const DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: 'DEFAULT menu: turn Webmentions off.',
     webmentionOn: 'DEFAULT menu: turn Webmentions on.',
+    webmentionStatus: 'DEFAULT menu: check Webmention status.',
     help: 'DEFAULT menu: show help.',
   },
   helpText: 'DEFAULT help: use /webmention_off, /webmention_on or /help.',
@@ -57,12 +58,15 @@ const DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
     webmentionAlreadyDisabled: 'DEFAULT already disabled.',
     webmentionEnabled: 'DEFAULT enabled.',
     webmentionAlreadyEnabled: 'DEFAULT already enabled.',
+    webmentionStatusDisabled: 'DEFAULT status off.',
+    webmentionStatusEnabled: 'DEFAULT status on.',
   },
 };
 const ZH_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: '中文菜单：关闭 Webmention。',
     webmentionOn: '中文菜单：开启 Webmention。',
+    webmentionStatus: '中文菜单：查询 Webmention 状态。',
     help: '中文菜单：查看帮助。',
   },
   helpText: '中文帮助：使用 /webmention_off、/webmention_on 或 /help。',
@@ -71,12 +75,15 @@ const ZH_BLOCK: TelegramCommandMessages['default'] = {
     webmentionAlreadyDisabled: '中文：本来已关闭。',
     webmentionEnabled: '中文：已开启。',
     webmentionAlreadyEnabled: '中文：本来已开启。',
+    webmentionStatusDisabled: '中文：状态已关闭。',
+    webmentionStatusEnabled: '中文：状态已开启。',
   },
 };
 const EN_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
     webmentionOff: 'English menu: turn Webmentions off.',
     webmentionOn: 'English menu: turn Webmentions on.',
+    webmentionStatus: 'English menu: check Webmention status.',
     help: 'English menu: show help.',
   },
   helpText: 'English help: use /webmention_off, /webmention_on or /help.',
@@ -85,6 +92,8 @@ const EN_BLOCK: TelegramCommandMessages['default'] = {
     webmentionAlreadyDisabled: 'English already disabled.',
     webmentionEnabled: 'English enabled.',
     webmentionAlreadyEnabled: 'English already enabled.',
+    webmentionStatusDisabled: 'English status off.',
+    webmentionStatusEnabled: 'English status on.',
   },
 };
 
@@ -133,6 +142,7 @@ function commandsFor(block: TelegramCommandMessages['default']) {
   return [
     { command: 'webmention_off', description: block.menuDescriptions.webmentionOff },
     { command: 'webmention_on', description: block.menuDescriptions.webmentionOn },
+    { command: 'webmention_status', description: block.menuDescriptions.webmentionStatus },
     { command: 'help', description: block.menuDescriptions.help },
   ];
 }
@@ -338,6 +348,7 @@ test('the ledger persists through SQLite close/reopen and restart reasserts chan
     menuDescriptions: {
       webmentionOff: 'Updated default off menu after restart.',
       webmentionOn: 'Updated default on menu after restart.',
+      webmentionStatus: 'Updated default status menu after restart.',
       help: 'Updated default help menu after restart.',
     },
     helpText: 'Updated default help text after restart.',

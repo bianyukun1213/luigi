@@ -52,28 +52,34 @@ delivery. Non-secret settings live in one hand-written JSON file passed with
           "menuDescriptions": {
             "webmentionOff": "Stop sending Webmentions for your comments.",
             "webmentionOn": "Start sending Webmentions for your comments again.",
+            "webmentionStatus": "Check whether Webmentions are on or off for your comments.",
             "help": "Show the available commands."
           },
-          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /help to show this message.",
+          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /webmention_status to check whether they are on or off.\nUse /help to show this message.",
           "replies": {
             "webmentionDisabled": "Webmentions are now off for your comments.",
             "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
             "webmentionEnabled": "Webmentions are now on for your comments.",
-            "webmentionAlreadyEnabled": "Webmentions are already on for your comments."
+            "webmentionAlreadyEnabled": "Webmentions are already on for your comments.",
+            "webmentionStatusDisabled": "Webmentions are off for your comments.",
+            "webmentionStatusEnabled": "Webmentions are on for your comments."
           }
         },
         "zh": {
           "menuDescriptions": {
             "webmentionOff": "停止为你的评论发送 Webmention。",
             "webmentionOn": "重新为你的评论开启 Webmention。",
+            "webmentionStatus": "查询你的评论是否开启 Webmention。",
             "help": "查看可用的命令。"
           },
-          "helpText": "使用 /webmention_off 停止为你的评论发送 Webmention。\n使用 /webmention_on 重新开启。\n使用 /help 显示这条说明。",
+          "helpText": "使用 /webmention_off 停止为你的评论发送 Webmention。\n使用 /webmention_on 重新开启。\n使用 /webmention_status 查询当前状态。\n使用 /help 显示这条说明。",
           "replies": {
             "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
             "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",
             "webmentionEnabled": "现在开始，你的评论会恢复发送 Webmention。",
-            "webmentionAlreadyEnabled": "你的评论已经开启 Webmention。"
+            "webmentionAlreadyEnabled": "你的评论已经开启 Webmention。",
+            "webmentionStatusDisabled": "你的评论目前不会发送 Webmention。",
+            "webmentionStatusEnabled": "你的评论目前会发送 Webmention。"
           }
         }
       }
@@ -86,22 +92,28 @@ The `extensions.telegram.commandMessages.default` block is required by every
 `luigi serve` configuration, even when no Telegram account is connected. Beside
 it, you can add optional dedicated blocks keyed by two-letter lowercase ISO
 639-1 language codes such as `zh` or `en`. Every configured block contains all
- eight values: `menuDescriptions.webmentionOff`, `menuDescriptions.webmentionOn`,
- `menuDescriptions.help`, `helpText` and the four replies. The old singular
- `menuDescription` field is rejected.
+ eleven values: `menuDescriptions.webmentionOff`, `menuDescriptions.webmentionOn`,
+ `menuDescriptions.webmentionStatus`, `menuDescriptions.help`, `helpText` and
+ the six replies. The old singular `menuDescription` field is rejected.
+ Existing configurations must add `menuDescriptions.webmentionStatus`,
+ `replies.webmentionStatusDisabled` and `replies.webmentionStatusEnabled` to
+ every language block; without them startup fails naming the first missing
+ setting path.
  A missing, partial, blank, wrongly typed, unknown or overlong value fails
  startup naming the complete setting path, including the language code and
  field. A sender's confirmation uses the block selected from Telegram's
  `from.language_code` (lowercased primary subtag, so `zh-hans` uses `zh`);
  missing, unconfigured or unrecognized tags use `default`. Commands stay
- `/webmention_off`, `/webmention_on` and `/help` in every language. Each help
- reply sends the selected block's `helpText` verbatim as plain text and changes
- no blocklist state.
+ `/webmention_off`, `/webmention_on`, `/webmention_status` and `/help` in every
+ language. Each help reply sends the selected block's `helpText` verbatim as
+ plain text and changes no blocklist state. Each status reply sends the
+ selected block's status reply verbatim as plain text and only reads the
+ sender's current extension-wide state.
 
  For every connected Telegram bot, luigi registers the private-chat
- `webmention_off`, `webmention_on`, then `help` menu for `default` and each
- configured language block through `setMyCommands`, with that block's three
- descriptions.
+ `webmention_off`, `webmention_on`, `webmention_status`, then `help` menu for
+ `default` and each configured language block through `setMyCommands`, with
+ that block's four descriptions.
  This replaces operator-configured private-chat command lists, including an
  old `/webmention` entry, in those managed scopes and languages; group menus,
  other scopes and operator lists for unmanaged languages stay untouched.
@@ -222,7 +234,11 @@ falling back to `default` (now off, already off, now on, or already on). The
 old two-token `/webmention off`, `/webmention on` and bare `/webmention`
 forms are silent and change nothing. Tapping the help menu entry or sending
 `/help` returns the configured localized help text as one plain-text message
-and changes nothing. Other private text stays silent. See
+and changes nothing. Sending `/webmention_status` (or tapping its menu entry)
+returns the configured localized status reply for the sender's current
+extension-wide state: disabled when their `telegram:*` entry exists, enabled
+otherwise. Per-channel entries alone report enabled, and the query changes no
+entry, interaction, page, target or delivery. Other private text stays silent. See
 [Telegram private-chat commands](docs/deployment.md#telegram-private-chat-commands)
 for the exact grammar, localization, menu ownership and failure behavior.
 

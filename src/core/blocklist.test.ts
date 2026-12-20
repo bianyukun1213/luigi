@@ -607,3 +607,41 @@ test('account-control transitions apply for a generic extension without the wild
   assert.equal(plainEnabled.outcome, 'newlyEnabled');
   assert.equal(await plain.isBlocked(key('social', 'channel:-1001111', plainAuthor)), false);
 });
+
+test('isAccountDisabled reports disabled only for the exact extension-wide entry of one author and never writes', async () => {
+  const { service } = extensionWideBlocklistService();
+  assert.equal(await service.isAccountDisabled('chat', 'chat:501'), false);
+  await service.add({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:501' });
+  assert.equal(
+    await service.isAccountDisabled('chat', 'chat:501'),
+    false,
+    'a per-channel row never makes the account-wide state disabled',
+  );
+  await service.add({ scope: 'chat:*', authorIdentity: 'chat:501' });
+  assert.equal(await service.isAccountDisabled('chat', 'chat:501'), true);
+  assert.equal(await service.isAccountDisabled('chat', '  chat:501  '), true);
+  assert.equal(await service.isAccountDisabled('chat', 'chat:502'), false);
+  assert.equal(await service.isAccountDisabled('social', 'chat:501'), false);
+  assert.equal(await service.isAccountDisabled('chat', 'Chat:501'), false);
+  const entriesBefore = await service.list();
+  assert.equal((await service.isAccountDisabled('chat', 'chat:501')), true);
+  assert.deepEqual(await service.list(), entriesBefore, 'reading status writes no entry');
+
+  assert.equal(
+    await service.remove({ scope: 'chat:*', authorIdentity: 'chat:501' }),
+    true,
+  );
+  assert.equal(
+    await service.isAccountDisabled('chat', 'chat:501'),
+    false,
+    'removing the wildcard reports enabled even while a per-channel row remains',
+  );
+  await assert.rejects(
+    () => service.isAccountDisabled('bad id', 'chat:501'),
+    BlocklistValidationError,
+  );
+  await assert.rejects(
+    () => service.isAccountDisabled('chat', '   '),
+    BlocklistValidationError,
+  );
+});
