@@ -1107,3 +1107,107 @@ test('stopping the service cancels pending and in-flight refreshes without block
   assert.equal(finishedLogs(started).length, 0);
   assert.equal(fetchItemCalls(extension), 2, 'the stopped process never fetched again');
 });
+
+test('stopping the service while a refresh is about to record halts its write chain, and a fresh process refreshes on its first eligible request', async (t) => {
+  const original = mention('mention-1', [link(`${OWN}/post/1`)], 'Before the stop.');
+  const edited = mention('mention-1', [link(`${OWN}/post/1`)], 'Edited after the stop.');
+  const base = fakeExtension({
+    id: 'fake',
+    items: [original],
+    availability: () => ({ kind: 'ok', item: edited }),
+  });
+  let armed = false;
+  let stopRequested = false;
+  let stopping: Promise<void> | undefined;
+  let stopService: (() => Promise<void>) | undefined;
+  const entered = deferred<void>();
+  const extension: FakeExtension = {
+    ...base,
+    normalize(item, who) {
+      if (armed && !stopRequested) {
+        stopRequested = true;
+        stopping = stopService?.();
+        entered.resolve(undefined);
+      }
+      return base.normalize(item, who);
+    },
+  };
+  const fixture = runningService(t, {
+    prefix: 'luigi-source-refresh-',
+    dormant: true,
+    extension,
+    service: { mintOpaqueId: countingIds('opaque') },
+  });
+  const started = await fixture.start();
+  stopService = () => started.service.stop();
+  const account = await started.service.pipeline.connectAccount({
+    extensionId: 'fake',
+    credential: 'a-credential',
+  });
+  const poll = await started.service.pipeline.recordPoll(account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  assert.equal(started.transport.requests.length, 1, 'the initial poll delivered its one target');
+  armed = true;
+
+  const response = await within(
+    fetch(`${started.base}/i/${page.opaqueId}`),
+    3_000,
+    'the snapshot response before the stop',
+  );
+  assert.equal(response.status, 200);
+  assert.ok((await response.text()).includes('Before the stop.'));
+  await within(entered.promise, 3_000, 'the refresh entering its recording step');
+  assert.ok(stopping !== undefined, 'the stop began while the refresh was in progress');
+  await within(stopping, 3_000, 'service shutdown during the refresh write chain');
+  await settle();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await settle();
+
+  assert.equal(finishedLogs(started).length, 0, 'the cancelled refresh logs no finished outcome');
+  assert.equal(entriesFor(started.logger.entries, 'source page refresh started').length, 1);
+
+  // The next process reads what the stopped process durably wrote. An
+  // unavailable refresh leaves that stored state alone, so it shows whether
+  // the cancelled refresh had written its edit.
+  const secondExtension = fakeExtension({
+    id: 'fake',
+    items: [original],
+    availability: () => ({ kind: 'unavailable' }),
+  });
+  const second = await fixture.start({ extension: secondExtension });
+  const afterStop = await within(
+    fetch(`${second.base}/i/${page.opaqueId}`),
+    3_000,
+    'the snapshot response in the next process',
+  );
+  assert.equal(afterStop.status, 200);
+  assert.ok(
+    (await afterStop.text()).includes('Before the stop.'),
+    'the cancelled refresh never wrote its edit to the stored snapshot',
+  );
+  await waitForFinished(second, 1);
+  assert.equal(
+    fields(finishedLogs(second)[0]!)['outcome'],
+    'unavailable',
+    'the stored snapshot is still the state the stopped refresh left',
+  );
+
+  // A later process with that edit available enqueues on its first eligible
+  // request and applies it through the ordinary refresh path.
+  await within(second.service.stop(), 3_000, 'stopping the process that left the snapshot alone');
+  const thirdExtension = fakeExtension({ id: 'fake', items: [edited] });
+  const third = await fixture.start({ extension: thirdExtension });
+  const firstInThird = await within(
+    fetch(`${third.base}/i/${page.opaqueId}`),
+    3_000,
+    'the first eligible request in the third process',
+  );
+  assert.equal(firstInThird.status, 200);
+  assert.ok((await firstInThird.text()).includes('Before the stop.'));
+  await waitForFinished(third, 1);
+  assert.equal(fetchItemCalls(thirdExtension), 1);
+  const next = await fetch(`${third.base}/i/${page.opaqueId}`);
+  assert.equal(next.status, 200);
+  assert.ok((await next.text()).includes('Edited after the stop.'));
+});

@@ -1,4 +1,5 @@
 import { formatChannelScope } from '../core/blocklist.ts';
+import { isResendableTargetState } from '../core/delivery-policy.ts';
 import { escapeHtml } from '../core/html.ts';
 import type { ExaminedItem } from '../core/pipeline.ts';
 import type { LossWindow, SiloIdentity } from '../extension/interface.ts';
@@ -783,14 +784,13 @@ function renderTargetRow(target: TargetRecord, adminRoot: string): string {
       ? '<span class="never">none</span>'
       : `<code>${escapeHtml(target.endpoint)}</code>`;
   const action = escapeHtml(`${adminRoot}/targets/${encodeURIComponent(target.id)}/resend`);
-  const resend =
-    target.state === 'failed' || target.state === 'error'
+  const resend = isResendableTargetState(target.state)
+    ? target.state === 'sent'
       ? `<form class="resend" method="post" action="${action}">` +
+        '<button type="submit">Re-send anyway</button></form>'
+      : `<form class="resend" method="post" action="${action}">` +
         '<button type="submit">Resend</button></form>'
-      : target.state === 'sent'
-        ? `<form class="resend" method="post" action="${action}">` +
-          '<button type="submit">Re-send anyway</button></form>'
-        : '<span class="never">not resendable</span>';
+    : '<span class="never">not resendable</span>';
   return (
     `<tr class="target" data-target-id="${escapeHtml(target.id)}">` +
     `<td class="target-url"><code>${escapeHtml(target.targetUrl)}</code></td>` +
