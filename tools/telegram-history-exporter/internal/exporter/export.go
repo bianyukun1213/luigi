@@ -34,6 +34,9 @@ type ExportOptions struct {
 	Now                 func() time.Time
 	Sleep               func(ctx context.Context, d time.Duration) error
 	MaxFloodWaitRetries int
+	// Limits optionally tightens the bundle budgets; zero fields use the v1
+	// contract defaults.
+	Limits bundle.Limits
 }
 
 // Export reads the selected public channel, its linked discussion group and
@@ -138,6 +141,10 @@ func Export(ctx context.Context, active *Authorized, opts ExportOptions) (*bundl
 	sort.Slice(manifest.Posts, func(i, j int) bool { return manifest.Posts[i].ID < manifest.Posts[j].ID })
 	sort.Slice(manifest.Threads, func(i, j int) bool { return manifest.Threads[i].PostID < manifest.Threads[j].PostID })
 	manifest.Authors, err = buildAuthors(meta, usedSenders)
+	if err != nil {
+		return nil, err
+	}
+	manifest.AvatarFiles, err = acquireAvatars(ctx, runner, meta, manifest.Authors, opts.Limits)
 	if err != nil {
 		return nil, err
 	}
@@ -306,9 +313,19 @@ func (m *metadata) addUsers(users []tg.UserClass) {
 			continue
 		}
 		existing := m.users[user.ID]
-		if existing == nil || (existing.Min && !user.Min) {
+		if existing == nil {
 			m.users[user.ID] = user
 			continue
+		}
+		if existing.Min && !user.Min {
+			if !hasUserPhotoValue(user.Photo) && hasUserPhotoValue(existing.Photo) {
+				user.Photo = existing.Photo
+			}
+			m.users[user.ID] = user
+			continue
+		}
+		if !hasUserPhotoValue(existing.Photo) && hasUserPhotoValue(user.Photo) {
+			existing.Photo = user.Photo
 		}
 		if existing.FirstName == "" {
 			existing.FirstName = user.FirstName
@@ -337,9 +354,19 @@ func (m *metadata) addChats(chats []tg.ChatClass) {
 				continue
 			}
 			existing := m.channels[chat.ID]
-			if existing == nil || (existing.Min && !chat.Min) {
+			if existing == nil {
 				m.channels[chat.ID] = chat
 				continue
+			}
+			if existing.Min && !chat.Min {
+				if !hasChatPhotoValue(chat.Photo) && hasChatPhotoValue(existing.Photo) {
+					chat.Photo = existing.Photo
+				}
+				m.channels[chat.ID] = chat
+				continue
+			}
+			if !hasChatPhotoValue(existing.Photo) && hasChatPhotoValue(chat.Photo) {
+				existing.Photo = chat.Photo
 			}
 			if existing.Title == "" {
 				existing.Title = chat.Title
@@ -363,11 +390,24 @@ func (m *metadata) addChats(chats []tg.ChatClass) {
 				m.chats[chat.ID] = chat
 				continue
 			}
+			if !hasChatPhotoValue(existing.Photo) && hasChatPhotoValue(chat.Photo) {
+				existing.Photo = chat.Photo
+			}
 			if existing.Title == "" {
 				existing.Title = chat.Title
 			}
 		}
 	}
+}
+
+func hasUserPhotoValue(photo tg.UserProfilePhotoClass) bool {
+	value, ok := photo.(*tg.UserProfilePhoto)
+	return ok && value != nil && value.PhotoID > 0
+}
+
+func hasChatPhotoValue(photo tg.ChatPhotoClass) bool {
+	value, ok := photo.(*tg.ChatPhoto)
+	return ok && value != nil && value.PhotoID > 0
 }
 
 func resolveChannel(ctx context.Context, runner *rpcRunner, meta *metadata, username string) (*tg.Channel, error) {
