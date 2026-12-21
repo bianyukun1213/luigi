@@ -1,0 +1,163 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/gob"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/bianyukun1213/luigi/tools/telegram-history-exporter/internal/exporter"
+	"github.com/bianyukun1213/luigi/tools/telegram-history-exporter/internal/telegramtest"
+)
+
+type e2eTransportConfig struct {
+	DC          int
+	Addresses   []e2eTransportAddress
+	Keys        []e2eTransportKey
+	SessionRoot string
+}
+
+type e2eTransportAddress struct {
+	ID     int
+	IP     string
+	Port   int
+	IPv6   bool
+	Static bool
+}
+
+type e2eTransportKey struct {
+	Modulus  []byte
+	Exponent int
+}
+
+func TestBuiltCLIQRLoginReopenAndLogoutAgainstFakeServer(t *testing.T) {
+	moduleRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("resolve module root: %v", err)
+	}
+	binary := filepath.Join(t.TempDir(), "telegram-history-exporter-e2e.exe")
+	build := exec.Command("go", "build", "-tags", "testtransport", "-o", binary, ".")
+	build.Dir = moduleRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build testtransport CLI: %v\n%s", err, output)
+	}
+
+	srv := telegramtest.NewServer(t, telegramtest.Options{})
+	options := srv.TelegramOptions()
+	sessionRoot := t.TempDir()
+	cfg := e2eTransportConfig{DC: options.DC, SessionRoot: sessionRoot}
+	for _, address := range options.DCList.Options {
+		cfg.Addresses = append(cfg.Addresses, e2eTransportAddress{
+			ID:     address.ID,
+			IP:     address.IPAddress,
+			Port:   address.Port,
+			IPv6:   address.Ipv6,
+			Static: address.Static,
+		})
+	}
+	for _, key := range options.PublicKeys {
+		if key.RSA == nil {
+			t.Fatal("fake server returned a zero RSA public key")
+		}
+		cfg.Keys = append(cfg.Keys, e2eTransportKey{
+			Modulus:  key.RSA.N.Bytes(),
+			Exponent: key.RSA.E,
+		})
+	}
+	cfgPath := filepath.Join(t.TempDir(), "transport.gob")
+	var encoded bytes.Buffer
+	if err := gob.NewEncoder(&encoded).Encode(cfg); err != nil {
+		t.Fatalf("encode test transport: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, encoded.Bytes(), 0o600); err != nil {
+		t.Fatalf("write test transport: %v", err)
+	}
+
+	const passphrase = "fake e2e session passphrase"
+	env := append(os.Environ(),
+		exporter.EnvAPIID+"="+strconv.Itoa(telegramtest.DefaultAPIID),
+		exporter.EnvAPIHash+"="+telegramtest.DefaultAPIHash,
+		exporter.EnvSessionPassphrase+"="+passphrase,
+		"TELEGRAM_EXPORTER_TEST_TRANSPORT="+cfgPath,
+	)
+	sessionPath := filepath.Join(sessionRoot, "e2e.session")
+
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		cmd := exec.Command(binary, args...)
+		cmd.Env = env
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		code := 0
+		if err != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("run built CLI %v: %v", args, err)
+			}
+			code = exitErr.ExitCode()
+		}
+		return code, stdout.String(), stderr.String()
+	}
+
+	code, stdout, stderr := run("login", "--method", "qr", "--session", sessionPath)
+	if code != 0 {
+		t.Fatalf("built CLI login exit = %d, want 0; stderr: %s", code, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("built CLI login wrote stderr: %s", stderr)
+	}
+	if !strings.Contains(stdout, "Scan this QR code with Telegram") ||
+		!strings.Contains(stdout, "Encrypted session saved to "+sessionPath) {
+		t.Fatalf("unexpected built CLI login output")
+	}
+	if !srv.Authorized() {
+		t.Fatal("built CLI login did not authorize the fake Telegram exporter account")
+	}
+	exportsAfterLogin := srv.Count("auth.exportLoginToken")
+	if exportsAfterLogin < 2 {
+		t.Fatalf("built CLI QR login export count = %d, want at least 2", exportsAfterLogin)
+	}
+
+	code, stdout, stderr = run("login", "--method", "qr", "--session", sessionPath)
+	if code != 0 {
+		t.Fatalf("built CLI reopen exit = %d, want 0; stderr: %s", code, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("built CLI reopen wrote stderr: %s", stderr)
+	}
+	if !strings.Contains(stdout, "Reopened the encrypted Telegram session for Fake Exporter") {
+		t.Fatal("built CLI reopen did not report the reopened session")
+	}
+	if got := srv.Count("auth.exportLoginToken"); got != exportsAfterLogin {
+		t.Fatalf("built CLI reopen started a new QR login: exports %d -> %d", exportsAfterLogin, got)
+	}
+
+	code, stdout, stderr = run("logout", "--session", sessionPath)
+	if code != 0 {
+		t.Fatalf("built CLI logout exit = %d, want 0; stderr: %s", code, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("built CLI logout wrote stderr: %s", stderr)
+	}
+	if !strings.Contains(stdout, "Revoked the Telegram login and removed local session state") {
+		t.Fatal("built CLI logout did not report success")
+	}
+	if srv.Authorized() || srv.Count("auth.logOut") != 1 {
+		t.Fatalf("built CLI logout did not revoke: authorized=%v logOut=%d", srv.Authorized(), srv.Count("auth.logOut"))
+	}
+	if _, err := os.Stat(sessionPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("built CLI logout left session file behind: %v", err)
+	}
+	for _, secret := range []string{passphrase, telegramtest.DefaultAPIHash, "fake-qr-login-token"} {
+		if strings.Contains(stdout+stderr, secret) {
+			t.Fatal("built CLI output leaked a secret fixture")
+		}
+	}
+}
