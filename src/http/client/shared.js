@@ -32,7 +32,7 @@ export const SESSION_EXPIRED_MESSAGE =
   'Your admin session has expired. Run `luigi link` in a terminal and open the printed link again.';
 
 /**
- * @typedef {{ kind: 'error' | 'session-expired', title: string, message: string }} AdminNotice
+ * @typedef {{ kind: 'error' | 'session-expired' | 'success', title: string, message: string }} AdminNotice
  */
 
 /**

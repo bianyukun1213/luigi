@@ -43,6 +43,7 @@ import {
   sameAuthorProfileText,
   withoutAuthorProfile,
 } from './author-profile.ts';
+import type { AuthorProfileValues } from './author-profile.ts';
 import type { AvatarJobRunSummary, AvatarPassOptions } from './avatar-worker.ts';
 import { runAvatarJobs } from './avatar-worker.ts';
 import type { AuthorAvatarObservation, AuthorAvatarObserver } from './author-refresh.ts';
@@ -1459,6 +1460,7 @@ export class Pipeline implements AuthorAvatarObserver {
       classification,
       normalized,
       targetContext,
+      mode,
       signal,
     );
     // Refresh observes an already admitted page and never cleared the
@@ -1522,6 +1524,7 @@ export class Pipeline implements AuthorAvatarObserver {
     type: InteractionType,
     normalized: NormalizedItem,
     targetContext: TargetContext,
+    mode: ObservationMode,
     signal?: AbortSignal,
   ): Promise<RecordOutcome> {
     // Ordinary poll and author-refresh observations pass no signal; a queued
@@ -1540,8 +1543,8 @@ export class Pipeline implements AuthorAvatarObserver {
     // A tombstoned page keeps its last snapshot: avatar fan-out and observation
     // never rewrite its card.
     const snapshotFrozen = existingPage?.state === 'tombstone';
-    const profileFields = normalizedAuthorProfile(normalized.authorProfile);
-    const values = authorProfileFromSnapshot(profileFields);
+    let profileFields = normalizedAuthorProfile(normalized.authorProfile);
+    let values = authorProfileFromSnapshot(profileFields);
     // A recorded interaction with an extension-supplied stable author native id
     // creates or attaches to its one shared author record on this same
     // observation. Refused observations never reach this point.
@@ -1555,6 +1558,21 @@ export class Pipeline implements AuthorAvatarObserver {
     }
     throwIfRefreshCancelled(signal);
     const authorId = author?.id ?? existing?.authorId;
+    if (mode === 'import' && author !== undefined) {
+      // A history snapshot supplies only the facts it observed. Merge field
+      // by field so absent bundle fields keep the stored author; live polling
+      // keeps its ordinary replace-on-observation profile semantics.
+      const merged: AuthorProfileValues = {
+        ...(author.displayName === undefined ? {} : { displayName: author.displayName }),
+        ...(author.handle === undefined ? {} : { handle: author.handle }),
+        ...(author.profileUrl === undefined ? {} : { profileUrl: author.profileUrl }),
+        ...(values.displayName === undefined ? {} : { displayName: values.displayName }),
+        ...(values.handle === undefined ? {} : { handle: values.handle }),
+        ...(values.profileUrl === undefined ? {} : { profileUrl: values.profileUrl }),
+      };
+      values = merged;
+      profileFields = authorProfileSnapshot(merged);
+    }
     const linkChanged = existing !== undefined && existing.authorId !== authorId;
     // The re-send hash covers the semantic interaction only. A profile is a
     // presentation snapshot: a new one refreshes the stored row and its page
@@ -1724,12 +1742,12 @@ export class Pipeline implements AuthorAvatarObserver {
     // recorded. It never blocks a poll's delivery path, and with no storage
     // configured every avatar input is ignored.
     if (author !== undefined) {
-      await this.#applyAvatarWork(
-        author.id,
-        account.id,
-        normalized.authorProfile?.avatar,
-        signal,
-      );
+      const avatar = normalized.authorProfile?.avatar;
+      // A history observation without avatar bytes (none/unavailable) carries
+      // no avatar information; it must not cancel or replace stored work.
+      if (mode !== 'import' || avatar !== undefined) {
+        await this.#applyAvatarWork(author.id, account.id, avatar, signal);
+      }
     }
 
     throwIfRefreshCancelled(signal);

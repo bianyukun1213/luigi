@@ -9,7 +9,7 @@ export { renderAccountsPage } from './admin/views/accounts.ts';
 export type { AdminAccountView } from './admin/views/accounts.ts';
 export type { AccountsPageOptions } from './admin/views/accounts.ts';
 export { renderOAuthResultPage } from './admin/views/oauth-result.ts';
-export { renderMappingsPage } from './admin/views/mappings.ts';
+export { renderMappingsShell } from './admin/views/mappings-shell.ts';
 export { renderOwnSitesShell } from './admin/views/own-sites-shell.ts';
 export {
   BLOCKLIST_NOTICE_TEXT,
@@ -27,12 +27,7 @@ export type {
   AdminInteractionView,
   InteractionScope,
 } from './admin/views/interactions.ts';
-export {
-  renderTasksPage,
-  taskRunPath,
-  TASKS_REFRESH_SECONDS,
-} from './admin/views/tasks.ts';
-export type { AdminTaskView } from './admin/views/tasks.ts';
+export { renderTasksShell } from './admin/views/tasks-shell.ts';
 
 /**
  * Public compatibility facade for the server-rendered administration views

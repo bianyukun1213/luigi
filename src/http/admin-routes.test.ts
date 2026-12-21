@@ -372,6 +372,7 @@ test('native admin client modules are served under the admin root behind admin a
 
   for (const path of [
     '/admin/client/own-sites.js',
+    '/admin/client/mappings.js',
     '/admin/client/shared.js',
     '/admin/client/interactions.js',
   ]) {
@@ -416,6 +417,16 @@ test('native admin client modules are served under the admin root behind admin a
   assert.match(interactions.body, /\/api\/interactions/);
   assert.match(interactions.body, /\/resends/);
   assert.equal(/\.innerHTML\s*=/.test(interactions.body), false);
+
+  const mappings = await app.inject({
+    method: 'GET',
+    url: '/admin/client/mappings.js',
+    headers: authorization,
+  });
+  assert.match(mappings.body, /from '\.\/shared\.js'/);
+  assert.match(mappings.body, /\/api\/syndication-mappings/);
+  assert.match(mappings.body, /\/api\/syndication-mappings\/imports/);
+  assert.equal(/\.innerHTML\s*=/.test(mappings.body), false, 'client rendering uses DOM text APIs');
 
   const head = await app.inject({
     method: 'HEAD',
@@ -512,7 +523,7 @@ test('the management link sets Luigi cookie attributes and redirects token-free 
 
 });
 
-test('the mappings page, mapping list and mapping import run through protected Fastify routes', async (t) => {
+test('the mappings shell and syndication-mapping API run through protected Fastify routes', async (t) => {
   const { admin, importCalls } = adminStub();
   const app = buildHttpApp({ pipeline: missingPages, admin });
   t.after(() => app.close());
@@ -521,8 +532,8 @@ test('the mappings page, mapping list and mapping import run through protected F
   for (const request of [
     { method: 'GET' as const, url: '/admin/mappings' },
     { method: 'HEAD' as const, url: '/admin/mappings' },
-    { method: 'GET' as const, url: '/admin/api/mappings' },
-    { method: 'POST' as const, url: '/admin/api/mappings/import' },
+    { method: 'GET' as const, url: '/admin/api/syndication-mappings' },
+    { method: 'POST' as const, url: '/admin/api/syndication-mappings/imports' },
   ]) {
     const unauthenticated = await app.inject(request);
     assert.equal(unauthenticated.statusCode, 401, `${request.method} ${request.url} needs a credential`);
@@ -536,7 +547,7 @@ test('the mappings page, mapping list and mapping import run through protected F
   }
   const anonymousMalformed = await app.inject({
     method: 'POST',
-    url: '/admin/api/mappings/import',
+    url: '/admin/api/syndication-mappings/imports',
     headers: { 'content-type': 'application/json' },
     payload: '{not json',
   });
@@ -544,16 +555,25 @@ test('the mappings page, mapping list and mapping import run through protected F
   assert.equal(anonymousMalformed.json().code, undefined);
   assert.equal(importCalls.length, 0, 'anonymous input never reaches the surface import');
 
+  for (const legacy of [
+    { method: 'GET' as const, url: '/admin/api/mappings' },
+    { method: 'POST' as const, url: '/admin/api/mappings/import' },
+  ]) {
+    const response = await app.inject({ ...legacy, headers: authorization });
+    assert.equal(response.statusCode, 404, `${legacy.method} ${legacy.url} is removed`);
+    assert.equal(response.headers['allow'], undefined);
+  }
+  assert.equal(importCalls.length, 0, 'removed RPC routes never reach the surface import');
+
   const page = await app.inject({ method: 'GET', url: '/admin/mappings', headers: authorization });
   assert.equal(page.statusCode, 200);
   assert.equal(page.headers['content-type'], 'text/html; charset=utf-8');
   assert.match(page.body, /<h1>Syndication mappings<\/h1>/);
-  assert.match(page.body, /data-mapping-id="mapping-1"/);
-  assert.match(page.body, /data-active="true"/);
-  assert.match(page.body, /https:\/\/own\.example\/post\/1/);
-  assert.match(page.body, /https:\/\/fake\.example\/@bob\/1/);
-  assert.match(page.body, /Last discovery run:/);
-  assert.ok(page.body.includes(discoveryRunAt.toISOString()));
+  assert.match(page.body, /data-mappings-root/);
+  assert.match(page.body, /<script type="module" src="\/admin\/client\/mappings\.js"><\/script>/);
+  assert.equal(page.body.includes('data-mapping-id'), false, 'the shell carries no mapping rows');
+  assert.equal(page.body.includes(storedMapping.ownSiteUrl), false, 'the shell carries no mapping data');
+  assert.equal(page.body.includes('Last discovery run'), false, 'the shell carries no discovery data');
   assert.match(page.body, /class="tab active"[^>]*aria-current="page"[^>]*href="\/admin\/mappings"|href="\/admin\/mappings"[^>]*aria-current="page"/);
 
   const pageHead = await app.inject({ method: 'HEAD', url: '/admin/mappings', headers: authorization });
@@ -561,17 +581,33 @@ test('the mappings page, mapping list and mapping import run through protected F
   assert.equal(pageHead.headers['content-type'], 'text/html; charset=utf-8');
   assert.equal(pageHead.body, '');
 
-  const listed = await app.inject({ method: 'GET', url: '/admin/api/mappings', headers: authorization });
+  const listed = await app.inject({
+    method: 'GET',
+    url: '/admin/api/syndication-mappings',
+    headers: authorization,
+  });
   assert.equal(listed.statusCode, 200);
   assert.equal(listed.headers['content-type'], 'application/json; charset=utf-8');
   assert.deepEqual(listed.json(), JSON.parse(JSON.stringify({
-    count: 1,
+    items: [{
+      id: storedMapping.id,
+      siloCopyUrl: storedMapping.siloCopyUrl,
+      ownSiteUrl: storedMapping.ownSiteUrl,
+      manual: storedMapping.manual,
+      discovered: storedMapping.discovered,
+      active: true,
+      createdAt: storedMapping.createdAt,
+      updatedAt: storedMapping.updatedAt,
+    }],
     activeCount: 1,
     lastDiscoveryAt: discoveryRunAt.toISOString(),
-    mappings: [storedMapping],
   })) as unknown);
 
-  const listedHead = await app.inject({ method: 'HEAD', url: '/admin/api/mappings', headers: authorization });
+  const listedHead = await app.inject({
+    method: 'HEAD',
+    url: '/admin/api/syndication-mappings',
+    headers: authorization,
+  });
   assert.equal(listedHead.statusCode, 200);
   assert.equal(listedHead.body, '');
 
@@ -580,7 +616,7 @@ test('the mappings page, mapping list and mapping import run through protected F
   };
   const imported = await app.inject({
     method: 'POST',
-    url: '/admin/api/mappings/import',
+    url: '/admin/api/syndication-mappings/imports',
     headers: { ...authorization, 'content-type': 'application/json' },
     payload: JSON.stringify(importBody),
   });
@@ -588,13 +624,14 @@ test('the mappings page, mapping list and mapping import run through protected F
   assert.equal(imported.headers['content-type'], 'application/json; charset=utf-8');
   assert.deepEqual(imported.json(), {
     imported: 1,
-    mappings: [
+    items: [
       {
         id: 'imported-1-0',
         siloCopyUrl: 'https://fake.example/@bob/2',
         ownSiteUrl: 'https://own.example/post/2',
         manual: true,
         discovered: false,
+        active: true,
         createdAt: '2026-01-04T00:00:00.000Z',
         updatedAt: '2026-01-04T00:00:00.000Z',
       },
@@ -602,9 +639,38 @@ test('the mappings page, mapping list and mapping import run through protected F
   });
   assert.deepEqual(importCalls, [importBody]);
 
+  const bareBody = [
+    { siloCopyUrl: 'https://fake.example/@bob/3', ownSiteUrl: 'https://own.example/post/3' },
+  ];
+  const bareImported = await app.inject({
+    method: 'POST',
+    url: '/admin/api/syndication-mappings/imports',
+    headers: { ...authorization, 'content-type': 'application/json' },
+    payload: JSON.stringify(bareBody),
+  });
+  assert.equal(bareImported.statusCode, 200, 'a bare array of mapping pairs is accepted');
+  const bareImportedBody = bareImported.json() as {
+    imported: number;
+    items: Array<Record<string, unknown>>;
+  };
+  assert.equal(bareImportedBody.imported, 1);
+  assert.equal(bareImportedBody.items[0]?.['siloCopyUrl'], 'https://fake.example/@bob/3');
+  assert.equal(bareImportedBody.items[0]?.['active'], true);
+  assert.deepEqual(importCalls.slice(-1), [bareBody]);
+
+  const zeroImported = await app.inject({
+    method: 'POST',
+    url: '/admin/api/syndication-mappings/imports',
+    headers: { ...authorization, 'content-type': 'application/json' },
+    payload: '[]',
+  });
+  assert.equal(zeroImported.statusCode, 200);
+  assert.deepEqual(zeroImported.json(), { imported: 0, items: [] });
+  assert.deepEqual(importCalls.slice(-1), [[]]);
+
   const unsupportedMedia = await app.inject({
     method: 'POST',
-    url: '/admin/api/mappings/import',
+    url: '/admin/api/syndication-mappings/imports',
     headers: { ...authorization, 'content-type': 'application/xml' },
     payload: '<mappings/>',
   });
@@ -619,11 +685,11 @@ test('the mappings page, mapping list and mapping import run through protected F
   assert.equal(unsupportedBody.code, 'FST_ERR_CTP_INVALID_MEDIA_TYPE');
   assert.equal(unsupportedBody.error, 'Unsupported Media Type');
   assert.equal(typeof unsupportedBody.message, 'string');
-  assert.equal(importCalls.length, 1, 'an unsupported media type never reaches the surface import');
+  assert.equal(importCalls.length, 3, 'an unsupported media type never reaches the surface import');
 
   const invalidJson = await app.inject({
     method: 'POST',
-    url: '/admin/api/mappings/import',
+    url: '/admin/api/syndication-mappings/imports',
     headers: { ...authorization, 'content-type': 'application/json' },
     payload: '{not json',
   });
@@ -641,18 +707,18 @@ test('the mappings page, mapping list and mapping import run through protected F
 
   const emptyJson = await app.inject({
     method: 'POST',
-    url: '/admin/api/mappings/import',
+    url: '/admin/api/syndication-mappings/imports',
     headers: { ...authorization, 'content-type': 'application/json' },
     payload: '',
   });
   assert.equal(emptyJson.statusCode, 400);
   const emptyJsonBody = emptyJson.json() as { code: string };
   assert.equal(emptyJsonBody.code, 'FST_ERR_CTP_EMPTY_JSON_BODY');
-  assert.equal(importCalls.length, 1, 'parser failures never reach the surface import');
+  assert.equal(importCalls.length, 3, 'parser failures never reach the surface import');
 
   const rejected = await app.inject({
     method: 'POST',
-    url: '/admin/api/mappings/import',
+    url: '/admin/api/syndication-mappings/imports',
     headers: { ...authorization, 'content-type': 'application/json' },
     payload: JSON.stringify({ reject: true }),
   });
@@ -662,8 +728,49 @@ test('the mappings page, mapping list and mapping import run through protected F
     error: 'Bad Request',
     message: 'mapping 1: ownSiteUrl must be an absolute http(s) URL: "mailto:alice@own.example"',
   });
-  assert.equal(importCalls.length, 2, 'the domain parser rejection came from the surface import');
+  assert.equal(importCalls.length, 4, 'the domain parser rejection came from the surface import');
 
+});
+
+test('the mapping import route enforces the 1 MiB request limit', async (t) => {
+  const { admin, importCalls } = adminStub();
+  const app = buildHttpApp({ pipeline: missingPages, admin });
+  t.after(() => app.close());
+  const limit = 1_048_576;
+  const json = '{"mappings":[]}';
+  const atLimit = ' '.repeat(limit - Buffer.byteLength(json)) + json;
+  assert.equal(Buffer.byteLength(atLimit), limit);
+
+  const accepted = await app.inject({
+    method: 'POST',
+    url: '/admin/api/syndication-mappings/imports',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    payload: atLimit,
+  });
+  assert.equal(accepted.statusCode, 200, 'a body of exactly the limit is parsed');
+  assert.deepEqual(accepted.json(), { imported: 0, items: [] });
+  assert.equal(importCalls.length, 1);
+
+  const overLimit = `${atLimit} `;
+  assert.equal(Buffer.byteLength(overLimit), limit + 1);
+  const rejected = await app.inject({
+    method: 'POST',
+    url: '/admin/api/syndication-mappings/imports',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    payload: overLimit,
+  });
+  assert.equal(rejected.statusCode, 413);
+  const rejectedBody = rejected.json() as {
+    statusCode: number;
+    code: string;
+    error: string;
+    message: string;
+  };
+  assert.equal(rejectedBody.statusCode, 413);
+  assert.equal(rejectedBody.code, 'FST_ERR_CTP_BODY_TOO_LARGE');
+  assert.equal(rejectedBody.error, 'Payload Too Large');
+  assert.equal(typeof rejectedBody.message, 'string');
+  assert.equal(importCalls.length, 1, 'an oversized body never reaches the surface import');
 });
 
 test('a prefixed administration root keeps its paths on the Fastify routes and cookie scope', async (t) => {
@@ -747,22 +854,31 @@ test('a prefixed administration root keeps its paths on the Fastify routes and c
     headers: { cookie },
   });
   assert.equal(mappingsPage.statusCode, 200);
-  assert.match(mappingsPage.body, /data-mapping-id="mapping-1"/);
+  assert.match(mappingsPage.body, /data-mappings-root/);
+  assert.match(mappingsPage.body, /<script type="module" src="\/luigi\/admin\/client\/mappings\.js"><\/script>/);
+  assert.equal(mappingsPage.body.includes('data-mapping-id'), false);
   assert.match(mappingsPage.body, /href="\/luigi\/admin\/mappings"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/luigi\/admin\/mappings"/);
   assert.equal(mappingsPage.body.includes('href="/admin'), false);
 
   const mappingList = await app.inject({
     method: 'GET',
-    url: '/luigi/admin/api/mappings',
+    url: '/luigi/admin/api/syndication-mappings',
     headers: { cookie },
   });
   assert.equal(mappingList.statusCode, 200);
-  assert.equal((mappingList.json() as { count: number }).count, 1);
-  assert.equal((mappingList.json() as { lastDiscoveryAt: string }).lastDiscoveryAt, discoveryRunAt.toISOString());
+  const mappingListBody = mappingList.json() as {
+    items: Array<Record<string, unknown>>;
+    activeCount: number;
+    lastDiscoveryAt: string;
+  };
+  assert.equal(mappingListBody.items.length, 1);
+  assert.equal(mappingListBody.items[0]?.['active'], true);
+  assert.equal(mappingListBody.activeCount, 1);
+  assert.equal(mappingListBody.lastDiscoveryAt, discoveryRunAt.toISOString());
 
   const imported = await app.inject({
     method: 'POST',
-    url: '/luigi/admin/api/mappings/import',
+    url: '/luigi/admin/api/syndication-mappings/imports',
     headers: { cookie, 'content-type': 'application/json' },
     payload: JSON.stringify({
       mappings: [{ siloCopyUrl: 'https://fake.example/@bob/3', ownSiteUrl: 'https://own.example/post/3' }],
@@ -791,10 +907,16 @@ test('a prefixed administration root keeps its paths on the Fastify routes and c
   assert.equal(unprefixedMappings.statusCode, 404);
   const unprefixedMappingList = await app.inject({
     method: 'GET',
-    url: '/admin/api/mappings',
+    url: '/admin/api/syndication-mappings',
     headers: { cookie },
   });
   assert.equal(unprefixedMappingList.statusCode, 404);
+  const removedPrefixedMappingList = await app.inject({
+    method: 'GET',
+    url: '/luigi/admin/api/mappings',
+    headers: { cookie },
+  });
+  assert.equal(removedPrefixedMappingList.statusCode, 404);
 });
 
 const AUTHOR_VIEW: AdminAuthorView = {
@@ -930,7 +1052,7 @@ test('an unexpected author failure returns only the generic 500 envelope and log
   }
 });
 
-test('the task routes enforce strict JSON force, first-value form force and surface task errors', async (t) => {
+test('the task run resource enforces strict JSON force, removes the old form and RPC routes and surfaces task errors', async (t) => {
   const { admin } = adminStub();
   const calls: Array<{ id: string; options: unknown }> = [];
   let failure: { statusCode: number; message: string } | undefined;
@@ -976,7 +1098,7 @@ test('the task routes enforce strict JSON force, first-value form force and surf
     });
 
   // No body and no content type is an ordinary run.
-  const noBody = await post('/admin/api/tasks/poll/run');
+  const noBody = await post('/admin/api/tasks/poll/runs');
   assert.equal(noBody.statusCode, 202);
   assert.deepEqual(Object.keys(noBody.json() as object), ['task']);
   const noBodyTask = (noBody.json() as { task: { id: string; running: boolean; nextCheckAt: string } }).task;
@@ -992,7 +1114,7 @@ test('the task routes enforce strict JSON force, first-value form force and surf
   ] as const) {
     const before = calls.length;
     const response = await post(
-      '/admin/api/tasks/poll/run',
+      '/admin/api/tasks/poll/runs',
       { 'content-type': 'application/json' },
       payload,
     );
@@ -1006,7 +1128,7 @@ test('the task routes enforce strict JSON force, first-value form force and surf
   const beforeRejected = calls.length;
   for (const payload of ['{"force":"true"}', '{"force":1}', '{"force":null}']) {
     const rejected = await post(
-      '/admin/api/tasks/poll/run',
+      '/admin/api/tasks/poll/runs',
       { 'content-type': 'application/json' },
       payload,
     );
@@ -1021,7 +1143,7 @@ test('the task routes enforce strict JSON force, first-value form force and surf
   // A surface task error keeps its public status and message in the standard envelope.
   failure = { statusCode: 400, message: 'scheduled task does not support force: poll' };
   const unsupported = await post(
-    '/admin/api/tasks/poll/run',
+    '/admin/api/tasks/poll/runs',
     { 'content-type': 'application/json' },
     '{"force":true}',
   );
@@ -1033,39 +1155,23 @@ test('the task routes enforce strict JSON force, first-value form force and surf
   });
   failure = undefined;
 
-  // Form checkbox spellings keep their meaning and the first submitted value wins.
-  for (const [payload, force] of [
-    ['force=on&force=false', true],
-    ['force=false&force=on', false],
-    ['force=TRUE', true],
-    ['force=0', false],
-    ['force=no', false],
-    ['force=off', false],
-    ['force=yes', true],
-    ['', false],
-    ['other=1', false],
+  // The old HTML form route and old RPC shape are gone without redirects.
+  const callsBeforeRemoved = calls.length;
+  for (const [url, payload] of [
+    ['/admin/tasks/poll/run', 'force=on'],
+    ['/admin/tasks/poll/run', ''],
+    ['/admin/api/tasks/poll/run', '{}'],
   ] as const) {
-    const before = calls.length;
-    const response = await post(
-      '/admin/tasks/poll/run',
-      { 'content-type': 'application/x-www-form-urlencoded' },
-      payload,
-    );
-    assert.equal(response.statusCode, 303, `force form body ${JSON.stringify(payload)}`);
-    assert.equal(response.headers.location, '/admin/tasks');
-    assert.equal(response.body, '');
-    assert.equal(calls.length, before + 1);
-    assert.deepEqual(calls.at(-1), { id: 'poll', options: { force } });
+    const removed = await post(url, { 'content-type': 'application/x-www-form-urlencoded' }, payload);
+    assert.equal(removed.statusCode, 404, `${url} is removed`);
+    assert.equal(removed.headers.location, undefined);
   }
-
-  // A form with no body and no content type is ordinary as well.
-  const formNoBody = await post('/admin/tasks/poll/run');
-  assert.equal(formNoBody.statusCode, 303);
-  assert.equal(formNoBody.headers.location, '/admin/tasks');
-  assert.deepEqual(calls.at(-1), { id: 'poll', options: { force: false } });
+  const removedNoBody = await post('/admin/tasks/poll/run');
+  assert.equal(removedNoBody.statusCode, 404);
+  assert.equal(calls.length, callsBeforeRemoved, 'removed routes never reach the task surface');
 
   failure = { statusCode: 404, message: 'no such scheduled task: nope' };
-  const unknown = await post('/admin/tasks/nope/run');
+  const unknown = await post('/admin/api/tasks/nope/runs');
   assert.equal(unknown.statusCode, 404);
   assert.deepEqual(unknown.json(), {
     statusCode: 404,
@@ -1073,7 +1179,7 @@ test('the task routes enforce strict JSON force, first-value form force and surf
     message: 'no such scheduled task: nope',
   });
   failure = { statusCode: 409, message: 'scheduled task is disabled: poll' };
-  const disabled = await post('/admin/tasks/poll/run');
+  const disabled = await post('/admin/api/tasks/poll/runs');
   assert.equal(disabled.statusCode, 409);
   assert.deepEqual(disabled.json(), {
     statusCode: 409,
@@ -1122,22 +1228,22 @@ test('unmatched administration paths answer the standard 404 without credentials
   // and oversized bodies all get the ordinary 401 without credentials.
   const anonymousRequests: readonly { url: string; headers: Record<string, string>; payload: string }[] = [
     {
-      url: '/admin/api/mappings/import',
+      url: '/admin/api/syndication-mappings/imports',
       headers: { 'content-type': 'application/json' },
       payload: '{not json',
     },
     {
-      url: '/admin/api/mappings/import',
+      url: '/admin/api/syndication-mappings/imports',
       headers: { 'content-type': 'application/json' },
       payload: '',
     },
     {
-      url: '/admin/api/mappings/import',
+      url: '/admin/api/syndication-mappings/imports',
       headers: { 'content-type': 'application/xml' },
       payload: '<mappings/>',
     },
     {
-      url: '/admin/api/mappings/import',
+      url: '/admin/api/syndication-mappings/imports',
       headers: { 'content-type': 'application/json' },
       payload: JSON.stringify({ mappings: [], padding: 'x'.repeat(1_048_576) }),
     },

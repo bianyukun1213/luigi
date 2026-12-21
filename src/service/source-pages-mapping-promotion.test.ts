@@ -58,7 +58,7 @@ test('the real admin mapping import route promotes a targetless interaction, del
   assert.ok(interaction !== undefined);
   assert.equal(await repository.findSourcePageByInteraction(interaction.id), undefined);
 
-  const route = `${started.base}/admin/api/mappings/import`;
+  const route = `${started.base}/admin/api/syndication-mappings/imports`;
   const payload = JSON.stringify({
     mappings: [{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }],
   });
