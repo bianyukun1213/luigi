@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { link, item, walkthrough } from '../fixtures/harness.ts';
-import { ScriptedTransport, settle } from '../fixtures/test-doubles.ts';
+import { CollectingLogger, ScriptedTransport, fields, settle } from '../fixtures/test-doubles.ts';
 import { sourcePageEtag } from '../core/source-page.ts';
 import {
   attributeOf,
@@ -55,6 +55,7 @@ test('GET /i/<opaqueId> serves the microformats2 page without a token, and its U
   const html = await response.text();
   const sourceUrl = `https://luigi.example/i/${page.opaqueId}`;
   assert.equal(response.headers.get('etag'), sourcePageEtag(html), 'the validator covers the styled bytes');
+  assert.equal(response.headers.get('cache-control'), 'no-cache');
   assert.deepEqual(
     elementsWithClass(html, 'u-like-of').map((anchor) => attributeOf(anchor, 'href')),
     ['https://own.example/post/1'],
@@ -114,13 +115,24 @@ test('source pages are also served under a configured public base path, while in
   assert.equal(internal.status, 200);
   assert.equal(await internal.text(), html);
 
-  assert.equal(
-    (await fetch(`http://127.0.0.1:${bound.port}/luigi/i/not-a-page`)).status,
-    404,
+  const prefixedHead = await fetch(`http://127.0.0.1:${bound.port}/luigi/i/${page.opaqueId}`, {
+    method: 'HEAD',
+  });
+  assert.equal(prefixedHead.status, 200);
+  assert.equal(prefixedHead.headers.get('etag'), sourcePageEtag(html));
+  assert.equal(await prefixedHead.text(), '');
+
+  await assertStandardNotFound(
+    await fetch(`http://127.0.0.1:${bound.port}/luigi/i/not-a-page`),
+    'a missing prefixed source page',
   );
-  assert.equal(
-    (await fetch(`http://127.0.0.1:${bound.port}/luigi/i/${page.opaqueId}/extra`)).status,
-    404,
+  await assertStandardNotFound(
+    await fetch(`http://127.0.0.1:${bound.port}/luigi/i/%E0%A4%A`),
+    'a malformed prefixed source id',
+  );
+  await assertStandardNotFound(
+    await fetch(`http://127.0.0.1:${bound.port}/luigi/i/${page.opaqueId}/extra`),
+    'a deeper prefixed source path',
   );
 });
 
@@ -368,9 +380,22 @@ test('a conditional request with a matching validator returns 304, and an edit o
   assert.equal(matching.status, 304);
   assert.equal(await matching.text(), '', 'not-modified carries no body');
   assert.equal(matching.headers.get('etag'), etag);
+  assert.equal(matching.headers.get('cache-control'), 'no-cache');
 
   const weak = await fetch(url, { headers: { 'if-none-match': `W/${etag}` } });
   assert.equal(weak.status, 304, 'If-None-Match uses weak comparison');
+
+  const listed = await fetch(url, {
+    headers: { 'if-none-match': `"another-validator", ${etag}, "a-third"` },
+  });
+  assert.equal(listed.status, 304, 'one matching tag in a list is enough');
+  assert.equal(listed.headers.get('etag'), etag);
+  assert.equal(listed.headers.get('cache-control'), 'no-cache');
+
+  const wildcard = await fetch(url, { headers: { 'if-none-match': '*' } });
+  assert.equal(wildcard.status, 304, 'a wildcard matches an existing page');
+  assert.equal(wildcard.headers.get('etag'), etag);
+  assert.equal(wildcard.headers.get('cache-control'), 'no-cache');
 
   const mismatched = await fetch(url, { headers: { 'if-none-match': '"not-the-validator"' } });
   assert.equal(mismatched.status, 200);
@@ -538,4 +563,99 @@ test('a live page and its tombstone keep their statuses and validators over thei
   assert.equal(hasElementWithClass(errorHtml, 'h-entry'), true);
   await settle();
   assert.equal((await w.repo.getSourcePage(page.id))?.state, 'live');
+});
+
+/** A Fastify-native JSON 404: status, error label and message with no Allow. */
+async function assertStandardNotFound(response: Response, what: string): Promise<void> {
+  assert.equal(response.status, 404, what);
+  assert.equal(response.headers.get('allow'), null, `${what}: no Allow header`);
+  assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+  const body = (await response.json()) as {
+    statusCode?: unknown;
+    error?: unknown;
+    message?: unknown;
+  };
+  assert.equal(body.statusCode, 404, what);
+  assert.equal(body.error, 'Not Found', what);
+  assert.equal(typeof body.message, 'string', what);
+  assert.match(String(body.message), /not found/i, what);
+  assert.equal(Object.hasOwn(body, 'code'), false, `${what}: a missing route is not a framework error`);
+}
+
+test('unknown paths, unsupported source methods and invalid ids use the standard JSON 404 without an Allow header', async (t) => {
+  const w = await walkthrough({
+    items: [
+      item({
+        id: 'like-1',
+        classified: 'like-of',
+        links: [link('https://own.example/post/1')],
+      }),
+    ],
+  });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+
+  const server = new LuigiHttpServer({ pipeline: w.pipeline, host: '127.0.0.1', port: 0 });
+  t.after(() => server.close());
+  const bound = await server.start();
+  const base = `http://127.0.0.1:${bound.port}`;
+
+  await assertStandardNotFound(await fetch(`${base}/no-such-path`), 'an unknown path');
+  await assertStandardNotFound(await fetch(`${base}/i/not-a-page`), 'a missing source page');
+  await assertStandardNotFound(await fetch(`${base}/i/%E0%A4%A`), 'a malformed source id');
+  await assertStandardNotFound(await fetch(`${base}/i/${page.opaqueId}/extra`), 'a deeper source path');
+  await assertStandardNotFound(await fetch(`${base}/i/`), 'an empty source id');
+  await assertStandardNotFound(
+    await fetch(`${base}/i/a%2Fb`),
+    'a source id that decodes to a slash',
+  );
+
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+    await assertStandardNotFound(
+      await fetch(`${base}/i/${page.opaqueId}`, { method }),
+      `${method} on a source page`,
+    );
+  }
+
+  const live = await fetch(`${base}/i/${page.opaqueId}`);
+  assert.equal(live.status, 200, 'the valid source route keeps working beside the misses');
+  assert.equal(live.headers.get('allow'), null);
+});
+
+test('an unexpected source-page failure returns a generic standard 500 and logs the full error once', async (t) => {
+  const logger = new CollectingLogger();
+  const secret = 'database password leaked in an exception';
+  const server = new LuigiHttpServer({
+    pipeline: {
+      async renderSourcePage() {
+        throw new Error(secret);
+      },
+    },
+    host: '127.0.0.1',
+    port: 0,
+    logger,
+  });
+  t.after(() => server.close());
+  const bound = await server.start();
+
+  const response = await fetch(`http://127.0.0.1:${bound.port}/i/any-page`);
+  assert.equal(response.status, 500);
+  assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+  const text = await response.text();
+  assert.equal(text.includes(secret), false, 'the unexpected error message never reaches the client');
+  assert.deepEqual(JSON.parse(text), {
+    statusCode: 500,
+    error: 'Internal Server Error',
+    message: 'internal server error',
+  });
+
+  const failures = logger.entries.filter((entry) => entry.message === 'http request failed');
+  assert.equal(failures.length, 1, 'the full failure is logged once');
+  const failure = failures[0];
+  assert.ok(failure !== undefined);
+  assert.equal(failure.level, 'error');
+  const logged = String(fields(failure)['error']);
+  assert.ok(logged.includes(secret), 'the log holds the actual error detail');
+  assert.ok(logged.includes('Error'), 'the log holds the error type');
 });
