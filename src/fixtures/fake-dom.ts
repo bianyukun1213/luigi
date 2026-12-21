@@ -54,7 +54,7 @@ export class FakeElementNode {
   readonly tagName: string;
   readonly attributes = new Map<string, string>();
   readonly childNodes: FakeNode[] = [];
-  readonly listeners = new Map<string, Array<(event: FakeDomEvent) => void>>();
+  readonly listeners = new Map<string, Array<(event: FakeDomEvent) => unknown>>();
   parentNode: FakeElementNode | null = null;
   checked = false;
 
@@ -184,8 +184,13 @@ export class FakeElementNode {
     return !dispatched.defaultPrevented;
   }
 
-  click(): void {
-    this.dispatchEvent({ type: 'click' });
+  /** Dispatch a click and await every listener's returned thenable. */
+  async click(): Promise<void> {
+    const event = new FakeDomEvent('click');
+    event.target = this;
+    for (const listener of [...(this.listeners.get('click') ?? [])]) {
+      await listener(event);
+    }
   }
 
   closest(selector: string): FakeElementNode | null {

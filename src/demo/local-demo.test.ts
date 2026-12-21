@@ -42,8 +42,11 @@ test('the local demo connects, polls, serves, delivers, and shows the result in 
   assert.ok(result.accountsPageHtml.includes('data-accounts-root'));
   assert.ok(result.accountsPageHtml.includes('/client/accounts.js'));
   assert.equal(result.accountsPageHtml.includes(result.identity), false);
-  assert.ok(result.interactionPageHtml.includes(result.targetUrl));
-  assert.match(result.interactionPageHtml, /sent/i);
+  assert.match(result.interactionPageHtml, /data-interaction-detail-root/);
+  assert.equal(
+    result.interactionResource.targets.find((target) => target.targetUrl === result.targetUrl)?.state,
+    'sent',
+  );
 
   const messages = result.logEntries.map((entry) => entry.message);
   for (const expected of [

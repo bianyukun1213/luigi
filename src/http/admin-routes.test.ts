@@ -206,7 +206,7 @@ function adminStub(
       return (
         resendOutcomes[id] ?? {
           kind: 'resent',
-          location: `${adminRoot}/interactions/${interactionRecord.id}`,
+          target: interactionTarget,
         }
       );
     },
@@ -374,6 +374,7 @@ test('native admin client modules are served under the admin root behind admin a
     '/admin/client/own-sites.js',
     '/admin/client/mappings.js',
     '/admin/client/shared.js',
+    '/admin/client/interactions.js',
   ]) {
     const anonymous = await app.inject({ method: 'GET', url: path });
     assert.equal(anonymous.statusCode, 401, `${path} needs a credential`);
@@ -406,6 +407,16 @@ test('native admin client modules are served under the admin root behind admin a
   });
   assert.match(ownSites.body, /from '\.\/shared\.js'/);
   assert.match(ownSites.body, /\/api\/own-sites/);
+
+  const interactions = await app.inject({
+    method: 'GET',
+    url: '/admin/client/interactions.js',
+    headers: authorization,
+  });
+  assert.match(interactions.body, /from '\.\/shared\.js'/);
+  assert.match(interactions.body, /\/api\/interactions/);
+  assert.match(interactions.body, /\/resends/);
+  assert.equal(/\.innerHTML\s*=/.test(interactions.body), false);
 
   const mappings = await app.inject({
     method: 'GET',
@@ -906,171 +917,6 @@ test('a prefixed administration root keeps its paths on the Fastify routes and c
     headers: { cookie },
   });
   assert.equal(removedPrefixedMappingList.statusCode, 404);
-});
-
-test('the interactions list, detail and resend are protected Fastify routes with standard errors', async (t) => {
-  const { admin, interactionScopes, interactionIds, resendIds } = adminStub(
-    ADMIN_ROOT,
-    {
-      'skipped-target': {
-        kind: 'not-resendable',
-        message:
-          'target skipped-target is skipped; only failed, errored, or sent targets can be resent',
-      },
-      'missing-target': { kind: 'not-found' },
-    },
-  );
-  const app = buildHttpApp({ pipeline: missingPages, admin });
-  t.after(() => app.close());
-  const auth = { authorization: `Bearer ${TOKEN}` };
-
-  for (const path of [
-    '/admin/interactions',
-    `/admin/interactions/${interactionRecord.id}`,
-    '/admin/targets/target-1/resend',
-  ]) {
-    const method = path.endsWith('/resend') ? 'POST' : 'GET';
-    const response = await app.inject({ method, url: path });
-    assert.equal(response.statusCode, 401, `${method} ${path} needs a credential`);
-  }
-  assert.deepEqual(interactionScopes, []);
-  assert.deepEqual(interactionIds, []);
-  assert.deepEqual(resendIds, []);
-
-  const list = await app.inject({ method: 'GET', url: '/admin/interactions', headers: auth });
-  assert.equal(list.statusCode, 200);
-  assert.match(list.headers['content-type'] ?? '', /^text\/html; charset=utf-8$/);
-  assert.match(list.body, /data-interaction-id="interaction-1"/);
-  assert.match(list.body, /href="\/admin\/interactions\/interaction-1"/);
-  assert.match(list.body, /data-silo-item-id="examined-1"/);
-  assert.match(list.body, /aria-label="Interaction scope"/);
-  assert.deepEqual(interactionScopes, ['default']);
-
-  await app.inject({ method: 'GET', url: '/admin/interactions?scope=all', headers: auth });
-  assert.equal(interactionScopes.at(-1), 'all');
-  for (const query of [
-    'scope=all&scope=all',
-    'scope=all&scope=default',
-    'scope=ALL',
-    'scope=',
-    'scope=default',
-    'scope%5B%5D=all',
-    'scope%5B0%5D=all',
-  ]) {
-    const response = await app.inject({
-      method: 'GET',
-      url: `/admin/interactions?${query}`,
-      headers: auth,
-    });
-    assert.equal(response.statusCode, 200, query);
-    assert.equal(interactionScopes.at(-1), 'default', `${query} falls back to the default scope`);
-  }
-
-  const detail = await app.inject({
-    method: 'GET',
-    url: `/admin/interactions/${interactionRecord.id}`,
-    headers: auth,
-  });
-  assert.equal(detail.statusCode, 200);
-  assert.match(detail.body, /data-target-id="target-1"/);
-  assert.match(detail.body, /action="\/admin\/targets\/target-1\/resend"/);
-  assert.deepEqual(interactionIds, [interactionRecord.id]);
-
-  const missingInteraction = await app.inject({
-    method: 'GET',
-    url: '/admin/interactions/missing-interaction',
-    headers: auth,
-  });
-  assert.equal(missingInteraction.statusCode, 404);
-  assert.deepEqual(missingInteraction.json(), {
-    statusCode: 404,
-    error: 'Not Found',
-    message: 'no such interaction: missing-interaction',
-  });
-
-  const resent = await app.inject({
-    method: 'POST',
-    url: '/admin/targets/target-1/resend',
-    headers: auth,
-  });
-  assert.equal(resent.statusCode, 303);
-  assert.equal(resent.headers.location, `/admin/interactions/${interactionRecord.id}`);
-  assert.equal(resent.body, '');
-
-  const notResendable = await app.inject({
-    method: 'POST',
-    url: '/admin/targets/skipped-target/resend',
-    headers: auth,
-  });
-  assert.equal(notResendable.statusCode, 409);
-  assert.deepEqual(notResendable.json(), {
-    statusCode: 409,
-    error: 'Conflict',
-    message:
-      'target skipped-target is skipped; only failed, errored, or sent targets can be resent',
-  });
-
-  const missingTarget = await app.inject({
-    method: 'POST',
-    url: '/admin/targets/missing-target/resend',
-    headers: auth,
-  });
-  assert.equal(missingTarget.statusCode, 404);
-  assert.deepEqual(missingTarget.json(), {
-    statusCode: 404,
-    error: 'Not Found',
-    message: 'no such target: missing-target',
-  });
-
-  const unsupportedMethod = await app.inject({
-    method: 'GET',
-    url: '/admin/targets/target-1/resend',
-    headers: auth,
-  });
-  assert.equal(unsupportedMethod.statusCode, 404);
-  assert.deepEqual(unsupportedMethod.json(), {
-    statusCode: 404,
-    error: 'Not Found',
-    message: 'Route GET:/admin/targets/target-1/resend not found',
-  });
-  assert.deepEqual(resendIds, ['target-1', 'skipped-target', 'missing-target']);
-});
-
-test('prefixed interaction pages and resend actions keep the configured administration root', async (t) => {
-  const { admin, interactionScopes } = adminStub('/luigi/admin');
-  const app = buildHttpApp({ pipeline: missingPages, admin, basePath: '/luigi/' });
-  t.after(() => app.close());
-  const auth = { authorization: `Bearer ${TOKEN}` };
-
-  const list = await app.inject({ method: 'GET', url: '/luigi/admin/interactions?scope=all', headers: auth });
-  assert.equal(list.statusCode, 200);
-  assert.match(list.body, /href="\/luigi\/admin\/interactions"/);
-  assert.match(list.body, /href="\/luigi\/admin\/interactions\?scope=all"/);
-  assert.equal(list.body.includes('href="/admin'), false);
-  assert.equal(interactionScopes.at(-1), 'all');
-
-  const detail = await app.inject({
-    method: 'GET',
-    url: `/luigi/admin/interactions/${interactionRecord.id}`,
-    headers: auth,
-  });
-  assert.equal(detail.statusCode, 200);
-  assert.match(detail.body, /action="\/luigi\/admin\/targets\/target-1\/resend"/);
-
-  const resent = await app.inject({
-    method: 'POST',
-    url: '/luigi/admin/targets/target-1/resend',
-    headers: auth,
-  });
-  assert.equal(resent.statusCode, 303);
-  assert.equal(resent.headers.location, `/luigi/admin/interactions/${interactionRecord.id}`);
-
-  const unprefixed = await app.inject({
-    method: 'GET',
-    url: '/admin/interactions',
-    headers: auth,
-  });
-  assert.equal(unprefixed.statusCode, 404);
 });
 
 const AUTHOR_VIEW: AdminAuthorView = {

@@ -1,14 +1,25 @@
 import type { FastifyInstance } from 'fastify';
 
 import { AdminHttpError } from '../errors.ts';
-import { renderInteractionPage, renderInteractionsPage } from '../views/interactions.ts';
+import {
+  examinedInteractionResource,
+  interactionDetailResource,
+  interactionSummaryResource,
+  targetResource,
+} from '../views/interactions.ts';
 import type { InteractionScope } from '../views/interactions.ts';
+import {
+  renderInteractionDetailShell,
+  renderInteractionsShell,
+} from '../views/interactions-shell.ts';
 import type { AdminRouteContext } from './context.ts';
 
 /**
- * The Interactions family: the interaction list, one interaction's detail and
- * the resend form POST. Domain data and resend staging stay on the
- * administration surface.
+ * The Interactions family (ticket 49): the Eta page shells, the RESTful
+ * interaction resources and the target resend subresource.
+ *
+ * Domain data and the resend state gate stay on the administration surface;
+ * this module owns request validation and resource serialization.
  */
 export function registerInteractionsRoutes(
   plugin: FastifyInstance,
@@ -16,45 +27,65 @@ export function registerInteractionsRoutes(
 ): void {
   const { admin, adminRoot } = context;
 
-  plugin.get('/interactions', async (request, reply) => {
+  plugin.get('/interactions', async (_request, reply) =>
+    reply.type('text/html; charset=utf-8').send(renderInteractionsShell(adminRoot)),
+  );
+
+  plugin.get<{ Params: { id: string } }>('/interactions/:id', async (_request, reply) =>
+    reply.type('text/html; charset=utf-8').send(renderInteractionDetailShell(adminRoot)),
+  );
+
+  plugin.get('/api/interactions', async (request) => {
     const scope = interactionScope(request.query);
-    const [interactions, examined] = await Promise.all([
-      admin.listInteractionViews(scope),
-      admin.listExaminedViews(),
-    ]);
-    return reply
-      .type('text/html; charset=utf-8')
-      .send(renderInteractionsPage(interactions, examined, adminRoot, scope));
+    const views = await admin.listInteractionViews(scope);
+    return { items: views.map(interactionSummaryResource), scope };
   });
 
-  plugin.get<{ Params: { id: string } }>('/interactions/:id', async (request, reply) => {
-    const view = await admin.getInteractionView(request.params.id);
-    if (view === undefined) {
-      throw new AdminHttpError(404, `no such interaction: ${request.params.id}`);
-    }
-    return reply
-      .type('text/html; charset=utf-8')
-      .send(renderInteractionPage(view, adminRoot));
-  });
+  plugin.get<{ Params: { interactionId: string } }>(
+    '/api/interactions/:interactionId',
+    async (request) => {
+      const view = await admin.getInteractionView(request.params.interactionId);
+      if (view === undefined) {
+        throw new AdminHttpError(404, `no such interaction: ${request.params.interactionId}`);
+      }
+      return interactionDetailResource(view);
+    },
+  );
 
-  plugin.post<{ Params: { id: string } }>('/targets/:id/resend', async (request, reply) => {
-    const outcome = await admin.resendTarget(request.params.id);
-    if (outcome.kind === 'not-found') {
-      throw new AdminHttpError(404, `no such target: ${request.params.id}`);
-    }
-    if (outcome.kind === 'not-resendable') {
-      throw new AdminHttpError(409, outcome.message);
-    }
-    return reply.redirect(outcome.location, 303);
-  });
+  plugin.get('/api/examined-interactions', async () => ({
+    items: (await admin.listExaminedViews()).map(examinedInteractionResource),
+  }));
+
+  plugin.post<{ Params: { targetId: string } }>(
+    '/api/targets/:targetId/resends',
+    async (request) => {
+      const outcome = await admin.resendTarget(request.params.targetId);
+      if (outcome.kind === 'not-found') {
+        throw new AdminHttpError(404, `no such target: ${request.params.targetId}`);
+      }
+      if (outcome.kind === 'not-resendable') {
+        throw new AdminHttpError(409, outcome.message);
+      }
+      return targetResource(outcome.target);
+    },
+  );
 }
 
 /**
- * `all` applies only to exactly one plain query value equal to `all`. Repeated
- * keys arrive as arrays, and any other shape falls back to the default scope.
+ * The list scope: absent means the default own-site-interactions scope. Any
+ * present value other than the two exact strings (including repeated keys and
+ * array-shaped values Fastify parses) is a public 400.
  */
 function interactionScope(query: unknown): InteractionScope {
   if (typeof query !== 'object' || query === null) return 'default';
-  const scope = (query as Record<string, unknown>)['scope'];
-  return scope === 'all' ? 'all' : 'default';
+  const values = query as Record<string, unknown>;
+  for (const key of Object.keys(values)) {
+    if (key !== 'scope') {
+      throw new AdminHttpError(400, 'scope must be "default" or "all"');
+    }
+  }
+  const scope = values['scope'];
+  if (scope === undefined) return 'default';
+  if (scope === 'default' || scope === 'all') return scope;
+  throw new AdminHttpError(400, 'scope must be "default" or "all"');
 }

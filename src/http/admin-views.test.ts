@@ -104,6 +104,13 @@ async function viewHtml(base: string, path: string, cookie: string): Promise<str
   return response.text();
 }
 
+async function viewJson(base: string, path: string, cookie: string): Promise<Record<string, unknown>> {
+  const response = await fetch(`${base}${path}`, { headers: { cookie } });
+  assert.equal(response.status, 200, `${path} is served with the cookie`);
+  assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+  return (await response.json()) as Record<string, unknown>;
+}
+
 interface TabLink {
   readonly label: string;
   readonly href: string;
@@ -261,37 +268,46 @@ test('Interactions keeps the interaction list and examined window, and Mappings 
   await w.repo.recordDiscoveryRun(discoveryAt);
 
   const interactions = await viewHtml(base, '/admin/interactions', cookie);
-  assert.ok(interactions.includes('data-interaction-id'), 'the interaction list is rendered');
-  assert.ok(
-    interactions.includes(`href="/admin/interactions/${interaction.id}"`),
-    'the interaction list links to the detail view',
-  );
-  assert.ok(
-    elementsOfTag(interactions, 'h2').some(
-      (heading) => textOf(heading).trim() === 'Examined without a Webmention',
-    ),
-    'the examined window has its heading',
-  );
-  assert.ok(interactions.includes('private-1'), 'the examined window is rendered');
+  assert.match(interactions, /data-interactions-root/, 'the interaction page is a client shell');
+  assert.match(interactions, /src="\/admin\/client\/interactions\.js"/);
+  assert.equal(interactions.includes('data-interaction-id'), false, 'the shell bakes no rows');
+  assert.equal(interactions.includes('private-1'), false, 'the shell bakes no examined data');
   assert.equal(interactions.includes('mappings-summary'), false, 'no mappings summary on Interactions');
   assert.equal(interactions.includes('Last discovery run'), false);
 
-  const detail = await viewHtml(base, `/admin/interactions/${interaction.id}`, cookie);
+  const list = await viewJson(base, '/admin/api/interactions?scope=all', cookie);
+  const items = list['items'] as readonly { readonly id: string }[];
+  assert.ok(Array.isArray(items));
   assert.ok(
-    elementsOfTag(detail, 'h1').some((heading) => textOf(heading).startsWith('Interaction ')),
+    items.some((row) => row.id === interaction.id),
+    'the all-scope collection includes the interaction',
   );
-  assert.ok(detail.includes('like-1'));
+  const defaultList = await viewJson(base, '/admin/api/interactions', cookie);
   assert.ok(
-    elementsOfTag(detail, 'dt').some((term) => textOf(term).trim() === 'Silo permalink'),
-    'the interaction detail labels the silo address as Silo permalink',
+    (defaultList['items'] as readonly { readonly id: string }[]).some((row) => row.id === interaction.id),
+    'the default collection includes the target-bearing interaction',
   );
+  const examined = await viewJson(base, '/admin/api/examined-interactions', cookie);
+  const examinedItems = examined['items'] as readonly { readonly siloItemId: string; readonly reason: string }[];
   assert.ok(
-    elementsOfTag(detail, 'code').some(
-      (code) => textOf(code).trim() === 'https://fake.example/@bob/1',
+    examinedItems.some(
+      (row) => row.siloItemId === 'private-1' && row.reason === 'not public on the silo',
     ),
-    'the interaction detail labels the silo address as Silo permalink',
+    'the examined collection keeps the refused observation',
   );
-  assert.equal(detail.includes('Silo URL'), false);
+
+  const detailShell = await viewHtml(base, `/admin/interactions/${interaction.id}`, cookie);
+  assert.match(detailShell, /data-interaction-detail-root/, 'the detail page is a client shell');
+  assert.match(detailShell, /src="\/admin\/client\/interactions\.js"/);
+  assert.equal(detailShell.includes('like-1'), false, 'the detail shell bakes no interaction data');
+  const detail = await viewJson(base, `/admin/api/interactions/${interaction.id}`, cookie);
+  assert.equal(detail['id'], interaction.id);
+  assert.equal(detail['type'], 'like-of');
+  assert.equal(detail['siloItemId'], 'like-1');
+  assert.equal(detail['siloPermalink'], 'https://fake.example/@bob/1');
+  assert.ok(detail['sourcePage'] !== null && detail['sourcePage'] !== undefined);
+  assert.ok(Array.isArray(detail['targets']));
+  assert.equal('Silo URL' in detail, false);
 
   const mappings = await viewHtml(base, '/admin/mappings', cookie);
   assertTabHeader(mappings, 'Mappings');
@@ -460,7 +476,7 @@ test('rendered admin pages contain no token and load only the shared inline scri
     assert.match(script, /Intl\.DateTimeFormat/, `${path} formats times in the browser`);
     assert.equal(script.includes(ADMIN_TOKEN), false, `${path} keeps the token out of the script`);
     sharedScripts.add(script);
-    const expectedModule =
+    const expectedModule: string | undefined =
       path === '/admin/own-sites'
         ? '/admin/client/own-sites.js'
         : path === '/admin/mappings'
@@ -469,7 +485,11 @@ test('rendered admin pages contain no token and load only the shared inline scri
             ? '/admin/client/tasks.js'
             : path === '/admin'
               ? '/admin/client/accounts.js'
-              : undefined;
+              : path === '/admin/interactions' ||
+                  path === '/admin/interactions?scope=all' ||
+                  path === `/admin/interactions/${encodeURIComponent(interaction.id)}`
+                ? '/admin/client/interactions.js'
+                : undefined;
     if (expectedModule !== undefined) {
       assert.equal(moduleScripts.length, 1, `${path} loads its native client module`);
       assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'type'), 'module');

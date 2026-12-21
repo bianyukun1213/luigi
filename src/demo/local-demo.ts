@@ -76,6 +76,13 @@ export interface LocalDemoResult {
   readonly adminLink: string;
   readonly accountsPageHtml: string;
   readonly interactionPageHtml: string;
+  readonly interactionResource: {
+    readonly id: string;
+    readonly targets: readonly {
+      readonly targetUrl: string;
+      readonly state: string;
+    }[];
+  };
   readonly target: TargetRecord;
   readonly received: readonly ReceivedWebmention[];
   readonly connectOutput: string;
@@ -471,10 +478,20 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
       headers: { cookie },
     });
     const interactionPageHtml = await interactionResponse.text();
+    const interactionResourceResponse = await fetch(
+      `${service.localUrl}${adminRoot}/api/interactions/${encodeURIComponent(interaction.id)}`,
+      { headers: { cookie } },
+    );
+    const interactionResource =
+      (await interactionResourceResponse.json()) as LocalDemoResult['interactionResource'];
+    const delivered = interactionResource.targets.find(
+      (entry) => entry.targetUrl === targetUrl && entry.state === 'sent',
+    );
     if (
       interactionResponse.status !== 200 ||
-      !interactionPageHtml.includes(targetUrl) ||
-      !/sent/i.test(interactionPageHtml)
+      !interactionPageHtml.includes('data-interaction-detail-root') ||
+      interactionResourceResponse.status !== 200 ||
+      delivered === undefined
     ) {
       throw new Error('the demo admin interaction page did not show the delivered target');
     }
@@ -497,6 +514,7 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
       adminLink,
       accountsPageHtml,
       interactionPageHtml,
+      interactionResource,
       target,
       received: [...receiver.received],
       connectOutput,

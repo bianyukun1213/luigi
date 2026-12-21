@@ -66,11 +66,16 @@ test('a targetless poll stores the interaction with no page, public URL or deliv
   assert.deepEqual(await repository.listPendingDeliveryTargets(), []);
   assert.equal((await fetch(`${started.base}/i/opaque-1`)).status, 404, 'no public URL exists before the first target');
 
-  const detail = await fetch(`${started.base}/admin/interactions/${encodeURIComponent(interaction.id)}`, {
+  const detail = await fetch(`${started.base}/admin/api/interactions/${encodeURIComponent(interaction.id)}`, {
     headers: { cookie: started.cookie },
   });
   assert.equal(detail.status, 200);
-  assert.match(await detail.text(), /No source page has been minted for this item\./);
+  const detailResource = (await detail.json()) as {
+    readonly sourcePage: unknown;
+    readonly targets: readonly unknown[];
+  };
+  assert.equal(detailResource.sourcePage, null);
+  assert.deepEqual(detailResource.targets, []);
 
   const authors = await fetch(`${started.base}/admin/api/authors`, { headers: authHeaders() });
   assert.equal(authors.status, 200);
