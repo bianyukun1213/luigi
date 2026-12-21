@@ -37,9 +37,12 @@ export {
 export type { AdminTaskView } from './admin/views/tasks.ts';
 
 /**
- * The server-rendered administration views under the configured admin root.
+ * Public compatibility facade for the server-rendered administration views
+ * under the configured admin root.
  *
- * Every protected family now renders through its own Eta-backed module under
- * `admin/views`. This module stays as the historical import facade and keeps
- * the shared format/tab exports that existing callers use.
+ * ADR-0034 keeps the existing exported pure view functions as thin wrappers
+ * over the shared renderer, so callers and focused tests keep addressing the
+ * same Eta templates through this module. Production modules import the
+ * family modules under `admin/views` directly; these re-exports remain the
+ * supported historical import surface for callers and template-loading tests.
  */

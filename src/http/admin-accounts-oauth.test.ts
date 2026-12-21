@@ -32,6 +32,7 @@ import type { SiloAccountRecord } from '../repository/interface.ts';
 
 const TOKEN = 'management-secret';
 const AUTH = { authorization: `Bearer ${TOKEN}` };
+const OAUTH_COMPLETION_FAILED = 'the authorization flow could not be completed';
 
 interface AccountsFixture {
   readonly w: Walkthrough;
@@ -396,6 +397,101 @@ test('OAuth redirect JSON routes validate strictly and keep Luigi public message
   assert.equal(statusHead.headers.get('content-type'), 'application/json; charset=utf-8');
   assert.equal(await statusHead.text(), '');
 });
+
+for (const stage of ['exchange', 'connect'] as const) {
+  test(`an unexpected OAuth ${stage} failure returns a generic 500, fails the flow safely and logs the full error once`, async (t) => {
+    const internalMessage = `${stage} failed: internal upstream detail with a secret-looking value`;
+    const redirect = identityExtension({
+      id: 'oauth',
+      flow: {
+        kind: 'redirect',
+        startUrl: 'https://auth.example/authorize',
+        scopes: ['read:accounts'],
+      },
+    });
+    const failing: FakeExtension =
+      stage === 'exchange'
+        ? {
+            ...redirect,
+            async exchangeAuthorizationCode() {
+              throw new Error(internalMessage);
+            },
+          }
+        : {
+            ...redirect,
+            async deriveIdentity() {
+              // A thrown object carrying a 4xx statusCode is still an
+              // unexpected completion failure and must not choose the public
+              // error policy or reveal its message.
+              throw Object.assign(new Error(internalMessage), { statusCode: 403 });
+            },
+          };
+    const fixture = await accountsFixture(t, { extraExtensions: [failing] });
+    const { origin, adminRoot, w } = fixture;
+    const url = (path: string): string => `${origin}${adminRoot}${path}`;
+
+    const started = await fetch(url('/api/connect/redirect'), {
+      method: 'POST',
+      headers: { ...AUTH, 'content-type': 'application/json' },
+      body: JSON.stringify({ extensionId: 'oauth' }),
+    });
+    assert.equal(started.status, 200);
+    const flow = (await started.json()) as { flowId: string; state: string };
+    const wakesBefore = fixture.wakeCount();
+
+    const callback = await fetch(
+      url(`/oauth/callback?state=${encodeURIComponent(flow.state)}&code=callback-code`),
+    );
+    assert.equal(callback.status, 500);
+    assert.match(callback.headers.get('content-type') ?? '', /^application\/json/);
+    const callbackText = await callback.text();
+    assert.equal(
+      callbackText.includes(internalMessage),
+      false,
+      'the public callback response does not reveal the internal failure',
+    );
+    assert.deepEqual(JSON.parse(callbackText), {
+      statusCode: 500,
+      error: 'Internal Server Error',
+      message: 'internal server error',
+    });
+
+    const statusResponse = await fetch(
+      url(`/api/connect/redirect/${encodeURIComponent(flow.flowId)}`),
+      { headers: AUTH },
+    );
+    assert.equal(statusResponse.status, 200);
+    const statusText = await statusResponse.text();
+    assert.equal(
+      statusText.includes(internalMessage),
+      false,
+      'the flow status keeps only the generic public failure',
+    );
+    assert.deepEqual(JSON.parse(statusText), {
+      flowId: flow.flowId,
+      status: 'failed',
+      error: OAUTH_COMPLETION_FAILED,
+    });
+
+    const failureLogs = w.logger.entries.filter(
+      (entry) => entry.message === 'http request failed',
+    );
+    assert.equal(failureLogs.length, 1, 'the central handler logs the unexpected failure once');
+    assert.equal(failureLogs[0]?.level, 'error');
+    assert.ok(
+      JSON.stringify(failureLogs[0]).includes(internalMessage),
+      'the one error log carries the full failure',
+    );
+    assert.equal(
+      w.logger.entries.filter((entry) =>
+        JSON.stringify(entry).includes(internalMessage),
+      ).length,
+      1,
+      'no second warning logs the internal failure',
+    );
+    assert.equal(fixture.wakeCount(), wakesBefore, 'a failed completion wakes no account work');
+  });
+}
 
 for (const basePath of [undefined, '/luigi'] as const) {
   const deployment = basePath === undefined ? 'root deployment' : 'prefixed deployment';

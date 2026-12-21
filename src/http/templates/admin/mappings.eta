@@ -1,7 +1,7 @@
 <% layout('layout') %>
 <h1>Syndication mappings</h1>
 <p class="intro">Each mapping pairs a silo copy with the own-site post it syndicates. The crawler maintains the discovered claims on its own schedule; a manual import stays active alongside them.</p>
-<p class="mappings-summary">Mappings: <span class="mapping-count"><%= it.totalCount %></span> total, <span class="active-mapping-count"><%= it.activeCount %></span> active. Last discovery run: <% if (it.lastDiscovery.kind === 'time') { %><time datetime="<%= it.lastDiscovery.iso %>"><%= it.lastDiscovery.iso %></time><% } else { %><span class="never"><%= it.lastDiscovery.text %></span><% } %>.</p>
+<p class="mappings-summary">Mappings: <span class="mapping-count"><%= it.totalCount %></span> total, <span class="active-mapping-count"><%= it.activeCount %></span> active. Last discovery run: <%~ include('partials/timestamp', { timestamp: it.lastDiscovery }) %>.</p>
 <table class="mappings">
 <thead><tr><th>Own-site post</th><th>Silo copy</th><th>State</th><th>Manual claim</th><th>Discovered claim</th><th>Updated</th></tr></thead>
 <tbody>
@@ -12,7 +12,7 @@
 <td class="mapping-state"><%= mapping.active ? 'active' : 'inactive' %></td>
 <td class="manual-claim"><%= mapping.manual ? 'yes' : 'no' %></td>
 <td class="discovered-claim"><%= mapping.discovered ? 'yes' : 'no' %></td>
-<td class="updated"><% if (mapping.updatedAt.kind === 'time') { %><time datetime="<%= mapping.updatedAt.iso %>"><%= mapping.updatedAt.iso %></time><% } else { %><span class="never"><%= mapping.updatedAt.text %></span><% } %></td>
+<td class="updated"><%~ include('partials/timestamp', { timestamp: mapping.updatedAt }) %></td>
 </tr><% } %>
 </tbody>
 </table>

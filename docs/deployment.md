@@ -1433,11 +1433,19 @@ is `<admin root>` and redirects to `<admin root>` with the token removed from
 the address. The accounts view at `<admin root>` shows each silo account's
 extension, identity, last successful poll, last delivery, current interval, and
 any disabled or credential-re-entry state with its reason. The own-sites view
-at `<admin root>/own-sites` lists the configured `ownSites`. Accounts and own
-sites are read-only in the browser; connect and disconnect accounts from the
-CLI. The Blocklist tab at `<admin root>/blocklist` manages the account blocklist
-through server-rendered add, remove and filter forms. It lists and filters
-extension-wide entries such as `telegram:*` beside per-channel entries; the
+at `<admin root>/own-sites` lists the configured `ownSites` and stays read-only
+in the browser. The Accounts tab at `<admin root>` offers a connect form for
+each registered extension: paste-token and bot-token flows accept a credential,
+while redirect flows provide a Connect button that starts OAuth. Each listed
+silo account also has a Disconnect form. These forms submit to the admin
+account and OAuth routes (`<admin root>/api/accounts`,
+`<admin root>/api/connect/redirect`, and each account's disconnect action), so
+a successful submission returns to the Accounts page or redirects to the
+authorization server. The `luigi connect` and `luigi disconnect` CLI commands
+remain available. The Blocklist tab at `<admin root>/blocklist` manages the
+account blocklist through server-rendered add, remove and filter forms. It
+lists and filters extension-wide entries such as `telegram:*` beside
+per-channel entries; the
 existing add and per-row remove forms carry the canonical wildcard scope like
 any other row. A submitted wildcard scope for another extension re-renders the
 page as an HTML `400` naming the problem and writes nothing.

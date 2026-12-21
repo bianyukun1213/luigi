@@ -153,6 +153,11 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   const accountsPage = await fetch(`${base}/luigi/admin`, { headers: { cookie } });
   assert.equal(accountsPage.status, 200);
   const accountsHtml = await accountsPage.text();
+  const unprefixedAdminLinks = (html: string): string[] =>
+    elementsOf(html).flatMap((element) => {
+      const href = attributeOf(element, 'href');
+      return href !== undefined && href.startsWith('/admin') ? [href] : [];
+    });
   const navOf = (html: string) => {
     const nav = elementsOf(html).find(
       (element) => element.tagName === 'nav' && attributeOf(element, 'aria-label') === 'Admin views',
@@ -174,7 +179,7 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
     { label: 'Tasks', href: '/luigi/admin/tasks', current: false },
     { label: 'Own sites', href: '/luigi/admin/own-sites', current: false },
   ]);
-  assert.equal(accountsHtml.includes('href="/admin'), false, 'tab links keep the subdirectory prefix');
+  assert.deepEqual(unprefixedAdminLinks(accountsHtml), [], 'tab links keep the subdirectory prefix');
 
   const ownSitesPage = await fetch(`${base}/luigi/admin/own-sites`, { headers: { cookie } });
   assert.equal(ownSitesPage.status, 200);
@@ -198,7 +203,7 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   assert.equal(mappingsPage.status, 200);
   const mappingsHtml = await mappingsPage.text();
   assert.equal(navOf(mappingsHtml).find((link) => link.current)?.href, '/luigi/admin/mappings');
-  assert.equal(mappingsHtml.includes('href="/admin'), false, 'mapping links keep the prefix');
+  assert.deepEqual(unprefixedAdminLinks(mappingsHtml), [], 'mapping links keep the prefix');
   const mappingRows = elementsWithClass(mappingsHtml, 'mapping');
   assert.equal(mappingRows.length, 1);
   const mappingRow = mappingRows[0] as NonNullable<(typeof mappingRows)[number]>;

@@ -13,7 +13,7 @@
 <% for (const row of it.rows) { %><tr class="blocklist-entry">
 <td class="scope"><code class="blocklist-scope"><%= row.scope %></code></td>
 <td class="author"><code class="blocklist-author"><%= row.authorIdentity %></code></td>
-<td class="created"><% if (row.createdAt.kind === 'time') { %><time datetime="<%= row.createdAt.iso %>"><%= row.createdAt.iso %></time><% } else { %><span class="never"><%= row.createdAt.text %></span><% } %></td>
+<td class="created"><%~ include('partials/timestamp', { timestamp: row.createdAt }) %></td>
 <td class="remove"><form class="remove-entry" method="post" action="<%= it.removeAction %>"><input type="hidden" name="scope" value="<%= row.scope %>"><input type="hidden" name="authorIdentity" value="<%= row.authorIdentity %>"><button type="submit">Remove</button></form></td>
 </tr><% } %>
 </tbody>

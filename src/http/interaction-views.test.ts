@@ -721,7 +721,11 @@ test('hostile interaction, examined, target and request text stays escaped in co
   const detail = renderInteractionPage(hostileView, '/admin');
 
   for (const html of [list, detail]) {
-    assert.equal((html.match(/<script\b/gi) ?? []).length, 1, 'only the shared script element survives');
+    assert.equal(
+      elementsOfTag(html, 'script').length,
+      1,
+      'only the shared script element survives',
+    );
     assert.equal(/<img\b/i.test(html), false, 'hostile markup creates no image element');
     assert.equal(/<iframe\b/i.test(html), false);
     assert.equal(elementsOfTag(html, 'img').length, 0);

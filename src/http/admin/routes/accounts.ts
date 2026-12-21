@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { AdminHttpError } from '../errors.ts';
 import { renderAccountsPage } from '../views/accounts.ts';
 import type { AdminRouteContext } from './context.ts';
+import { firstRequestFormValues } from './request-values.ts';
 
 /**
  * The Accounts family: the Eta accounts page, the JSON account API and the
@@ -40,7 +41,7 @@ export function registerAccountsRoutes(
     '/api/accounts',
     {
       schema: { body: connectBodySchema },
-      preValidation: normalizeConnectForm,
+      preValidation: normalizeFormWhenUrlEncoded(['extensionId', 'credential']),
     },
     async (request, reply) => {
       const form = isUrlEncodedForm(request);
@@ -74,7 +75,7 @@ export function registerAccountsRoutes(
     '/api/connect/redirect',
     {
       schema: { body: redirectStartBodySchema },
-      preValidation: normalizeRedirectForm,
+      preValidation: normalizeFormWhenUrlEncoded(['extensionId']),
     },
     async (request, reply) => {
       const form = isUrlEncodedForm(request);
@@ -162,38 +163,17 @@ function isUrlEncodedForm(request: FastifyRequest): boolean {
 }
 
 /**
- * The official form plugin repeats a key as an array. Luigi keeps the first
- * submitted value, and an absent field stays an empty string so the
- * imperative form check (rather than a JSON schema) reports it as 400 HTML.
+ * The official form plugin repeats a key as an array. Normalize only
+ * URL-encoded submissions so JSON keeps its strict schema. An absent form
+ * field stays an empty string so the imperative check reports it as 400 HTML.
  */
-async function normalizeConnectForm(request: FastifyRequest): Promise<void> {
-  if (!isUrlEncodedForm(request)) return;
-  const body = formRecord(request.body);
-  request.body = {
-    extensionId: firstFormValue(body['extensionId']),
-    credential: firstFormValue(body['credential']),
+function normalizeFormWhenUrlEncoded(
+  names: readonly string[],
+): (request: FastifyRequest) => Promise<void> {
+  return async (request) => {
+    if (!isUrlEncodedForm(request)) return;
+    request.body = firstRequestFormValues(request.body, names);
   };
-}
-
-async function normalizeRedirectForm(request: FastifyRequest): Promise<void> {
-  if (!isUrlEncodedForm(request)) return;
-  const body = formRecord(request.body);
-  request.body = { extensionId: firstFormValue(body['extensionId']) };
-}
-
-function formRecord(body: unknown): Record<string, unknown> {
-  return typeof body === 'object' && body !== null && !Array.isArray(body)
-    ? (body as Record<string, unknown>)
-    : {};
-}
-
-function firstFormValue(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (Array.isArray(value)) {
-    const first = value[0];
-    if (typeof first === 'string') return first;
-  }
-  return '';
 }
 
 /** Render the Accounts page with a browser form's validation or domain error. */

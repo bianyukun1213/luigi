@@ -29,7 +29,8 @@ import type {
 import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
 import type { TaskDescriptor, TaskView } from '../scheduling/task-registry.ts';
 import { TaskRegistry, taskViews } from '../scheduling/task-registry.ts';
-import type { AdminAccountView, BlocklistViewState } from './admin-views.ts';
+import type { AdminAccountView } from './admin/views/accounts.ts';
+import type { BlocklistViewState } from './admin/views/blocklist.ts';
 import { adminAuthorRefreshResponse, adminAuthorView } from './admin/authors.ts';
 import type {
   AdminAuthorRefreshResponse,
@@ -53,7 +54,7 @@ import type {
   InteractionScope,
 } from './admin/views/interactions.ts';
 
-export type { AdminAccountView } from './admin-views.ts';
+export type { AdminAccountView } from './admin/views/accounts.ts';
 export type {
   AdminAuthorRefreshResponse,
   AdminAuthorRefreshView,
@@ -77,6 +78,7 @@ export type { AdminExtensionView } from './admin/surface.ts';
 
 const ADMIN_CALLBACK_SUFFIX = '/oauth/callback';
 export const ADMIN_CALLBACK_PATH = `/admin${ADMIN_CALLBACK_SUFFIX}`;
+const OAUTH_COMPLETION_FAILED_MESSAGE = 'the authorization flow could not be completed';
 
 export interface AdminSurfaceOptions {
   readonly pipeline: Pipeline;
@@ -317,17 +319,12 @@ export class AdminSurface {
       };
     } catch (error) {
       flow.status = 'failed';
-      flow.error = errorMessage(error);
-      this.#logger.warn('completing a redirect credential flow failed', {
-        extensionId: flow.extensionId,
-        error: flow.error,
-      });
-      return {
-        kind: 'result',
-        statusCode: 400,
-        title: 'Authorization failed',
-        detail: flow.error,
-      };
+      flow.error = OAUTH_COMPLETION_FAILED_MESSAGE;
+      // OAuth completion failures are unexpected server failures. Keep only
+      // the generic public message on the flow, then let the central HTTP
+      // handler log the full original error once and send its generic 500.
+      // Force that 500 even if a thrown error carries a 4xx statusCode field.
+      throw asUnexpectedServerFailure(error);
     }
   }
 
@@ -639,6 +636,17 @@ export class AdminSurface {
     });
   }
 
+}
+
+function asUnexpectedServerFailure(error: unknown): Error & { readonly statusCode: 500 } {
+  const failure = new Error(errorMessage(error), { cause: error }) as Error & {
+    statusCode: 500;
+  };
+  failure.statusCode = 500;
+  if (error instanceof Error && error.stack !== undefined) {
+    failure.stack = error.stack;
+  }
+  return failure;
 }
 
 interface LastDelivery {
