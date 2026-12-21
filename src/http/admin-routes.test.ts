@@ -1078,7 +1078,7 @@ test('an unexpected author failure returns only the generic 500 envelope and log
   }
 });
 
-test('the task routes enforce strict JSON force, first-value form force and surface task errors', async (t) => {
+test('the task run resource enforces strict JSON force, removes the old form and RPC routes and surfaces task errors', async (t) => {
   const { admin } = adminStub();
   const calls: Array<{ id: string; options: unknown }> = [];
   let failure: { statusCode: number; message: string } | undefined;
@@ -1124,7 +1124,7 @@ test('the task routes enforce strict JSON force, first-value form force and surf
     });
 
   // No body and no content type is an ordinary run.
-  const noBody = await post('/admin/api/tasks/poll/run');
+  const noBody = await post('/admin/api/tasks/poll/runs');
   assert.equal(noBody.statusCode, 202);
   assert.deepEqual(Object.keys(noBody.json() as object), ['task']);
   const noBodyTask = (noBody.json() as { task: { id: string; running: boolean; nextCheckAt: string } }).task;
@@ -1140,7 +1140,7 @@ test('the task routes enforce strict JSON force, first-value form force and surf
   ] as const) {
     const before = calls.length;
     const response = await post(
-      '/admin/api/tasks/poll/run',
+      '/admin/api/tasks/poll/runs',
       { 'content-type': 'application/json' },
       payload,
     );
@@ -1154,7 +1154,7 @@ test('the task routes enforce strict JSON force, first-value form force and surf
   const beforeRejected = calls.length;
   for (const payload of ['{"force":"true"}', '{"force":1}', '{"force":null}']) {
     const rejected = await post(
-      '/admin/api/tasks/poll/run',
+      '/admin/api/tasks/poll/runs',
       { 'content-type': 'application/json' },
       payload,
     );
@@ -1169,7 +1169,7 @@ test('the task routes enforce strict JSON force, first-value form force and surf
   // A surface task error keeps its public status and message in the standard envelope.
   failure = { statusCode: 400, message: 'scheduled task does not support force: poll' };
   const unsupported = await post(
-    '/admin/api/tasks/poll/run',
+    '/admin/api/tasks/poll/runs',
     { 'content-type': 'application/json' },
     '{"force":true}',
   );
@@ -1181,39 +1181,23 @@ test('the task routes enforce strict JSON force, first-value form force and surf
   });
   failure = undefined;
 
-  // Form checkbox spellings keep their meaning and the first submitted value wins.
-  for (const [payload, force] of [
-    ['force=on&force=false', true],
-    ['force=false&force=on', false],
-    ['force=TRUE', true],
-    ['force=0', false],
-    ['force=no', false],
-    ['force=off', false],
-    ['force=yes', true],
-    ['', false],
-    ['other=1', false],
+  // The old HTML form route and old RPC shape are gone without redirects.
+  const callsBeforeRemoved = calls.length;
+  for (const [url, payload] of [
+    ['/admin/tasks/poll/run', 'force=on'],
+    ['/admin/tasks/poll/run', ''],
+    ['/admin/api/tasks/poll/run', '{}'],
   ] as const) {
-    const before = calls.length;
-    const response = await post(
-      '/admin/tasks/poll/run',
-      { 'content-type': 'application/x-www-form-urlencoded' },
-      payload,
-    );
-    assert.equal(response.statusCode, 303, `force form body ${JSON.stringify(payload)}`);
-    assert.equal(response.headers.location, '/admin/tasks');
-    assert.equal(response.body, '');
-    assert.equal(calls.length, before + 1);
-    assert.deepEqual(calls.at(-1), { id: 'poll', options: { force } });
+    const removed = await post(url, { 'content-type': 'application/x-www-form-urlencoded' }, payload);
+    assert.equal(removed.statusCode, 404, `${url} is removed`);
+    assert.equal(removed.headers.location, undefined);
   }
-
-  // A form with no body and no content type is ordinary as well.
-  const formNoBody = await post('/admin/tasks/poll/run');
-  assert.equal(formNoBody.statusCode, 303);
-  assert.equal(formNoBody.headers.location, '/admin/tasks');
-  assert.deepEqual(calls.at(-1), { id: 'poll', options: { force: false } });
+  const removedNoBody = await post('/admin/tasks/poll/run');
+  assert.equal(removedNoBody.statusCode, 404);
+  assert.equal(calls.length, callsBeforeRemoved, 'removed routes never reach the task surface');
 
   failure = { statusCode: 404, message: 'no such scheduled task: nope' };
-  const unknown = await post('/admin/tasks/nope/run');
+  const unknown = await post('/admin/api/tasks/nope/runs');
   assert.equal(unknown.statusCode, 404);
   assert.deepEqual(unknown.json(), {
     statusCode: 404,
@@ -1221,7 +1205,7 @@ test('the task routes enforce strict JSON force, first-value form force and surf
     message: 'no such scheduled task: nope',
   });
   failure = { statusCode: 409, message: 'scheduled task is disabled: poll' };
-  const disabled = await post('/admin/tasks/poll/run');
+  const disabled = await post('/admin/api/tasks/poll/runs');
   assert.equal(disabled.statusCode, 409);
   assert.deepEqual(disabled.json(), {
     statusCode: 409,

@@ -37,8 +37,9 @@ export class FakeElementNode {
   readonly tagName: string;
   readonly attributes = new Map<string, string>();
   readonly childNodes: FakeNode[] = [];
-  readonly listeners = new Map<string, ((event: { type: string; preventDefault(): void }) => void)[]>();
   parentNode: FakeElementNode | null = null;
+  checked = false;
+  readonly #listeners = new Map<string, Array<(event: FakeDomEvent) => void>>();
 
   constructor(tagName: string) {
     this.tagName = tagName.toLowerCase();
@@ -118,23 +119,6 @@ export class FakeElementNode {
     this.attributes.delete(name.toLowerCase());
   }
 
-  addEventListener(
-    type: string,
-    listener: (event: { type: string; preventDefault(): void }) => void,
-  ): void {
-    const listeners = this.listeners.get(type) ?? [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  dispatchEvent(event: { type: string; preventDefault?: () => void }): void {
-    const payload = {
-      type: event.type,
-      preventDefault: event.preventDefault ?? (() => {}),
-    };
-    for (const listener of this.listeners.get(event.type) ?? []) listener(payload);
-  }
-
   closest(selector: string): FakeElementNode | null {
     let current: FakeElementNode | null = this;
     while (current !== null) {
@@ -162,6 +146,32 @@ export class FakeElementNode {
     }
     return found;
   }
+
+  addEventListener(type: string, listener: (event: FakeDomEvent) => void): void {
+    const listeners = this.#listeners.get(type) ?? [];
+    listeners.push(listener);
+    this.#listeners.set(type, listeners);
+  }
+
+  dispatchEvent(event: { readonly type: string; preventDefault?: () => void }): boolean {
+    let defaultPrevented = false;
+    const dispatched: FakeDomEvent = {
+      type: event.type,
+      target: this,
+      preventDefault() {
+        defaultPrevented = true;
+        event.preventDefault?.();
+      },
+    };
+    for (const listener of this.#listeners.get(event.type) ?? []) listener(dispatched);
+    return !defaultPrevented;
+  }
+}
+
+export interface FakeDomEvent {
+  readonly type: string;
+  readonly target: FakeElementNode;
+  preventDefault(): void;
 }
 
 export class FakeDocument {

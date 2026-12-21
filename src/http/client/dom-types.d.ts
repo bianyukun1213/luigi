@@ -1,4 +1,4 @@
-/**
+﻿/**
  * The minimal DOM surface used by the native admin browser modules.
  *
  * The server project keeps Node's fetch types without the global DOM lib, so
@@ -18,6 +18,7 @@ interface AdminDomElement extends AdminDomNode {
   className: string;
   value: string;
   disabled: boolean;
+  checked?: boolean;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
   removeAttribute(name: string): void;
