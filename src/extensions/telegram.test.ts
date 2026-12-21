@@ -6397,16 +6397,17 @@ function telegramAuthorRefreshUpdates(): TelegramUpdate[] {
 
 async function postTelegramAuthorRefresh(
   base: string,
-  author: string,
+  authorId: string,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const response = await fetch(`${base}/admin/api/authors/refresh`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${TELEGRAM_AUTHOR_ADMIN_TOKEN}`,
-      'content-type': 'application/json',
+  const response = await fetch(
+    `${base}/admin/api/authors/${encodeURIComponent(authorId)}/refreshes`,
+    {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${TELEGRAM_AUTHOR_ADMIN_TOKEN}`,
+      },
     },
-    body: JSON.stringify({ extensionId: 'telegram', author }),
-  });
+  );
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 
@@ -6455,7 +6456,7 @@ test('admin API refresh of a Telegram user author updates every live page and up
     contentType: 'image/png',
   };
   const callsBefore = fake.calls.length;
-  const refresh = await postTelegramAuthorRefresh(base, '501');
+  const refresh = await postTelegramAuthorRefresh(base, author.id);
   assert.equal(refresh.status, 200);
   assert.equal(refresh.body['ok'], true);
   assert.equal(refresh.body['outcome'], 'updated');
@@ -6594,7 +6595,7 @@ test('admin API refresh keeps Telegram snapshots on an unavailable user and repo
     remaining: 1,
     body: { ok: false, error_code: 400, description: 'Bad Request: chat not found' },
   };
-  const unavailable = await postTelegramAuthorRefresh(base, '501');
+  const unavailable = await postTelegramAuthorRefresh(base, author.id);
   assert.equal(unavailable.status, 200);
   assert.equal(unavailable.body['ok'], false);
   assert.equal(unavailable.body['outcome'], 'unavailable');
@@ -6632,7 +6633,7 @@ test('admin API refresh keeps Telegram snapshots on an unavailable user and repo
       description: `Service Unavailable while handling ${TOKEN}`,
     },
   };
-  const failed = await postTelegramAuthorRefresh(base, '501');
+  const failed = await postTelegramAuthorRefresh(base, author.id);
   assert.equal(failed.status, 200);
   assert.equal(failed.body['ok'], false);
   assert.equal(failed.body['outcome'], 'failed');
@@ -6663,7 +6664,7 @@ test('admin API refresh keeps Telegram snapshots on an unavailable user and repo
   const successAt = clock.now();
   fake.state.forcedError = undefined;
   fake.state.userChats['501'] = { first_name: 'Bobby', username: 'bobby' };
-  const recovered = await postTelegramAuthorRefresh(base, '501');
+  const recovered = await postTelegramAuthorRefresh(base, author.id);
   assert.equal(recovered.status, 200);
   assert.equal(recovered.body['ok'], true);
   assert.equal(recovered.body['outcome'], 'updated');
@@ -6698,11 +6699,11 @@ test('admin API refresh keeps Telegram snapshots on an unavailable user and repo
   assert.equal(s3.held.length, 0, 'a text-only profile runs no avatar upload');
 });
 
-test('luigi authors refresh updates a Telegram user author through the running service and completes its avatar upload after returning', async (t) => {
+test('the authors refresh resource updates a Telegram user author through the running service and completes its avatar upload after returning', async (t) => {
   const fake = await startFakeTelegram(t, { updates: telegramAuthorRefreshUpdates() });
   const s3 = await startHeldS3(t);
   const started = await startTelegramAuthorService(t, fake, s3);
-  const { service, transport, directory, configPath, logger } = started;
+  const { service, transport, base, logger } = started;
   const author = await service.repository.findAuthorByNativeId('telegram', '501');
   assert.ok(author !== undefined);
   const interactions = await service.repository.listInteractionsByAuthor(author.id);
@@ -6734,27 +6735,21 @@ test('luigi authors refresh updates a Telegram user author through the running s
     contentType: 'image/jpeg',
   };
 
-  let stdout = '';
-  let stderr = '';
-  const code = await runCli(['authors', 'refresh', 'telegram', '501', '--config', configPath], {
-    cwd: directory,
-    env: serviceEnvironment(TELEGRAM_AUTHOR_ADMIN_TOKEN),
-    stdout: (text) => {
-      stdout += text;
-    },
-    stderr: (text) => {
-      stderr += text;
-    },
-  });
-  assert.equal(code, 0, stderr);
-  assert.equal(stderr, '');
-  assert.equal(
-    stdout,
-    'refreshed telegram 501 (telegram:501) outcome=updated updatedPages=2 profileChanged=true avatar=outcome=enqueued:mode=upload:version=1\n',
-  );
+  const refreshed = await postTelegramAuthorRefresh(base, author.id);
+  assert.equal(refreshed.status, 200);
+  assert.equal(refreshed.body['ok'], true);
+  assert.equal(refreshed.body['outcome'], 'updated');
+  assert.equal(refreshed.body['updatedPages'], 2);
+  assert.equal(refreshed.body['profileChanged'], true);
+  assert.equal(refreshed.body['authorNativeId'], '501');
+  assert.equal(refreshed.body['authorIdentity'], 'telegram:501');
+  const refreshAvatar = refreshed.body['avatar'] as Record<string, unknown>;
+  assert.equal(refreshAvatar['outcome'], 'enqueued');
+  assert.equal(refreshAvatar['mode'], 'upload');
+  assert.equal(refreshAvatar['version'], 1);
 
-  // The CLI returned after the synchronous text write and the durable avatar
-  // job; the fake S3 still holds the background upload.
+  // The resource returned after the synchronous text write and the durable
+  // avatar job; the fake S3 still holds the background upload.
   const stored = await service.repository.findAuthorByNativeId('telegram', '501');
   assert.equal(stored?.displayName, 'Bobby Builder');
   assert.equal(stored?.handle, '@bobby');

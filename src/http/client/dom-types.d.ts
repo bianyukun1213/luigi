@@ -34,11 +34,11 @@ interface AdminDomElement extends AdminDomNode {
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
   removeAttribute(name: string): void;
+  addEventListener(type: string, listener: (event: AdminDomEvent) => void): void;
   appendChild(node: AdminDomNode): AdminDomNode;
   replaceChildren(...nodes: AdminDomNode[]): void;
   closest(selector: string): AdminDomElement | null;
   querySelector(selector: string): AdminDomElement | null;
-  addEventListener(type: string, listener: (event: AdminDomEvent) => void): void;
 }
 
 interface AdminDomDocument {

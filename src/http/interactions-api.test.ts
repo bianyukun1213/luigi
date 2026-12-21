@@ -235,8 +235,11 @@ function apiStub(
     async listAuthorViews() {
       return [];
     },
-    async refreshAuthorByReference() {
-      throw new AdminHttpError(404, 'no author matches the stub reference');
+    async getAuthorView() {
+      return undefined;
+    },
+    async refreshAuthor() {
+      throw new Error('unexpected author refresh in the route-surface stub');
     },
     async connectAccount() {
       throw new Error('unexpected connect in the route-surface stub');

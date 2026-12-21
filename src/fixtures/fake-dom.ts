@@ -38,12 +38,71 @@ export class FakeElementNode {
   readonly attributes = new Map<string, string>();
   readonly childNodes: FakeNode[] = [];
   parentNode: FakeElementNode | null = null;
-  disabled = false;
   checked = false;
   readonly #listeners = new Map<string, Array<(event: FakeDomEvent) => unknown>>();
 
   constructor(tagName: string) {
     this.tagName = tagName.toLowerCase();
+  }
+
+  get disabled(): boolean {
+    return this.getAttribute('disabled') !== null;
+  }
+
+  set disabled(value: boolean) {
+    if (value) this.setAttribute('disabled', '');
+    else this.removeAttribute('disabled');
+  }
+
+  get value(): string {
+    if (this.tagName === 'option') {
+      return this.getAttribute('value') ?? this.textContent;
+    }
+    if (this.tagName === 'select') {
+      const options = this.children.filter((child) => child.tagName === 'option');
+      const selected =
+        options.find((option) => option.getAttribute('selected') !== null) ?? options[0];
+      return selected?.value ?? '';
+    }
+    return this.getAttribute('value') ?? '';
+  }
+
+  set value(value: string) {
+    if (this.tagName === 'select') {
+      const options = this.children.filter((child) => child.tagName === 'option');
+      for (const option of options) {
+        if (option.value === value) option.setAttribute('selected', '');
+        else option.removeAttribute('selected');
+      }
+      return;
+    }
+    this.setAttribute('value', value);
+  }
+
+  addEventListener(type: string, listener: (event: FakeDomEvent) => void): void {
+    const listeners = this.#listeners.get(type) ?? [];
+    listeners.push(listener);
+    this.#listeners.set(type, listeners);
+  }
+
+  dispatchEvent(
+    event: string | { readonly type: string; preventDefault?: () => void },
+  ): boolean {
+    let defaultPrevented = false;
+    const dispatched: FakeDomEvent = {
+      type: typeof event === 'string' ? event : event.type,
+      target: this,
+      preventDefault() {
+        defaultPrevented = true;
+        if (typeof event !== 'string') event.preventDefault?.();
+      },
+    };
+    for (const listener of this.#listeners.get(dispatched.type) ?? []) listener(dispatched);
+    return !defaultPrevented;
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name.toLowerCase());
   }
 
   get children(): FakeElementNode[] {
@@ -99,10 +158,6 @@ export class FakeElementNode {
     return this.attributes.get(name.toLowerCase()) ?? null;
   }
 
-  removeAttribute(name: string): void {
-    this.attributes.delete(name.toLowerCase());
-  }
-
   /** Dispatch a click and await every listener's returned thenable. */
   async click(): Promise<void> {
     const event: FakeDomEvent = { type: 'click', target: this, preventDefault() {} };
@@ -139,25 +194,6 @@ export class FakeElementNode {
     return found;
   }
 
-  addEventListener(type: string, listener: (event: FakeDomEvent) => unknown): void {
-    const listeners = this.#listeners.get(type) ?? [];
-    listeners.push(listener);
-    this.#listeners.set(type, listeners);
-  }
-
-  dispatchEvent(event: { readonly type: string; preventDefault?: () => void }): boolean {
-    let defaultPrevented = false;
-    const dispatched: FakeDomEvent = {
-      type: event.type,
-      target: this,
-      preventDefault() {
-        defaultPrevented = true;
-        event.preventDefault?.();
-      },
-    };
-    for (const listener of this.#listeners.get(event.type) ?? []) listener(dispatched);
-    return !defaultPrevented;
-  }
 }
 
 export interface FakeDomEvent {

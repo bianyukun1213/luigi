@@ -1,64 +1,55 @@
 import type { FastifyInstance } from 'fastify';
 
+import { AdminHttpError } from '../errors.ts';
+import { renderAuthorsShell } from '../views/authors-shell.ts';
 import type { AdminRouteContext } from './context.ts';
 import { firstRequestValue } from './request-values.ts';
 
 /**
- * The Authors JSON family (ticket 37): list recorded authors with the existing
- * `extension` filter or its `extensionId` alias, and trigger one manual
- * author refresh. Request shape validation lives in the JSON schema; trimming,
- * reference interpretation, extension lookup and domain validation stay in
- * the application.
+ * The Authors JSON family (ticket 45): list recorded authors with the
+ * `extensionId` filter, read one author by its server-issued resource id and
+ * refresh that author through its `refreshes` subresource with an empty body.
+ *
+ * Request shape validation lives in the JSON schema where applicable; trimming,
+ * extension filtering and author id existence stay in the application. The old
+ * `extension` query alias and reference lookup (native id, identity, handle)
+ * are gone.
  */
 
 interface AuthorsListQuery {
-  readonly extension?: string | readonly string[];
   readonly extensionId?: string | readonly string[];
-}
-
-interface AuthorRefreshBody {
-  readonly extensionId: string;
-  readonly author: string;
 }
 
 export function registerAuthorsRoutes(
   plugin: FastifyInstance,
   context: AdminRouteContext,
 ): void {
-  const { admin } = context;
+  const { admin, adminRoot } = context;
+
+  plugin.get('/authors', async (_request, reply) =>
+    reply.type('text/html; charset=utf-8').send(renderAuthorsShell(adminRoot)),
+  );
 
   plugin.get<{ Querystring: AuthorsListQuery }>('/api/authors', async (request) => {
-    const authors = await admin.listAuthorViews(authorFilter(request.query));
-    return { count: authors.length, authors };
+    const authors = await admin.listAuthorViews(
+      firstRequestValue(request.query, 'extensionId'),
+    );
+    return { items: authors };
   });
 
-  plugin.post<{ Body: AuthorRefreshBody }>(
-    '/api/authors/refresh',
-    {
-      schema: {
-        body: {
-          type: 'object',
-          required: ['extensionId', 'author'],
-          properties: {
-            extensionId: { type: 'string' },
-            author: { type: 'string' },
-          },
-        },
-      },
+  plugin.get<{ Params: { authorId: string } }>(
+    '/api/authors/:authorId',
+    async (request) => {
+      const author = await admin.getAuthorView(request.params.authorId);
+      if (author === undefined) {
+        throw new AdminHttpError(404, `no such author: ${request.params.authorId}`);
+      }
+      return author;
     },
-    async (request) =>
-      admin.refreshAuthorByReference(request.body.extensionId, request.body.author),
   );
-}
 
-/**
- * Fastify may represent a repeated query key as an array. The listing reads
- * one value: `extension` when present, otherwise the `extensionId` alias, with
- * the first submitted value winning. Absence stays `undefined`; a present empty
- * value stays `''` so the application can reject it as blank.
- */
-function authorFilter(query: AuthorsListQuery): string | undefined {
-  return query.extension !== undefined
-    ? firstRequestValue(query, 'extension')
-    : firstRequestValue(query, 'extensionId');
+  plugin.post<{ Params: { authorId: string } }>(
+    '/api/authors/:authorId/refreshes',
+    async (request) => admin.refreshAuthor(request.params.authorId),
+  );
 }
