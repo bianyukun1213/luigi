@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { Pipeline } from './pipeline.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
@@ -205,6 +206,7 @@ test('mappings persist in SQLite across a restart and map new interactions after
       clock,
       mintOpaqueId: countingIds('opaque'),
       credentialCipher: testCredentialCipher(),
+      sourcePageRenderer: renderSourcePageHtml,
     });
 
   const firstRepo = newRepo();
@@ -231,6 +233,7 @@ test('mappings persist in SQLite across a restart and map new interactions after
     clock,
     mintOpaqueId: countingIds('opaque'),
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
   });
   const poll = await restarted.recordPoll(account.id);
   assert.deepEqual(poll.targetsCreated.map((target) => target.targetUrl), [OWN_POST]);

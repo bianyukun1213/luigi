@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
@@ -529,6 +530,7 @@ function sqliteStorage(t: TestContext): {
         mintOpaqueId: countingIds('opaque'),
         fetch: stubFetch(),
         credentialCipher: testCredentialCipher(),
+        sourcePageRenderer: renderSourcePageHtml,
       });
       return { pipeline, repo, extension, transport, logger };
     },

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import type { Capabilities, ItemAvailability } from '../extension/interface.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
@@ -414,6 +415,7 @@ test('an unregistered extension defers startup promotion instead of minting from
     clock: w.clock,
     mintOpaqueId: countingIds('opaque'),
     credentialCipher: w.credentialCipher,
+    sourcePageRenderer: renderSourcePageHtml,
   });
   await restarted.recalculateTargetsForRecordedInteractions();
 

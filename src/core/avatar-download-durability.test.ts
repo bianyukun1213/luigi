@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import type { AvatarUploader, AvatarUploadInput } from './avatar-storage.ts';
 import { inspectAvatarImage } from './avatar.ts';
 import { Pipeline } from './pipeline.ts';
@@ -87,6 +88,7 @@ test('a pending download job survives SQLite close and reopen, retries with back
     registry,
     transport,
     credentialCipher: cipher,
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
@@ -147,6 +149,7 @@ test('a pending download job survives SQLite close and reopen, retries with back
     registry,
     transport,
     credentialCipher: cipher,
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,

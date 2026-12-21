@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { runCli } from '../cli.ts';
 import { parseConfiguration } from '../config/configuration.ts';
 import { isLoopbackAddress } from '../core/address-guard.ts';
@@ -792,6 +793,7 @@ function pipelineFor(
     registry: options.registry,
     transport: options.transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock: options.clock,
@@ -3868,6 +3870,7 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
     registry,
     transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
@@ -4384,6 +4387,7 @@ test('a sender_chat avatar candidate is not author work: no author record, no jo
     registry,
     transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
@@ -4431,6 +4435,7 @@ test('a sender_chat with no chat photo leaves the text profile, no avatar, and n
     registry,
     transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
@@ -4893,6 +4898,7 @@ test('with avatars enabled, excluded Telegram comments cause no profile or chat 
     registry,
     transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
