@@ -68,6 +68,15 @@ _Avoid_: orphan interaction, pending page
 **gone interaction**: A **targetless interaction** whose silo subject was found deleted before any target appeared. It never receives a source page.
 _Avoid_: dead interaction, deleted interaction
 
+**tombstone**: A **source page** whose subject was deleted or whose publication the operator ended. It keeps its permanent URL, answers `410`, renders the deletion notice and re-notifies every target it ever had.
+_Avoid_: deleted page, revoked page
+
+**automatic tombstone**: A **tombstone** caused by the silo reporting that the **interaction**'s subject was deleted. The interaction keeps ordinary observation rules, so a later observation may still update it or stage target work.
+_Avoid_: system tombstone, auto tombstone, soft delete
+
+**operator tombstone**: A **tombstone** an operator applies to one live **source page**. It is terminal for its **interaction**: later observations and edits leave the stored snapshot, page and target set unchanged, while target delivery attempts and manual resends continue under the ordinary rules.
+_Avoid_: manual tombstone, manual delete, hide, withdraw
+
 **direct comment**: A comment whose immediate parent on its silo is one of the user's **silo posts**. A direct comment can become an interaction.
 _Avoid_: top-level reply, direct mention
 
@@ -140,6 +149,12 @@ _Avoid_: copy post, mirrored post
 **syndication mapping**: A persisted pair of a **silo copy** and the **own-site post** it syndicates. A mapping is active while a manual import or a discovery reading claims it.
 _Avoid_: link map, alias, original link
 
+**manual claim**: A **syndication mapping** claim asserted by a **manual import**. It survives the retraction of a discovered claim for the same mapping.
+_Avoid_: manual entry, override
+
+**manual import**: An operator-supplied batch of **silo copy** and **own-site post** URL pairs that gives each pair a **manual claim**. Re-importing a pair is idempotent, and a manual import leaves any discovered claim in place.
+_Avoid_: manual sync, bulk mapping upload
+
 ## Admin terms
 
 **scheduled task**: One of the service's five recurring background passes: account polling, Webmention delivery, own-site discovery, author refresh, or avatar work.
@@ -147,6 +162,9 @@ _Avoid_: cron job, timer, worker
 
 **force full run**: An operator-requested pass of a **scheduled task** that sets aside normal time gates, backoff, remembered negative results and `unavailable` marks. Eligibility rules, terminal delivery states and silo rate limits still apply.
 _Avoid_: force sync, hard refresh
+
+**Telegram history import**: An operator-initiated offline import of a Telegram Desktop single-chat JSON export that records missing direct comments as interactions under the same classification and recording rules as live polling. It leaves existing interactions untouched and never advances the polling cursor.
+_Avoid_: backfill, history sync, Telegram history fetch
 
 ## Deployment terms
 
