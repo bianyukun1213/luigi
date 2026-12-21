@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 
+import { AdminHttpError } from '../errors.ts';
 import { renderInteractionPage, renderInteractionsPage } from '../views/interactions.ts';
 import type { InteractionScope } from '../views/interactions.ts';
 import type { AdminRouteContext } from './context.ts';
@@ -29,7 +30,7 @@ export function registerInteractionsRoutes(
   plugin.get<{ Params: { id: string } }>('/interactions/:id', async (request, reply) => {
     const view = await admin.getInteractionView(request.params.id);
     if (view === undefined) {
-      throw httpError(404, `no such interaction: ${request.params.id}`);
+      throw new AdminHttpError(404, `no such interaction: ${request.params.id}`);
     }
     return reply
       .type('text/html; charset=utf-8')
@@ -39,10 +40,10 @@ export function registerInteractionsRoutes(
   plugin.post<{ Params: { id: string } }>('/targets/:id/resend', async (request, reply) => {
     const outcome = await admin.resendTarget(request.params.id);
     if (outcome.kind === 'not-found') {
-      throw httpError(404, `no such target: ${request.params.id}`);
+      throw new AdminHttpError(404, `no such target: ${request.params.id}`);
     }
     if (outcome.kind === 'not-resendable') {
-      throw httpError(409, outcome.message);
+      throw new AdminHttpError(409, outcome.message);
     }
     return reply.redirect(outcome.location, 303);
   });
@@ -56,8 +57,4 @@ function interactionScope(query: unknown): InteractionScope {
   if (typeof query !== 'object' || query === null) return 'default';
   const scope = (query as Record<string, unknown>)['scope'];
   return scope === 'all' ? 'all' : 'default';
-}
-
-function httpError(statusCode: number, message: string): Error {
-  return Object.assign(new Error(message), { statusCode });
 }

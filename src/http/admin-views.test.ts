@@ -14,6 +14,7 @@ import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension } from '../fixtures/fake-extension.ts';
 import { adminEnvironment, item, link, testCredentialCipher, walkthrough } from '../fixtures/harness.ts';
 import type { Walkthrough } from '../fixtures/harness.ts';
+import type { HtmlElement } from '../fixtures/html-dom.ts';
 import {
   attributeOf,
   descendantElements,
@@ -234,11 +235,17 @@ test('Interactions keeps the interaction list and examined window, Mappings keep
   const cookie = await enterAdmin(base);
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
   assert.ok(interaction !== undefined);
-  await w.repo.upsertSyndicationMapping({
+  const storedMapping = await w.repo.upsertSyndicationMapping({
     siloCopyUrl: 'https://fake.example/@bob/1',
     ownSiteUrl: 'https://own.example/post/1',
     manual: true,
   });
+  await w.repo.upsertSyndicationMapping({
+    siloCopyUrl: 'https://fake.example/@bob/inactive',
+    ownSiteUrl: 'https://own.example/post/inactive',
+    discovered: true,
+  });
+  await w.repo.syncDiscoveredSyndicationMappings('https://own.example/post/inactive', []);
   const discoveryAt = new Date('2026-02-03T04:05:06.000Z');
   await w.repo.recordDiscoveryRun(discoveryAt);
 
@@ -276,13 +283,53 @@ test('Interactions keeps the interaction list and examined window, Mappings keep
   assert.equal(detail.includes('Silo URL'), false);
 
   const mappings = await viewHtml(base, '/admin/mappings', cookie);
-  assert.ok(mappings.includes('data-mapping-id'), 'the mapping rows are rendered');
-  assert.ok(mappings.includes('https://own.example/post/1'));
-  assert.ok(mappings.includes('https://fake.example/@bob/1'));
-  assert.match(mappings, /class="mapping-count">1</);
-  assert.match(mappings, /class="active-mapping-count">1</);
-  assert.match(mappings, /Last discovery run:/);
-  assert.ok(mappings.includes(discoveryAt.toISOString()), 'the last discovery time');
+  assertTabHeader(mappings, 'Mappings');
+  const cellTextOf = (row: HtmlElement, className: string): string => {
+    const cell = descendantElements(row).find((element) => hasClass(element, className));
+    assert.ok(cell !== undefined, `the mapping row has a ${className} cell`);
+    return textOf(cell).trim();
+  };
+  const mappingRows = elementsWithClass(mappings, 'mapping');
+  assert.equal(mappingRows.length, 2, 'both stored mappings are rendered');
+  const manualRow = mappingRows.find(
+    (row) => attributeOf(row, 'data-mapping-id') === storedMapping.id,
+  );
+  assert.ok(manualRow !== undefined, 'the manual mapping row carries its stored id');
+  assert.equal(attributeOf(manualRow, 'data-active'), 'true');
+  assert.equal(cellTextOf(manualRow, 'own-site-url'), 'https://own.example/post/1');
+  assert.equal(cellTextOf(manualRow, 'silo-copy-url'), 'https://fake.example/@bob/1');
+  assert.equal(cellTextOf(manualRow, 'mapping-state').toLowerCase(), 'active');
+  assert.equal(cellTextOf(manualRow, 'manual-claim').toLowerCase(), 'yes');
+  assert.equal(cellTextOf(manualRow, 'discovered-claim').toLowerCase(), 'no');
+  const updated = descendantElements(manualRow).find((element) => element.tagName === 'time');
+  assert.ok(updated !== undefined, 'the mapping update time is rendered as time');
+  assert.equal(attributeOf(updated, 'datetime'), storedMapping.updatedAt.toISOString());
+  assert.equal(textOf(updated), storedMapping.updatedAt.toISOString());
+
+  const inactiveRow = mappingRows.find(
+    (row) => cellTextOf(row, 'own-site-url') === 'https://own.example/post/inactive',
+  );
+  assert.ok(inactiveRow !== undefined, 'the inactive mapping row is rendered');
+  assert.equal(attributeOf(inactiveRow, 'data-active'), 'false');
+  assert.equal(cellTextOf(inactiveRow, 'silo-copy-url'), 'https://fake.example/@bob/inactive');
+  assert.equal(cellTextOf(inactiveRow, 'mapping-state').toLowerCase(), 'inactive');
+  assert.equal(cellTextOf(inactiveRow, 'manual-claim').toLowerCase(), 'no');
+  assert.equal(cellTextOf(inactiveRow, 'discovered-claim').toLowerCase(), 'no');
+
+  const summary = elementsWithClass(mappings, 'mappings-summary')[0];
+  assert.ok(summary !== undefined, 'the mappings summary is rendered');
+  const summaryText = textOf(summary).replace(/\s+/g, ' ').trim();
+  assert.match(summaryText, /Mappings: 2 total, 1 active\./);
+  assert.match(summaryText, /Last discovery run:/);
+  const discoveryTime = descendantElements(summary).find((element) => element.tagName === 'time');
+  assert.ok(discoveryTime !== undefined, 'the last discovery time is rendered as time');
+  assert.equal(attributeOf(discoveryTime, 'datetime'), discoveryAt.toISOString());
+  assert.equal(textOf(discoveryTime), discoveryAt.toISOString());
+  assert.equal(textOf(elementsWithClass(mappings, 'mapping-count')[0] as HtmlElement).trim(), '2');
+  assert.equal(
+    textOf(elementsWithClass(mappings, 'active-mapping-count')[0] as HtmlElement).trim(),
+    '1',
+  );
   assert.equal(mappings.includes('data-interaction-id'), false, 'no interaction rows on Mappings');
   assert.equal(mappings.includes('Examined without a Webmention'), false, 'no examined window on Mappings');
 });
