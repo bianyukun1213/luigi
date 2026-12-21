@@ -453,27 +453,47 @@ test('observations classify and normalize exactly like every accepted shared fix
   }
 });
 
-test('default observations keep available avatar bytes representation-only until the avatar ticket applies them', () => {
+test('observations attach validated available avatar bytes by default and omit none/unavailable', () => {
   const corpus = readJson<ContractCorpus>('corpus.json');
-  const fixture = corpus.valid.find((candidate) => candidate.name === 'complete-public-channel');
-  assert.ok(fixture !== undefined);
-  const parsed = parseTelegramHistoryBundle(readBytes(fixture.bundle));
-  assert.equal(parsed.avatarFiles.size, 4, 'available bytes are validated and carried by the parsed snapshot');
-  const fetched = telegramHistoryObservations(parsed);
-  const comments = fetched.filter((entry) => entry.item.kind === 'comment');
-  assert.ok(comments.length > 0);
-  for (const entry of comments) {
-    if (entry.item.kind !== 'comment') continue;
-    assert.equal(entry.item.avatar, undefined, 'no available avatar candidate is attached by default');
-  }
-  const carried = telegramHistoryObservations(parsed, { includeAvailableAvatars: true });
-  const withAvatar = carried.filter(
-    (entry) => entry.item.kind === 'comment' && entry.item.avatar !== undefined,
-  );
-  assert.ok(withAvatar.length > 0, 'the adapter representation is ready for the avatar ticket');
-  for (const entry of withAvatar) {
-    if (entry.item.kind !== 'comment') continue;
-    assert.equal(entry.item.avatar?.kind, 'bytes');
+  for (const fixture of corpus.valid) {
+    const manifest = readJson<BundleManifest>(fixture.manifest);
+    const parsed = parseTelegramHistoryBundle(readBytes(fixture.bundle));
+    const fetched = telegramHistoryObservations(parsed);
+    assert.deepEqual(
+      fetched,
+      telegramHistoryObservations(parsed, { includeAvailableAvatars: true }),
+      `${fixture.name}: the default observations include available avatars`,
+    );
+    const senderByMessageId = new Map<number, string>();
+    for (const thread of manifest.threads) {
+      for (const message of thread.messages) senderByMessageId.set(message.id, message.senderRef);
+    }
+    for (const entry of fetched) {
+      if (entry.item.kind !== 'comment') continue;
+      const senderRef = senderByMessageId.get(entry.item.message.message_id);
+      assert.ok(senderRef !== undefined);
+      const author = manifest.authors[senderRef];
+      assert.ok(author !== undefined);
+      if (author.avatar.state === 'available') {
+        const file = parsed.avatarFiles.get(author.avatar.path);
+        assert.ok(file !== undefined);
+        assert.ok(entry.item.avatar !== undefined, `${fixture.name}: available avatar ${senderRef}`);
+        assert.equal(entry.item.avatar.kind, 'bytes');
+        assert.equal(entry.item.avatar.mediaType, author.avatar.mediaType);
+        assert.deepEqual(entry.item.avatar.bytes, file.bytes);
+        assert.equal(
+          entry.item.avatar.bytes,
+          file.bytes,
+          `${fixture.name}: repeated avatar bytes are shared from one stored file`,
+        );
+      } else {
+        assert.equal(
+          entry.item.avatar,
+          undefined,
+          `${fixture.name}: ${author.avatar.state} carries no avatar candidate`,
+        );
+      }
+    }
   }
 });
 
@@ -531,6 +551,37 @@ test('every invalid shared fixture is rejected with its documented violation bef
     );
     assert.ok(error.message.length > 0, invalid.name);
   }
+});
+
+test('a declared avatar above the core byte ceiling is a 400 contract error', () => {
+  const corpus = readJson<ContractCorpus>('corpus.json');
+  const fixture = corpus.valid.find((candidate) => candidate.name === 'complete-public-channel');
+  assert.ok(fixture !== undefined);
+  const manifest = readJson<BundleManifest>(fixture.manifest);
+  const ada = manifest.authors['user:510000001'];
+  assert.ok(ada !== undefined && ada.avatar.state === 'available');
+  const oversized: BundleManifest = {
+    ...manifest,
+    authors: {
+      ...manifest.authors,
+      'user:510000001': {
+        ...ada,
+        avatar: { ...ada.avatar, size: MAX_AVATAR + 1 },
+      },
+    },
+  };
+  const entries = decodeZip(readBytes(fixture.bundle)).map((entry) => ({
+    name: entry.name,
+    data:
+      entry.name === 'manifest.json'
+        ? new TextEncoder().encode(JSON.stringify(oversized))
+        : entry.data,
+  }));
+  expectBundleError(
+    () => parseTelegramHistoryBundle(encodeStoredZip(entries)),
+    400,
+    'manifest-schema-invalid',
+  );
 });
 
 test('archive budgets are enforced with 413 errors before inflation or manifest validation', () => {

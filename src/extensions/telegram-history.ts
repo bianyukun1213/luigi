@@ -14,7 +14,7 @@
  * bundle.
  */
 
-import { siloItemId } from '../extension/interface.ts';
+import { inspectAvatarImage, siloItemId } from '../extension/interface.ts';
 import type { Fetched, NormalizedItem, SiloIdentity, SiloItemId } from '../extension/interface.ts';
 import { telegramClassify, telegramNormalize } from './telegram.ts';
 import type {
@@ -133,6 +133,59 @@ export function parseTelegramHistoryBundle(zipBytes: Uint8Array): ParsedTelegram
     if (entry === undefined) {
       throw new TelegramHistoryBundleError(400, [
         { code: 'archive-missing-avatar', path: `zip:${path}`, message: `missing avatar file ${path}` },
+      ]);
+    }
+    // The core avatar contract is the single authority on image bytes. Re-run
+    // its inspection here so the snapshot only exposes bytes that would pass
+    // the ordinary avatar pipeline, with the declared path, size, media type
+    // and content hash all agreeing with those exact bytes.
+    const inspection = inspectAvatarImage(entry.data, author.avatar.mediaType);
+    if (!inspection.ok) {
+      throw new TelegramHistoryBundleError(400, [
+        {
+          code:
+            inspection.reason === 'too-large'
+              ? 'avatar-size-limit'
+              : 'avatar-unsupported-bytes',
+          path: `zip:${path}`,
+          message: inspection.detail,
+        },
+      ]);
+    }
+    if (inspection.avatar.mediaType !== author.avatar.mediaType) {
+      throw new TelegramHistoryBundleError(400, [
+        {
+          code: 'avatar-media-type-mismatch',
+          path: `$.authors[avatar.path=${path}].avatar.mediaType`,
+          message: `declared ${author.avatar.mediaType} but the bytes are ${inspection.avatar.mediaType}`,
+        },
+      ]);
+    }
+    if (inspection.avatar.contentHash !== author.avatar.sha256) {
+      throw new TelegramHistoryBundleError(400, [
+        {
+          code: 'avatar-content-hash-mismatch',
+          path: `$.authors[avatar.path=${path}].avatar.sha256`,
+          message: 'SHA-256 of the stored bytes differs from the declared hash',
+        },
+      ]);
+    }
+    if (inspection.avatar.byteLength !== author.avatar.size) {
+      throw new TelegramHistoryBundleError(400, [
+        {
+          code: 'avatar-size-mismatch',
+          path: `$.authors[avatar.path=${path}].avatar.size`,
+          message: `declared ${author.avatar.size} bytes but the archive holds ${inspection.avatar.byteLength}`,
+        },
+      ]);
+    }
+    if (path !== `avatars/${inspection.avatar.key}`) {
+      throw new TelegramHistoryBundleError(400, [
+        {
+          code: 'avatar-path-mismatch',
+          path: `$.authors[avatar.path=${path}].avatar.path`,
+          message: `expected avatars/${inspection.avatar.key} for ${inspection.avatar.mediaType} and sha256 ${inspection.avatar.contentHash}`,
+        },
       ]);
     }
     avatarFiles.set(path, {
@@ -266,18 +319,19 @@ function messageFromThreadMessage(
  * messages in ascending discussion-group id order. Channel-post ids and
  * discussion ids stay in their separate namespaces.
  *
- * Ticket #56 leaves available avatar byte application to the next ticket, so
- * by default an available author's bytes stay in `parsed.avatarFiles` and no
- * `TelegramItem.avatar` candidate is attached. Passing
- * `includeAvailableAvatars: true` attaches the already-validated candidate
- * bytes; that option is the seam the avatar-application ticket builds on.
+ * Available authors carry their validated `avatarFiles` bytes as the ordinary
+ * `TelegramItem.avatar` candidate, so the core avatar pipeline owns dedup,
+ * job enqueueing, upload and versioning. `none` and `unavailable` authors
+ * carry no candidate; the import seam therefore leaves their stored avatar
+ * and pending work untouched. Passing `includeAvailableAvatars: false`
+ * suppresses candidates for callers that only need the text observation.
  */
 export function telegramHistoryObservations(
   parsed: ParsedTelegramHistoryBundle,
   options: { readonly includeAvailableAvatars?: boolean } = {},
 ): readonly Fetched<TelegramItem>[] {
   const manifest = parsed.manifest;
-  const includeAvailableAvatars = options.includeAvailableAvatars === true;
+  const includeAvailableAvatars = options.includeAvailableAvatars !== false;
   const chat = manifest.discussion === null ? undefined : discussionChat(manifest);
   const postById = new Map(manifest.posts.map((post) => [post.id, post] as const));
   const observations: Fetched<TelegramItem>[] = [];

@@ -791,6 +791,53 @@ test('two interactions keep independent pending jobs and uploaded avatars', asyn
   );
 });
 
+test('two authors with identical avatar bytes upload once and both receive the content-addressed URL', async () => {
+  const uploader = new FakeUploader();
+  const shared = jpegBytes(11);
+  const w = await walkthrough({
+    items: [
+      postItem({
+        id: 'reply-a',
+        linkUrl: 'https://own.example/post/a',
+        avatar: bytesAvatar(shared, 'image/jpeg'),
+        nativeId: 'fake-native-a',
+        author: 'fake:author-a',
+      }),
+      postItem({
+        id: 'reply-b',
+        linkUrl: 'https://own.example/post/b',
+        avatar: bytesAvatar(shared, 'image/jpeg'),
+        nativeId: 'fake-native-b',
+        author: 'fake:author-b',
+      }),
+    ],
+    avatarStorage: uploader,
+  });
+  await w.pipeline.recordPoll(w.account.id);
+  const authorA = await authorOf(w, 'fake-native-a');
+  const authorB = await authorOf(w, 'fake-native-b');
+  assert.equal((await w.repo.listAllAvatarJobs()).length, 2);
+  const requestsBefore = deliveries(w);
+
+  const summary = await w.pipeline.runAvatarJobs();
+  assert.equal(summary.succeeded, 2, 'both authors complete their avatar version');
+  assert.equal(summary.failed, 0);
+  assert.equal(uploader.uploads.length, 1, 'identical bytes cause one upload attempt');
+  const inspection = inspectAvatarImage(shared);
+  assert.equal(inspection.ok, true);
+  if (!inspection.ok) return;
+  const url = uploader.publicUrl(inspection.avatar.key);
+  assert.deepEqual(uploader.uploads[0]?.bytes, shared);
+  assert.equal((await w.repo.getAuthor(authorA.id))?.avatarUrl, url);
+  assert.equal((await w.repo.getAuthor(authorB.id))?.avatarUrl, url);
+  assert.equal((await w.repo.getAuthor(authorA.id))?.avatarVersion, 1);
+  assert.equal((await w.repo.getAuthor(authorB.id))?.avatarVersion, 1);
+  assert.equal((await interactionOf(w, 'reply-a')).authorAvatarUrl, url);
+  assert.equal((await interactionOf(w, 'reply-b')).authorAvatarUrl, url);
+  assert.equal(deliveries(w), requestsBefore, 'sharing an avatar never redelivers a Webmention');
+  assert.deepEqual(await w.repo.listAllAvatarJobs(), []);
+});
+
 test('an upload writes the URL its upload resolves with, and publicUrl predicts already-published bytes', async () => {
   const uploads: AvatarUploadInput[] = [];
   const uploader: AvatarUploader = {
