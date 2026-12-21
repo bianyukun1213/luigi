@@ -11,14 +11,6 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { adminEnvironment, testCredentialCipher } from '../fixtures/harness.ts';
-import type { HtmlElement } from '../fixtures/html-dom.ts';
-import {
-  attributeOf,
-  descendantElements,
-  elementsOfTag,
-  elementsWithClass,
-  textOf,
-} from '../fixtures/html-dom.ts';
 import { startServer } from '../fixtures/local-server.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { startService } from './service.ts';
@@ -181,26 +173,21 @@ test('the running service runs discovery on its own schedule and reports mapping
   const mappingsPage = await fetch(`${base}/admin/mappings`, { headers: auth });
   assert.equal(mappingsPage.status, 200);
   const mappingsHtml = await mappingsPage.text();
-  const headings = elementsOfTag(mappingsHtml, 'h1');
-  assert.equal(headings.length, 1);
-  assert.equal(textOf(headings[0] as HtmlElement), 'Syndication mappings');
-  assert.equal(textOf(elementsWithClass(mappingsHtml, 'mapping-count')[0] as HtmlElement).trim(), '1');
-  assert.equal(
-    textOf(elementsWithClass(mappingsHtml, 'active-mapping-count')[0] as HtmlElement).trim(),
-    '1',
-  );
-  const rows = elementsWithClass(mappingsHtml, 'mapping');
-  assert.equal(rows.length, 1);
-  const row = rows[0] as HtmlElement;
-  assert.equal(attributeOf(row, 'data-active'), 'true');
-  const rowText = textOf(row);
-  assert.ok(rowText.includes(OWN_POST), 'the discovered own-site post is shown');
-  assert.ok(rowText.includes(COPY), 'the discovered silo copy is shown');
-  const summary = elementsWithClass(mappingsHtml, 'mappings-summary')[0];
-  assert.ok(summary !== undefined, 'the mappings summary is present');
-  const discoveryTime = descendantElements(summary).find((element) => element.tagName === 'time');
-  assert.ok(discoveryTime !== undefined, 'the last discovery time is rendered as time');
-  assert.equal(attributeOf(discoveryTime, 'datetime'), latest.lastRunAt.toISOString());
-  assert.equal(textOf(discoveryTime), latest.lastRunAt.toISOString());
+  assert.ok(mappingsHtml.includes('<h1>Syndication mappings</h1>'), 'the shell heading is present');
+  assert.ok(mappingsHtml.includes('data-mappings-root'), 'the client mount is present');
+  assert.equal(mappingsHtml.includes(OWN_POST), false, 'the shell carries no mapping data');
+  const mappingsApi = await fetch(`${base}/admin/api/syndication-mappings`, { headers: auth });
+  assert.equal(mappingsApi.status, 200);
+  const collection = (await mappingsApi.json()) as {
+    items: Array<Record<string, unknown>>;
+    activeCount: number;
+    lastDiscoveryAt: string | null;
+  };
+  assert.equal(collection.items.length, 1);
+  assert.equal(collection.activeCount, 1);
+  assert.equal(collection.items[0]?.['active'], true);
+  assert.equal(collection.items[0]?.['ownSiteUrl'], OWN_POST);
+  assert.equal(collection.items[0]?.['siloCopyUrl'], COPY);
+  assert.equal(collection.lastDiscoveryAt, latest.lastRunAt.toISOString());
   assert.equal((await fetch(`${base}/admin/mappings`)).status, 401);
 });

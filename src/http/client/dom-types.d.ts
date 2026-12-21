@@ -10,14 +10,33 @@ interface AdminDomNode {
   textContent: string;
 }
 
+interface AdminDomEvent {
+  readonly type: string;
+  readonly target?: AdminDomElement | null;
+  preventDefault(): void;
+}
+
+interface AdminDomFile {
+  readonly name?: string;
+  text(): Promise<string>;
+}
+
 interface AdminDomElement extends AdminDomNode {
   className: string;
+  readonly children: AdminDomElement[];
+  value: string;
+  disabled: boolean;
+  placeholder: string;
+  accept: string;
+  type: string;
+  files: ArrayLike<AdminDomFile> | null;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
   appendChild(node: AdminDomNode): AdminDomNode;
   replaceChildren(...nodes: AdminDomNode[]): void;
   closest(selector: string): AdminDomElement | null;
   querySelector(selector: string): AdminDomElement | null;
+  addEventListener(type: string, listener: (event: AdminDomEvent) => void): void;
 }
 
 interface AdminDomDocument {

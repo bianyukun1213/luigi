@@ -1,0 +1,4 @@
+<% layout('layout') %>
+<h1>Syndication mappings</h1>
+<p class="intro">Each mapping pairs a silo copy with the own-site post it syndicates. The crawler maintains the discovered claims on its own schedule; a manual import stays active alongside them.</p>
+<div id="mappings-root" data-mappings-root></div>

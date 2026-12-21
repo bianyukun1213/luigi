@@ -217,31 +217,27 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   const mappingsHtml = await mappingsPage.text();
   assert.equal(navOf(mappingsHtml).find((link) => link.current)?.href, '/luigi/admin/mappings');
   assert.deepEqual(unprefixedAdminLinks(mappingsHtml), [], 'mapping links keep the prefix');
-  const mappingRows = elementsWithClass(mappingsHtml, 'mapping');
-  assert.equal(mappingRows.length, 1);
-  const mappingRow = mappingRows[0] as NonNullable<(typeof mappingRows)[number]>;
-  assert.equal(attributeOf(mappingRow, 'data-active'), 'true');
-  assert.ok(textOf(mappingRow).includes('https://own.example/prefix-post'));
-  assert.ok(textOf(mappingRow).includes('https://fake.example/@alice/prefix-copy'));
-  const mappingsSummary = elementsWithClass(mappingsHtml, 'mappings-summary')[0];
-  assert.ok(mappingsSummary !== undefined);
-  assert.match(textOf(mappingsSummary).replace(/\s+/g, ' '), /Mappings: 1 total, 1 active\./);
-  assert.match(textOf(mappingsSummary), /Last discovery run:/);
+  assert.match(mappingsHtml, /data-mappings-root/);
+  assert.match(mappingsHtml, /<script type="module" src="\/luigi\/admin\/client\/mappings\.js"><\/script>/);
+  assert.equal(mappingsHtml.includes('data-mapping-id'), false, 'the shell carries no mapping rows');
+  assert.equal(mappingsHtml.includes('own.example/prefix-post'), false, 'the shell carries no mapping data');
 
-  const prefixedMappingList = await fetch(`${base}/luigi/admin/api/mappings`, {
+  const prefixedMappingList = await fetch(`${base}/luigi/admin/api/syndication-mappings`, {
     headers: { cookie },
   });
   assert.equal(prefixedMappingList.status, 200);
   const prefixedMappingBody = (await prefixedMappingList.json()) as {
-    count: number;
+    items: Array<Record<string, unknown>>;
     activeCount: number;
-    mappings: Array<Record<string, unknown>>;
+    lastDiscoveryAt: string | null;
   };
-  assert.equal(prefixedMappingBody.count, 1);
+  assert.equal(prefixedMappingBody.items.length, 1);
   assert.equal(prefixedMappingBody.activeCount, 1);
-  assert.equal(prefixedMappingBody.mappings[0]?.['siloCopyUrl'], 'https://fake.example/@alice/prefix-copy');
+  assert.equal(prefixedMappingBody.items[0]?.['active'], true);
+  assert.equal(prefixedMappingBody.items[0]?.['siloCopyUrl'], 'https://fake.example/@alice/prefix-copy');
+  assert.equal(prefixedMappingBody.items[0]?.['ownSiteUrl'], 'https://own.example/prefix-post');
 
-  const prefixedMappingImport = await fetch(`${base}/luigi/admin/api/mappings/import`, {
+  const prefixedMappingImport = await fetch(`${base}/luigi/admin/api/syndication-mappings/imports`, {
     method: 'POST',
     headers: { cookie, 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -258,6 +254,10 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   assert.equal((await service.repository.listSyndicationMappings()).length, 2);
   assert.equal((await fetch(`${base}/admin/mappings`, { headers: { cookie } })).status, 404);
   assert.equal((await fetch(`${base}/admin/api/mappings`, { headers: { cookie } })).status, 404);
+  assert.equal(
+    (await fetch(`${base}/admin/api/syndication-mappings`, { headers: { cookie } })).status,
+    404,
+  );
 
   const prefixedHealth = await fetch(`${base}/luigi/admin/api/health`, { headers: { cookie } });
   assert.equal(prefixedHealth.status, 200);
