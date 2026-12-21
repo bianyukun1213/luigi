@@ -120,6 +120,8 @@ export interface AdminSourcePageResource {
   readonly interactionId: string;
   readonly opaqueId: string;
   readonly state: string;
+  /** `silo-deleted` for an automatic tombstone, `operator` for an operator one, null while live. */
+  readonly tombstoneCause: string | null;
   /** The internal site-relative source page path (`/i/<opaqueId>`). */
   readonly localPath: string;
   /** The public source page URL, when the service can address one. */
@@ -251,6 +253,7 @@ export function sourcePageResource(
     interactionId: page.interactionId,
     opaqueId: page.opaqueId,
     state: page.state,
+    tombstoneCause: page.tombstoneCause ?? null,
     localPath: `/i/${encodeURIComponent(page.opaqueId)}`,
     publicUrl: publicUrl ?? null,
     createdAt: page.createdAt.toISOString(),

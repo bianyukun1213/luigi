@@ -53,6 +53,7 @@ import {
   compareAuthors,
   compareRegistrationLedgerEntries,
   isActiveSyndicationMapping,
+  sourcePageTombstoneCause,
 } from './interface.ts';
 
 export interface InMemoryRepositoryOptions {
@@ -525,6 +526,7 @@ export class InMemoryRepository implements Repository {
   // -- source pages ----------------------------------------------------------
 
   async createSourcePage(page: NewSourcePage): Promise<SourcePageRecord> {
+    const tombstoneCause = sourcePageTombstoneCause(page);
     if (this.#sourcePageByInteraction.has(page.interactionId)) {
       throw new UniqueViolationError('source page for interaction', page.interactionId);
     }
@@ -532,8 +534,10 @@ export class InMemoryRepository implements Repository {
       throw new UniqueViolationError('source page at', page.opaqueId);
     }
     const now = this.#clock.now();
+    const { tombstoneCause: _cause, ...withoutCause } = page;
     const record: SourcePageRecord = {
-      ...copy(page),
+      ...copy(withoutCause),
+      ...(tombstoneCause === undefined ? {} : { tombstoneCause }),
       id: this.#newId(),
       createdAt: now,
       updatedAt: now,
@@ -551,6 +555,7 @@ export class InMemoryRepository implements Repository {
     if (targetUrls.length === 0) {
       throw new Error('a source page requires at least one target');
     }
+    const tombstoneCause = sourcePageTombstoneCause(page);
     if (!this.#interactions.has(page.interactionId)) {
       throw new NoSuchRecordError('interaction', page.interactionId);
     }
@@ -570,8 +575,10 @@ export class InMemoryRepository implements Repository {
 
     // Every check has passed, so the writes below cannot fail partway.
     const now = this.#clock.now();
+    const { tombstoneCause: _cause, ...withoutCause } = page;
     const record: SourcePageRecord = {
-      ...copy(page),
+      ...copy(withoutCause),
+      ...(tombstoneCause === undefined ? {} : { tombstoneCause }),
       id: this.#newId(),
       createdAt: now,
       updatedAt: now,
@@ -611,8 +618,14 @@ export class InMemoryRepository implements Repository {
   }
 
   async updateSourcePage(page: SourcePageRecord): Promise<void> {
+    const tombstoneCause = sourcePageTombstoneCause(page);
     this.#require(this.#sourcePages, page.id, 'source page');
-    this.#sourcePages.set(page.id, { ...copy(page), updatedAt: this.#clock.now() });
+    const { tombstoneCause: _cause, ...withoutCause } = page;
+    this.#sourcePages.set(page.id, {
+      ...copy(withoutCause),
+      ...(tombstoneCause === undefined ? {} : { tombstoneCause }),
+      updatedAt: this.#clock.now(),
+    });
   }
 
   // -- targets ---------------------------------------------------------------

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import type { DeliveryState, TargetRecord } from '../repository/interface.ts';
 import {
   describeTargetReason,
+  sourcePageResource,
   targetResource,
 } from './admin/views/interactions.ts';
 
@@ -107,4 +108,35 @@ test('target resources carry only failed, error and sent resend labels and the f
   assert.equal(failed.endpoint, 'https://own.example/webmention');
   assert.equal(failed.statusCode, 404);
   assert.equal(failed.nextAttemptAt, null);
+});
+
+test('source page resources expose the read-only tombstone cause for both origins and null while live', () => {
+  const base = {
+    id: 'page-1',
+    interactionId: 'interaction-1',
+    opaqueId: 'opaque-1',
+    createdAt: CREATED,
+    updatedAt: CREATED,
+  };
+  const live = sourcePageResource({ ...base, state: 'live' }, 'https://public.example/i/opaque-1');
+  assert.equal(live?.state, 'live');
+  assert.equal(live?.tombstoneCause, null);
+  assert.equal(live?.publicUrl, 'https://public.example/i/opaque-1');
+  assert.equal(live?.localPath, '/i/opaque-1');
+
+  const automatic = sourcePageResource(
+    { ...base, state: 'tombstone', tombstoneCause: 'silo-deleted' },
+    'https://public.example/i/opaque-1',
+  );
+  assert.equal(automatic?.state, 'tombstone');
+  assert.equal(automatic?.tombstoneCause, 'silo-deleted');
+
+  const operator = sourcePageResource(
+    { ...base, state: 'tombstone', tombstoneCause: 'operator' },
+    undefined,
+  );
+  assert.equal(operator?.state, 'tombstone');
+  assert.equal(operator?.tombstoneCause, 'operator');
+  assert.equal(operator?.publicUrl, null);
+  assert.equal(sourcePageResource(undefined, undefined), null);
 });

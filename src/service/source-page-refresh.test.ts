@@ -581,6 +581,7 @@ test('unsupported extensions, unknown pages, tombstones, disconnected, disabled 
   await tombstonedScenario.started.service.repository.updateSourcePage({
     ...tombstonedScenario.page,
     state: 'tombstone',
+    tombstoneCause: 'silo-deleted',
   });
   const tombstoneResponse = await fetch(
     `${tombstonedScenario.started.base}/i/${tombstonedScenario.page.opaqueId}`,

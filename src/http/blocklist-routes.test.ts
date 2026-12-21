@@ -208,6 +208,9 @@ function adminStub(adminRoot = '/admin'): AdminStub {
     async commitHistoryImport() {
       throw new Error('unexpected history import commit in the blocklist route stub');
     },
+    async tombstoneSourcePage() {
+      return { kind: 'not-found' as const };
+    },
   };
   stub.admin = admin;
   return stub;

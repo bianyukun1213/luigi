@@ -143,7 +143,11 @@ test('a tombstoned source page reports gone with 410', async (t) => {
   const poll = await w.pipeline.recordPoll(w.account.id);
   const page = poll.sourcePagesMinted[0];
   assert.ok(page !== undefined);
-  await w.repo.updateSourcePage({ ...page, state: 'tombstone' });
+  await w.repo.updateSourcePage({
+    ...page,
+    state: 'tombstone',
+    tombstoneCause: 'silo-deleted',
+  });
 
   const server = new LuigiHttpServer({ pipeline: w.pipeline, host: '127.0.0.1', port: 0 });
   t.after(() => server.close());
@@ -537,7 +541,11 @@ test('a live page and its tombstone keep their statuses and validators over thei
   assert.equal(live.headers.get('etag'), sourcePageEtag(liveHtml));
   await settle();
 
-  await w.repo.updateSourcePage({ ...page, state: 'tombstone' });
+  await w.repo.updateSourcePage({
+    ...page,
+    state: 'tombstone',
+    tombstoneCause: 'silo-deleted',
+  });
   const tombstone = await fetch(url, { redirect: 'manual' });
   assert.equal(tombstone.status, 410);
   assert.equal(tombstone.headers.get('location'), null);

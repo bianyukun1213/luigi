@@ -5,6 +5,7 @@ import {
   examinedInteractionResource,
   interactionDetailResource,
   interactionSummaryResource,
+  sourcePageResource,
   targetResource,
 } from '../views/interactions.ts';
 import type { InteractionScope } from '../views/interactions.ts';
@@ -67,6 +68,17 @@ export function registerInteractionsRoutes(
         throw new AdminHttpError(409, outcome.message);
       }
       return targetResource(outcome.target);
+    },
+  );
+
+  plugin.delete<{ Params: { pageId: string } }>(
+    '/api/source-pages/:pageId',
+    async (request) => {
+      const outcome = await admin.tombstoneSourcePage(request.params.pageId);
+      if (outcome.kind === 'not-found') {
+        throw new AdminHttpError(404, `no such source page: ${request.params.pageId}`);
+      }
+      return sourcePageResource(outcome.page, outcome.publicUrl);
     },
   );
 }

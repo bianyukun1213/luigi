@@ -1961,7 +1961,11 @@ test('startup recalculation resolves stored Telegram Instant View wrappers, prom
   assert.equal(originalTombstoneTargets.length, 1);
   assert.equal(originalTombstoneTargets[0]?.targetUrl, tombstonePlainDestination);
   assert.equal(originalTombstoneTargets[0]?.state, 'sent');
-  const storedTombstone = { ...tombstonePage, state: 'tombstone' as const };
+  const storedTombstone = {
+    ...tombstonePage,
+    state: 'tombstone' as const,
+    tombstoneCause: 'silo-deleted' as const,
+  };
   await repo.updateSourcePage(storedTombstone);
 
   const mappedPage = await repo.findSourcePageByInteraction(mapped.id);

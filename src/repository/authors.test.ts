@@ -254,6 +254,7 @@ test('both repositories report whether an author has a live source page, with si
               interactionId: interaction.id,
               opaqueId: `opaque-${siloItemId}`,
               state,
+              ...(state === 'tombstone' ? { tombstoneCause: 'silo-deleted' as const } : {}),
             });
       return { interaction, page };
     };
@@ -280,7 +281,11 @@ test('both repositories report whether an author has a live source page, with si
     assert.equal(await repo.authorHasLiveSourcePage(author.id), true, `${backend.name}: a live source page counts`);
 
     assert.ok(live.page !== undefined && tomb.page !== undefined);
-    await repo.updateSourcePage({ ...live.page, state: 'tombstone' });
+    await repo.updateSourcePage({
+      ...live.page,
+      state: 'tombstone',
+      tombstoneCause: 'silo-deleted',
+    });
     assert.equal(
       await repo.authorHasLiveSourcePage(author.id),
       false,

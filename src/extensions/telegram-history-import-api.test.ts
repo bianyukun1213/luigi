@@ -590,7 +590,7 @@ test('commit applies blocked admission to new observations only, skips existing 
   });
   assert.equal((await f.repo.listInteractions(f.accountId)).length, 1);
 
-  await f.repo.updateSourcePage({ ...page, state: 'tombstone' });
+  await f.repo.updateSourcePage({ ...page, state: 'tombstone', tombstoneCause: 'operator' });
   const tombstonedPage = await f.repo.getSourcePage(page.id);
   const tombstonedInteraction = await f.repo.getInteraction(interaction.id);
   const tombstonedTargets = await f.repo.listTargets(page.id);

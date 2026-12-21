@@ -680,7 +680,11 @@ test('an existing interaction stays untouched by another import, including a tom
   assert.equal(interactionBefore.authorHandle, '@live_eve');
 
   // Existing tombstone semantics: a tombstoned page stays untouched by history import.
-  await w.repo.updateSourcePage({ ...pageBefore, state: 'tombstone' });
+  await w.repo.updateSourcePage({
+    ...pageBefore,
+    state: 'tombstone',
+    tombstoneCause: 'silo-deleted',
+  });
   const tombstonedPage = await w.repo.getSourcePage(page.id);
   const tombstonedInteraction = await w.repo.getInteraction(interaction.id);
   const tombstonedTargets = await w.repo.listTargets(page.id);

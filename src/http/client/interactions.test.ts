@@ -1135,3 +1135,308 @@ test('a rejected resend shows the API message or the session notice, re-enables 
     assert.equal(currentButton.textContent.trim(), 'Resend', testCase.label);
   }
 });
+
+function buttonWithText(root: FakeElementNode, label: string): FakeElementNode | undefined {
+  return byTag(root, 'button').find((button) => button.textContent.trim() === label);
+}
+
+async function waitUntil(predicate: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 2000;
+  while (!predicate()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+
+function sourcePage(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'page-1',
+    interactionId: 'interaction-1',
+    opaqueId: 'opaque-1',
+    state: 'live',
+    tombstoneCause: null,
+    localPath: '/i/opaque-1',
+    publicUrl: 'https://public.example/i/opaque-1',
+    createdAt: PUBLISHED,
+    updatedAt: PUBLISHED,
+    ...overrides,
+  };
+}
+
+test('the detail offers Tombstone source page only for a live source page and never for a tombstone or missing page', async () => {
+  const cases: readonly {
+    readonly label: string;
+    readonly sourcePage: Record<string, unknown> | null;
+    readonly offered: boolean;
+  }[] = [
+    { label: 'live', sourcePage: sourcePage(), offered: true },
+    {
+      label: 'automatic tombstone',
+      sourcePage: sourcePage({ state: 'tombstone', tombstoneCause: 'silo-deleted' }),
+      offered: false,
+    },
+    {
+      label: 'operator tombstone',
+      sourcePage: sourcePage({ state: 'tombstone', tombstoneCause: 'operator' }),
+      offered: false,
+    },
+    { label: 'page-less', sourcePage: null, offered: false },
+  ];
+  for (const testCase of cases) {
+    const { document, container } = pageFixture();
+    const fetched = recordingFetch(() =>
+      jsonResponse(
+        200,
+        detail({
+          sourcePage: testCase.sourcePage,
+          targets: testCase.sourcePage === null ? [] : [target({ state: 'sent', resendLabel: 'Re-send anyway' })],
+        }),
+      ),
+    );
+    const result = await mountInteractionDetailPage({
+      ...asDom(document, container),
+      adminRoot: '/admin',
+      fetch: fetched.fetchImpl,
+      location: { pathname: '/admin/interactions/interaction-1' },
+    });
+    assert.equal(result.ok, true, testCase.label);
+    assert.equal(
+      buttonWithText(container, 'Tombstone source page') !== undefined,
+      testCase.offered,
+      testCase.label,
+    );
+    assert.equal(
+      container.textContent.includes('Tombstone source page'),
+      testCase.offered,
+      testCase.label,
+    );
+    if (testCase.sourcePage !== null) {
+      assert.ok(
+        buttonWithText(container, 'Re-send anyway') !== undefined,
+        `${testCase.label}: target resend remains available`,
+      );
+      assert.equal(
+        result.detail.sourcePage?.tombstoneCause,
+        testCase.sourcePage['tombstoneCause'],
+        `${testCase.label}: tombstoneCause is parsed read-only`,
+      );
+    }
+  }
+});
+
+test('Tombstone source page shows an inline 410 confirmation with the historical target count, and Cancel returns to the trigger without a request', async () => {
+  const { document, container } = pageFixture();
+  const fetched = recordingFetch(() =>
+    jsonResponse(
+      200,
+      detail({
+        targets: [target({ id: 'failed-1' }), target({ id: 'sent-2', state: 'sent', resendLabel: 'Re-send anyway' })],
+      }),
+    ),
+  );
+  const loaded = await mountInteractionDetailPage({
+    ...asDom(document, container),
+    adminRoot: '/admin',
+    fetch: fetched.fetchImpl,
+    location: { pathname: '/admin/interactions/interaction-1' },
+  });
+  assert.equal(loaded.ok, true);
+  assert.equal(fetched.requests.length, 1);
+  const trigger = buttonWithText(container, 'Tombstone source page');
+  assert.ok(trigger !== undefined);
+
+  await trigger.click();
+  assert.equal(fetched.requests.length, 1, 'opening the confirmation issues no request');
+  const actions = oneByClass(container, 'tombstone-actions', 'tombstone action area');
+  const confirmation = actions.textContent.replace(/\s+/g, ' ').trim();
+  assert.match(confirmation, /410/);
+  assert.match(confirmation, /2 historical targets/);
+  const confirm = buttonWithText(actions, 'Confirm');
+  const cancel = buttonWithText(actions, 'Cancel');
+  assert.ok(confirm !== undefined && cancel !== undefined);
+  assert.equal(confirm.getAttribute('type'), 'submit');
+  assert.equal(cancel.getAttribute('type'), 'submit');
+  assert.equal(buttonWithText(actions, 'Tombstone source page'), undefined);
+  assert.equal(byClass(container, 'notice').length, 0);
+  assert.match(oneByClass(container, 'source-state', 'source state').textContent, /\(live\)/);
+
+  await cancel.click();
+  assert.equal(fetched.requests.length, 1, 'cancelling issues no request');
+  assert.equal(buttonWithText(container, 'Confirm'), undefined);
+  assert.ok(buttonWithText(container, 'Tombstone source page') !== undefined);
+  assert.equal(oneByClass(container, 'source-state', 'source state').textContent.trim(), '(live)');
+});
+
+test('Confirm disables itself, sends DELETE, refetches the detail and only then renders the tombstone with a success notice', async () => {
+  const { document, container } = pageFixture();
+  const requests: RecordedRequest[] = [];
+  const deleteResponse = deferred<Response>();
+  const refetchedDetail = deferred<Response>();
+  let detailCalls = 0;
+  const fetchImpl = ((input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    requests.push({ url, init });
+    if (url === '/luigi/admin/api/interactions/interaction-1') {
+      detailCalls += 1;
+      return Promise.resolve(
+        detailCalls === 1
+          ? jsonResponse(200, detail({ targets: [target(), target({ id: 'sent-2', state: 'sent', resendLabel: 'Re-send anyway' })] }))
+          : refetchedDetail.promise,
+      );
+    }
+    if (url === '/luigi/admin/api/source-pages/page-1') return deleteResponse.promise;
+    return Promise.reject(new Error(`unexpected request ${url}`));
+  }) as typeof globalThis.fetch;
+
+  const loaded = await mountInteractionDetailPage({
+    ...asDom(document, container),
+    adminRoot: '/luigi/admin',
+    fetch: fetchImpl,
+    location: { pathname: '/luigi/admin/interactions/interaction-1' },
+  });
+  assert.equal(loaded.ok, true);
+  const trigger = buttonWithText(container, 'Tombstone source page');
+  assert.ok(trigger !== undefined);
+  await trigger.click();
+  const confirm = buttonWithText(container, 'Confirm');
+  const cancel = buttonWithText(container, 'Cancel');
+  assert.ok(confirm !== undefined && cancel !== undefined);
+
+  const clickPromise = confirm.click();
+  await waitUntil(() => requests.length === 2, 'the DELETE request');
+  const deletion = requests[1];
+  assert.ok(deletion !== undefined);
+  assert.equal(deletion.url, '/luigi/admin/api/source-pages/page-1');
+  assert.equal(deletion.init?.method, 'DELETE');
+  assert.equal(deletion.init?.credentials, 'same-origin');
+  assert.equal(deletion.init?.body, undefined);
+  const headers = new Headers(deletion.init?.headers);
+  assert.equal(headers.get('accept'), 'application/json');
+  assert.equal(headers.get('content-type'), null);
+  assert.equal(headers.get('authorization'), null);
+  assert.equal(headers.get('cookie'), null);
+  assert.notEqual(confirm.getAttribute('disabled'), null, 'Confirm is disabled in flight');
+  assert.notEqual(cancel.getAttribute('disabled'), null, 'Cancel is disabled in flight');
+  const loading = oneByClass(container, 'loading', 'tombstone loading state');
+  assert.equal(loading.getAttribute('role'), 'status');
+  assert.match(loading.textContent, /Tombstoning source page/);
+  assert.equal(oneByClass(container, 'source-state', 'source state').textContent.trim(), '(live)');
+
+  deleteResponse.resolve(
+    jsonResponse(
+      200,
+      sourcePage({
+        state: 'tombstone',
+        tombstoneCause: 'operator',
+        updatedAt: '2026-02-03T04:30:00.000Z',
+      }),
+    ),
+  );
+  await waitUntil(() => requests.length === 3, 'the detail refetch after DELETE');
+  assert.equal(requests[2]?.url, '/luigi/admin/api/interactions/interaction-1');
+  assert.equal(requests[2]?.init?.method, 'GET');
+  assert.equal(
+    oneByClass(container, 'source-state', 'source state').textContent.trim(),
+    '(live)',
+    'the client never renders the tombstone optimistically before the refetch resolves',
+  );
+  assert.equal(buttonWithText(container, 'Tombstone source page') !== undefined, false);
+
+  refetchedDetail.resolve(
+    jsonResponse(
+      200,
+      detail({
+        sourcePage: sourcePage({ state: 'tombstone', tombstoneCause: 'operator' }),
+        targets: [
+          target({ state: 'sent', attempts: 2, resendLabel: 'Re-send anyway' }),
+          target({ id: 'sent-2', state: 'sent', attempts: 2, resendLabel: 'Re-send anyway' }),
+        ],
+      }),
+    ),
+  );
+  await clickPromise;
+
+  assert.equal(oneByClass(container, 'source-state', 'source state').textContent.trim(), '(tombstone)');
+  assert.equal(buttonWithText(container, 'Tombstone source page'), undefined);
+  assert.equal(buttonWithText(container, 'Confirm'), undefined);
+  const notice = noticeOf(container);
+  assert.ok(notice !== undefined);
+  assert.match(notice.className, /notice-success/);
+  assert.equal(notice.getAttribute('role'), 'alert');
+  assert.match(notice.textContent, /Source page tombstoned/);
+  assert.match(notice.textContent, /2 historical targets/);
+  assert.match(notice.textContent, /410/);
+  assert.equal(byTag(container, 'button').filter((button) => button.textContent.trim() === 'Re-send anyway').length, 2);
+});
+
+test('a rejected operator tombstone shows the API or session-expired message, re-enables Confirm and Cancel and keeps the live detail without refetching', async () => {
+  const cases: readonly {
+    readonly label: string;
+    readonly status: number;
+    readonly body: unknown;
+    readonly expected: RegExp;
+    readonly sessionExpired: boolean;
+  }[] = [
+    {
+      label: '409 API error',
+      status: 409,
+      body: { statusCode: 409, error: 'Conflict', message: 'the page could not be tombstoned right now' },
+      expected: /the page could not be tombstoned right now/,
+      sessionExpired: false,
+    },
+    {
+      label: '401',
+      status: 401,
+      body: { statusCode: 401, error: 'Unauthorized', message: 'unauthorized' },
+      expected: /luigi link/,
+      sessionExpired: true,
+    },
+  ];
+  for (const testCase of cases) {
+    const { document, container } = pageFixture();
+    const requests: RecordedRequest[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      requests.push({ url, init });
+      if (url === '/admin/api/source-pages/page-1') {
+        return jsonResponse(testCase.status, testCase.body);
+      }
+      return jsonResponse(200, detail({ targets: [target(), target({ id: 'sent-2', state: 'sent' })] }));
+    }) as typeof globalThis.fetch;
+    const loaded = await mountInteractionDetailPage({
+      ...asDom(document, container),
+      adminRoot: '/admin',
+      fetch: fetchImpl,
+      location: { pathname: '/admin/interactions/interaction-1' },
+    });
+    assert.equal(loaded.ok, true, testCase.label);
+    const trigger = buttonWithText(container, 'Tombstone source page');
+    assert.ok(trigger !== undefined, testCase.label);
+    await trigger.click();
+    const confirm = buttonWithText(container, 'Confirm');
+    const cancel = buttonWithText(container, 'Cancel');
+    assert.ok(confirm !== undefined && cancel !== undefined, testCase.label);
+    await confirm.click();
+
+    assert.equal(requests.length, 2, `${testCase.label}: no refetch after a failed DELETE`);
+    assert.equal(requests[1]?.url, '/admin/api/source-pages/page-1', testCase.label);
+    assert.equal(requests[1]?.init?.method, 'DELETE', testCase.label);
+    const notice = noticeOf(container);
+    assert.ok(notice !== undefined, testCase.label);
+    assert.equal(notice.getAttribute('role'), 'alert', testCase.label);
+    assert.match(notice.textContent, testCase.expected, testCase.label);
+    if (testCase.sessionExpired) {
+      assert.match(notice.className, /notice-session-expired/, testCase.label);
+      assert.match(notice.textContent, /Session expired/i, testCase.label);
+    } else {
+      assert.match(notice.className, /notice-error/, testCase.label);
+    }
+    const currentConfirm = buttonWithText(container, 'Confirm');
+    const currentCancel = buttonWithText(container, 'Cancel');
+    assert.ok(currentConfirm !== undefined && currentCancel !== undefined, testCase.label);
+    assert.equal(currentConfirm.getAttribute('disabled'), null, `${testCase.label}: Confirm is re-enabled`);
+    assert.equal(currentCancel.getAttribute('disabled'), null, `${testCase.label}: Cancel is re-enabled`);
+    assert.equal(oneByClass(container, 'source-state', 'source state').textContent.trim(), '(live)', testCase.label);
+    assert.equal(byClass(container, 'loading').length, 0, `${testCase.label}: loading is cleared`);
+  }
+});

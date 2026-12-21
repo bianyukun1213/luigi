@@ -489,6 +489,7 @@ test('advancing and completing an author avatar version updates the author and e
       interactionId: tomb.id,
       opaqueId: 'opaque-tombstone-c',
       state: 'tombstone',
+      tombstoneCause: 'silo-deleted',
     });
 
     assert.equal(await backend.repo.advanceAuthorAvatarVersion(author.id, 7), undefined, `${backend.name}: version mismatch writes nothing`);
