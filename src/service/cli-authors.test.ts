@@ -177,6 +177,18 @@ test('authors list reports usage errors, a wrong token and an unreachable servic
   assert.match(wrongToken.stderr, /rejected the request \(401/i);
   assert.match(wrongToken.stderr, /LUIGI_ADMIN_TOKEN/);
 
+  const blankFilter = await cli(
+    ['authors', 'list', '--extension', '   ', '--config', started.configPath],
+    running.directory,
+  );
+  assert.equal(blankFilter.code, 1);
+  assert.equal(blankFilter.stdout, '');
+  assert.equal(
+    blankFilter.stderr,
+    'luigi: extension must be a non-empty string\n',
+    'the CLI surfaces the standard error message on a public 400',
+  );
+
   const port = await closedLoopbackPort();
   const stoppedConfig = rewriteClientConfig(started.configPath, 'stopped.json', {
     listen: `127.0.0.1:${port}`,

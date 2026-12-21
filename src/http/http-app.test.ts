@@ -166,6 +166,12 @@ test('one temporary raw fallback hands administration requests to the old handle
     listExtensionViews() {
       return [];
     },
+    async listAuthorViews() {
+      return [];
+    },
+    async refreshAuthorByReference() {
+      throw new Error('the legacy fallback test does not refresh authors');
+    },
     async connectAccount() {
       throw new Error('unexpected connect in the route-surface stub');
     },

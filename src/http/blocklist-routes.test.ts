@@ -95,6 +95,12 @@ function adminStub(adminRoot = '/admin'): AdminStub {
     listExtensionViews() {
       return [];
     },
+    async listAuthorViews() {
+      return [];
+    },
+    async refreshAuthorByReference() {
+      throw new Error('unexpected author refresh in the blocklist route stub');
+    },
     async connectAccount() {
       throw new Error('unexpected connect in the blocklist route stub');
     },

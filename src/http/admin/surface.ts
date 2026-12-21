@@ -6,6 +6,7 @@ import type {
   DiscoveryStateRecord,
   SyndicationMappingRecord,
 } from '../../repository/interface.ts';
+import type { AdminAuthorRefreshResponse, AdminAuthorView } from './authors.ts';
 import type { AdminAuthenticator } from './auth.ts';
 import type { AdminAccountView } from './views/accounts.ts';
 import type { BlocklistViewState } from './views/blocklist.ts';
@@ -86,6 +87,20 @@ export interface AdminRouteSurface {
   listAccountPageViews(): Promise<AdminAccountView[]>;
   /** The registered extensions as the JSON API exposes them. */
   listExtensionViews(): AdminExtensionView[];
+  /**
+   * The recorded authors as the JSON API exposes them. `rawFilter` is the
+   * first submitted `extension` or legacy `extensionId` value, untrimmed; the
+   * application trims it and rejects a blank filter with a public 400.
+   */
+  listAuthorViews(rawFilter?: string): Promise<AdminAuthorView[]>;
+  /**
+   * Refresh one author by extension and untrimmed reference. The application
+   * trims both fields and maps domain failures to the standard HTTP errors.
+   */
+  refreshAuthorByReference(
+    extensionId: string,
+    reference: string,
+  ): Promise<AdminAuthorRefreshResponse>;
   /** Connect one account and wake the account work. */
   connectAccount(input: {
     readonly extensionId: string;
