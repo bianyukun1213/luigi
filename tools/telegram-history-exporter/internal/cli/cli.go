@@ -10,12 +10,14 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/tg"
 
+	"github.com/bianyukun1213/luigi/tools/telegram-history-exporter/internal/bundle"
 	"github.com/bianyukun1213/luigi/tools/telegram-history-exporter/internal/exporter"
 	"github.com/bianyukun1213/luigi/tools/telegram-history-exporter/internal/securestore"
 )
@@ -35,6 +37,15 @@ type App struct {
 	Prompt        SecretPrompter
 	ClientOptions telegram.Options
 	SessionRoot   string
+	// Now, Sleep and MaxFloodWaitRetries are injectable for deterministic
+	// export tests. Zero values use the real clock, a real timer and the
+	// exporter's default bounded FloodWait retry count.
+	Now                 func() time.Time
+	Sleep               func(ctx context.Context, d time.Duration) error
+	MaxFloodWaitRetries int
+	// Limits optionally tightens the bundle budgets; zero fields use the v1
+	// contract defaults.
+	Limits bundle.Limits
 
 	redactor *redactor
 }
@@ -63,6 +74,7 @@ const rootUsage = `Usage: telegram-history-exporter <command> [options]
 
 Commands:
   login     Authorize a Telegram exporter account
+  export    Export a complete public-channel history bundle
   logout    Revoke a saved login and remove its encrypted session file
   help      Show this help
 
@@ -72,6 +84,7 @@ Environment:
   TELEGRAM_SESSION_PASSPHRASE  Passphrase for --session (otherwise prompted)
 
 Run "telegram-history-exporter login --help" or
+"telegram-history-exporter export --help" or
 "telegram-history-exporter logout --help" for command options.
 `
 
@@ -120,6 +133,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return 0
 	case "login":
 		return a.runLogin(ctx, args[1:])
+	case "export":
+		return a.runExport(ctx, args[1:])
 	case "logout":
 		return a.runLogout(ctx, args[1:])
 	default:
@@ -162,45 +177,13 @@ func (a *App) runLogin(ctx context.Context, args []string) int {
 		return 1
 	}
 
-	var (
-		storage     session.Storage = &session.StorageMemory{}
-		sessionPath string
-	)
-	if *sessionFlag != "" {
-		root, err := a.exporterSessionRoot()
-		if err != nil {
-			a.printError(err)
+	storage, sessionPath, err := a.prepareSessionStorage(ctx, *sessionFlag)
+	if err != nil {
+		if a.printSessionOpenError(err) {
 			return 1
 		}
-		resolved, err := securestore.ResolveSessionPath(*sessionFlag, root)
-		if err != nil {
-			a.printError(err)
-			return 1
-		}
-		sessionPath = resolved
-		_, statErr := os.Stat(sessionPath)
-		exists := statErr == nil
-		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-			a.errorf("inspect session path: %v", statErr)
-			return 1
-		}
-		passphrase, err := a.sessionPassphrase(!exists)
-		if err != nil {
-			a.printError(err)
-			return 1
-		}
-		encrypted, err := securestore.New(sessionPath, []byte(passphrase))
-		if err != nil {
-			a.printError(err)
-			return 1
-		}
-		if exists {
-			if _, err := encrypted.LoadSession(ctx); err != nil {
-				a.printSessionOpenError(err)
-				return 1
-			}
-		}
-		storage = encrypted
+		a.printError(err)
+		return 1
 	}
 
 	result, err := exporter.Login(ctx, exporter.LoginRequest{
@@ -229,6 +212,44 @@ func (a *App) runLogin(ctx context.Context, args []string) int {
 		fmt.Fprintf(a.Stdout, "Logged in to Telegram as %s. Encrypted session saved to %s.\n", name, sessionPath)
 	}
 	return 0
+}
+
+// prepareSessionStorage returns in-memory storage when no session path is
+// requested, or an encrypted named-session store. An existing file is
+// decrypted up front so a wrong passphrase fails before any account work; a
+// missing file is created by gotd after a successful login using the same
+// passphrase confirmation flow as the login command.
+func (a *App) prepareSessionStorage(ctx context.Context, rawPath string) (session.Storage, string, error) {
+	if rawPath == "" {
+		return &session.StorageMemory{}, "", nil
+	}
+	root, err := a.exporterSessionRoot()
+	if err != nil {
+		return nil, "", err
+	}
+	resolved, err := securestore.ResolveSessionPath(rawPath, root)
+	if err != nil {
+		return nil, "", err
+	}
+	_, statErr := os.Stat(resolved)
+	exists := statErr == nil
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, "", fmt.Errorf("inspect session path: %w", statErr)
+	}
+	passphrase, err := a.sessionPassphrase(!exists)
+	if err != nil {
+		return nil, "", err
+	}
+	encrypted, err := securestore.New(resolved, []byte(passphrase))
+	if err != nil {
+		return nil, "", err
+	}
+	if exists {
+		if _, err := encrypted.LoadSession(ctx); err != nil {
+			return nil, "", err
+		}
+	}
+	return encrypted, resolved, nil
 }
 
 func (a *App) runLogout(ctx context.Context, args []string) int {
