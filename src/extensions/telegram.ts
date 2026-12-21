@@ -1625,16 +1625,35 @@ function chatBaseUrl(chatId: number, username: string | undefined): string {
   return `https://t.me/c/${internal}`;
 }
 
-function telegramAuthorIdentity(message: TelegramMessage): string {
-  if (isRecord(message.from) && isSafeInteger(message.from.id)) {
-    return telegramAccountId(message.from.id);
-  }
+type TelegramEffectiveSender =
+  | { readonly kind: 'user'; readonly user: TelegramUser }
+  | { readonly kind: 'chat'; readonly chat: TelegramChat };
+
+/**
+ * The one effective-sender rule for a message's author, shared by identity,
+ * native id, text profile and avatar resolution. The Bot API states that a
+ * message sent on behalf of a chat carries the real sender in `sender_chat`,
+ * while `from` may hold a backward-compatible placeholder user. `sender_chat`
+ * therefore wins whenever it names a chat; `from` is used only when it is
+ * absent.
+ */
+function telegramEffectiveSender(message: TelegramMessage): TelegramEffectiveSender | undefined {
   if (isRecord(message.sender_chat) && isSafeInteger(message.sender_chat.id)) {
-    return message.sender_chat.type === 'channel'
-      ? `telegram:channel:${message.sender_chat.id}`
-      : `telegram:chat:${message.sender_chat.id}`;
+    return { kind: 'chat', chat: message.sender_chat as unknown as TelegramChat };
   }
-  return 'telegram:unknown';
+  if (isRecord(message.from) && isSafeInteger(message.from.id)) {
+    return { kind: 'user', user: message.from as unknown as TelegramUser };
+  }
+  return undefined;
+}
+
+function telegramAuthorIdentity(message: TelegramMessage): string {
+  const sender = telegramEffectiveSender(message);
+  if (sender === undefined) return 'telegram:unknown';
+  if (sender.kind === 'user') return telegramAccountId(sender.user.id);
+  return sender.chat.type === 'channel'
+    ? `telegram:channel:${sender.chat.id}`
+    : `telegram:chat:${sender.chat.id}`;
 }
 
 /**
@@ -1643,41 +1662,31 @@ function telegramAuthorIdentity(message: TelegramMessage): string {
  * records in this version, so they supply none.
  */
 function telegramAuthorNativeId(message: TelegramMessage): string | undefined {
-  if (isRecord(message.from) && isSafeInteger(message.from.id)) {
-    return String(message.from.id);
-  }
-  return undefined;
+  const sender = telegramEffectiveSender(message);
+  return sender?.kind === 'user' ? String(sender.user.id) : undefined;
 }
 
 // -- author profiles and avatars ----------------------------------------------
 
 /**
  * The author's presentation snapshot, mapped purely from the fetched message.
- * A `from` user wins over `sender_chat`, mirroring the author-identity rule.
- * Every value is plain silo text; an empty value is left absent so the source
- * page can fall through display name, handle, author identity.
+ * The effective sender is `sender_chat` when present and `from` otherwise,
+ * matching the author-identity rule. Every value is plain silo text; an empty
+ * value is left absent so the source page can fall through display name,
+ * handle, author identity.
  */
 export function telegramAuthorProfile(message: TelegramMessage): AuthorProfile {
-  const from =
-    isRecord(message.from) && isSafeInteger(message.from.id)
-      ? (message.from as unknown as TelegramUser)
-      : undefined;
-  if (from !== undefined) return telegramUserAuthorProfile(from);
-  const senderChat =
-    isRecord(message.sender_chat) && isSafeInteger(message.sender_chat.id)
-      ? (message.sender_chat as unknown as TelegramChat)
-      : undefined;
-  if (senderChat !== undefined) {
-    const displayName = trimmedText(senderChat.title);
-    const username = trimmedText(senderChat.username);
-    return {
-      ...(displayName === undefined ? {} : { displayName }),
-      ...(username === undefined
-        ? {}
-        : { handle: `@${username}`, profileUrl: `https://t.me/${username}` }),
-    };
-  }
-  return {};
+  const sender = telegramEffectiveSender(message);
+  if (sender === undefined) return {};
+  if (sender.kind === 'user') return telegramUserAuthorProfile(sender.user);
+  const displayName = trimmedText(sender.chat.title);
+  const username = trimmedText(sender.chat.username);
+  return {
+    ...(displayName === undefined ? {} : { displayName }),
+    ...(username === undefined
+      ? {}
+      : { handle: `@${username}`, profileUrl: `https://t.me/${username}` }),
+  };
 }
 
 /**
@@ -2142,27 +2151,11 @@ function createTelegramAvatarResolver(
 
   return {
     resolve(message: TelegramMessage): Promise<AuthorAvatar | undefined> {
-      const from = message.from;
-      if (isRecord(from) && isSafeInteger(from.id)) {
-        const userId = from.id;
-        let pending = byUser.get(userId);
-        if (pending === undefined) {
-          pending = toAvatar(
-            `user:${userId}`,
-            fetchTelegramUserAvatar(ctx, apiBase, credential, userId),
-          );
-          byUser.set(userId, pending);
-        }
-        return pending;
-      }
-      const senderChat = message.sender_chat;
-      if (isRecord(senderChat) && isSafeInteger(senderChat.id)) {
-        const chatId = senderChat.id;
-        const embedded = embeddedSenderChatPhotoIds(
-          message,
-          senderChat as unknown as TelegramChat,
-          chatId,
-        );
+      const sender = telegramEffectiveSender(message);
+      if (sender === undefined) return Promise.resolve(undefined);
+      if (sender.kind === 'chat') {
+        const chatId = sender.chat.id;
+        const embedded = embeddedSenderChatPhotoIds(message, sender.chat, chatId);
         const key = String(chatId);
         let pending = byChatPhoto.get(key);
         if (pending === undefined) {
@@ -2176,7 +2169,16 @@ function createTelegramAvatarResolver(
         }
         return pending;
       }
-      return Promise.resolve(undefined);
+      const userId = sender.user.id;
+      let pending = byUser.get(userId);
+      if (pending === undefined) {
+        pending = toAvatar(
+          `user:${userId}`,
+          fetchTelegramUserAvatar(ctx, apiBase, credential, userId),
+        );
+        byUser.set(userId, pending);
+      }
+      return pending;
     },
   };
 }

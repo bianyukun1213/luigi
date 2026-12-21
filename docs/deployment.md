@@ -1322,10 +1322,14 @@ parameters are never consulted for a mapping match. A mapped target and a
 resolved direct target naming the same own-site URL merge under the existing
 rules.
 
-Comments carry the commenter's first and last name, `@username`, and
-`https://t.me/<username>` profile link when Telegram supplies them; a
-`sender_chat` attribution uses the chat title, username, and the chat photo from
-`getChat`'s ChatFullInfo. The bot token stays in the Bot API URL and configured credential only:
+An author is the message's `sender_chat` when present and its `from` user
+otherwise. A chat-sent message may also carry a placeholder `from` user; luigi
+ignores it for identity, profile and avatar. A channel sender becomes
+`telegram:channel:<chat id>` and a group sender `telegram:chat:<chat id>`, with
+the chat title and `@username` as its text profile, the chat photo from
+`getChat`'s ChatFullInfo as its avatar, and no shared author record. Comments
+without `sender_chat` carry the commenter's first and last name, `@username`,
+and `https://t.me/<username>` profile link when Telegram supplies them. The bot token stays in the Bot API URL and configured credential only:
 it is redacted from errors and never appears in source pages, avatar
 descriptors, jobs, or logs. With avatar storage configured, the extension lists
 the commenter's current photo, tries its sizes from largest to smallest, and

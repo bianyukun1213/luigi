@@ -3692,6 +3692,20 @@ test('Telegram comment authors map display name, @username handle and t.me profi
       expected: undefined,
     },
     {
+      name: 'bot author with no sender_chat keeps the user profile',
+      message: {
+        ...base,
+        from: { id: 606, is_bot: true, first_name: 'Luigi', username: 'luigi_test_bot' },
+      },
+      authorIdentity: 'telegram:606',
+      authorNativeId: '606',
+      expected: {
+        displayName: 'Luigi',
+        handle: '@luigi_test_bot',
+        profileUrl: 'https://t.me/luigi_test_bot',
+      },
+    },
+    {
       name: 'sender_chat title and username',
       message: {
         ...base,
@@ -3739,7 +3753,52 @@ test('Telegram comment authors map display name, @username handle and t.me profi
     );
   }
 
-  // A user's `from` wins over `sender_chat`, matching author identity.
+  // Bot API Message semantics: `sender_chat` is the effective author whenever
+  // it is present, and `from` is the backward-compatible placeholder user. This
+  // is the observed comment 52 from a linked discussion group.
+  const comment52Message: TelegramMessage = {
+    message_id: 52,
+    date: 1_797_845_015,
+    chat: {
+      id: -1005935775419,
+      type: 'supergroup',
+      title: 'h2l_comments',
+      username: 'h2l_comments',
+    },
+    from: {
+      id: 136817688,
+      is_bot: true,
+      first_name: 'Channel',
+      username: 'Channel_Bot',
+    },
+    sender_chat: {
+      id: -1002771961083,
+      type: 'channel',
+      title: 'His 2nd Life',
+      username: 'his2ndlife',
+    },
+    text: 'test2',
+    reply_to_message: {
+      message_id: 50,
+      date: 1_797_845_000,
+      chat: { id: -1005935775419, type: 'supergroup', title: 'h2l_comments' },
+    },
+  };
+  const comment52 = telegramNormalize(
+    { kind: 'comment', message: comment52Message, subject, direct: true },
+    identity,
+  );
+  assert.equal(comment52.authorIdentity, 'telegram:channel:-1002771961083');
+  assert.equal(comment52.authorNativeId, undefined, 'the placeholder user supplies no author native id');
+  assert.deepEqual(comment52.authorProfile, {
+    displayName: 'His 2nd Life',
+    handle: '@his2ndlife',
+    profileUrl: 'https://t.me/his2ndlife',
+  });
+  assert.equal(comment52.body, 'test2');
+
+  // `sender_chat` wins over a placeholder `from` for identity, native id and
+  // text profile alike.
   const both = telegramNormalize(
     {
       kind: 'comment',
@@ -3753,9 +3812,28 @@ test('Telegram comment authors map display name, @username handle and t.me profi
     },
     identity,
   );
-  assert.equal(both.authorIdentity, 'telegram:610');
-  assert.equal(both.authorNativeId, '610', 'a from user wins over sender_chat');
-  assert.deepEqual(both.authorProfile, { displayName: 'User' });
+  assert.equal(both.authorIdentity, 'telegram:channel:-1009999');
+  assert.equal(both.authorNativeId, undefined, 'the placeholder user supplies no author native id');
+  assert.deepEqual(both.authorProfile, { displayName: 'Chat' });
+
+  // An anonymous group administrator's group `sender_chat` wins over the
+  // placeholder `from` user.
+  const anonymousAdmin = telegramNormalize(
+    {
+      kind: 'comment',
+      message: {
+        ...base,
+        from: { id: 612, is_bot: true, first_name: 'GroupAnonymousBot', username: 'GroupAnonymousBot' },
+        sender_chat: { id: -1008888, type: 'supergroup', title: 'Discussion Group' },
+      },
+      subject,
+      direct: true,
+    },
+    identity,
+  );
+  assert.equal(anonymousAdmin.authorIdentity, 'telegram:chat:-1008888');
+  assert.equal(anonymousAdmin.authorNativeId, undefined);
+  assert.deepEqual(anonymousAdmin.authorProfile, { displayName: 'Discussion Group' });
 
   // Downloaded avatar bytes ride on the item into normalization.
   const avatarBytes = pngBytes(71);
@@ -3802,6 +3880,11 @@ test('Telegram comment authors map display name, @username handle and t.me profi
     displayName: 'Alice Smith',
     handle: '@Alice_User',
     profileUrl: 'https://t.me/Alice_User',
+  });
+  assert.deepEqual(telegramAuthorProfile(comment52Message), {
+    displayName: 'His 2nd Life',
+    handle: '@his2ndlife',
+    profileUrl: 'https://t.me/his2ndlife',
   });
 });
 
@@ -4357,6 +4440,133 @@ test('a transient sender_chat getChat failure records a credential-free chat des
   assert.equal(retryDownloads.length, 1);
   assert.equal(retryDownloads[0]?.token, ROTATED_TOKEN);
   assert.equal(retryDownloads[0]?.filePath, 'photos/chat_big.jpg');
+});
+
+test('a chat-sent comment with a placeholder from resolves its profile and avatar through sender_chat', async (t) => {
+  const placeholder: TelegramUser = {
+    id: 136817688,
+    is_bot: true,
+    first_name: 'Channel',
+    username: 'Channel_Bot',
+  };
+  const senderChannel: TelegramChat = {
+    id: -1002771961083,
+    type: 'channel',
+    title: 'His 2nd Life',
+    username: 'his2ndlife',
+  };
+  const discussion: TelegramChat = {
+    id: -1005935775419,
+    type: 'supergroup',
+    title: 'h2l_comments',
+    username: 'h2l_comments',
+  };
+  const adminPlaceholder: TelegramUser = {
+    id: 613,
+    is_bot: true,
+    first_name: 'GroupAnonymousBot',
+    username: 'GroupAnonymousBot',
+  };
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      {
+        update_id: 102,
+        message: directCommentMessage(52, {
+          chat: discussion,
+          from: placeholder,
+          sender_chat: senderChannel,
+          text: 'test2',
+        }),
+      },
+      {
+        update_id: 103,
+        message: directCommentMessage(53, {
+          chat: discussion,
+          from: adminPlaceholder,
+          sender_chat: {
+            id: discussion.id,
+            type: 'supergroup',
+            title: 'h2l_comments',
+          },
+        }),
+      },
+    ],
+  });
+  fake.state.chatPhotos[String(senderChannel.id)] = {
+    big_file_id: 'sender-big',
+    small_file_id: 'sender-small',
+  };
+  fake.state.files['sender-big'] = {
+    filePath: 'photos/sender_big.png',
+    bytes: pngBytes(52),
+    contentType: 'image/png',
+  };
+  // The placeholder users have photos the resolver must never consult.
+  addUserPhoto(fake, placeholder.id, [
+    { fileId: 'placeholder-photo', filePath: 'photos/placeholder.png', bytes: pngBytes(99) },
+  ]);
+  addUserPhoto(fake, adminPlaceholder.id, [
+    {
+      fileId: 'admin-placeholder-photo',
+      filePath: 'photos/admin_placeholder.png',
+      bytes: pngBytes(98),
+    },
+  ]);
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(localExtension(fake, () => clock.now()));
+  const transport = new ScriptedTransport();
+  const uploader = new FakeAvatarUploader();
+  const pipeline = pipelineFor({ repo, clock, transport, registry, avatarStorage: uploader });
+  const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.created, 2);
+
+  const comment52 = await repo.findInteractionBySiloItem(account.id, 'comment:-1005935775419:52');
+  assert.ok(comment52 !== undefined);
+  assert.equal(comment52.authorIdentity, 'telegram:channel:-1002771961083');
+  assert.equal(comment52.authorId, undefined);
+  assert.equal(comment52.authorDisplayName, 'His 2nd Life');
+  assert.equal(comment52.authorHandle, '@his2ndlife');
+  assert.equal(comment52.authorProfileUrl, 'https://t.me/his2ndlife');
+
+  const admin = await repo.findInteractionBySiloItem(account.id, 'comment:-1005935775419:53');
+  assert.ok(admin !== undefined);
+  assert.equal(admin.authorIdentity, 'telegram:chat:-1005935775419');
+  assert.equal(admin.authorId, undefined);
+  assert.equal(admin.authorDisplayName, 'h2l_comments');
+  assert.equal(admin.authorAvatarUrl, undefined);
+
+  assert.deepEqual(await repo.listAuthors(), [], 'no placeholder user becomes a shared author');
+  assert.ok(
+    fake.calls.some(
+      (call) =>
+        call.method === 'getChat' && call.params.get('chat_id') === String(senderChannel.id),
+    ),
+    'the sender chat supplies the avatar candidate',
+  );
+  assert.equal(
+    fake.calls.some(
+      (call) =>
+        call.method === 'getUserProfilePhotos' &&
+        (call.params.get('user_id') === String(placeholder.id) ||
+          call.params.get('user_id') === String(adminPlaceholder.id)),
+    ),
+    false,
+    'the placeholder users never supply an avatar',
+  );
+  assert.ok(fake.downloads.some((call) => call.filePath === 'photos/sender_big.png'));
+  assert.equal(
+    fake.downloads.some(
+      (call) =>
+        call.filePath === 'photos/placeholder.png' ||
+        call.filePath === 'photos/admin_placeholder.png',
+    ),
+    false,
+    'no placeholder user photo is downloaded',
+  );
 });
 
 test('a sender_chat avatar candidate is not author work: no author record, no job and no upload', async (t) => {
