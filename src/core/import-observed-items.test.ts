@@ -24,13 +24,19 @@ import {
   FakeClock,
   FakeUploader,
   ScriptedTransport,
+  deferred,
+  erroredOutcome,
   failedOutcome,
+  sentOutcome,
+  settle,
   stubFetch,
+  type Deferred,
 } from '../fixtures/test-doubles.ts';
 import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import type { Clock } from './clock.ts';
 import { InvalidClassificationError } from './errors.ts';
+import type { ImportObservedItemsResult, PollResult } from './pipeline.ts';
 import { Pipeline } from './pipeline.ts';
 import type {
   InteractionRecord,
@@ -597,7 +603,8 @@ test('an invalid classification mid-batch throws after earlier ordinary writes a
     'items after the failure were not processed',
   );
 
-  // A retry skips the durable earlier interaction and delivers both pending rows.
+  // A retry skips the durable earlier interaction. Its own new targets are
+  // delivered; the earlier unsent target stays for the ordinary delivery loop.
   const retried = await w.pipeline.importObservedItems(
     w.account.id,
     observed([
@@ -608,11 +615,28 @@ test('an invalid classification mid-batch throws after earlier ordinary writes a
   );
   assert.equal(retried.skippedExisting, 1);
   assert.equal(retried.created, 2);
-  assert.equal(retried.delivery.attempted, 3);
+  assert.equal(retried.delivery.attempted, 2);
   assert.deepEqual(
     transport.requests.map((request) => request.target),
-    [`${OWN}/post/1`, `${OWN}/post/2`, `${OWN}/post/2`],
+    [`${OWN}/post/2`, `${OWN}/post/2`],
   );
+  assert.equal(targets[0]?.state, 'unsent');
+  assert.deepEqual(
+    await w.repo.listTargets(page.id),
+    targets,
+    'the aborted batch target stayed pending and untouched by the retry import',
+  );
+
+  const ordinary = await w.pipeline.deliverPending();
+  assert.equal(ordinary.attempted, 1);
+  assert.equal(ordinary.sent, 1);
+  assert.deepEqual(
+    transport.requests.map((request) => request.target),
+    [`${OWN}/post/2`, `${OWN}/post/2`, `${OWN}/post/1`],
+  );
+  const [afterOrdinary] = await w.repo.listTargets(page.id);
+  assert.equal(afterOrdinary?.state, 'sent');
+  assert.equal(afterOrdinary?.attempts, 1);
 });
 
 test('a repository read failure during import propagates before any write and leaves poll metadata untouched', async () => {
@@ -654,6 +678,342 @@ test('a repository read failure during import propagates before any write and le
   assert.deepEqual(await w.repo.listInteractions(w.account.id), []);
   assert.deepEqual(await w.repo.listAuthors(), []);
   assert.equal(transport.requests.length, 0);
+});
+
+test('import leaves an existing due errored target for the ordinary delivery loop', async () => {
+  let phase: 'poll' | 'import' | 'ordinary' = 'poll';
+  const transport = new ScriptedTransport(() =>
+    phase === 'poll' ? erroredOutcome('server-error') : sentOutcome(200),
+  );
+  const existing = item({
+    id: 'existing-due',
+    classified: 'like-of',
+    links: [link(`${OWN}/post/existing`)],
+  });
+  const w = await walkthrough({ transport, items: [existing] });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(poll.delivery.errored, 1);
+  const existingInteraction = await w.repo.findInteractionBySiloItem(w.account.id, 'existing-due');
+  assert.ok(existingInteraction !== undefined);
+  const existingPage = await w.repo.findSourcePageByInteraction(existingInteraction.id);
+  assert.ok(existingPage !== undefined);
+  const [existingBefore] = await w.repo.listTargets(existingPage.id);
+  assert.equal(existingBefore?.state, 'error');
+  w.clock.advance(60_000);
+  assert.equal(
+    (await w.repo.listTargetsAwaitingDelivery(w.clock.now())).some(
+      (target) => target.id === existingBefore?.id,
+    ),
+    true,
+    'the existing errored target is due for ordinary retry',
+  );
+
+  phase = 'import';
+  const imported = await w.pipeline.importObservedItems(
+    w.account.id,
+    observed([
+      item({ id: 'new-due', classified: 'like-of', links: [link(`${OWN}/post/new`)] }),
+    ]),
+  );
+  assert.equal(imported.created, 1);
+  assert.equal(imported.delivery.attempted, 1);
+  assert.equal(imported.delivery.sent, 1);
+  assert.deepEqual(
+    transport.requests.map((request) => request.target),
+    [`${OWN}/post/existing`, `${OWN}/post/new`],
+    'import delivered only the target it created',
+  );
+  const [existingAfterImport] = await w.repo.listTargets(existingPage.id);
+  assert.deepEqual(
+    existingAfterImport,
+    existingBefore,
+    'the existing due target kept its state, attempts and back-off time',
+  );
+
+  phase = 'ordinary';
+  const ordinary = await w.pipeline.deliverPending();
+  assert.equal(ordinary.attempted, 1);
+  assert.equal(ordinary.sent, 1);
+  assert.deepEqual(
+    transport.requests.map((request) => request.target),
+    [`${OWN}/post/existing`, `${OWN}/post/new`, `${OWN}/post/existing`],
+    'the ordinary delivery loop still retried the existing due target',
+  );
+  const [existingAfterOrdinary] = await w.repo.listTargets(existingPage.id);
+  assert.equal(existingAfterOrdinary?.state, 'sent');
+  assert.equal(existingAfterOrdinary?.attempts, (existingBefore?.attempts ?? 0) + 1);
+});
+
+test('a successful source-page refresh leaves an existing examined-feed entry in place', async () => {
+  const transport = new ScriptedTransport();
+  const initial = item({
+    id: 'mention-1',
+    classified: 'mention-of',
+    nativeId: 'bob',
+    body: 'Public live body.',
+    links: [link(`${OWN}/post/1`)],
+  });
+  const w = await walkthrough({ items: [initial], transport });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+
+  // The same recorded interaction is later refused as non-public, which is
+  // how its in-memory examined explanation appears while the page stays live.
+  w.extension.setItems([
+    item({
+      id: 'mention-1',
+      classified: 'mention-of',
+      nativeId: 'bob',
+      body: 'Hidden observation.',
+      isPublic: false,
+      links: [link(`${OWN}/post/1`)],
+    }),
+  ]);
+  const suppressed = await w.pipeline.recordPoll(w.account.id);
+  assert.equal(suppressed.suppressed, 1);
+  const examinedBefore = w.pipeline.examinedWithoutWebmention();
+  assert.equal(examinedBefore.some((entry) => entry.siloItemId === 'mention-1'), true);
+
+  w.extension.setItems([
+    item({
+      id: 'mention-1',
+      classified: 'mention-of',
+      nativeId: 'bob',
+      body: 'Refreshed public body.',
+      links: [link(`${OWN}/post/1`)],
+    }),
+  ]);
+  const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  await waitFor(
+    () =>
+      w.logger.entries.some(
+        (entry) =>
+          entry.message === 'source page refresh finished' &&
+          (entry.data as Record<string, unknown> | undefined)?.['outcome'] === 'ok',
+      ),
+    'the successful source-page refresh to finish',
+  );
+
+  const refreshed = await w.repo.findInteractionBySiloItem(w.account.id, 'mention-1');
+  assert.equal(refreshed?.body, 'Refreshed public body.', 'the refresh recorded its result');
+  assert.deepEqual(
+    w.pipeline.examinedWithoutWebmention(),
+    examinedBefore,
+    'refresh did not retire the examined-feed entry',
+  );
+});
+
+async function waitFor(predicate: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 3_000;
+  for (;;) {
+    if (predicate()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+interface LookupPauseGate {
+  readonly entered: Promise<void>;
+  release(): void;
+}
+
+/**
+ * Pause the first `findInteractionBySiloItem` after `arm()` returns its result,
+ * so a test can start another operation at that exact interleaving point.
+ */
+function pausableInteractionLookup(base: Repository): {
+  readonly repo: Repository;
+  arm(): LookupPauseGate;
+} {
+  let gate:
+    | { readonly entered: Deferred<void>; readonly release: Deferred<void>; fired: boolean }
+    | undefined;
+  const repo = new Proxy(base, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target);
+      if (property !== 'findInteractionBySiloItem' || typeof value !== 'function') {
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+      return async (...args: unknown[]) => {
+        const result = await value.apply(target, args);
+        if (gate !== undefined && !gate.fired) {
+          gate.fired = true;
+          gate.entered.resolve();
+          await gate.release.promise;
+        }
+        return result;
+      };
+    },
+  }) as Repository;
+  return {
+    repo,
+    arm(): LookupPauseGate {
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      gate = { entered, release, fired: false };
+      return { entered: entered.promise, release: () => release.resolve() };
+    },
+  };
+}
+
+test('concurrent poll and import over an existing interaction leave stored data and targets untouched in both start orders', async () => {
+  for (const first of ['poll', 'import'] as const) {
+    const clock = new FakeClock(NOW);
+    const memory = new InMemoryRepository({ clock, newId: countingIds('rec') });
+    const pausable = pausableInteractionLookup(memory);
+    const transport = new ScriptedTransport();
+    const existing = item({
+      id: 'existing-1',
+      classified: 'in-reply-to',
+      nativeId: 'bob',
+      author: '@bob@fake.example',
+      body: 'Stored live body.',
+      links: [link(`${OWN}/post/1`)],
+      profile: { displayName: 'Bob' },
+    });
+    const w = await walkthrough({
+      repo: pausable.repo,
+      clock,
+      transport,
+      items: [existing],
+    });
+    await w.pipeline.recordPoll(w.account.id);
+    const snapshot = await recordedState(pausable.repo, w.account.id, w.pipeline);
+    const requestsBefore = transport.requests.length;
+    const gate = pausable.arm();
+
+    let pollPromise: Promise<PollResult> | undefined;
+    let importPromise: Promise<ImportObservedItemsResult> | undefined;
+    if (first === 'poll') {
+      pollPromise = w.pipeline.recordPoll(w.account.id);
+    } else {
+      importPromise = w.pipeline.importObservedItems(w.account.id, observed([existing]));
+    }
+    await gate.entered;
+    if (first === 'poll') {
+      importPromise = w.pipeline.importObservedItems(w.account.id, observed([existing]));
+    } else {
+      pollPromise = w.pipeline.recordPoll(w.account.id);
+    }
+    await settle();
+    gate.release();
+    const [pollResult, importResult] = await Promise.all([pollPromise!, importPromise!]);
+
+    assert.equal(importResult.skippedExisting, 1, `${first}-first: import reports the skip`);
+    assert.equal(importResult.created, 0);
+    assert.equal(importResult.delivery.attempted, 0);
+    assert.equal(pollResult.created, 0);
+    assert.equal(pollResult.unchanged, 1);
+    assert.equal(pollResult.delivery.attempted, 0);
+    assert.equal(transport.requests.length, requestsBefore, `${first}-first: no redelivery`);
+    assert.deepEqual(
+      await recordedState(pausable.repo, w.account.id, w.pipeline),
+      snapshot,
+      `${first}-first: stored records and targets stayed untouched`,
+    );
+  }
+});
+
+test('a concurrent poll and import for the same missing item serialize in both start orders', async () => {
+  for (const first of ['poll', 'import'] as const) {
+    const clock = new FakeClock(NOW);
+    const memory = new InMemoryRepository({ clock, newId: countingIds('rec') });
+    const pausable = pausableInteractionLookup(memory);
+    const transport = new ScriptedTransport();
+    const missing = item({
+      id: 'race-1',
+      classified: 'in-reply-to',
+      nativeId: 'bob',
+      author: '@bob@fake.example',
+      body: 'Concurrent reply.',
+      links: [link(`${OWN}/post/1`)],
+      profile: { displayName: 'Bob' },
+    });
+    const w = await walkthrough({ repo: pausable.repo, clock, transport });
+    const gate = pausable.arm();
+
+    let pollPromise: Promise<PollResult> | undefined;
+    let importPromise: Promise<ImportObservedItemsResult> | undefined;
+    if (first === 'poll') {
+      w.extension.setItems([missing]);
+      pollPromise = w.pipeline.recordPoll(w.account.id);
+    } else {
+      importPromise = w.pipeline.importObservedItems(w.account.id, observed([missing]));
+    }
+    await gate.entered;
+    if (first === 'poll') {
+      importPromise = w.pipeline.importObservedItems(w.account.id, observed([missing]));
+    } else {
+      w.extension.setItems([missing]);
+      pollPromise = w.pipeline.recordPoll(w.account.id);
+    }
+    await settle();
+    gate.release();
+    const [pollResult, importResult] = await Promise.all([pollPromise!, importPromise!]);
+
+    if (first === 'poll') {
+      assert.equal(pollResult.created, 1);
+      assert.equal(importResult.skippedExisting, 1);
+      assert.equal(importResult.created, 0);
+      assert.equal(importResult.delivery.attempted, 0);
+    } else {
+      assert.equal(importResult.created, 1);
+      assert.equal(importResult.skippedExisting, 0);
+      assert.equal(pollResult.created, 0);
+      assert.equal(pollResult.unchanged, 1);
+    }
+    assert.equal(pollResult.delivery.attempted + importResult.delivery.attempted, 1);
+    assert.deepEqual(
+      transport.requests.map((request) => request.target),
+      [`${OWN}/post/1`],
+      `${first}-first: the one created target was delivered once`,
+    );
+    const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'race-1');
+    assert.ok(interaction !== undefined);
+    assert.equal(interaction.body, 'Concurrent reply.');
+    const page = await w.repo.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    const targets = await w.repo.listTargets(page.id);
+    assert.equal(targets.length, 1);
+    assert.equal(targets[0]?.state, 'sent');
+    assert.equal(targets[0]?.attempts, 1);
+    assert.equal(await w.repo.getSiloAccount(w.account.id).then((account) => account?.cursor), undefined);
+  }
+});
+
+test('two concurrent imports of one missing item create once and report the other as skipped', async () => {
+  const clock = new FakeClock(NOW);
+  const memory = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const pausable = pausableInteractionLookup(memory);
+  const transport = new ScriptedTransport();
+  const missing = item({
+    id: 'race-import-1',
+    classified: 'like-of',
+    body: 'Imported once.',
+    links: [link(`${OWN}/post/1`)],
+  });
+  const w = await walkthrough({ repo: pausable.repo, clock, transport });
+  const gate = pausable.arm();
+  const first = w.pipeline.importObservedItems(w.account.id, observed([missing]));
+  await gate.entered;
+  const second = w.pipeline.importObservedItems(w.account.id, observed([missing]));
+  await settle();
+  gate.release();
+  const [firstResult, secondResult] = await Promise.all([first, second]);
+
+  assert.equal(firstResult.created + secondResult.created, 1);
+  assert.equal(firstResult.skippedExisting + secondResult.skippedExisting, 1);
+  assert.equal(transport.requests.length, 1);
+  const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'race-import-1');
+  assert.ok(interaction !== undefined);
+  const page = await w.repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  const targets = await w.repo.listTargets(page.id);
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0]?.state, 'sent');
+  assert.equal(targets[0]?.attempts, 1);
 });
 
 interface ImportStorage {
@@ -1021,4 +1381,150 @@ test('the in-memory and SQLite repositories reach the same state through mixed i
     ),
     true,
   );
+});
+
+async function runFailureParity(repo: Repository, clock: FakeClock) {
+  let phase: 'poll' | 'aborted' | 'retry' | 'ordinary' = 'poll';
+  const transport = new ScriptedTransport(() => {
+    if (phase === 'poll') return erroredOutcome('server-error');
+    if (phase === 'retry') return failedOutcome(404);
+    return sentOutcome(200);
+  });
+  const existing = item({
+    id: 'existing-1',
+    classified: 'like-of',
+    author: '@existing@fake.example',
+    body: 'Existing live body.',
+    links: [link(`${OWN}/post/1`)],
+  });
+  const w = await walkthrough({
+    repo,
+    clock,
+    transport,
+    items: [existing],
+    nextCursor: 'cursor-1',
+  });
+  await w.pipeline.recordPoll(w.account.id);
+  const accountBefore = await w.repo.getSiloAccount(w.account.id);
+  assert.ok(accountBefore !== undefined);
+  const existingInteraction = await w.repo.findInteractionBySiloItem(
+    w.account.id,
+    'existing-1',
+  );
+  assert.ok(existingInteraction !== undefined);
+  const existingPage = await w.repo.findSourcePageByInteraction(existingInteraction.id);
+  assert.ok(existingPage !== undefined);
+  const [existingTarget] = await w.repo.listTargets(existingPage.id);
+  assert.equal(existingTarget?.state, 'error');
+  clock.advance(60_000);
+  assert.equal(
+    (await w.repo.listTargetsAwaitingDelivery(clock.now())).some(
+      (target) => target.id === existingTarget?.id,
+    ),
+    true,
+  );
+
+  const editedExisting = item({
+    id: 'existing-1',
+    classified: 'repost-of',
+    author: '@existing@fake.example',
+    body: 'Stale archive body.',
+    links: [link(`${OWN}/post/9`)],
+  });
+  const pending = item({
+    id: 'pending-1',
+    classified: 'in-reply-to',
+    author: '@pending@fake.example',
+    body: 'Created before the failure.',
+    links: [link(`${OWN}/post/2`)],
+  });
+  const invalid = item({ id: 'invalid-1', classified: 'not-a-real-type' });
+
+  phase = 'aborted';
+  await assert.rejects(
+    w.pipeline.importObservedItems(w.account.id, observed([editedExisting, pending, invalid])),
+    (error: unknown) => error instanceof InvalidClassificationError,
+  );
+  const afterAbort = await recordedState(w.repo, w.account.id, w.pipeline);
+  assert.deepEqual(afterAbort.account, accountBefore);
+  assert.deepEqual(
+    await w.repo.listTargets(existingPage.id),
+    [existingTarget],
+    'the failure left the existing due target untouched',
+  );
+  const pendingInteraction = await w.repo.findInteractionBySiloItem(w.account.id, 'pending-1');
+  assert.ok(pendingInteraction !== undefined);
+  const pendingPage = await w.repo.findSourcePageByInteraction(pendingInteraction.id);
+  assert.ok(pendingPage !== undefined);
+  const pendingTargets = await w.repo.listTargets(pendingPage.id);
+  assert.equal(pendingTargets.length, 1);
+  assert.equal(pendingTargets[0]?.state, 'unsent');
+  assert.equal(pendingTargets[0]?.attempts, 0);
+
+  phase = 'retry';
+  const fixed = item({
+    id: 'invalid-1',
+    classified: 'like-of',
+    author: '@fixed@fake.example',
+    body: 'Fixed after failure.',
+    links: [link(`${OWN}/post/3`)],
+  });
+  const retry = await w.pipeline.importObservedItems(
+    w.account.id,
+    observed([editedExisting, pending, fixed]),
+  );
+  assert.equal(retry.created, 1);
+  assert.equal(retry.skippedExisting, 2);
+  assert.equal(retry.delivery.attempted, 1);
+  assert.equal(retry.delivery.failed, 1);
+  const afterRetry = await recordedState(w.repo, w.account.id, w.pipeline);
+  assert.deepEqual(afterRetry.account, accountBefore);
+  assert.deepEqual(await w.repo.listTargets(existingPage.id), [existingTarget]);
+  assert.deepEqual(
+    await w.repo.listTargets(pendingPage.id),
+    pendingTargets,
+    'retry import left the aborted batch target pending and untouched',
+  );
+
+  phase = 'ordinary';
+  const ordinary = await w.pipeline.deliverPending();
+  assert.equal(ordinary.attempted, 2);
+  assert.equal(ordinary.sent, 2);
+  const afterOrdinary = await recordedState(w.repo, w.account.id, w.pipeline);
+  assert.deepEqual(afterOrdinary.account, accountBefore);
+
+  return {
+    accountBefore,
+    afterAbort,
+    retry,
+    afterRetry,
+    ordinary,
+    afterOrdinary,
+    requests: transport.requests.map((request) => request.target),
+  };
+}
+
+test('invalid classification mid-batch and an existing due target reach the same durable state on SQLite and memory', async (t) => {
+  const storage = sqliteImportStorage(t);
+  const sqliteClock = new FakeClock(NOW);
+  const memoryClock = new FakeClock(NOW);
+  const overSqlite = await runFailureParity(storage.open(sqliteClock), sqliteClock);
+  const overMemory = await runFailureParity(
+    new InMemoryRepository({ clock: memoryClock, newId: countingIds('rec') }),
+    memoryClock,
+  );
+  const comparable = (value: unknown): unknown =>
+    JSON.parse(
+      JSON.stringify(value, (key, entry: unknown) => (key === 'credential' ? undefined : entry)),
+    );
+  assert.deepEqual(comparable(overSqlite), comparable(overMemory));
+  assert.deepEqual(overSqlite.requests, [
+    `${OWN}/post/1`,
+    `${OWN}/post/3`,
+    `${OWN}/post/1`,
+    `${OWN}/post/2`,
+  ]);
+  assert.equal(overSqlite.afterAbort.account?.lastPolledAt?.getTime(), new Date(NOW).getTime());
+  assert.equal(overSqlite.afterAbort.account?.cursor, 'cursor-1');
+  assert.deepEqual(overSqlite.afterAbort.account?.lossWindows, undefined);
 });

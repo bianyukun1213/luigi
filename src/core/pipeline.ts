@@ -225,6 +225,19 @@ type ObservedItemOutcome =
   | { readonly kind: 'suppressed' }
   | { readonly kind: 'recorded'; readonly recorded: RecordOutcome };
 
+/** Mutable counters shared by poll and import as observed items come back. */
+interface ObservationTally {
+  siloPosts: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  skippedExisting: number;
+  dropped: number;
+  suppressed: number;
+  readonly sourcePagesMinted: SourcePageRecord[];
+  readonly targetsCreated: TargetRecord[];
+}
+
 /**
  * What a recalculation decided about promoting a dormant targetless
  * interaction before it has a source page. `proceed` allows minting: either the
@@ -284,6 +297,13 @@ export class Pipeline implements AuthorAvatarObserver {
   #deliveryChain: Promise<void> = Promise.resolve();
   /** Per-author avatar writes are serialized so a completion cannot race an observation. */
   readonly #avatarChains = new Map<string, Promise<void>>();
+  /**
+   * Per-account observation chains. Each item's lookup, classification and
+   * recording run as one unit on the single process's store (ADR-0012), so a
+   * concurrent poll/import cannot interleave between an import's existence
+   * check and its record write.
+   */
+  readonly #observationChains = new Map<string, Promise<void>>();
   /** Per-interaction single-flight for request-triggered background source page refreshes. */
   readonly #sourcePageRefreshes: SourcePageRefreshQueue;
   #examined: ExaminedItem[] = [];
@@ -572,20 +592,8 @@ export class Pipeline implements AuthorAvatarObserver {
       account.identity,
       credential,
     );
-    const targetContext: TargetContext = {
-      mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
-      canonicalizeSiloUrl: this.#canonicalizeFor(account),
-      expandLinkUrl: this.#expandLinkUrlFor(account),
-    };
-
-    const sourcePagesMinted: SourcePageRecord[] = [];
-    const targetsCreated: TargetRecord[] = [];
-    let siloPosts = 0;
-    let created = 0;
-    let updated = 0;
-    let unchanged = 0;
-    let dropped = 0;
-    let suppressed = 0;
+    const targetContext = await this.#targetContextFor(account);
+    const tally = emptyObservationTally();
     let fetchedCount = 0;
     const events: readonly FetchStreamEntry<never>[] =
       fetched.stream ??
@@ -613,29 +621,7 @@ export class Pipeline implements AuthorAvatarObserver {
         targetContext,
         now,
       );
-      switch (observed.kind) {
-        case 'dropped':
-          dropped += 1;
-          break;
-        case 'silo-post':
-          siloPosts += 1;
-          break;
-        case 'suppressed':
-          suppressed += 1;
-          break;
-        case 'recorded': {
-          const recorded = observed.recorded;
-          if (recorded.outcome === 'created') created += 1;
-          else if (recorded.outcome === 'updated') updated += 1;
-          else unchanged += 1;
-          if (recorded.page !== undefined) sourcePagesMinted.push(recorded.page);
-          targetsCreated.push(...recorded.targets);
-          break;
-        }
-        case 'skipped-existing':
-        case 'refresh-skipped':
-          break;
-      }
+      tallyObservation(tally, observed);
     }
 
     // Read back the row before writing the poll's fields: a reconnect may have
@@ -671,14 +657,14 @@ export class Pipeline implements AuthorAvatarObserver {
     const cursorChanged = (fetched.nextCursor ?? latest.cursor) !== account.cursor;
     const result: PollResult = {
       fetched: fetchedCount,
-      siloPosts,
-      created,
-      updated,
-      unchanged,
-      dropped,
-      suppressed,
-      sourcePagesMinted,
-      targetsCreated,
+      siloPosts: tally.siloPosts,
+      created: tally.created,
+      updated: tally.updated,
+      unchanged: tally.unchanged,
+      dropped: tally.dropped,
+      suppressed: tally.suppressed,
+      sourcePagesMinted: tally.sourcePagesMinted,
+      targetsCreated: tally.targetsCreated,
       delivery,
     };
     this.#logger.info('poll finished', {
@@ -692,8 +678,8 @@ export class Pipeline implements AuthorAvatarObserver {
       unchanged: result.unchanged,
       dropped: result.dropped,
       suppressed: result.suppressed,
-      sourcePageOpaqueIds: sourcePagesMinted.map((page) => page.opaqueId),
-      targetsCreated: targetsCreated.map((target) => target.targetUrl),
+      sourcePageOpaqueIds: tally.sourcePagesMinted.map((page) => page.opaqueId),
+      targetsCreated: tally.targetsCreated.map((target) => target.targetUrl),
       delivery: result.delivery,
       cursorChanged,
     });
@@ -709,7 +695,8 @@ export class Pipeline implements AuthorAvatarObserver {
    * and silo posts, blocklist admission, author/profile/avatar writes, source
    * pages, targets and ordinary delivery. Nothing here fetches from the silo or
    * writes account state, so the cursor, last-polled time and loss windows stay
-   * exactly as they were. Only targets created by this batch are delivered.
+   * exactly as they were. Delivery is scoped to targets created by this call;
+   * any other pending or due target remains for the ordinary delivery loop.
    */
   async importObservedItems<Item>(
     siloAccountId: string,
@@ -721,19 +708,8 @@ export class Pipeline implements AuthorAvatarObserver {
     }
     const extension = this.#extension(account.extensionId) as unknown as SiloExtension<Item>;
     const now = this.#clock.now();
-    const targetContext: TargetContext = {
-      mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
-      canonicalizeSiloUrl: this.#canonicalizeFor(account),
-      expandLinkUrl: this.#expandLinkUrlFor(account),
-    };
-
-    const sourcePagesMinted: SourcePageRecord[] = [];
-    const targetsCreated: TargetRecord[] = [];
-    let siloPosts = 0;
-    let created = 0;
-    let skippedExisting = 0;
-    let dropped = 0;
-    let suppressed = 0;
+    const targetContext = await this.#targetContextFor(account);
+    const tally = emptyObservationTally();
 
     for (const fetchedItem of items) {
       const observed = await this.#observeItem(
@@ -744,47 +720,26 @@ export class Pipeline implements AuthorAvatarObserver {
         targetContext,
         now,
       );
-      switch (observed.kind) {
-        case 'skipped-existing':
-          skippedExisting += 1;
-          break;
-        case 'dropped':
-          dropped += 1;
-          break;
-        case 'silo-post':
-          siloPosts += 1;
-          break;
-        case 'suppressed':
-          suppressed += 1;
-          break;
-        case 'recorded': {
-          const recorded = observed.recorded;
-          if (recorded.outcome === 'created') created += 1;
-          if (recorded.page !== undefined) sourcePagesMinted.push(recorded.page);
-          targetsCreated.push(...recorded.targets);
-          break;
-        }
-        case 'refresh-skipped':
-          break;
-      }
+      tallyObservation(tally, observed);
     }
 
-    // Nothing new means nothing to deliver: an existing item's due target or
-    // pending retry is left to the ordinary delivery loop.
+    // Only targets created by this call are selected. Earlier pending targets,
+    // including ones left unsent by an aborted batch, stay for the ordinary loop.
+    const createdTargetIds = new Set(tally.targetsCreated.map((target) => target.id));
     const delivery: DeliveryRunSummary =
-      targetsCreated.length === 0
+      createdTargetIds.size === 0
         ? { attempted: 0, sent: 0, skipped: 0, failed: 0, errored: 0 }
-        : await this.deliverPending();
+        : await this.deliverPending({ targetIds: createdTargetIds });
 
     return {
       fetched: items.length,
-      siloPosts,
-      created,
-      skippedExisting,
-      dropped,
-      suppressed,
-      sourcePagesMinted,
-      targetsCreated,
+      siloPosts: tally.siloPosts,
+      created: tally.created,
+      skippedExisting: tally.skippedExisting,
+      dropped: tally.dropped,
+      suppressed: tally.suppressed,
+      sourcePagesMinted: tally.sourcePagesMinted,
+      targetsCreated: tally.targetsCreated,
       delivery,
     };
   }
@@ -1048,15 +1003,10 @@ export class Pipeline implements AuthorAvatarObserver {
     if (interaction === undefined) {
       throw new Error(`source page ${page.id} has no interaction`);
     }
-    const targetContext: TargetContext = {
-      mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
-      ...(account === undefined
-        ? {}
-        : {
-            canonicalizeSiloUrl: this.#canonicalizeFor(account),
-            expandLinkUrl: this.#expandLinkUrlFor(account),
-          }),
-    };
+    const targetContext: TargetContext =
+      account === undefined
+        ? { mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }) }
+        : await this.#targetContextFor(account);
 
     if (eligible !== undefined) {
       this.#sourcePageRefreshes.enqueue({
@@ -1170,11 +1120,7 @@ export class Pipeline implements AuthorAvatarObserver {
         if (becameTombstone && !signal.aborted) await this.deliverPending();
       } else {
         outcome = 'ok';
-        const targetContext: TargetContext = {
-          mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
-          canonicalizeSiloUrl: this.#canonicalizeFor(currentAccount),
-          expandLinkUrl: this.#expandLinkUrlFor(currentAccount),
-        };
+        const targetContext = await this.#targetContextFor(currentAccount);
         if (signal.aborted) return;
         const observed = await this.#observeItem(
           currentAccount,
@@ -1182,7 +1128,7 @@ export class Pipeline implements AuthorAvatarObserver {
           { itemId: siloItemId(interaction.siloItemId), item: availability.item },
           'refresh',
           targetContext,
-          undefined,
+          this.#clock.now(),
           signal,
         );
         if (
@@ -1359,6 +1305,25 @@ export class Pipeline implements AuthorAvatarObserver {
   }
 
   /**
+   * Serialize one item's observation for its account and hand it to the shared
+   * per-item path. The lock covers the import existence check and the ordinary
+   * record write, so concurrent poll/import observations cannot interleave.
+   */
+  #observeItem<Item>(
+    account: SiloAccountRecord,
+    extension: SiloExtension<Item>,
+    fetchedItem: Fetched<Item>,
+    mode: ObservationMode,
+    targetContext: TargetContext,
+    now: Date,
+    signal?: AbortSignal,
+  ): Promise<ObservedItemOutcome> {
+    return this.#withAccountObservation(account.id, () =>
+      this.#observeItemNow(account, extension, fetchedItem, mode, targetContext, now, signal),
+    );
+  }
+
+  /**
    * The one per-item observation and recording path shared by polling,
    * source-page refresh and create-only import.
    *
@@ -1366,16 +1331,17 @@ export class Pipeline implements AuthorAvatarObserver {
    * blocklist admission to new observations, keep the examined-item feed and
    * log their outcomes. Refresh only re-records an already admitted
    * interaction, so it skips silo posts, applies no blocklist and reports no
-   * refusals. Import checks for an existing interaction before classification
-   * or normalization and leaves it untouched.
+   * refusals and leaves the examined-item feed untouched. Import checks for an
+   * existing interaction before classification or normalization and leaves it
+   * untouched.
    */
-  async #observeItem<Item>(
+  async #observeItemNow<Item>(
     account: SiloAccountRecord,
     extension: SiloExtension<Item>,
     fetchedItem: Fetched<Item>,
     mode: ObservationMode,
     targetContext: TargetContext,
-    now: Date | undefined,
+    now: Date,
     signal?: AbortSignal,
   ): Promise<ObservedItemOutcome> {
     throwIfRefreshCancelled(signal);
@@ -1460,7 +1426,7 @@ export class Pipeline implements AuthorAvatarObserver {
     }
     if (refusal !== null) {
       if (refresh) return { kind: 'refresh-skipped' };
-      const refusedAt = now ?? this.#clock.now();
+      const refusedAt = now;
       const scopeField =
         blocklistScope === undefined ? {} : { channelScope: formatChannelScope(blocklistScope) };
       this.#noteExamined({
@@ -1495,7 +1461,9 @@ export class Pipeline implements AuthorAvatarObserver {
       targetContext,
       signal,
     );
-    this.#forgetExamined(account.id, fetchedItem.itemId);
+    // Refresh observes an already admitted page and never cleared the
+    // examined feed; only poll and import retire a recorded entry.
+    if (!refresh) this.#forgetExamined(account.id, fetchedItem.itemId);
     return { kind: 'recorded', recorded };
   }
 
@@ -1902,6 +1870,23 @@ export class Pipeline implements AuthorAvatarObserver {
     this.#avatarChains.set(authorId, settled);
     void settled.then(() => {
       if (this.#avatarChains.get(authorId) === settled) this.#avatarChains.delete(authorId);
+    });
+    return operation;
+  }
+
+  /** Serialize every per-item observation of one silo account. */
+  #withAccountObservation<T>(siloAccountId: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.#observationChains.get(siloAccountId) ?? Promise.resolve();
+    const operation = previous.then(run, run);
+    const settled = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#observationChains.set(siloAccountId, settled);
+    void settled.then(() => {
+      if (this.#observationChains.get(siloAccountId) === settled) {
+        this.#observationChains.delete(siloAccountId);
+      }
     });
     return operation;
   }
@@ -2526,6 +2511,15 @@ export class Pipeline implements AuthorAvatarObserver {
     });
   }
 
+  /** Snapshot the current mappings and URL hooks for one account's targets. */
+  async #targetContextFor(account: SiloAccountRecord): Promise<TargetContext> {
+    return {
+      mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
+      canonicalizeSiloUrl: this.#canonicalizeFor(account),
+      expandLinkUrl: this.#expandLinkUrlFor(account),
+    };
+  }
+
   /** The extension's canonicalizer bound to this account's identity. */
   #canonicalizeFor(
     account: SiloAccountRecord,
@@ -2635,6 +2629,48 @@ function normalizedItemContentHash(kind: Classification, normalized: NormalizedI
     publishedAt: normalized.publishedAt,
     links: normalized.links,
   });
+}
+
+function emptyObservationTally(): ObservationTally {
+  return {
+    siloPosts: 0,
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    skippedExisting: 0,
+    dropped: 0,
+    suppressed: 0,
+    sourcePagesMinted: [],
+    targetsCreated: [],
+  };
+}
+
+function tallyObservation(tally: ObservationTally, observed: ObservedItemOutcome): void {
+  switch (observed.kind) {
+    case 'skipped-existing':
+      tally.skippedExisting += 1;
+      break;
+    case 'dropped':
+      tally.dropped += 1;
+      break;
+    case 'silo-post':
+      tally.siloPosts += 1;
+      break;
+    case 'suppressed':
+      tally.suppressed += 1;
+      break;
+    case 'recorded': {
+      const recorded = observed.recorded;
+      if (recorded.outcome === 'created') tally.created += 1;
+      else if (recorded.outcome === 'updated') tally.updated += 1;
+      else tally.unchanged += 1;
+      if (recorded.page !== undefined) tally.sourcePagesMinted.push(recorded.page);
+      tally.targetsCreated.push(...recorded.targets);
+      break;
+    }
+    case 'refresh-skipped':
+      break;
+  }
 }
 
 /** Bound on the in-memory explanation feed; it is a view aid, not a store. */
