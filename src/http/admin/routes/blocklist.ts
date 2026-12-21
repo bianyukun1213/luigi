@@ -2,11 +2,11 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 
 import { BlocklistValidationError, formatChannelScope } from '../../../core/blocklist.ts';
 import type { BlocklistEntry } from '../../../core/blocklist.ts';
+import { AdminHttpError } from '../errors.ts';
 import type { AdminBlocklistPageView } from '../surface.ts';
 import { renderBlocklistPage } from '../views/blocklist.ts';
 import type { BlocklistNotice } from '../views/blocklist.ts';
 import type { AdminRouteContext } from './context.ts';
-import { AdminRouteError } from './errors.ts';
 import { firstRequestValue } from './request-values.ts';
 
 /**
@@ -150,7 +150,7 @@ function blocklistNotice(value: string | undefined): BlocklistNotice | undefined
 function requireQueryString(query: unknown, name: string): string {
   const value = firstRequestValue(query, name);
   if (value === undefined || value.trim() === '') {
-    throw new AdminRouteError(400, `${name} is required and must be a non-empty string`);
+    throw new AdminHttpError(400, `${name} is required and must be a non-empty string`);
   }
   return value;
 }
@@ -161,7 +161,7 @@ async function mapBlocklistValidation<T>(operation: () => Promise<T>): Promise<T
     return await operation();
   } catch (error) {
     if (error instanceof BlocklistValidationError) {
-      throw new AdminRouteError(400, error.message);
+      throw new AdminHttpError(400, error.message);
     }
     throw error;
   }

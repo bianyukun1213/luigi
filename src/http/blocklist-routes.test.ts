@@ -95,6 +95,15 @@ function adminStub(adminRoot = '/admin'): AdminStub {
     listExtensionViews() {
       return [];
     },
+    async listSyndicationMappings() {
+      return [];
+    },
+    async getDiscoveryState() {
+      return {};
+    },
+    async importSyndicationMappings() {
+      return [];
+    },
     async listBlocklistEntries(scope?: string): Promise<AccountBlocklistEntryRecord[]> {
       calls.list.push(scope);
       if (stub.failWith !== undefined) throw stub.failWith;
