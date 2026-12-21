@@ -16,19 +16,17 @@ import { silentLogger } from '../core/logger.ts';
 import { adminRootPath } from '../core/opaque-id.ts';
 import type { Pipeline } from '../core/pipeline.ts';
 import { TargetNotResendableError } from '../core/pipeline.ts';
-import {
-  MappingImportError,
-  parseMappingImportDocument,
-} from '../core/syndication-mappings.ts';
+import { parseMappingImportDocument } from '../core/syndication-mappings.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
   AuthorRecord,
   DeliveryState,
+  DiscoveryStateRecord,
   InteractionRecord,
   Repository,
   SiloAccountRecord,
+  SyndicationMappingRecord,
 } from '../repository/interface.ts';
-import { isActiveSyndicationMapping } from '../repository/interface.ts';
 import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
 import type { TaskDescriptor } from '../scheduling/task-registry.ts';
 import { TaskRegistry, taskJson, taskView, taskViews } from '../scheduling/task-registry.ts';
@@ -37,7 +35,6 @@ import {
   renderBlocklistPage,
   renderInteractionPage,
   renderInteractionsPage,
-  renderMappingsPage,
   renderTasksPage,
 } from './admin-views.ts';
 import type {
@@ -273,22 +270,6 @@ export class AdminSurface {
       return;
     }
 
-    if (pathname === '/admin/mappings') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const mappings = await this.#repository.listSyndicationMappings();
-      const discovery = await this.#repository.getDiscoveryState();
-      sendHtml(
-        response,
-        method,
-        200,
-        renderMappingsPage(mappings, discovery.lastRunAt, this.#adminRoot),
-      );
-      return;
-    }
-
     if (pathname === '/admin/tasks') {
       if (method !== 'GET' && method !== 'HEAD') {
         methodNotAllowed(response, method, 'GET, HEAD');
@@ -427,26 +408,6 @@ export class AdminSurface {
       return;
     }
 
-    if (pathname === '/admin/api/mappings/import') {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const body = await readJsonValue(request);
-      let mappings;
-      try {
-        mappings = parseMappingImportDocument(body);
-      } catch (error) {
-        if (error instanceof MappingImportError) {
-          throw new HttpRequestError(400, error.message);
-        }
-        throw error;
-      }
-      const imported = await this.#pipeline.importSyndicationMappings(mappings);
-      sendJson(response, method, 200, { imported: imported.length, mappings: imported });
-      return;
-    }
-
     if (pathname === '/admin/api/blocklist') {
       if (method === 'GET' || method === 'HEAD') {
         const scope = url.searchParams.has('scope')
@@ -479,22 +440,6 @@ export class AdminSurface {
         return;
       }
       methodNotAllowed(response, method, 'GET, HEAD, POST, DELETE');
-      return;
-    }
-
-    if (pathname === '/admin/api/mappings') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const mappings = await this.#repository.listSyndicationMappings();
-      const discovery = await this.#repository.getDiscoveryState();
-      sendJson(response, method, 200, {
-        count: mappings.length,
-        activeCount: mappings.filter(isActiveSyndicationMapping).length,
-        lastDiscoveryAt: discovery.lastRunAt?.toISOString() ?? null,
-        mappings,
-      });
       return;
     }
 
@@ -923,6 +868,26 @@ export class AdminSurface {
         credentialFlow: extension.credentialFlow,
       };
     });
+  }
+
+  /** Every stored syndication mapping, as the mappings page and list API expose it. */
+  async listSyndicationMappings(): Promise<SyndicationMappingRecord[]> {
+    return this.#repository.listSyndicationMappings();
+  }
+
+  /** The discovery state, including the time of the last completed run. */
+  async getDiscoveryState(): Promise<DiscoveryStateRecord> {
+    return this.#repository.getDiscoveryState();
+  }
+
+  /**
+   * Validate one mapping import document with the existing domain parser and
+   * persist its entries through the pipeline. A malformed document throws
+   * `MappingImportError` for the route to map to Luigi's public 400.
+   */
+  async importSyndicationMappings(document: unknown): Promise<SyndicationMappingRecord[]> {
+    const mappings = parseMappingImportDocument(document);
+    return this.#pipeline.importSyndicationMappings(mappings);
   }
 
   async #accountViews(): Promise<AdminAccountView[]> {

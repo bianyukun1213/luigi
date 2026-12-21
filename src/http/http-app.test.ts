@@ -166,6 +166,15 @@ test('one temporary raw fallback hands administration requests to the old handle
     listExtensionViews() {
       return [];
     },
+    async listSyndicationMappings() {
+      return [];
+    },
+    async getDiscoveryState() {
+      return {};
+    },
+    async importSyndicationMappings() {
+      return [];
+    },
     async handle(request, response) {
       const url = request.url ?? '';
       if (!(url === '/admin' || url.startsWith('/admin/') || url.startsWith('/admin?'))) return false;
