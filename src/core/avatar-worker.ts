@@ -648,6 +648,48 @@ async function processUploadJob(
     return;
   }
 
+  // Avatar objects are content addressed and immutable, so bytes another
+  // author already published need no second upload. Completing this author's
+  // current version with the same URL keeps the ordinary versioned
+  // completion path while storing and uploading identical bytes once.
+  const publicUrl = uploader.publicUrl(inspection.avatar.key);
+  const alreadyPublished = (await repo.listAuthors()).some(
+    (author) => author.id !== job.authorId && author.avatarUrl === publicUrl,
+  );
+  if (alreadyPublished) {
+    const applied = await repo.completeAuthorAvatar(
+      job.authorId,
+      job.snapshotVersion,
+      publicUrl,
+    );
+    if (!applied) {
+      logger.info('avatar upload completion discarded as stale', {
+        jobId: job.id,
+        authorId: job.authorId,
+        siloAccountId: account.id,
+        mode: 'upload',
+        snapshotVersion: job.snapshotVersion,
+        reason: 'the author avatar moved on while the upload was in flight',
+      });
+      summary.discarded += 1;
+      return;
+    }
+    await repo.deleteAvatarJob(job.id);
+    summary.succeeded += 1;
+    logger.info('avatar upload recovered', {
+      jobId: job.id,
+      authorId: job.authorId,
+      siloAccountId: account.id,
+      mode: 'upload',
+      attempt: job.attempts,
+      snapshotVersion: job.snapshotVersion,
+      contentHash: job.contentHash,
+      authorAvatarUrl: publicUrl,
+      reusedExistingUpload: true,
+    });
+    return;
+  }
+
   const attempts = job.attempts + 1;
   const now = clock.now();
   logger.info('avatar upload attempted', {
