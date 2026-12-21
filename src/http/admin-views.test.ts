@@ -209,7 +209,7 @@ test('the landing page is the Accounts tab and carries no interaction, examined,
   assert.equal(landing.includes('class="mappings"'), false, 'no mapping rows');
 });
 
-test('Interactions keeps the interaction list and examined window, Mappings keeps its rows, count, and last discovery', async (t) => {
+test('Interactions keeps the interaction list and examined window, and Mappings is a shell backed by its JSON collection', async (t) => {
   const { w, base } = await adminFixture(t, {
     items: [
       item({
@@ -277,54 +277,44 @@ test('Interactions keeps the interaction list and examined window, Mappings keep
 
   const mappings = await viewHtml(base, '/admin/mappings', cookie);
   assertTabHeader(mappings, 'Mappings');
-  const cellTextOf = (row: HtmlElement, className: string): string => {
-    const cell = descendantElements(row).find((element) => hasClass(element, className));
-    assert.ok(cell !== undefined, `the mapping row has a ${className} cell`);
-    return textOf(cell).trim();
-  };
-  const mappingRows = elementsWithClass(mappings, 'mapping');
-  assert.equal(mappingRows.length, 2, 'both stored mappings are rendered');
-  const manualRow = mappingRows.find(
-    (row) => attributeOf(row, 'data-mapping-id') === storedMapping.id,
-  );
-  assert.ok(manualRow !== undefined, 'the manual mapping row carries its stored id');
-  assert.equal(attributeOf(manualRow, 'data-active'), 'true');
-  assert.equal(cellTextOf(manualRow, 'own-site-url'), 'https://own.example/post/1');
-  assert.equal(cellTextOf(manualRow, 'silo-copy-url'), 'https://fake.example/@bob/1');
-  assert.equal(cellTextOf(manualRow, 'mapping-state').toLowerCase(), 'active');
-  assert.equal(cellTextOf(manualRow, 'manual-claim').toLowerCase(), 'yes');
-  assert.equal(cellTextOf(manualRow, 'discovered-claim').toLowerCase(), 'no');
-  const updated = descendantElements(manualRow).find((element) => element.tagName === 'time');
-  assert.ok(updated !== undefined, 'the mapping update time is rendered as time');
-  assert.equal(attributeOf(updated, 'datetime'), storedMapping.updatedAt.toISOString());
-  assert.equal(textOf(updated), storedMapping.updatedAt.toISOString());
-
-  const inactiveRow = mappingRows.find(
-    (row) => cellTextOf(row, 'own-site-url') === 'https://own.example/post/inactive',
-  );
-  assert.ok(inactiveRow !== undefined, 'the inactive mapping row is rendered');
-  assert.equal(attributeOf(inactiveRow, 'data-active'), 'false');
-  assert.equal(cellTextOf(inactiveRow, 'silo-copy-url'), 'https://fake.example/@bob/inactive');
-  assert.equal(cellTextOf(inactiveRow, 'mapping-state').toLowerCase(), 'inactive');
-  assert.equal(cellTextOf(inactiveRow, 'manual-claim').toLowerCase(), 'no');
-  assert.equal(cellTextOf(inactiveRow, 'discovered-claim').toLowerCase(), 'no');
-
-  const summary = elementsWithClass(mappings, 'mappings-summary')[0];
-  assert.ok(summary !== undefined, 'the mappings summary is rendered');
-  const summaryText = textOf(summary).replace(/\s+/g, ' ').trim();
-  assert.match(summaryText, /Mappings: 2 total, 1 active\./);
-  assert.match(summaryText, /Last discovery run:/);
-  const discoveryTime = descendantElements(summary).find((element) => element.tagName === 'time');
-  assert.ok(discoveryTime !== undefined, 'the last discovery time is rendered as time');
-  assert.equal(attributeOf(discoveryTime, 'datetime'), discoveryAt.toISOString());
-  assert.equal(textOf(discoveryTime), discoveryAt.toISOString());
-  assert.equal(textOf(elementsWithClass(mappings, 'mapping-count')[0] as HtmlElement).trim(), '2');
-  assert.equal(
-    textOf(elementsWithClass(mappings, 'active-mapping-count')[0] as HtmlElement).trim(),
-    '1',
-  );
+  assert.match(mappings, /data-mappings-root/);
+  assert.match(mappings, /<script type="module" src="\/admin\/client\/mappings\.js"><\/script>/);
+  assert.equal(mappings.includes('data-mapping-id'), false, 'the shell carries no mapping rows');
+  assert.equal(mappings.includes(storedMapping.ownSiteUrl), false, 'the shell carries no mapping data');
+  assert.equal(mappings.includes(discoveryAt.toISOString()), false, 'the shell carries no discovery time');
+  assert.equal(mappings.includes('mappings-summary'), false, 'the shell carries no summary');
   assert.equal(mappings.includes('data-interaction-id'), false, 'no interaction rows on Mappings');
   assert.equal(mappings.includes('Examined without a Webmention'), false, 'no examined window on Mappings');
+
+  const mappingsApi = await fetch(`${base}/admin/api/syndication-mappings`, { headers: { cookie } });
+  assert.equal(mappingsApi.status, 200);
+  const collection = (await mappingsApi.json()) as {
+    items: Array<Record<string, unknown>>;
+    activeCount: number;
+    lastDiscoveryAt: string | null;
+  };
+  assert.equal(collection.activeCount, 1);
+  assert.equal(collection.lastDiscoveryAt, discoveryAt.toISOString());
+  assert.equal(collection.items.length, 2);
+  const manual = collection.items.find((item) => item['id'] === storedMapping.id);
+  assert.deepEqual(manual, {
+    id: storedMapping.id,
+    siloCopyUrl: 'https://fake.example/@bob/1',
+    ownSiteUrl: 'https://own.example/post/1',
+    manual: true,
+    discovered: false,
+    active: true,
+    createdAt: storedMapping.createdAt.toISOString(),
+    updatedAt: storedMapping.updatedAt.toISOString(),
+  });
+  const inactive = collection.items.find(
+    (item) => item['ownSiteUrl'] === 'https://own.example/post/inactive',
+  );
+  assert.ok(inactive !== undefined, 'the inactive mapping is listed');
+  assert.equal(inactive['active'], false);
+  assert.equal(inactive['manual'], false);
+  assert.equal(inactive['discovered'], false);
+  assert.equal(inactive['siloCopyUrl'], 'https://fake.example/@bob/inactive');
 });
 
 test('each view marks its own tab active and an interaction detail keeps Interactions active', async (t) => {
@@ -442,9 +432,11 @@ test('rendered admin pages contain no token and load only the shared inline scri
     const expectedModule =
       path === '/admin/own-sites'
         ? '/admin/client/own-sites.js'
-        : path === '/admin/tasks'
-          ? '/admin/client/tasks.js'
-          : undefined;
+        : path === '/admin/mappings'
+          ? '/admin/client/mappings.js'
+          : path === '/admin/tasks'
+            ? '/admin/client/tasks.js'
+            : undefined;
     if (expectedModule !== undefined) {
       assert.equal(moduleScripts.length, 1, `${path} loads its native client module`);
       assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'type'), 'module');

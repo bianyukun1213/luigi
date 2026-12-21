@@ -10,6 +10,7 @@ import type { AdminExtensionView } from './admin/surface.ts';
 import {
   renderAccountsPage,
   renderBlocklistPage,
+  renderMappingsShell,
   renderOAuthResultPage,
   renderOwnSitesShell,
 } from './admin-views.ts';
@@ -121,6 +122,12 @@ test('the shared shell renders its document, navigation, inline style and inline
       tab: 'Own sites',
       module: '/luigi/admin/client/own-sites.js',
     },
+    {
+      html: renderMappingsShell('/luigi/admin'),
+      title: 'Syndication mappings',
+      tab: 'Mappings',
+      module: '/luigi/admin/client/mappings.js',
+    },
   ];
 
   for (const page of pages) {
@@ -172,7 +179,9 @@ test('the shared shell renders its document, navigation, inline style and inline
 
   assert.equal(styleTextOf(pages[0]!.html), styleTextOf(pages[1]!.html), 'one shared stylesheet');
   assert.equal(inlineScriptText(pages[0]!.html), inlineScriptText(pages[1]!.html), 'one shared script');
-  assert.equal(inlineScriptText(pages[0]!.html), inlineScriptText(pages[2]!.html), 'one shared script');
+  for (const page of pages) {
+    assert.equal(inlineScriptText(pages[0]!.html), inlineScriptText(page.html), 'one shared script');
+  }
 });
 
 test('the accounts page preserves its information, labels, timestamps and state feedback and offers disconnect controls', () => {

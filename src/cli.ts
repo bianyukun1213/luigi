@@ -87,7 +87,9 @@ const HELP = [
   '  disconnect <account> [--config <path>]',
   '                                      delete an account credential and stop polling it',
   '  link [--config <path>]              print the management link for the web UI',
-  '  import-mappings <file> [--config <path>]',
+  '  mappings list [--config <path>]     list syndication mappings with claims',
+  '                                      and the last discovery time',
+  '  mappings import <file> [--config <path>]',
   '                                      import a local JSON batch of',
   '                                      {siloCopyUrl, ownSiteUrl} syndication mappings',
   '  blocklist add <scope> <authorIdentity> [--config <path>]',
@@ -240,19 +242,19 @@ export async function runCli(
     }
     if (command === 'mappings') {
       const subcommand = positionals.shift();
-      if (subcommand !== 'import') {
-        throw new CliUsageError('mappings requires a subcommand: import <file>');
+      if (subcommand === 'list') {
+        return await runListMappings(positionals, configPath, stdout, dependencies);
       }
-      command = 'import-mappings';
-    }
-    if (command === 'import-mappings') {
-      return await runImportMappings(
-        positionals,
-        configPath,
-        cwd,
-        stdout,
-        dependencies,
-      );
+      if (subcommand === 'import') {
+        return await runImportMappings(
+          positionals,
+          configPath,
+          cwd,
+          stdout,
+          dependencies,
+        );
+      }
+      throw new CliUsageError('mappings requires a subcommand: list or import');
     }
     if (command === 'blocklist') {
       return await runBlocklist(positionals, configPath, stdout, dependencies);
@@ -356,6 +358,16 @@ interface AdminBlocklistEntry {
 /** The subset of an admin API own-site resource the CLI prints. */
 interface AdminOwnSite {
   readonly domain: string;
+}
+
+/** The subset of an admin API syndication mapping resource the CLI prints. */
+interface AdminSyndicationMapping {
+  readonly siloCopyUrl: string;
+  readonly ownSiteUrl: string;
+  readonly manual: boolean;
+  readonly discovered: boolean;
+  readonly active: boolean;
+  readonly updatedAt: string;
 }
 
 /** The subset of an admin API author entry the CLI prints. */
@@ -506,10 +518,10 @@ async function runImportMappings(
 ): Promise<number> {
   const file = positionals[0];
   if (file === undefined || file === '') {
-    throw new CliUsageError('import-mappings requires a local file: luigi import-mappings <file>');
+    throw new CliUsageError('mappings import requires a local file: luigi mappings import <file>');
   }
   if (positionals.length > 1) {
-    throw new CliUsageError(`unexpected argument for import-mappings: ${positionals[1]}`);
+    throw new CliUsageError(`unexpected argument for mappings import: ${positionals[1]}`);
   }
   const filePath = resolve(cwd, file);
   let text: string;
@@ -524,11 +536,79 @@ async function runImportMappings(
   const mappings = parseMappingImportText(text);
   const context = adminContext(configPath, stdout, dependencies);
   await requireService(context);
-  const imported = (await context.client.request('POST', '/api/mappings/import', {
+  const imported = (await context.client.request('POST', '/api/syndication-mappings/imports', {
     mappings,
   })) as { imported?: unknown };
   const count = typeof imported.imported === 'number' ? imported.imported : mappings.length;
   stdout(`imported ${count} syndication mapping${count === 1 ? '' : 's'}\n`);
+  return 0;
+}
+
+async function runListMappings(
+  positionals: readonly string[],
+  configPath: string,
+  stdout: (text: string) => void,
+  dependencies: CliDependencies,
+): Promise<number> {
+  if (positionals.length > 0) {
+    throw new CliUsageError(`unexpected argument for mappings list: ${positionals[0]}`);
+  }
+  const context = adminContext(configPath, stdout, dependencies);
+  await requireService(context);
+  const listed = await context.client.request('GET', '/api/syndication-mappings');
+  if (!isRecord(listed)) {
+    throw new Error('the service returned an invalid syndication mapping list');
+  }
+  const rawItems = listed['items'];
+  const activeCount = listed['activeCount'];
+  const lastDiscoveryAt = listed['lastDiscoveryAt'];
+  if (
+    !Array.isArray(rawItems) ||
+    typeof activeCount !== 'number' ||
+    (lastDiscoveryAt !== null && typeof lastDiscoveryAt !== 'string')
+  ) {
+    throw new Error('the service returned an invalid syndication mapping list');
+  }
+  const mappings: AdminSyndicationMapping[] = [];
+  for (const raw of rawItems) {
+    if (!isRecord(raw)) {
+      throw new Error('the service returned an invalid syndication mapping list');
+    }
+    const siloCopyUrl = raw['siloCopyUrl'];
+    const ownSiteUrl = raw['ownSiteUrl'];
+    const manual = raw['manual'];
+    const discovered = raw['discovered'];
+    const active = raw['active'];
+    const updatedAt = raw['updatedAt'];
+    if (
+      typeof siloCopyUrl !== 'string' ||
+      typeof ownSiteUrl !== 'string' ||
+      typeof manual !== 'boolean' ||
+      typeof discovered !== 'boolean' ||
+      typeof active !== 'boolean' ||
+      typeof updatedAt !== 'string'
+    ) {
+      throw new Error('the service returned an invalid syndication mapping list');
+    }
+    mappings.push({ siloCopyUrl, ownSiteUrl, manual, discovered, active, updatedAt });
+  }
+  if (mappings.length === 0) {
+    stdout('no syndication mappings\n');
+    return 0;
+  }
+  const lastDiscovery = lastDiscoveryAt === null ? 'never' : lastDiscoveryAt;
+  stdout(
+    `${mappings.length} syndication mappings, ${activeCount} active, ` +
+      `last discovery ${lastDiscovery}\n`,
+  );
+  for (const mapping of mappings) {
+    stdout(
+      `${mapping.active ? 'active' : 'inactive'} ${mapping.ownSiteUrl} ${mapping.siloCopyUrl} ` +
+        `manual=${mapping.manual ? 'yes' : 'no'} ` +
+        `discovered=${mapping.discovered ? 'yes' : 'no'} ` +
+        `updated=${mapping.updatedAt}\n`,
+    );
+  }
   return 0;
 }
 

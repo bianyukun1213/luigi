@@ -11,6 +11,7 @@ code{font-size:.9em}
 .notice{margin:1rem 0;padding:.6rem .8rem;border:1px solid #bbb;background:#f7f7f7}
 .notice-error{border-color:#a00;background:#fff5f5}
 .notice-session-expired{border-color:#a60;background:#fff8e8}
+.notice-success{border-color:#2a7a2a;background:#f2fff2}
 .notice-title{display:block}
 .notice-message{margin:.25rem 0 0}
 .notice-success{border-color:#276749;background:#f0fff4}

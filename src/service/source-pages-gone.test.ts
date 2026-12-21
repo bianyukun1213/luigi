@@ -86,7 +86,7 @@ test('a mapping-triggered promotion whose single-item fetch reports deleted pers
   assert.equal(first.transport.requests.length, 0);
   assert.equal(fetchItemCalls(extension), 0, 'polling a fresh item makes no availability call');
 
-  const imported = await fetch(`${first.base}/admin/api/mappings/import`, {
+  const imported = await fetch(`${first.base}/admin/api/syndication-mappings/imports`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ mappings: [{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }] }),

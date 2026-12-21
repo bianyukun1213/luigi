@@ -1485,9 +1485,9 @@ mapped own-site post even when the interaction itself links nowhere on your own
 sites. A mapping whose `ownSiteUrl` is not on a configured own site is stored
 but never becomes a target.
 
-A manual import is a local JSON file, either an object with a `mappings` array
-or a bare array of `{ "siloCopyUrl": "...", "ownSiteUrl": "..." }` entries; both
-URLs must be absolute `http(s)` URLs:
+A manual import document is JSON, either an object with a `mappings` array or a
+bare array of `{ "siloCopyUrl": "...", "ownSiteUrl": "..." }` entries; both URLs
+must be absolute `http(s)` URLs:
 
 ```json
 {
@@ -1500,15 +1500,17 @@ URLs must be absolute `http(s)` URLs:
 }
 ```
 
-`luigi import-mappings <file>` is a client of the running service: it sends the
-batch over the authenticated local admin API, and the service writes the
+`luigi mappings import <file>` is a client of the running service: it
+pre-validates the whole local batch, sends it to
+`POST <admin root>/api/syndication-mappings/imports`, and the service writes the
 mappings (and retargets existing interactions) in its one process. A malformed
 file or entry is reported naming its position and field, and imports nothing.
 Duplicate pairs within a batch or across repeated imports collapse to one
-mapping per pair. A manually imported mapping and a discovered mapping for the
-same pair are one record; when discovery stops seeing its link the discovered
-claim is retracted and stops being used, while manual claims stay active and
-existing records are kept.
+mapping per pair; the import endpoint is an idempotent upsert with the 1 MiB
+request limit. A manually imported mapping and a discovered mapping for the same
+pair are one record; when discovery stops seeing its link the discovered claim
+is retracted and stops being used, while manual claims stay active and existing
+records are kept.
 
 ## Discovery
 
@@ -1531,10 +1533,19 @@ removed link retracts its discovered claim, a post that disappears from the feed
 is re-checked, and existing mapping, interaction, source-page, and target rows
 survive.
 
-The admin home page reports the mapping count and the time of the last
-discovery run. `<admin root>/mappings` lists the mapping rows and their manual
-and discovered claims, and `GET <admin root>/api/mappings` exposes the same
-state to an authenticated client.
+The Admin Mappings page at `<admin root>/mappings` is an Eta shell whose native
+client module reads `GET <admin root>/api/syndication-mappings` and renders the
+total and active counts, the last discovery time, and each mapping's URLs,
+active state, manual/discovered claims and updated time. Its import form accepts
+pasted JSON or one local `.json` file loaded into the same textarea; an explicit
+submit posts the document to
+`POST <admin root>/api/syndication-mappings/imports`. `luigi mappings list`
+prints the same collection from the terminal: the first line is
+`N syndication mappings, M active, last discovery <ISO|never>`, followed by one
+line per mapping `<active|inactive> <ownSiteUrl> <siloCopyUrl> manual=<yes|no>
+discovered=<yes|no> updated=<ISO>`, or `no syndication mappings` when empty.
+The old `import-mappings` command and the old `/api/mappings` routes are
+removed.
 
 ## Logs and diagnosis
 
