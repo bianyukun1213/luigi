@@ -236,4 +236,26 @@ func TestBuiltCLIQRLoginReopenAndLogoutAgainstFakeServer(t *testing.T) {
 			t.Fatal("built CLI output leaked a secret fixture")
 		}
 	}
+
+	// Without --channel and without a terminal, the built binary must refuse
+	// before logging in or creating any output.
+	callsBefore := len(srv.Calls())
+	missingDir := t.TempDir()
+	missingPath := filepath.Join(missingDir, "bundle.zip")
+	code, stdout, stderr = run("export", "--output", missingPath)
+	if code != 2 {
+		t.Fatalf("built CLI export without --channel and without a terminal exit = %d, want 2; stderr: %s", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("built CLI non-interactive missing-channel refusal wrote stdout: %s", stdout)
+	}
+	if !strings.Contains(stderr, "--channel @username") || !strings.Contains(stderr, "interactive terminal") {
+		t.Fatalf("built CLI non-interactive missing-channel refusal is unclear: %s", stderr)
+	}
+	if entries, err := os.ReadDir(missingDir); err != nil || len(entries) != 0 {
+		t.Fatalf("built CLI non-interactive missing-channel refusal left output files: %v (err %v)", entries, err)
+	}
+	if len(srv.Calls()) != callsBefore {
+		t.Fatalf("built CLI non-interactive missing-channel refusal reached Telegram: %v", srv.Calls()[callsBefore:])
+	}
 }

@@ -13,10 +13,11 @@ import (
 	"github.com/bianyukun1213/luigi/tools/telegram-history-exporter/internal/exporter"
 )
 
-const exportUsage = `Usage: telegram-history-exporter export --channel SELECTOR --output PATH [options]
+const exportUsage = `Usage: telegram-history-exporter export [--channel SELECTOR] --output PATH [options]
 
   --channel SELECTOR   Public broadcast channel: @username or t.me/<username>
-                       (required; interactive channel selection is not available yet)
+                       Without --channel, an interactive terminal offers the
+                       account's joined broadcast channels, public and private.
   --output PATH        Bundle ZIP to write (required)
   --session PATH       Reopen an encrypted named session, or create one when absent.
                        Without --session the authorization stays in memory only.
@@ -32,6 +33,12 @@ Every selected channel post contributes its complete current comment thread;
 comment timestamps never truncate a thread. Posts without a comment thread are
 omitted. An existing output is refused unless --force is given; a failed run
 never replaces a previous bundle or leaves a temporary file behind.
+
+Without --channel, an interactive terminal lists only the account's joined
+broadcast channels. Enter a number to select, text to filter by title or
+username, or q/quit to cancel; EOF and Ctrl-C also cancel without writing a
+bundle. The dialog list and access hashes stay in memory and never appear in a
+bundle, summary, filename or error.
 
 Application credentials and the session passphrase come from environment
 variables; phone, code and two-factor values come from a no-echo prompt. No
@@ -104,13 +111,27 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 		a.errorf("--method must be qr or phone")
 		return 2
 	}
-	if strings.TrimSpace(*channelFlag) == "" {
-		a.errorf("export requires --channel @username or a public t.me/<username> link (interactive channel selection is not available yet)")
-		return 2
+	channelProvided := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "channel" {
+			channelProvided = true
+		}
+	})
+	if channelProvided {
+		if _, err := exporter.NormalizeChannelSelector(*channelFlag); err != nil {
+			a.errorf("invalid --channel: %v", err)
+			return 2
+		}
 	}
-	if _, err := exporter.NormalizeChannelSelector(*channelFlag); err != nil {
-		a.errorf("invalid --channel: %v", err)
-		return 2
+	if !channelProvided {
+		if a.Prompt == nil || !a.Prompt.Interactive() {
+			a.errorf("export requires --channel @username or a public t.me/<username> link when no interactive terminal is available for channel selection")
+			return 2
+		}
+		if _, ok := a.Prompt.(LinePrompter); !ok {
+			a.errorf("export requires --channel @username or a public t.me/<username> link when the interactive terminal cannot read channel selection input")
+			return 2
+		}
 	}
 	if strings.TrimSpace(*outputFlag) == "" {
 		a.errorf("export requires --output PATH")
@@ -166,6 +187,7 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 	}
 
 	var manifest *bundle.Manifest
+	selectionCancelled := false
 	_, err = exporter.Login(ctx, exporter.LoginRequest{
 		APIID:          apiID,
 		APIHash:        apiHash,
@@ -175,8 +197,7 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 		Credentials:    &cliCredentials{app: a},
 		ShowQR:         a.showQR,
 	}, func(ctx context.Context, active *exporter.Authorized) error {
-		exported, exportErr := exporter.Export(ctx, active, exporter.ExportOptions{
-			ChannelSelector:     *channelFlag,
+		options := exporter.ExportOptions{
 			Since:               since.ptr(),
 			Until:               until.ptr(),
 			MinPostID:           minPostID.ptr(),
@@ -185,7 +206,29 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 			Sleep:               a.Sleep,
 			MaxFloodWaitRetries: a.MaxFloodWaitRetries,
 			Limits:              a.Limits,
-		})
+		}
+		var exported *bundle.Manifest
+		var exportErr error
+		if channelProvided {
+			options.ChannelSelector = *channelFlag
+			exported, exportErr = exporter.Export(ctx, active, options)
+		} else {
+			channels, listErr := exporter.ListJoinedChannels(ctx, active, exporter.DialogOptions{
+				Sleep:               a.Sleep,
+				MaxFloodWaitRetries: a.MaxFloodWaitRetries,
+			})
+			if listErr != nil {
+				return listErr
+			}
+			selected, chooseErr := a.chooseJoinedChannel(ctx, channels)
+			if chooseErr != nil {
+				if errors.Is(chooseErr, errChannelSelectionCancelled) {
+					selectionCancelled = true
+				}
+				return chooseErr
+			}
+			exported, exportErr = exporter.ExportSelected(ctx, active, &selected, options)
+		}
 		if exportErr != nil {
 			return exportErr
 		}
@@ -193,6 +236,10 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 		return nil
 	})
 	if err != nil {
+		if selectionCancelled {
+			fmt.Fprintln(a.Stderr, "export cancelled: no channel was selected; no bundle was written")
+			return 1
+		}
 		if a.printSessionOpenError(err) {
 			return 1
 		}

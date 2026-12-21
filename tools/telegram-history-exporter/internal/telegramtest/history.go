@@ -23,6 +23,12 @@ type RequestRecord struct {
 	Limit         int
 	MaxID         int
 	MinID         int
+	// Dialogs pagination fields, recorded for messages.getDialogs.
+	FolderID            int
+	OffsetPeerKind      string
+	OffsetPeerChannelID int64
+	OffsetPeerUserID    int64
+	OffsetPeerChatID    int64
 	// Avatar-related request facts.
 	UserID       int64
 	PhotoID      int64
