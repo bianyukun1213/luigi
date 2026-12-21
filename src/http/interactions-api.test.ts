@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 
 import { AdminAuthenticator } from './admin/auth.ts';
 import { AdminHttpError } from './admin/errors.ts';
-import type { AdminResendOutcome, AdminRouteSurface } from './admin/surface.ts';
+import type {
+  AdminResendOutcome,
+  AdminRouteSurface,
+  AdminSourcePageTombstoneOutcome,
+} from './admin/surface.ts';
 import type { AdminAccountView } from './admin/accounts.ts';
 import type {
   AdminExaminedView,
@@ -142,6 +146,7 @@ const expectedSourcePage = {
   interactionId: 'interaction-1',
   opaqueId: 'opaque-1',
   state: 'live',
+  tombstoneCause: null,
   localPath: '/i/opaque-1',
   publicUrl: 'https://public.example/i/opaque-1',
   createdAt: '2026-01-01T00:00:00.000Z',
@@ -210,15 +215,24 @@ interface ApiStub {
   readonly scopes: string[];
   readonly detailIds: string[];
   readonly resendIds: string[];
+  readonly tombstoneIds: string[];
 }
 
 function apiStub(
   adminRoot = ADMIN_ROOT,
   resendOutcomes: Readonly<Record<string, AdminResendOutcome>> = {},
+  tombstoneOutcomes: Readonly<Record<string, AdminSourcePageTombstoneOutcome>> = {},
 ): ApiStub {
   const scopes: string[] = [];
   const detailIds: string[] = [];
   const resendIds: string[] = [];
+  const tombstoneIds: string[] = [];
+  const tombstonedPage = {
+    ...interactionPage,
+    state: 'tombstone' as const,
+    tombstoneCause: 'operator' as const,
+    updatedAt: new Date('2026-01-01T00:10:00.000Z'),
+  };
   const admin: AdminRouteSurface = {
     adminRoot,
     ownSites: ['own.example'],
@@ -285,6 +299,19 @@ function apiStub(
       resendIds.push(id);
       return resendOutcomes[id] ?? { kind: 'resent', target: resentTarget };
     },
+    async tombstoneSourcePage(id): Promise<AdminSourcePageTombstoneOutcome> {
+      tombstoneIds.push(id);
+      return (
+        tombstoneOutcomes[id] ??
+        (id === interactionPage.id
+          ? {
+              kind: 'tombstoned',
+              page: tombstonedPage,
+              publicUrl: 'https://public.example/i/opaque-1',
+            }
+          : { kind: 'not-found' })
+      );
+    },
     async listSyndicationMappings() {
       return [];
     },
@@ -310,15 +337,15 @@ function apiStub(
       throw new Error('unexpected history import commit in the route-surface stub');
     },
   };
-  return { admin, scopes, detailIds, resendIds };
+  return { admin, scopes, detailIds, resendIds, tombstoneIds };
 }
 
 function json(response: { json(): unknown }): unknown {
   return JSON.parse(JSON.stringify(response.json())) as unknown;
 }
 
-test('interaction API resources require admin credentials before reading or resending', async (t) => {
-  const { admin, scopes, detailIds, resendIds } = apiStub();
+test('interaction API resources require admin credentials before reading, resending or tombstoning', async (t) => {
+  const { admin, scopes, detailIds, resendIds, tombstoneIds } = apiStub();
   const app = buildHttpApp({ pipeline: missingPages, admin });
   t.after(() => app.close());
 
@@ -327,6 +354,7 @@ test('interaction API resources require admin credentials before reading or rese
     { method: 'GET' as const, url: '/admin/api/interactions/interaction-1' },
     { method: 'GET' as const, url: '/admin/api/examined-interactions' },
     { method: 'POST' as const, url: '/admin/api/targets/target-1/resends' },
+    { method: 'DELETE' as const, url: '/admin/api/source-pages/page-1' },
   ];
   for (const request of requests) {
     const response = await app.inject(request);
@@ -340,6 +368,7 @@ test('interaction API resources require admin credentials before reading or rese
   assert.deepEqual(scopes, []);
   assert.deepEqual(detailIds, []);
   assert.deepEqual(resendIds, []);
+  assert.deepEqual(tombstoneIds, []);
 
   const bearer = { authorization: `Bearer ${TOKEN}` };
   const cookie = `luigi_admin=${encodeURIComponent(TOKEN)}`;
@@ -462,12 +491,66 @@ test('GET /api/interactions/{interactionId} embeds read-only sourcePage and targ
   });
   assert.deepEqual(detailIds, ['interaction-1', 'interaction-2', 'missing-interaction']);
 
-  const tombstoneRoute = await app.inject({
+});
+
+test('DELETE /api/source-pages/{pageId} returns the updated tombstone resource and answers 404 for pages that do not exist', async (t) => {
+  const { admin, tombstoneIds } = apiStub(ADMIN_ROOT, {}, {
+    'missing-page': { kind: 'not-found' },
+  });
+  const app = buildHttpApp({ pipeline: missingPages, admin });
+  t.after(() => app.close());
+  const headers = { authorization: `Bearer ${TOKEN}` };
+
+  const deleted = await app.inject({
     method: 'DELETE',
     url: '/admin/api/source-pages/page-1',
     headers,
   });
-  assert.equal(tombstoneRoute.statusCode, 404, 'the operator tombstone is not part of ticket 49');
+  assert.equal(deleted.statusCode, 200);
+  assert.equal(deleted.headers['content-type'], 'application/json; charset=utf-8');
+  assert.deepEqual(json(deleted), {
+    ...expectedSourcePage,
+    state: 'tombstone',
+    tombstoneCause: 'operator',
+    updatedAt: '2026-01-01T00:10:00.000Z',
+  });
+
+  const repeated = await app.inject({
+    method: 'DELETE',
+    url: '/admin/api/source-pages/page-1',
+    headers,
+  });
+  assert.equal(repeated.statusCode, 200, 'repeated DELETE is an idempotent 200');
+  assert.deepEqual(json(repeated), json(deleted));
+
+  // Targetless and gone interactions have no source page resource at all.
+  for (const missing of ['missing-page', waitingView.interaction.id]) {
+    const response = await app.inject({
+      method: 'DELETE',
+      url: `/admin/api/source-pages/${missing}`,
+      headers,
+    });
+    assert.equal(response.statusCode, 404, missing);
+    assert.deepEqual(json(response), {
+      statusCode: 404,
+      error: 'Not Found',
+      message: `no such source page: ${missing}`,
+    });
+  }
+
+  // The method is DELETE only; GET on the item has no route.
+  const wrongMethod = await app.inject({
+    method: 'GET',
+    url: '/admin/api/source-pages/page-1',
+    headers,
+  });
+  assert.equal(wrongMethod.statusCode, 404);
+  assert.deepEqual(tombstoneIds, [
+    'page-1',
+    'page-1',
+    'missing-page',
+    waitingView.interaction.id,
+  ]);
 });
 
 test('GET /api/examined-interactions returns the examined-without-a-Webmention collection', async (t) => {

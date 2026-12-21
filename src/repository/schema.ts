@@ -8,12 +8,12 @@ import { inTransaction } from './sqlite-transaction.ts';
  * An empty database is created at the current version. Every later schema
  * change increments it and adds an explicit forward migration from the previous
  * version (ADR-0026, ADR-0029). Version 16 is the baseline of the forward
- * chain and version 17 is current: a database at 16 migrates in place through
- * the forward migrations, while an older or newer marker is refused with
- * instructions to delete the data directory.
+ * chain and version 18 is current: a database at 16 or 17 migrates in place
+ * through the forward migrations, while an older or newer marker is refused
+ * with instructions to delete the data directory.
  */
 export const SCHEMA_BASELINE_VERSION = 16;
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 
 interface SchemaMigration {
   readonly from: number;
@@ -32,6 +32,34 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       // A gone interaction keeps its record; only the lifecycle state is added.
       // Historical targetless pages are deliberately left untouched.
       'ALTER TABLE interactions ADD COLUMN gone_at INTEGER',
+    ],
+  },
+  {
+    from: 17,
+    statements: [
+      // Rebuild rather than ALTER so the table-level live/tombstone cause
+      // consistency constraint matches a fresh schema exactly. Foreign keys
+      // are disabled around this transaction by initializeSchema.
+      `CREATE TABLE source_pages_new (
+         id             TEXT PRIMARY KEY,
+         interaction_id TEXT NOT NULL UNIQUE REFERENCES interactions(id) ON DELETE CASCADE,
+         opaque_id      TEXT NOT NULL UNIQUE,
+         state          TEXT NOT NULL CHECK (state IN ('live', 'tombstone')),
+         created_at     INTEGER NOT NULL,
+         updated_at     INTEGER NOT NULL,
+         tombstone_cause TEXT CHECK (tombstone_cause IN ('silo-deleted', 'operator')),
+         CHECK (
+           (state = 'live' AND tombstone_cause IS NULL) OR
+           (state = 'tombstone' AND tombstone_cause IS NOT NULL)
+         )
+       ) STRICT`,
+      `INSERT INTO source_pages_new
+         (id, interaction_id, opaque_id, state, created_at, updated_at, tombstone_cause)
+       SELECT id, interaction_id, opaque_id, state, created_at, updated_at,
+              CASE state WHEN 'tombstone' THEN 'silo-deleted' ELSE NULL END
+         FROM source_pages`,
+      'DROP TABLE source_pages',
+      'ALTER TABLE source_pages_new RENAME TO source_pages',
     ],
   },
 ];
@@ -157,7 +185,12 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      opaque_id      TEXT NOT NULL UNIQUE,
      state          TEXT NOT NULL CHECK (state IN ('live', 'tombstone')),
      created_at     INTEGER NOT NULL,
-     updated_at     INTEGER NOT NULL
+     updated_at     INTEGER NOT NULL,
+     tombstone_cause TEXT CHECK (tombstone_cause IN ('silo-deleted', 'operator')),
+     CHECK (
+       (state = 'live' AND tombstone_cause IS NULL) OR
+       (state = 'tombstone' AND tombstone_cause IS NOT NULL)
+     )
    ) STRICT`,
 
   `CREATE TABLE targets (
@@ -284,22 +317,46 @@ export function initializeSchema(
     return { created: true };
   }
 
-  const migration = MIGRATIONS.find((entry) => entry.from === from);
-  if (migration !== undefined) {
-    inTransaction(db, () => {
-      for (const statement of migration.statements) {
-        db.exec(statement);
-      }
-      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-    });
-    return { created: false };
+  const chain: SchemaMigration[] = [];
+  for (let version = from; version !== SCHEMA_VERSION; ) {
+    const migration = MIGRATIONS.find((entry) => entry.from === version);
+    if (migration === undefined) {
+      throw new Error(
+        `the database in ${dataDirectory} is not a fresh schema of this build ` +
+          `(found schema version ${from}; this build uses ${SCHEMA_VERSION}). ` +
+          'Delete the data directory and connect silo accounts again.',
+      );
+    }
+    chain.push(migration);
+    version += 1;
   }
 
-  throw new Error(
-    `the database in ${dataDirectory} is not a fresh schema of this build ` +
-      `(found schema version ${from}; this build uses ${SCHEMA_VERSION}). ` +
-      'Delete the data directory and connect silo accounts again.',
-  );
+  // A rebuilding migration needs foreign keys off so dropping the old table
+  // neither cascades into its children nor rewrites their references. The
+  // pragma is a no-op inside a transaction, so it is toggled around the whole
+  // migration chain and the foreign-key check runs before commit.
+  const foreignKeysOn =
+    Number(db.prepare('PRAGMA foreign_keys').get()?.['foreign_keys'] ?? 1) === 1;
+  if (foreignKeysOn) db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    inTransaction(db, () => {
+      for (const migration of chain) {
+        for (const statement of migration.statements) {
+          db.exec(statement);
+        }
+        db.exec(`PRAGMA user_version = ${migration.from + 1}`);
+      }
+      const violations = db.prepare('PRAGMA foreign_key_check').all();
+      if (violations.length > 0) {
+        throw new Error(
+          `migration of ${dataDirectory} left ${violations.length} foreign key violation(s)`,
+        );
+      }
+    });
+  } finally {
+    if (foreignKeysOn) db.exec('PRAGMA foreign_keys = ON');
+  }
+  return { created: false };
 }
 
 function readSchemaVersion(db: DatabaseSync): number {

@@ -210,6 +210,9 @@ function adminStub(
         }
       );
     },
+    async tombstoneSourcePage() {
+      return { kind: 'not-found' as const };
+    },
     async listSyndicationMappings(): Promise<SyndicationMappingRecord[]> {
       return [storedMapping];
     },

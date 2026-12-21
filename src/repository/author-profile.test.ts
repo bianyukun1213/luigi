@@ -108,6 +108,7 @@ async function seed(backend: Backend): Promise<{
       interactionId: record.id,
       opaqueId: `opaque-${record.siloItemId}`,
       state,
+      ...(state === 'tombstone' ? { tombstoneCause: 'silo-deleted' as const } : {}),
     });
   };
 

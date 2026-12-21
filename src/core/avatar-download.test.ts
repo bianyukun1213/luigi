@@ -895,7 +895,11 @@ test('a durable job whose author has only tombstoned pages is discarded without 
   assert.ok(storedPage !== undefined);
   // Tombstone directly in storage, bypassing the pipeline's own cancel, so
   // the worker itself must refuse work for an author with no live page.
-  await w.repo.updateSourcePage({ ...storedPage, state: 'tombstone' });
+  await w.repo.updateSourcePage({
+    ...storedPage,
+    state: 'tombstone',
+    tombstoneCause: 'silo-deleted',
+  });
 
   const summary = await w.pipeline.runAvatarJobs();
   assert.equal(summary.discarded, 1);
