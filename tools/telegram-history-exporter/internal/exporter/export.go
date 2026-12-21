@@ -153,12 +153,7 @@ func exportSelectedChannel(
 	manifest.ExporterAccount = peerFromUser(active.User)
 	manifest.Channel = peerFromChannel(channel)
 	manifest.Discussion = discussion
-	manifest.Range.Requested = bundle.RequestedRange{
-		Since:     cloneInt64(opts.Since),
-		Until:     cloneInt64(opts.Until),
-		MinPostID: cloneInt64(opts.MinPostID),
-		MaxPostID: cloneInt64(opts.MaxPostID),
-	}
+	manifest.Range.Requested = opts.requestedRange()
 
 	usedSenders := map[string]bool{}
 	if linked != nil {
@@ -182,6 +177,9 @@ func exportSelectedChannel(
 	}
 	sort.Slice(manifest.Posts, func(i, j int) bool { return manifest.Posts[i].ID < manifest.Posts[j].ID })
 	sort.Slice(manifest.Threads, func(i, j int) bool { return manifest.Threads[i].PostID < manifest.Threads[j].PostID })
+	if err := refreshMinimalSenders(ctx, runner, meta, usedSenders); err != nil {
+		return nil, err
+	}
 	manifest.Authors, err = buildAuthors(meta, usedSenders)
 	if err != nil {
 		return nil, err
@@ -199,43 +197,28 @@ func exportSelectedChannel(
 }
 
 func validateExportOptions(opts ExportOptions) error {
-	checkTime := func(name string, value *int64) error {
-		if value == nil {
-			return nil
+	for _, violation := range opts.requestedRange().Violations() {
+		switch violation.Kind {
+		case bundle.RangeTimeInvalid:
+			return fmt.Errorf("%s must be a Unix timestamp between 0 and %d", violation.Field, bundle.MaxSafeInteger)
+		case bundle.RangePostIDInvalid:
+			return fmt.Errorf("%s must be between 1 and %d", violation.Field, bundle.MaxSafeInteger)
+		case bundle.RangeSinceAfterUntil:
+			return errors.New("--since must not be later than --until")
+		case bundle.RangeMinAfterMax:
+			return errors.New("--min-post-id must not be greater than --max-post-id")
 		}
-		if *value < 0 || *value > bundle.MaxSafeInteger {
-			return fmt.Errorf("%s must be a Unix timestamp between 0 and %d", name, bundle.MaxSafeInteger)
-		}
-		return nil
-	}
-	if err := checkTime("since", opts.Since); err != nil {
-		return err
-	}
-	if err := checkTime("until", opts.Until); err != nil {
-		return err
-	}
-	checkID := func(name string, value *int64) error {
-		if value == nil {
-			return nil
-		}
-		if *value < 1 || *value > bundle.MaxSafeInteger {
-			return fmt.Errorf("%s must be between 1 and %d", name, bundle.MaxSafeInteger)
-		}
-		return nil
-	}
-	if err := checkID("minPostId", opts.MinPostID); err != nil {
-		return err
-	}
-	if err := checkID("maxPostId", opts.MaxPostID); err != nil {
-		return err
-	}
-	if opts.Since != nil && opts.Until != nil && *opts.Since > *opts.Until {
-		return errors.New("--since must not be later than --until")
-	}
-	if opts.MinPostID != nil && opts.MaxPostID != nil && *opts.MinPostID > *opts.MaxPostID {
-		return errors.New("--min-post-id must not be greater than --max-post-id")
 	}
 	return nil
+}
+
+func (o ExportOptions) requestedRange() bundle.RequestedRange {
+	return bundle.RequestedRange{
+		Since:     cloneInt64(o.Since),
+		Until:     cloneInt64(o.Until),
+		MinPostID: cloneInt64(o.MinPostID),
+		MaxPostID: cloneInt64(o.MaxPostID),
+	}
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {
@@ -338,14 +321,29 @@ type metadata struct {
 	users    map[int64]*tg.User
 	channels map[int64]*tg.Channel
 	chats    map[int64]*tg.Chat
+	// avatarUnavailable records effective sender refs whose minimal metadata
+	// could not be refreshed into authoritative portrait facts.
+	avatarUnavailable map[string]bool
 }
 
 func newMetadata() *metadata {
 	return &metadata{
-		users:    map[int64]*tg.User{},
-		channels: map[int64]*tg.Channel{},
-		chats:    map[int64]*tg.Chat{},
+		users:             map[int64]*tg.User{},
+		channels:          map[int64]*tg.Channel{},
+		chats:             map[int64]*tg.Chat{},
+		avatarUnavailable: map[string]bool{},
 	}
+}
+
+func (m *metadata) markAvatarUnavailable(ref string) {
+	if m.avatarUnavailable == nil {
+		m.avatarUnavailable = map[string]bool{}
+	}
+	m.avatarUnavailable[ref] = true
+}
+
+func (m *metadata) avatarForcedUnavailable(ref string) bool {
+	return m.avatarUnavailable[ref]
 }
 
 func (m *metadata) addUsers(users []tg.UserClass) {
@@ -354,31 +352,45 @@ func (m *metadata) addUsers(users []tg.UserClass) {
 		if !ok || user == nil || user.ID <= 0 {
 			continue
 		}
+		// Store a private copy so untrusted minimal photo facts can be cleared
+		// without mutating shared fixture or decoded RPC rows.
+		incoming := *user
+		if incoming.Min && !incoming.ApplyMinPhoto {
+			incoming.Photo = &tg.UserProfilePhotoEmpty{}
+		}
 		existing := m.users[user.ID]
 		if existing == nil {
-			m.users[user.ID] = user
+			m.users[user.ID] = &incoming
 			continue
 		}
-		if existing.Min && !user.Min {
-			if !hasUserPhotoValue(user.Photo) && hasUserPhotoValue(existing.Photo) {
-				user.Photo = existing.Photo
+		// A non-min row is authoritative over a minimal row, including an
+		// explicit empty photo. Never backfill its photo from min metadata.
+		if existing.Min && !incoming.Min {
+			m.users[user.ID] = &incoming
+			continue
+		}
+		switch {
+		case !incoming.Min:
+			// Both rows are authoritative; a missing photo on the existing
+			// non-min row may be filled by the newer non-min row.
+			if !hasUserPhotoValue(existing.Photo) && hasUserPhotoValue(incoming.Photo) {
+				existing.Photo = incoming.Photo
 			}
-			m.users[user.ID] = user
-			continue
-		}
-		if !hasUserPhotoValue(existing.Photo) && hasUserPhotoValue(user.Photo) {
-			existing.Photo = user.Photo
+		case existing.Min && incoming.ApplyMinPhoto:
+			// A min user may supply its photo only with ApplyMinPhoto set,
+			// and only while no non-min row has become authoritative.
+			existing.Photo = incoming.Photo
 		}
 		if existing.FirstName == "" {
-			existing.FirstName = user.FirstName
+			existing.FirstName = incoming.FirstName
 		}
 		if existing.LastName == "" {
-			existing.LastName = user.LastName
+			existing.LastName = incoming.LastName
 		}
 		if existing.Username == "" {
-			existing.Username = user.Username
+			existing.Username = incoming.Username
 		}
-		existing.Bot = existing.Bot || user.Bot
+		existing.Bot = existing.Bot || incoming.Bot
 	}
 }
 
@@ -395,32 +407,37 @@ func (m *metadata) addChats(chats []tg.ChatClass) {
 			if chat == nil || chat.ID <= 0 {
 				continue
 			}
+			incoming := *chat
+			if incoming.Min {
+				// A min channel row has no apply-min-photo signal, so its
+				// photo can never be treated as authoritative.
+				incoming.Photo = &tg.ChatPhotoEmpty{}
+			}
 			existing := m.channels[chat.ID]
 			if existing == nil {
-				m.channels[chat.ID] = chat
+				m.channels[chat.ID] = &incoming
 				continue
 			}
-			if existing.Min && !chat.Min {
-				if !hasChatPhotoValue(chat.Photo) && hasChatPhotoValue(existing.Photo) {
-					chat.Photo = existing.Photo
-				}
-				m.channels[chat.ID] = chat
+			// A non-min channel row is authoritative over a minimal one,
+			// including an explicit empty photo: never backfill from min data.
+			if existing.Min && !incoming.Min {
+				m.channels[chat.ID] = &incoming
 				continue
 			}
-			if !hasChatPhotoValue(existing.Photo) && hasChatPhotoValue(chat.Photo) {
-				existing.Photo = chat.Photo
+			if !incoming.Min && !hasChatPhotoValue(existing.Photo) && hasChatPhotoValue(incoming.Photo) {
+				existing.Photo = incoming.Photo
 			}
 			if existing.Title == "" {
-				existing.Title = chat.Title
+				existing.Title = incoming.Title
 			}
 			if existing.Username == "" {
-				existing.Username = chat.Username
+				existing.Username = incoming.Username
 			}
-			if !chat.Min {
-				existing.Broadcast = existing.Broadcast || chat.Broadcast
-				existing.Megagroup = existing.Megagroup || chat.Megagroup
-				if chat.AccessHash != 0 {
-					existing.AccessHash = chat.AccessHash
+			if !incoming.Min {
+				existing.Broadcast = existing.Broadcast || incoming.Broadcast
+				existing.Megagroup = existing.Megagroup || incoming.Megagroup
+				if incoming.AccessHash != 0 {
+					existing.AccessHash = incoming.AccessHash
 				}
 			}
 		case *tg.Chat:
@@ -527,6 +544,7 @@ func unpackMessages(result tg.MessagesMessagesClass) (messageBatch, error) {
 
 func fetchChannelHistory(ctx context.Context, runner *rpcRunner, meta *metadata, channel *tg.Channel, opts ExportOptions) ([]*tg.Message, error) {
 	peer := &tg.InputPeerChannel{ChannelID: channel.ID, AccessHash: channel.AccessHash}
+	requested := opts.requestedRange()
 	candidates := map[int]*tg.Message{}
 	cursor := 0
 	seen := map[int]bool{}
@@ -589,7 +607,7 @@ func fetchChannelHistory(ctx context.Context, runner *rpcRunner, meta *metadata,
 			if !message.Post {
 				continue
 			}
-			if postInRange(message.ID, message.Date, opts) {
+			if requested.Contains(int64(message.ID), int64(message.Date)) {
 				candidates[message.ID] = message
 			}
 		}
@@ -638,22 +656,6 @@ func messageDate(raw tg.MessageClass) (int, bool) {
 	default:
 		return 0, false
 	}
-}
-
-func postInRange(id, date int, opts ExportOptions) bool {
-	if opts.Since != nil && int64(date) < *opts.Since {
-		return false
-	}
-	if opts.Until != nil && int64(date) > *opts.Until {
-		return false
-	}
-	if opts.MinPostID != nil && int64(id) < *opts.MinPostID {
-		return false
-	}
-	if opts.MaxPostID != nil && int64(id) > *opts.MaxPostID {
-		return false
-	}
-	return true
 }
 
 func exportThread(
@@ -942,12 +944,15 @@ func buildAuthors(meta *metadata, used map[string]bool) (map[string]bundle.Autho
 	authors := make(map[string]bundle.Author, len(used))
 	for ref := range used {
 		author := bundle.Author{Avatar: bundle.Avatar{State: bundle.AvatarStateUnavailable}}
-		switch {
-		case strings.HasPrefix(ref, "user:"):
-			id, ok := parseRefID(ref, "user:")
-			if !ok {
-				return nil, fmt.Errorf("invalid user sender reference %q", ref)
-			}
+		kind, id, ok := parseSenderRef(ref)
+		if kind == senderUnknown {
+			return nil, fmt.Errorf("unsupported sender reference %q", ref)
+		}
+		if !ok {
+			return nil, fmt.Errorf("invalid %s sender reference %q", senderKindLabel(kind), ref)
+		}
+		switch kind {
+		case senderUser:
 			user := meta.users[id]
 			if user == nil {
 				return nil, fmt.Errorf("Telegram did not return profile metadata for sender %s", ref)
@@ -962,11 +967,7 @@ func buildAuthors(meta *metadata, used map[string]bool) (map[string]bundle.Autho
 			}
 			isBot := user.Bot
 			author.IsBot = &isBot
-		case strings.HasPrefix(ref, "channel:"):
-			id, ok := parseRefID(ref, "channel:")
-			if !ok {
-				return nil, fmt.Errorf("invalid channel sender reference %q", ref)
-			}
+		case senderChannel, senderSupergroup:
 			channel := meta.channels[id]
 			if channel == nil {
 				return nil, fmt.Errorf("Telegram did not return metadata for sender %s", ref)
@@ -979,28 +980,7 @@ func buildAuthors(meta *metadata, used map[string]bool) (map[string]bundle.Autho
 			if name := cleanUsername(channel.Username); name != "" {
 				author.Username = name
 			}
-		case strings.HasPrefix(ref, "chat:supergroup:"):
-			id, ok := parseRefID(ref, "chat:supergroup:")
-			if !ok {
-				return nil, fmt.Errorf("invalid supergroup sender reference %q", ref)
-			}
-			channel := meta.channels[id]
-			if channel == nil {
-				return nil, fmt.Errorf("Telegram did not return metadata for sender %s", ref)
-			}
-			title := strings.TrimSpace(channel.Title)
-			if title == "" {
-				return nil, fmt.Errorf("Telegram metadata for sender %s has no title", ref)
-			}
-			author.Title = title
-			if name := cleanUsername(channel.Username); name != "" {
-				author.Username = name
-			}
-		case strings.HasPrefix(ref, "chat:basic:"):
-			id, ok := parseRefID(ref, "chat:basic:")
-			if !ok {
-				return nil, fmt.Errorf("invalid basic group sender reference %q", ref)
-			}
+		case senderBasicGroup:
 			chat := meta.chats[id]
 			if chat == nil {
 				return nil, fmt.Errorf("Telegram did not return metadata for sender %s", ref)
@@ -1010,8 +990,6 @@ func buildAuthors(meta *metadata, used map[string]bool) (map[string]bundle.Autho
 				return nil, fmt.Errorf("Telegram metadata for sender %s has no title", ref)
 			}
 			author.Title = title
-		default:
-			return nil, fmt.Errorf("unsupported sender reference %q", ref)
 		}
 		authors[ref] = author
 	}

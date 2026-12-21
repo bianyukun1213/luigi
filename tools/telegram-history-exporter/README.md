@@ -37,13 +37,14 @@ selection, search then numbered selection, invalid input, cancellation and
 non-interactive refusal), multi-page history and thread completeness, inclusive
 time/id bounds, native automatic-forward roots, effective user/channel/chat
 senders, entities, FloodWait retries, permission/transport failures,
-cancellation, overwrite protection, budgets and archive contents.
+cancellation, overwrite protection, budgets, archive contents, and
+minimal-metadata refresh for author facts and avatars.
 Avatar tests cover static JPEG/PNG/WebP/GIF portraits, animated users with
 static sizes and video sizes, animated channel `Big=true`/`Big=false` fallback,
 absent photos, mismatched listings, per-author download errors, invalid bytes,
 oversized candidates, duplicate-byte sharing, referenced-author-only fetching,
-FloodWait exhaustion, content-addressed verification, archive budgets and the
-success summary.
+FloodWait exhaustion, refreshed current/empty portraits from minimal rows,
+content-addressed verification, archive budgets and the success summary.
 Contract tests round-trip the shared fixtures under
 `contracts/telegram-history-bundle/v1` and reject the invalid corpus. An
 end-to-end test builds the CLI with a test-only transport hook and runs that
@@ -130,19 +131,32 @@ non-manifest ZIP entries are avatars.
 Every distinct effective sender referenced by an exported thread message,
 including the automatic-forward root, is attempted exactly once. The authors
 table contains no senders outside those threads, so no avatar RPC runs for
-non-authors. A sender's `avatar.state` is:
+non-authors. Minimal (`min`) sender rows are not trusted for portraits. Before
+authors are built and avatars are acquired, every effective sender whose
+stored metadata is still minimal is refreshed by peer id: `users.getUsers` for
+minimal users and `channels.getChannels` for minimal channels and supergroups,
+using the stored access hash and the same bounded FloodWait/cancellation
+runner. Photos on min rows are ignored unless a min user carries
+`apply_min_photo`, and a non-min row's photo (including an explicit empty one)
+is authoritative. A failed refresh RPC keeps the sender's text profile and
+records `unavailable` for that avatar; context cancellation still stops the
+export. Minimal metadata without a usable access hash also keeps its text
+facts with an `unavailable` avatar. A sender's `avatar.state` is:
 
 - `available` with `mediaType`, lowercase hex `sha256`, byte `size` and
   `path: "avatars/<sha256>.<ext>"` when bytes pass luigi's avatar contract: a
   nonempty JPEG, PNG, WebP or GIF sniffed from magic bytes, at most 1 MiB. The
   extension comes from the sniffed media type (`jpg`, `png`, `webp`, `gif`).
-- `none` when the sender metadata has no usable current profile photo
-  (`UserProfilePhotoEmpty`, `ChatPhotoEmpty`, nil or `photoID == 0`). No
-  download RPC is made for that sender.
+- `none` when authoritative sender metadata has no current profile photo
+  (`UserProfilePhotoEmpty`, `ChatPhotoEmpty`, nil or `photoID == 0`): a non-min
+  row, including an explicitly empty one, or a min user row whose
+  `apply_min_photo` makes its photo trustworthy. No download RPC is made for
+  that sender.
 - `unavailable` with only the state when the current photo exists but every
   candidate is absent, fails, is a CDN redirect, has invalid or unsupported
-  bytes, or exceeds the per-avatar limit. These state values are presence-only
-  and carry no extra fields.
+  bytes, or exceeds the per-avatar limit, or when minimal metadata could not
+  be refreshed or lacks a usable access hash. These state values are
+  presence-only and carry no extra fields.
 
 For users, the exporter first requests `photos.getUserPhotos` with the sender's
 current photo id, offset 0 and limit 1. Static `photoSize`,
@@ -187,14 +201,18 @@ and leaves no final ZIP or temporary file; an existing bundle is preserved
 unless replaced by a later successful `--force` run. Oversized individual image
 candidates are skipped and can make that author `unavailable`; an archive
 containing an unreferenced, missing, invalid or over-budget avatar is refused
-before publishing. There is no delta/incremental state.
+before publishing. Callers using `bundle.Limits` can only tighten these
+budgets: zero or negative fields use the v1 contract default and values above
+the contract maxima are clamped to those maxima. There is no
+delta/incremental state.
 
 `export` follows the same session rules as `login`: without `--session` it
 logs in inside the process and leaves no session file on disk; with
 `--session` an existing encrypted session is reopened (wrong passphrase fails
 before contacting Telegram) or a new encrypted session is created after login.
 The exporter makes only read calls for the selected channel and its linked
-discussion threads. It never joins, invites, sends, edits, deletes or reacts.
+discussion threads, including the metadata refreshes above. It never joins,
+invites, sends, edits, deletes or reacts.
 Success output is a concise multi-line summary on stdout (errors go to stderr):
 the output path, post/thread/message counts, selected channel title with its
 `@username` or `(private)`, coverage completeness with oldest/newest post ids
@@ -205,7 +223,7 @@ number of authors in each avatar state. For example:
 Exported 2 posts, 2 threads, 14 messages to history.zip.
 Channel: Synthetic Channel (@synthetic_channel)
 Coverage: complete; posts 401..402; times 1797900000..1797901000.
-Avatars: 1 available, 2 none, 1 unavailable.
+Avatars: 5 available, 2 none, 1 unavailable.
 ```
 
 The selected channel is shown as its title with `@username` when public or

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	"github.com/gotd/td/tg"
 
@@ -29,9 +28,6 @@ func acquireAvatars(
 	rawLimits bundle.Limits,
 ) (map[string][]byte, error) {
 	limits := rawLimits.Effective()
-	if limits.MaxAvatarBytes > bundle.MaxAvatarBytes {
-		limits.MaxAvatarBytes = bundle.MaxAvatarBytes
-	}
 	refs := make([]string, 0, len(authors))
 	for ref := range authors {
 		refs = append(refs, ref)
@@ -88,42 +84,27 @@ func acquireAuthorAvatar(
 	ref string,
 	limits bundle.Limits,
 ) (bundle.Avatar, []byte, error) {
-	switch {
-	case strings.HasPrefix(ref, "user:"):
-		id, ok := parseRefID(ref, "user:")
-		if !ok {
-			return avatarUnavailable(), nil, nil
-		}
+	if meta.avatarForcedUnavailable(ref) {
+		return avatarUnavailable(), nil, nil
+	}
+	kind, id, ok := parseSenderRef(ref)
+	if !ok {
+		return avatarUnavailable(), nil, nil
+	}
+	switch kind {
+	case senderUser:
 		user := meta.users[id]
 		if user == nil {
 			return avatarUnavailable(), nil, nil
 		}
 		return acquireUserAvatar(ctx, runner, user, limits)
-	case strings.HasPrefix(ref, "channel:"):
-		id, ok := parseRefID(ref, "channel:")
-		if !ok {
-			return avatarUnavailable(), nil, nil
-		}
+	case senderChannel, senderSupergroup:
 		channel := meta.channels[id]
 		if channel == nil {
 			return avatarUnavailable(), nil, nil
 		}
 		return acquireChannelAvatar(ctx, runner, channel, limits)
-	case strings.HasPrefix(ref, "chat:supergroup:"):
-		id, ok := parseRefID(ref, "chat:supergroup:")
-		if !ok {
-			return avatarUnavailable(), nil, nil
-		}
-		channel := meta.channels[id]
-		if channel == nil {
-			return avatarUnavailable(), nil, nil
-		}
-		return acquireChannelAvatar(ctx, runner, channel, limits)
-	case strings.HasPrefix(ref, "chat:basic:"):
-		id, ok := parseRefID(ref, "chat:basic:")
-		if !ok {
-			return avatarUnavailable(), nil, nil
-		}
+	case senderBasicGroup:
 		chat := meta.chats[id]
 		if chat == nil {
 			return avatarUnavailable(), nil, nil
@@ -140,6 +121,11 @@ func acquireUserAvatar(
 	user *tg.User,
 	limits bundle.Limits,
 ) (bundle.Avatar, []byte, error) {
+	// Minimal user metadata is not authoritative for a portrait unless
+	// ApplyMinPhoto marks it safe; refresh should have resolved it first.
+	if user.Min && !user.ApplyMinPhoto {
+		return avatarUnavailable(), nil, nil
+	}
 	profilePhoto, ok := user.Photo.(*tg.UserProfilePhoto)
 	if !ok || profilePhoto == nil || profilePhoto.PhotoID <= 0 {
 		return avatarNone(), nil, nil
@@ -184,6 +170,9 @@ func acquireChannelAvatar(
 	channel *tg.Channel,
 	limits bundle.Limits,
 ) (bundle.Avatar, []byte, error) {
+	if channel.Min {
+		return avatarUnavailable(), nil, nil
+	}
 	photo, ok := channel.Photo.(*tg.ChatPhoto)
 	if !ok || photo == nil || photo.PhotoID <= 0 {
 		return avatarNone(), nil, nil

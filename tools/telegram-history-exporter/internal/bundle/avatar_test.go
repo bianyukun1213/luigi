@@ -493,3 +493,101 @@ func TestInspectAvatarBoundariesAndPublishRejectsProvidedOversize(t *testing.T) 
 		t.Fatalf("oversize avatar publish left files: %v (err %v)", entries, err)
 	}
 }
+
+func TestLimitsEffectiveClampsToContractMaximaAndKeepsTightenedBudgets(t *testing.T) {
+	defaults := DefaultLimits()
+	wantDefaults := Limits{
+		MaxArchiveBytes:     64 << 20,
+		MaxManifestBytes:    64 << 20,
+		MaxTotalAvatarBytes: 64 << 20,
+		MaxAvatarBytes:      1 << 20,
+		MaxEntries:          10000,
+	}
+	if defaults != wantDefaults {
+		t.Fatalf("DefaultLimits = %+v, want %+v", defaults, wantDefaults)
+	}
+
+	oversized := Limits{
+		MaxArchiveBytes:     defaults.MaxArchiveBytes * 4,
+		MaxManifestBytes:    defaults.MaxManifestBytes * 4,
+		MaxTotalAvatarBytes: defaults.MaxTotalAvatarBytes * 4,
+		MaxAvatarBytes:      defaults.MaxAvatarBytes * 4,
+		MaxEntries:          defaults.MaxEntries * 4,
+	}
+	if got := oversized.Effective(); got != defaults {
+		t.Fatalf("oversized Effective = %+v, want clamped defaults %+v", got, defaults)
+	}
+	if got := oversized.withDefaults(); got != defaults {
+		t.Fatalf("oversized withDefaults = %+v, want clamped defaults %+v", got, defaults)
+	}
+
+	negative := Limits{
+		MaxArchiveBytes:     -1,
+		MaxManifestBytes:    -1,
+		MaxTotalAvatarBytes: -1,
+		MaxAvatarBytes:      -1,
+		MaxEntries:          -1,
+	}
+	if got := negative.Effective(); got != defaults {
+		t.Fatalf("negative Effective = %+v, want defaults %+v", got, defaults)
+	}
+
+	tightened := Limits{
+		MaxArchiveBytes:     defaults.MaxArchiveBytes - 1,
+		MaxManifestBytes:    defaults.MaxManifestBytes - 1,
+		MaxTotalAvatarBytes: defaults.MaxTotalAvatarBytes - 1,
+		MaxAvatarBytes:      defaults.MaxAvatarBytes - 1,
+		MaxEntries:          defaults.MaxEntries - 1,
+	}
+	if got := tightened.Effective(); got != tightened {
+		t.Fatalf("tightened Effective = %+v, want unchanged %+v", got, tightened)
+	}
+
+	// A caller-provided oversized per-avatar budget must not let a payload
+	// above the v1 contract ceiling reach the output.
+	overBytes := syntheticAvatarBytes("image/png", int(MaxAvatarBytes)+1)
+	digest := sha256.Sum256(overBytes)
+	overHash := hex.EncodeToString(digest[:])
+	overAvatar := Avatar{
+		State:     AvatarStateAvailable,
+		MediaType: "image/png",
+		SHA256:    overHash,
+		Size:      int64(len(overBytes)),
+		Path:      "avatars/" + overHash + ".png",
+	}
+	manifest := fixtureManifest(t, "complete-public-channel")
+	for key, author := range manifest.Authors {
+		if key == "user:510000001" {
+			author.Avatar = overAvatar
+		} else {
+			author.Avatar = Avatar{State: AvatarStateNone}
+		}
+		manifest.Authors[key] = author
+	}
+	manifest.AvatarFiles = map[string][]byte{overAvatar.Path: overBytes}
+	overDir := t.TempDir()
+	overPath := filepath.Join(overDir, "over.zip")
+	err := Publish(context.Background(), overPath, manifest, false, Limits{
+		MaxArchiveBytes:     1 << 40,
+		MaxManifestBytes:    1 << 40,
+		MaxTotalAvatarBytes: 1 << 40,
+		MaxAvatarBytes:      MaxAvatarBytes * 16,
+		MaxEntries:          1 << 20,
+	})
+	if err == nil {
+		t.Fatal("Publish allowed an over-contract avatar under oversized custom limits")
+	}
+	if entries, readErr := os.ReadDir(overDir); readErr != nil || len(entries) != 0 {
+		t.Fatalf("over-contract publish left files: %v (err %v)", entries, readErr)
+	}
+
+	// Tightened budgets remain usable for output that fits them.
+	small := fixtureAvatarManifest(t)
+	smallPath := filepath.Join(t.TempDir(), "tight.zip")
+	if err := Publish(context.Background(), smallPath, small, false, tightened); err != nil {
+		t.Fatalf("Publish with tightened limits failed: %v", err)
+	}
+	if _, err := VerifyArchive(smallPath, tightened); err != nil {
+		t.Fatalf("VerifyArchive with tightened limits failed: %v", err)
+	}
+}

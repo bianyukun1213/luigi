@@ -143,7 +143,8 @@ func TestFixtureFactsEmojiTypedIDsAndNamespaces(t *testing.T) {
 		if author.Avatar.State != AvatarStateAvailable {
 			continue
 		}
-		if author.Avatar.Path != "avatars/"+author.Avatar.SHA256+avatarExtension(author.Avatar.MediaType) {
+		format, ok := avatarFormatForMediaType(author.Avatar.MediaType)
+		if !ok || author.Avatar.Path != "avatars/"+author.Avatar.SHA256+"."+format.extension {
 			t.Fatalf("author %s avatar path is not content-addressed", ref)
 		}
 	}

@@ -89,6 +89,18 @@ type HistoryConfig struct {
 	Users []tg.UserClass
 	Chats []tg.ChatClass
 
+	// FreshUsers and FreshChannels are returned by users.getUsers and
+	// channels.getChannels for requested peer ids other than the exporter
+	// account. They model authoritative non-minimal rows obtained by a
+	// metadata refresh. History Users and Chats remain the fallback for ids
+	// without an entry here.
+	FreshUsers    []tg.UserClass
+	FreshChannels []tg.ChatClass
+	// FreshUserErrors and FreshChannelErrors make the refresh RPC fail when it
+	// requests a matching peer id.
+	FreshUserErrors    map[int64]*tgerr.Error
+	FreshChannelErrors map[int64]*tgerr.Error
+
 	// HistoryPageSize and ThreadPageSize cap the number of messages returned
 	// per page even when the client asks for more. Zero means no server cap.
 	HistoryPageSize int
@@ -263,6 +275,32 @@ func (s *Server) registerHistory(d *tgtest.Dispatcher) {
 		})
 	})
 
+	handle(tg.ChannelsGetChannelsRequestTypeID, "channels.getChannels", func(server *tgtest.Server, req *tgtest.Request) error {
+		var r tg.ChannelsGetChannelsRequest
+		if err := r.Decode(req.Buf); err != nil {
+			return err
+		}
+		cfg := s.historyConfig()
+		chats := make([]tg.ChatClass, 0, len(r.ID))
+		for _, raw := range r.ID {
+			input, ok := raw.(*tg.InputChannel)
+			if !ok || input == nil {
+				continue
+			}
+			s.recordRequest(RequestRecord{Method: "channels.getChannels", ChannelID: input.ChannelID})
+			if cfg == nil {
+				continue
+			}
+			if err := cfg.FreshChannelErrors[input.ChannelID]; err != nil {
+				return server.SendErr(req, err)
+			}
+			if channel := lookupFreshChannel(cfg.FreshChannels, cfg.Chats, input.ChannelID); channel != nil {
+				chats = append(chats, channel)
+			}
+		}
+		return server.SendResult(req, &tg.MessagesChats{Chats: chats})
+	})
+
 	handle(tg.MessagesGetHistoryRequestTypeID, "messages.getHistory", func(server *tgtest.Server, req *tgtest.Request) error {
 		var r tg.MessagesGetHistoryRequest
 		if err := r.Decode(req.Buf); err != nil {
@@ -381,6 +419,28 @@ func (s *Server) registerHistory(d *tgtest.Dispatcher) {
 			Users:    cfg.Users,
 		})
 	})
+}
+
+func lookupFreshChannel(fresh, fallback []tg.ChatClass, id int64) tg.ChatClass {
+	for _, rows := range [][]tg.ChatClass{fresh, fallback} {
+		for _, raw := range rows {
+			if channel, ok := raw.(*tg.Channel); ok && channel != nil && channel.ID == id {
+				return channel
+			}
+		}
+	}
+	return nil
+}
+
+func lookupFreshUser(fresh, fallback []tg.UserClass, id int64) tg.UserClass {
+	for _, rows := range [][]tg.UserClass{fresh, fallback} {
+		for _, raw := range rows {
+			if user, ok := raw.(*tg.User); ok && user != nil && user.ID == id {
+				return user
+			}
+		}
+	}
+	return nil
 }
 
 func historyPeerIDs(cfg *HistoryConfig) (selectedID, discussionID int64) {

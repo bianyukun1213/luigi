@@ -83,28 +83,17 @@ func Validate(m *Manifest) error {
 	}
 
 	requested := m.Range.Requested
-	for name, value := range map[string]*int64{
-		"since":     requested.Since,
-		"until":     requested.Until,
-		"minPostId": requested.MinPostID,
-		"maxPostId": requested.MaxPostID,
-	} {
-		if value == nil {
-			continue
+	for _, violation := range requested.Violations() {
+		switch violation.Kind {
+		case RangeTimeInvalid:
+			add("$.range.requested.%s: expected Unix seconds or null", violation.Field)
+		case RangePostIDInvalid:
+			add("$.range.requested.%s: expected positive integer or null", violation.Field)
+		case RangeSinceAfterUntil:
+			add("$.range.requested: since is after until")
+		case RangeMinAfterMax:
+			add("$.range.requested: minPostId is after maxPostId")
 		}
-		if name == "since" || name == "until" {
-			if !validUnixTime(*value) {
-				add("$.range.requested.%s: expected Unix seconds or null", name)
-			}
-		} else if !validPositiveID(*value) {
-			add("$.range.requested.%s: expected positive integer or null", name)
-		}
-	}
-	if requested.Since != nil && requested.Until != nil && *requested.Since > *requested.Until {
-		add("$.range.requested: since is after until")
-	}
-	if requested.MinPostID != nil && requested.MaxPostID != nil && *requested.MinPostID > *requested.MaxPostID {
-		add("$.range.requested: minPostId is after maxPostId")
 	}
 
 	if m.Authors == nil {
@@ -137,10 +126,7 @@ func Validate(m *Manifest) error {
 		}
 		postByID[post.ID] = post
 		validateContent(path, post.Date, post.EditedAt, post.Text, post.Caption, post.Entities, post.CaptionEntities, post.Media, add)
-		if (requested.Since != nil && post.Date < *requested.Since) ||
-			(requested.Until != nil && post.Date > *requested.Until) ||
-			(requested.MinPostID != nil && post.ID < *requested.MinPostID) ||
-			(requested.MaxPostID != nil && post.ID > *requested.MaxPostID) {
+		if !requested.Contains(post.ID, post.Date) {
 			add("%s: post %d lies outside the requested range", path, post.ID)
 		}
 	}
@@ -381,17 +367,8 @@ func validateContent(
 func validateAvatar(path string, avatar Avatar, add func(string, ...any)) {
 	switch avatar.State {
 	case AvatarStateAvailable:
-		extension := ""
-		switch avatar.MediaType {
-		case "image/jpeg":
-			extension = "jpg"
-		case "image/png":
-			extension = "png"
-		case "image/webp":
-			extension = "webp"
-		case "image/gif":
-			extension = "gif"
-		default:
+		format, supported := avatarFormatForMediaType(avatar.MediaType)
+		if !supported {
 			add("%s.mediaType: expected image/jpeg, image/png, image/webp or image/gif", path)
 		}
 		if !isLowerHex64(avatar.SHA256) {
@@ -400,8 +377,8 @@ func validateAvatar(path string, avatar Avatar, add func(string, ...any)) {
 		if avatar.Size < 1 || avatar.Size > MaxAvatarBytes {
 			add("%s.size: expected 1..%d", path, MaxAvatarBytes)
 		}
-		expected := "avatars/" + avatar.SHA256 + "." + extension
-		if extension == "" || avatar.Path != expected {
+		expected := "avatars/" + avatar.SHA256 + "." + format.extension
+		if !supported || avatar.Path != expected {
 			add("%s.path: expected %s", path, expected)
 		}
 	case AvatarStateNone, AvatarStateUnavailable:

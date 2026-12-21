@@ -9,13 +9,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
-// Limits carries the bundle budgets. A zero field falls back to the v1
-// contract default, so tests can tighten individual limits.
+// Limits carries the bundle budgets. A zero or negative field falls back to
+// the v1 contract default, and a value above the contract maximum is clamped
+// to it. Callers can therefore only tighten the fixed v1 budgets.
 type Limits struct {
 	MaxArchiveBytes     int64
 	MaxManifestBytes    int64
@@ -37,25 +39,24 @@ func DefaultLimits() Limits {
 
 func (l Limits) withDefaults() Limits {
 	defaults := DefaultLimits()
-	if l.MaxArchiveBytes <= 0 {
-		l.MaxArchiveBytes = defaults.MaxArchiveBytes
+	return Limits{
+		MaxArchiveBytes:     clampLimit(l.MaxArchiveBytes, defaults.MaxArchiveBytes),
+		MaxManifestBytes:    clampLimit(l.MaxManifestBytes, defaults.MaxManifestBytes),
+		MaxTotalAvatarBytes: clampLimit(l.MaxTotalAvatarBytes, defaults.MaxTotalAvatarBytes),
+		MaxAvatarBytes:      clampLimit(l.MaxAvatarBytes, defaults.MaxAvatarBytes),
+		MaxEntries:          clampLimit(l.MaxEntries, defaults.MaxEntries),
 	}
-	if l.MaxManifestBytes <= 0 {
-		l.MaxManifestBytes = defaults.MaxManifestBytes
-	}
-	if l.MaxTotalAvatarBytes <= 0 {
-		l.MaxTotalAvatarBytes = defaults.MaxTotalAvatarBytes
-	}
-	if l.MaxAvatarBytes <= 0 {
-		l.MaxAvatarBytes = defaults.MaxAvatarBytes
-	}
-	if l.MaxEntries <= 0 {
-		l.MaxEntries = defaults.MaxEntries
-	}
-	return l
 }
 
-// Effective returns the limits with zero fields replaced by the v1 defaults.
+func clampLimit(value, maximum int64) int64 {
+	if value <= 0 || value > maximum {
+		return maximum
+	}
+	return value
+}
+
+// Effective returns the limits with zero or negative fields replaced by the
+// v1 defaults and values above the contract maxima clamped to those maxima.
 func (l Limits) Effective() Limits {
 	return l.withDefaults()
 }
@@ -112,11 +113,7 @@ func buildArchive(m *Manifest, limits Limits) ([]byte, error) {
 		return nil, budgetError(fmt.Sprintf("archive would have %d entries, above the %d entry limit", len(entries), limits.MaxEntries))
 	}
 	// Sort by name across all entries, matching the shared contract artifacts.
-	for i := 1; i < len(entries); i++ {
-		for j := i; j > 0 && entries[j].name < entries[j-1].name; j-- {
-			entries[j], entries[j-1] = entries[j-1], entries[j]
-		}
-	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	for _, item := range entries {
@@ -154,7 +151,7 @@ func validateAvatarPayloads(m *Manifest, limits Limits) error {
 	for key := range m.Authors {
 		authorKeys = append(authorKeys, key)
 	}
-	sortStrings(authorKeys)
+	sort.Strings(authorKeys)
 	referenced := map[string]bool{}
 	var total int64
 	for _, key := range authorKeys {
@@ -192,14 +189,6 @@ func validateAvatarPayloads(m *Manifest, limits Limits) error {
 		}
 	}
 	return nil
-}
-
-func sortStrings(values []string) {
-	for i := 1; i < len(values); i++ {
-		for j := i; j > 0 && values[j] < values[j-1]; j-- {
-			values[j], values[j-1] = values[j-1], values[j]
-		}
-	}
 }
 
 // PrecheckOutput verifies that path can be the final output location. It
@@ -365,7 +354,11 @@ func VerifyArchive(path string, limits Limits) (*Manifest, error) {
 		if author.Avatar.State != AvatarStateAvailable {
 			continue
 		}
-		expectedPath := "avatars/" + author.Avatar.SHA256 + avatarExtension(author.Avatar.MediaType)
+		format, supported := avatarFormatForMediaType(author.Avatar.MediaType)
+		if !supported {
+			return nil, fmt.Errorf("author %s avatar media type %q is not supported", key, author.Avatar.MediaType)
+		}
+		expectedPath := "avatars/" + author.Avatar.SHA256 + "." + format.extension
 		if author.Avatar.Path != expectedPath {
 			return nil, fmt.Errorf("author %s avatar path does not match its content address", key)
 		}
@@ -478,34 +471,4 @@ func readEntry(entry *zip.File, limit int64) ([]byte, error) {
 		return nil, budgetError(fmt.Sprintf("entry %s exceeds the %d byte limit", entry.Name, limit))
 	}
 	return data, nil
-}
-
-func avatarExtension(mediaType string) string {
-	switch mediaType {
-	case "image/jpeg":
-		return ".jpg"
-	case "image/png":
-		return ".png"
-	case "image/webp":
-		return ".webp"
-	case "image/gif":
-		return ".gif"
-	default:
-		return ".unknown"
-	}
-}
-
-func sniffImageMediaType(data []byte) string {
-	switch {
-	case len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF:
-		return "image/jpeg"
-	case len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}):
-		return "image/png"
-	case len(data) >= 6 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a"):
-		return "image/gif"
-	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
-		return "image/webp"
-	default:
-		return ""
-	}
 }

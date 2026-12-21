@@ -175,7 +175,41 @@ func (s *Server) register(d *tgtest.Dispatcher) {
 		if !authorized {
 			return server.SendErr(req, tgerr.New(401, "AUTH_KEY_UNREGISTERED"))
 		}
-		return server.SendVector(req, user)
+		var r tg.UsersGetUsersRequest
+		if err := r.Decode(req.Buf); err != nil {
+			return err
+		}
+		cfg := s.historyConfig()
+		result := make([]tg.UserClass, 0, len(r.ID))
+		for _, raw := range r.ID {
+			switch input := raw.(type) {
+			case *tg.InputUserSelf:
+				result = append(result, user)
+			case *tg.InputUser:
+				if input == nil || input.UserID <= 0 {
+					continue
+				}
+				if input.UserID == user.ID {
+					result = append(result, user)
+					continue
+				}
+				s.recordRequest(RequestRecord{Method: "users.getUsers", UserID: input.UserID})
+				if cfg == nil {
+					continue
+				}
+				if err := cfg.FreshUserErrors[input.UserID]; err != nil {
+					return server.SendErr(req, err)
+				}
+				if resolved := lookupFreshUser(cfg.FreshUsers, cfg.Users, input.UserID); resolved != nil {
+					result = append(result, resolved)
+				}
+			}
+		}
+		// Preserve the historical response for callers that send no ids.
+		if len(r.ID) == 0 {
+			result = append(result, user)
+		}
+		return server.SendResult(req, &tg.UserClassVector{Elems: result})
 	})
 
 	handle(tg.AuthSendCodeRequestTypeID, "auth.sendCode", func(server *tgtest.Server, req *tgtest.Request) error {

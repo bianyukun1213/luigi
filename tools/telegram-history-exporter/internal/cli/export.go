@@ -138,28 +138,24 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 		return 2
 	}
 
-	if since.set && (since.value < 0 || since.value > bundle.MaxSafeInteger) {
-		a.errorf("--since must be a Unix timestamp between 0 and %d", bundle.MaxSafeInteger)
-		return 2
+	requested := bundle.RequestedRange{
+		Since:     since.ptr(),
+		Until:     until.ptr(),
+		MinPostID: minPostID.ptr(),
+		MaxPostID: maxPostID.ptr(),
 	}
-	if until.set && (until.value < 0 || until.value > bundle.MaxSafeInteger) {
-		a.errorf("--until must be a Unix timestamp between 0 and %d", bundle.MaxSafeInteger)
-		return 2
-	}
-	if minPostID.set && (minPostID.value < 1 || minPostID.value > bundle.MaxSafeInteger) {
-		a.errorf("--min-post-id must be a positive integer up to %d", bundle.MaxSafeInteger)
-		return 2
-	}
-	if maxPostID.set && (maxPostID.value < 1 || maxPostID.value > bundle.MaxSafeInteger) {
-		a.errorf("--max-post-id must be a positive integer up to %d", bundle.MaxSafeInteger)
-		return 2
-	}
-	if since.set && until.set && since.value > until.value {
-		a.errorf("--since must not be later than --until")
-		return 2
-	}
-	if minPostID.set && maxPostID.set && minPostID.value > maxPostID.value {
-		a.errorf("--min-post-id must not be greater than --max-post-id")
+	for _, violation := range requested.Violations() {
+		switch violation.Kind {
+		case bundle.RangeTimeInvalid:
+			a.errorf("--%s must be a Unix timestamp between 0 and %d", violation.Field, bundle.MaxSafeInteger)
+		case bundle.RangePostIDInvalid:
+			flagName := strings.ReplaceAll(violation.Field, "PostId", "-post-id")
+			a.errorf("--%s must be a positive integer up to %d", flagName, bundle.MaxSafeInteger)
+		case bundle.RangeSinceAfterUntil:
+			a.errorf("--since must not be later than --until")
+		case bundle.RangeMinAfterMax:
+			a.errorf("--min-post-id must not be greater than --max-post-id")
+		}
 		return 2
 	}
 	if a.checkContext(ctx) {
@@ -198,10 +194,10 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 		ShowQR:         a.showQR,
 	}, func(ctx context.Context, active *exporter.Authorized) error {
 		options := exporter.ExportOptions{
-			Since:               since.ptr(),
-			Until:               until.ptr(),
-			MinPostID:           minPostID.ptr(),
-			MaxPostID:           maxPostID.ptr(),
+			Since:               requested.Since,
+			Until:               requested.Until,
+			MinPostID:           requested.MinPostID,
+			MaxPostID:           requested.MaxPostID,
 			Now:                 a.Now,
 			Sleep:               a.Sleep,
 			MaxFloodWaitRetries: a.MaxFloodWaitRetries,

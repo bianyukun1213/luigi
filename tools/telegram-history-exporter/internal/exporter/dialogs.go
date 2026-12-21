@@ -27,15 +27,6 @@ type JoinedChannel struct {
 	channel  *tg.Channel
 }
 
-// DisplayName returns "@username" for a public channel and the channel title
-// for a private channel. It never includes an access hash.
-func (c JoinedChannel) DisplayName() string {
-	if c.Username != "" {
-		return "@" + c.Username
-	}
-	return c.Title
-}
-
 // DialogOptions configures joined-channel listing. Sleep and
 // MaxFloodWaitRetries use the same bounded FloodWait runner as Export.
 type DialogOptions struct {

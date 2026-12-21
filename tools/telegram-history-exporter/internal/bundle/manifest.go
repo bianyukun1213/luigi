@@ -69,6 +69,69 @@ type RequestedRange struct {
 	MaxPostID *int64 `json:"maxPostId"`
 }
 
+// RangeViolationKind identifies an invalid requested-range condition.
+type RangeViolationKind int
+
+const (
+	RangeTimeInvalid RangeViolationKind = iota + 1
+	RangePostIDInvalid
+	RangeSinceAfterUntil
+	RangeMinAfterMax
+)
+
+// RangeViolation describes one invalid requested-range condition. Field is the
+// lower-camel manifest field name for per-field violations and empty for an
+// inverted bound pair.
+type RangeViolation struct {
+	Field string
+	Kind  RangeViolationKind
+}
+
+// Violations returns every invalid condition in the requested bounds in a
+// stable check order: since, until, minPostId, maxPostId, then inverted pairs.
+func (r RequestedRange) Violations() []RangeViolation {
+	var violations []RangeViolation
+	checkTime := func(field string, value *int64) {
+		if value != nil && (*value < 0 || *value > MaxSafeInteger) {
+			violations = append(violations, RangeViolation{Field: field, Kind: RangeTimeInvalid})
+		}
+	}
+	checkID := func(field string, value *int64) {
+		if value != nil && (*value < 1 || *value > MaxSafeInteger) {
+			violations = append(violations, RangeViolation{Field: field, Kind: RangePostIDInvalid})
+		}
+	}
+	checkTime("since", r.Since)
+	checkTime("until", r.Until)
+	checkID("minPostId", r.MinPostID)
+	checkID("maxPostId", r.MaxPostID)
+	if r.Since != nil && r.Until != nil && *r.Since > *r.Until {
+		violations = append(violations, RangeViolation{Kind: RangeSinceAfterUntil})
+	}
+	if r.MinPostID != nil && r.MaxPostID != nil && *r.MinPostID > *r.MaxPostID {
+		violations = append(violations, RangeViolation{Kind: RangeMinAfterMax})
+	}
+	return violations
+}
+
+// Contains reports whether a post with the given id and Unix send date lies
+// inside every specified inclusive requested bound.
+func (r RequestedRange) Contains(postID, date int64) bool {
+	if r.Since != nil && date < *r.Since {
+		return false
+	}
+	if r.Until != nil && date > *r.Until {
+		return false
+	}
+	if r.MinPostID != nil && postID < *r.MinPostID {
+		return false
+	}
+	if r.MaxPostID != nil && postID > *r.MaxPostID {
+		return false
+	}
+	return true
+}
+
 // Coverage holds the exact extremes of the exported posts.
 type Coverage struct {
 	Complete     bool   `json:"complete"`

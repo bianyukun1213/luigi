@@ -73,6 +73,7 @@ func assertReadOnlyRPCs(t *testing.T, srv *telegramtest.Server) {
 		"contacts.resolveUsername":      true,
 		"messages.getDialogs":           true,
 		"channels.getFullChannel":       true,
+		"channels.getChannels":          true,
 		"messages.getHistory":           true,
 		"messages.getReplies":           true,
 		"messages.getDiscussionMessage": true,
