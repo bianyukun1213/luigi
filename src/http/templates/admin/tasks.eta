@@ -1,0 +1,24 @@
+<% layout('layout') %>
+<h1>Scheduled tasks</h1>
+<p class="intro">The background passes <code>luigi</code> runs in this process. Runtime state — whether a pass is running or queued, when it last started and finished, its last result and error, and the next check — is kept in memory and clears when the service restarts. A next due time comes from persisted work.</p>
+<table class="tasks">
+<thead><tr>
+<th>Task</th><th>Enabled</th><th>State</th><th>Next check</th><th>Next due</th><th>Last started</th><th>Last finished</th><th>Last result</th><th>Last error</th><th>Actions</th>
+</tr></thead>
+<tbody>
+<% if (it.tasks.length === 0) { %><tr><td colspan="10">No scheduled tasks are registered.</td></tr><% } %>
+<% for (const task of it.tasks) { %><tr class="task" data-task-id="<%= task.id %>">
+<td class="task-name"><span class="task-label"><%= task.label %></span> <code class="task-id"><%= task.id %></code><div class="task-meta"><%= task.cadence %> <%= task.interval %></div></td>
+<td class="task-enabled"><% if (task.enabled) { %><span class="task-enabled enabled">enabled</span><% } else { %><span class="task-enabled disabled">disabled</span><% if (task.disabledReason !== undefined) { %><p class="disabled-reason"><%= task.disabledReason %></p><% } %><% } %></td>
+<td class="task-state"><% for (const state of task.states) { %><span class="state <%= state.kind %>"><%= state.label %></span> <% } %><% if (task.pendingForce) { %><span class="pending-force">forced wake pending</span><% } %></td>
+<td class="next-check"><% if (task.nextCheck.kind === 'time') { %><time datetime="<%= task.nextCheck.iso %>"><%= task.nextCheck.iso %></time><% } else { %><span class="never"><%= task.nextCheck.text %></span><% } %></td>
+<td class="next-due"><% if (task.nextDue.kind === 'time') { %><time datetime="<%= task.nextDue.iso %>"><%= task.nextDue.iso %></time><% } else { %><span class="never"><%= task.nextDue.text %></span><% } %></td>
+<td class="last-started"><% if (task.lastStarted.kind === 'time') { %><time datetime="<%= task.lastStarted.iso %>"><%= task.lastStarted.iso %></time><% } else { %><span class="never"><%= task.lastStarted.text %></span><% } %></td>
+<td class="last-finished"><% if (task.lastFinished.kind === 'time') { %><time datetime="<%= task.lastFinished.iso %>"><%= task.lastFinished.iso %></time><% } else { %><span class="never"><%= task.lastFinished.text %></span><% } %></td>
+<td class="last-summary"><% if (task.lastSummary === undefined) { %><span class="never">no successful pass yet</span><% } else { %><span class="task-summary"><%= task.lastSummary %></span><% } %></td>
+<td class="last-error"><% if (task.lastError === undefined) { %><span class="never">none</span><% } else { %><span class="task-error"><%= task.lastError %></span><% } %></td>
+<td class="task-actions"><% if (task.enabled) { %><form class="task-run" method="post" action="<%= task.runPath %>"><button type="submit">Run now</button><% if (task.forceSupported) { %><label class="task-force"><input type="checkbox" name="force" value="on"> Force full run</label><% } %></form><% } %></td>
+</tr>
+<% } %>
+</tbody>
+</table>

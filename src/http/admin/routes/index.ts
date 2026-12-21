@@ -5,6 +5,7 @@ import type { AdminRouteContext } from './context.ts';
 import { registerExtensionsRoutes } from './extensions.ts';
 import { registerHealthRoutes } from './health.ts';
 import { registerOwnSitesRoutes } from './own-sites.ts';
+import { registerTasksRoutes } from './tasks.ts';
 
 /**
  * The protected administration route families, in one composition list.
@@ -21,4 +22,5 @@ export function registerProtectedAdminRoutes(
   registerOwnSitesRoutes(plugin, context);
   registerHealthRoutes(plugin, context);
   registerExtensionsRoutes(plugin, context);
+  registerTasksRoutes(plugin, context);
 }

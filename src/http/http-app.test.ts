@@ -166,6 +166,12 @@ test('one temporary raw fallback hands administration requests to the old handle
     listExtensionViews() {
       return [];
     },
+    async listTaskViews() {
+      return [];
+    },
+    triggerTask(): never {
+      throw Object.assign(new Error('no such scheduled task'), { statusCode: 404 });
+    },
     async handle(request, response) {
       const url = request.url ?? '';
       if (!(url === '/admin' || url.startsWith('/admin/') || url.startsWith('/admin?'))) return false;

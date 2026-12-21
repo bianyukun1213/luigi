@@ -30,15 +30,14 @@ import type {
 } from '../repository/interface.ts';
 import { isActiveSyndicationMapping } from '../repository/interface.ts';
 import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
-import type { TaskDescriptor } from '../scheduling/task-registry.ts';
-import { TaskRegistry, taskJson, taskView, taskViews } from '../scheduling/task-registry.ts';
+import type { TaskDescriptor, TaskView } from '../scheduling/task-registry.ts';
+import { TaskRegistry, taskViews } from '../scheduling/task-registry.ts';
 import {
   interactionPath,
   renderBlocklistPage,
   renderInteractionPage,
   renderInteractionsPage,
   renderMappingsPage,
-  renderTasksPage,
 } from './admin-views.ts';
 import type {
   AdminAccountView,
@@ -164,11 +163,14 @@ interface RedirectStatusResponse {
 
 class HttpRequestError extends Error {
   readonly status: number;
+  /** The standard Fastify error field for migrated routes' central error policy. */
+  readonly statusCode: number;
 
   constructor(status: number, message: string) {
     super(message);
     this.name = 'HttpRequestError';
     this.status = status;
+    this.statusCode = status;
   }
 }
 
@@ -210,6 +212,11 @@ export class AdminSurface {
     const url = requestUrl(request.url);
     const pathname = this.#adminPathname(url.pathname);
     if (pathname === null) return false;
+
+    // The Tasks family is registered on the Fastify application now (ticket
+    // 39). Any unmatched task method or sub-path falls through to Fastify's
+    // standard 404 instead of this legacy surface's catch-all.
+    if (isMigratedTaskPath(pathname)) return false;
 
     if (pathname === ADMIN_CALLBACK_PATH) {
       await this.#handleCallback(response, url);
@@ -286,31 +293,6 @@ export class AdminSurface {
         200,
         renderMappingsPage(mappings, discovery.lastRunAt, this.#adminRoot),
       );
-      return;
-    }
-
-    if (pathname === '/admin/tasks') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      sendHtml(response, method, 200, renderTasksPage(await taskViews(this.#tasks), this.#adminRoot));
-      return;
-    }
-
-    const taskRunFormRoute = /^\/admin\/tasks\/([^/]+)\/run$/.exec(pathname);
-    if (taskRunFormRoute !== null) {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      // The `Run now` form may carry a checked `force` checkbox; the rest of
-      // its URL-encoded body is not used.
-      const form = await readFormBody(request);
-      const force = formForce(form.get('force'));
-      const id = decodePathPart(taskRunFormRoute[1]);
-      this.#triggerTask(id, { force });
-      sendRedirect303(response, `${this.#adminRoot}/tasks`);
       return;
     }
 
@@ -498,30 +480,6 @@ export class AdminSurface {
       return;
     }
 
-    if (pathname === '/admin/api/tasks') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const views = await taskViews(this.#tasks);
-      sendJson(response, method, 200, { tasks: views.map(taskJson) });
-      return;
-    }
-
-    const taskRunApiRoute = /^\/admin\/api\/tasks\/([^/]+)\/run$/.exec(pathname);
-    if (taskRunApiRoute !== null) {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const body = await readJsonBody(request);
-      const force = readForce(body);
-      const id = decodePathPart(taskRunApiRoute[1]);
-      const descriptor = this.#triggerTask(id, { force });
-      sendJson(response, method, 202, { task: taskJson(await taskView(descriptor)) });
-      return;
-    }
-
     if (pathname === '/admin/api/authors') {
       if (method !== 'GET' && method !== 'HEAD') {
         methodNotAllowed(response, method, 'GET, HEAD');
@@ -661,36 +619,6 @@ export class AdminSurface {
       return;
     }
     sendText(response, method, 404, 'not found');
-  }
-
-  // -- scheduled task triggers -------------------------------------------------
-
-  /**
-   * Wake one scheduled task's loop for an immediate pass and return its
-   * descriptor without waiting for the pass. An unknown id is a 404 and a
-   * disabled task (no loop) is a 409. Every accepted trigger is logged with
-   * the task id and whether the pass was forced; no request data is carried.
-   */
-  #triggerTask(
-    id: string,
-    options: ScheduledLoopWakeOptions = {},
-  ): TaskDescriptor {
-    const descriptor = this.#tasks.get(id);
-    if (descriptor === undefined) {
-      throw new HttpRequestError(404, `no such scheduled task: ${id}`);
-    }
-    if (!descriptor.enabled || descriptor.loop === undefined) {
-      throw new HttpRequestError(409, `scheduled task is disabled: ${id}`);
-    }
-    if (options.force === true && !descriptor.forceSupported) {
-      throw new HttpRequestError(400, `scheduled task does not support force: ${id}`);
-    }
-    this.#logger.info('task run requested', {
-      taskId: descriptor.id,
-      force: options.force === true,
-    });
-    descriptor.loop.wake(options);
-    return descriptor;
   }
 
   // -- blocklist tab -------------------------------------------------------------
@@ -925,6 +853,39 @@ export class AdminSurface {
     });
   }
 
+  /** Every registered task's current state, as the Tasks page and JSON API show it. */
+  async listTaskViews(): Promise<TaskView[]> {
+    return taskViews(this.#tasks);
+  }
+
+  /**
+   * Wake one scheduled task's loop for an immediate pass and return its
+   * descriptor without waiting for the pass. An unknown id is a 404 and a
+   * disabled task (no loop) is a 409. Every accepted trigger is logged with
+   * the task id and whether the pass was forced; no request data is carried.
+   */
+  triggerTask(
+    id: string,
+    options: ScheduledLoopWakeOptions = {},
+  ): TaskDescriptor {
+    const descriptor = this.#tasks.get(id);
+    if (descriptor === undefined) {
+      throw new HttpRequestError(404, `no such scheduled task: ${id}`);
+    }
+    if (!descriptor.enabled || descriptor.loop === undefined) {
+      throw new HttpRequestError(409, `scheduled task is disabled: ${id}`);
+    }
+    if (options.force === true && !descriptor.forceSupported) {
+      throw new HttpRequestError(400, `scheduled task does not support force: ${id}`);
+    }
+    this.#logger.info('task run requested', {
+      taskId: descriptor.id,
+      force: options.force === true,
+    });
+    descriptor.loop.wake(options);
+    return descriptor;
+  }
+
   async #accountViews(): Promise<AdminAccountView[]> {
     const accounts = await this.#repository.listSiloAccounts();
     const views: AdminAccountView[] = [];
@@ -1067,6 +1028,16 @@ function requestUrl(raw: string | undefined): URL {
   }
 }
 
+/** Whether a path belongs to the task routes migrated to Fastify in ticket 39. */
+function isMigratedTaskPath(pathname: string): boolean {
+  return (
+    pathname === '/admin/tasks' ||
+    pathname.startsWith('/admin/tasks/') ||
+    pathname === '/admin/api/tasks' ||
+    pathname.startsWith('/admin/api/tasks/')
+  );
+}
+
 /** Read one admin request body as UTF-8 text, refusing anything over the shared limit. */
 async function readBodyText(request: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
@@ -1108,26 +1079,6 @@ function requireString(body: Record<string, unknown>, name: string): string {
     throw new HttpRequestError(400, `${name} is required and must be a non-empty string`);
   }
   return value;
-}
-
-/** Read the optional `force` field of a task run body: only a boolean is accepted. */
-function readForce(body: Record<string, unknown>): boolean {
-  const value = body['force'];
-  if (value === undefined) return false;
-  if (typeof value !== 'boolean') {
-    throw new HttpRequestError(400, 'force must be a boolean');
-  }
-  return value;
-}
-
-/**
- * Read a submitted checkbox: absence is ordinary, and the usual "not checked"
- * spellings stay ordinary too. Any checked value (`on`, `true`, `1`, …) forces.
- */
-function formForce(value: string | null): boolean {
-  if (value === null) return false;
-  const normalized = value.trim().toLowerCase();
-  return !['', 'false', '0', 'off', 'no'].includes(normalized);
 }
 
 /** Read a URL-encoded HTML form body; an absent or empty body yields no fields. */
