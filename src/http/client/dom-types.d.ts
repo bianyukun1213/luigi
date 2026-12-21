@@ -11,14 +11,26 @@ interface AdminDomNode {
 }
 
 interface AdminDomEvent {
+  readonly type: string;
+  readonly target?: AdminDomElement | null;
   preventDefault(): void;
+}
+
+interface AdminDomFile {
+  readonly name?: string;
+  text(): Promise<string>;
 }
 
 interface AdminDomElement extends AdminDomNode {
   className: string;
-  value?: string;
-  disabled?: boolean;
+  readonly children: AdminDomElement[];
+  value: string;
+  disabled: boolean;
   checked?: boolean;
+  placeholder: string;
+  accept: string;
+  type: string;
+  files: ArrayLike<AdminDomFile> | null;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
   removeAttribute(name: string): void;

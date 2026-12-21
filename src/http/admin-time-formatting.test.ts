@@ -12,7 +12,7 @@ import {
   visibleBodyTextOf,
 } from '../fixtures/html-dom.ts';
 import type { HtmlElement } from '../fixtures/html-dom.ts';
-import { renderMappingsPage } from './admin-views.ts';
+import { renderBlocklistPage } from './admin-views.ts';
 
 /**
  * The admin's time display and automatic refresh: a server-rendered page
@@ -25,19 +25,16 @@ import { renderMappingsPage } from './admin-views.ts';
 const NEXT_CHECK = new Date('2026-01-02T03:04:05.000Z');
 
 function pageWithTime(): string {
-  return renderMappingsPage(
+  return renderBlocklistPage(
     [
       {
-        id: 'mapping-1',
-        siloCopyUrl: 'https://silo.example/@bob/1',
-        ownSiteUrl: 'https://own.example/post/1',
-        manual: true,
-        discovered: false,
-        createdAt: new Date('2026-01-01T00:00:00.000Z'),
-        updatedAt: NEXT_CHECK,
+        scope: { extensionId: 'fake', channelKey: 'channel-1' },
+        authorIdentity: '@alice@fake.example',
+        createdAt: NEXT_CHECK,
       },
     ],
-    undefined,
+    ['fake:channel:channel-1'],
+    {},
     '/admin',
   );
 }

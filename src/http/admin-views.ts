@@ -8,7 +8,7 @@ export { formatInterval };
 export { renderAccountsShell } from './admin/views/accounts-shell.ts';
 export type { AdminAccountView } from './admin/accounts.ts';
 export { renderOAuthResultPage } from './admin/views/oauth-result.ts';
-export { renderMappingsPage } from './admin/views/mappings.ts';
+export { renderMappingsShell } from './admin/views/mappings-shell.ts';
 export { renderOwnSitesShell } from './admin/views/own-sites-shell.ts';
 export {
   BLOCKLIST_NOTICE_TEXT,
