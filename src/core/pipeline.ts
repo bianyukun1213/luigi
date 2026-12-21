@@ -9,10 +9,12 @@ import type {
   AuthorAvatar,
   ConfiguredReplyRequest,
   ExtensionContext,
+  Fetched,
   FetchStreamEntry,
   LossWindow,
   NormalizedItem,
   RedirectAuthorization,
+  SiloExtension,
 } from '../extension/interface.ts';
 import { siloItemId } from '../extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from '../extension/registry.ts';
@@ -85,6 +87,27 @@ export interface PollResult {
   readonly created: number;
   readonly updated: number;
   readonly unchanged: number;
+  /** Classified as neither an interaction nor a silo post: no record at all. */
+  readonly dropped: number;
+  /** Looked propagatable but was refused by core policy, so it has no record. */
+  readonly suppressed: number;
+  readonly sourcePagesMinted: readonly SourcePageRecord[];
+  readonly targetsCreated: readonly TargetRecord[];
+  readonly delivery: DeliveryRunSummary;
+}
+
+/**
+ * What one create-only import of already-observed extension items did.
+ *
+ * The counters mirror {@link PollResult}; `skippedExisting` replaces the
+ * updated/unchanged split because an existing interaction is never re-recorded.
+ */
+export interface ImportObservedItemsResult {
+  readonly fetched: number;
+  readonly siloPosts: number;
+  readonly created: number;
+  /** Existing `(siloAccountId, siloItemId)` interactions left untouched. */
+  readonly skippedExisting: number;
   /** Classified as neither an interaction nor a silo post: no record at all. */
   readonly dropped: number;
   /** Looked propagatable but was refused by core policy, so it has no record. */
@@ -190,6 +213,17 @@ interface RecordOutcome {
   /** True when this observation staged existing targets for redelivery. */
   readonly stagedForRedelivery: boolean;
 }
+
+/** How one shared per-item observation treats the item it is handed. */
+type ObservationMode = 'poll' | 'refresh' | 'import';
+
+type ObservedItemOutcome =
+  | { readonly kind: 'skipped-existing' }
+  | { readonly kind: 'dropped' }
+  | { readonly kind: 'refresh-skipped' }
+  | { readonly kind: 'silo-post' }
+  | { readonly kind: 'suppressed' }
+  | { readonly kind: 'recorded'; readonly recorded: RecordOutcome };
 
 /**
  * What a recalculation decided about promoting a dormant targetless
@@ -571,113 +605,37 @@ export class Pipeline implements AuthorAvatarObserver {
         continue;
       }
       fetchedCount += 1;
-      const fetchedItem = event.item;
-      const classification = extension.classify(fetchedItem.item, account.identity);
-      if (!isClassification(classification)) {
-        throw new InvalidClassificationError(extension.id, classification);
-      }
-      if (classification === null) {
-        // No record, and no audit trail beyond this line: persisting every
-        // unclassifiable item would grow the store without bound (ADR-0008).
-        dropped += 1;
-        this.#logger.info('item classified as nothing', {
-          siloAccountId: account.id,
-          extensionId: extension.id,
-          siloItemId: fetchedItem.itemId,
-          reason: 'the extension classified the item as nothing to propagate',
-        });
-        continue;
-      }
-
-      const normalized = extension.normalize(fetchedItem.item, account.identity);
-
-      if (classification === 'silo-post') {
-        // Stored so the poll does not re-derive it, but it never becomes a
-        // Webmention: a silo post is what interactions are found on.
-        await this.#recordSiloPost(account, fetchedItem.itemId, normalized);
-        this.#forgetExamined(account.id, fetchedItem.itemId);
-        this.#logger.info('item is a silo post and produces no Webmention', {
-          siloAccountId: account.id,
-          extensionId: extension.id,
-          siloItemId: fetchedItem.itemId,
-          type: classification,
-          authorIdentity: normalized.authorIdentity,
-          siloPermalink: normalized.siloPermalink,
-          reason: 'a silo post is the subject interactions are found on',
-        });
-        siloPosts += 1;
-        continue;
-      }
-
-      let refusal = visibilityRefusal(normalized);
-      let blocklistScope: ChannelScope | undefined;
-      if (refusal === null) {
-        // Already-recorded interactions keep updating, refetching and delivering
-        // normally; the blocklist only gates a new observation that would create
-        // a record. A non-public refusal keeps its previous reason and payload,
-        // with no channel scope.
-        const existing = await this.#repo.findInteractionBySiloItem(
-          account.id,
-          fetchedItem.itemId,
-        );
-        if (existing === undefined) {
-          const channelScope = resolveChannelScope(
-            account.extensionId,
-            account.identity.accountId,
-            normalized.channelKey,
-          );
-          if (
-            await this.blocklist.isBlocked({
-              scope: channelScope,
-              authorIdentity: normalized.authorIdentity,
-            })
-          ) {
-            refusal = BLOCKLIST_REFUSAL_REASON;
-            blocklistScope = channelScope;
-          }
-        }
-      }
-      if (refusal !== null) {
-        suppressed += 1;
-        const scopeField =
-          blocklistScope === undefined ? {} : { channelScope: formatChannelScope(blocklistScope) };
-        this.#noteExamined({
-          siloAccountId: account.id,
-          siloItemId: fetchedItem.itemId,
-          type: classification,
-          authorIdentity: normalized.authorIdentity,
-          ...scopeField,
-          body: normalized.body,
-          reason: refusal,
-          examinedAt: now,
-        });
-        this.#logger.info('interaction produces no Webmention', {
-          siloAccountId: account.id,
-          extensionId: extension.id,
-          siloItemId: fetchedItem.itemId,
-          type: classification,
-          authorIdentity: normalized.authorIdentity,
-          ...scopeField,
-          siloPermalink: normalized.siloPermalink,
-          reason: refusal,
-          examinedAt: now.toISOString(),
-        });
-        continue;
-      }
-
-      const recorded = await this.#recordItem(
+      const observed = await this.#observeItem(
         account,
-        fetchedItem.itemId,
-        classification,
-        normalized,
+        extension,
+        event.item,
+        'poll',
         targetContext,
+        now,
       );
-      this.#forgetExamined(account.id, fetchedItem.itemId);
-      if (recorded.outcome === 'created') created += 1;
-      else if (recorded.outcome === 'updated') updated += 1;
-      else unchanged += 1;
-      if (recorded.page !== undefined) sourcePagesMinted.push(recorded.page);
-      targetsCreated.push(...recorded.targets);
+      switch (observed.kind) {
+        case 'dropped':
+          dropped += 1;
+          break;
+        case 'silo-post':
+          siloPosts += 1;
+          break;
+        case 'suppressed':
+          suppressed += 1;
+          break;
+        case 'recorded': {
+          const recorded = observed.recorded;
+          if (recorded.outcome === 'created') created += 1;
+          else if (recorded.outcome === 'updated') updated += 1;
+          else unchanged += 1;
+          if (recorded.page !== undefined) sourcePagesMinted.push(recorded.page);
+          targetsCreated.push(...recorded.targets);
+          break;
+        }
+        case 'skipped-existing':
+        case 'refresh-skipped':
+          break;
+      }
     }
 
     // Read back the row before writing the poll's fields: a reconnect may have
@@ -740,6 +698,95 @@ export class Pipeline implements AuthorAvatarObserver {
       cursorChanged,
     });
     return result;
+  }
+
+  /**
+   * Record a batch of already-observed extension items create-only.
+   *
+   * An existing `(siloAccountId, siloItemId)` interaction is skipped before
+   * classification or normalization. Every missing item then takes the same
+   * per-item observation and recording path as polling: null classifications
+   * and silo posts, blocklist admission, author/profile/avatar writes, source
+   * pages, targets and ordinary delivery. Nothing here fetches from the silo or
+   * writes account state, so the cursor, last-polled time and loss windows stay
+   * exactly as they were. Only targets created by this batch are delivered.
+   */
+  async importObservedItems<Item>(
+    siloAccountId: string,
+    items: readonly Fetched<Item>[],
+  ): Promise<ImportObservedItemsResult> {
+    const account = await this.#repo.getSiloAccount(siloAccountId);
+    if (account === undefined) {
+      throw new Error(`no such silo account: ${siloAccountId}`);
+    }
+    const extension = this.#extension(account.extensionId) as unknown as SiloExtension<Item>;
+    const now = this.#clock.now();
+    const targetContext: TargetContext = {
+      mappings: await this.#repo.listSyndicationMappings({ activeOnly: true }),
+      canonicalizeSiloUrl: this.#canonicalizeFor(account),
+      expandLinkUrl: this.#expandLinkUrlFor(account),
+    };
+
+    const sourcePagesMinted: SourcePageRecord[] = [];
+    const targetsCreated: TargetRecord[] = [];
+    let siloPosts = 0;
+    let created = 0;
+    let skippedExisting = 0;
+    let dropped = 0;
+    let suppressed = 0;
+
+    for (const fetchedItem of items) {
+      const observed = await this.#observeItem(
+        account,
+        extension,
+        fetchedItem,
+        'import',
+        targetContext,
+        now,
+      );
+      switch (observed.kind) {
+        case 'skipped-existing':
+          skippedExisting += 1;
+          break;
+        case 'dropped':
+          dropped += 1;
+          break;
+        case 'silo-post':
+          siloPosts += 1;
+          break;
+        case 'suppressed':
+          suppressed += 1;
+          break;
+        case 'recorded': {
+          const recorded = observed.recorded;
+          if (recorded.outcome === 'created') created += 1;
+          if (recorded.page !== undefined) sourcePagesMinted.push(recorded.page);
+          targetsCreated.push(...recorded.targets);
+          break;
+        }
+        case 'refresh-skipped':
+          break;
+      }
+    }
+
+    // Nothing new means nothing to deliver: an existing item's due target or
+    // pending retry is left to the ordinary delivery loop.
+    const delivery: DeliveryRunSummary =
+      targetsCreated.length === 0
+        ? { attempted: 0, sent: 0, skipped: 0, failed: 0, errored: 0 }
+        : await this.deliverPending();
+
+    return {
+      fetched: items.length,
+      siloPosts,
+      created,
+      skippedExisting,
+      dropped,
+      suppressed,
+      sourcePagesMinted,
+      targetsCreated,
+      delivery,
+    };
   }
 
   /**
@@ -1129,34 +1176,21 @@ export class Pipeline implements AuthorAvatarObserver {
           expandLinkUrl: this.#expandLinkUrlFor(currentAccount),
         };
         if (signal.aborted) return;
-        const classification = currentExtension.classify(
-          availability.item,
-          currentAccount.identity,
+        const observed = await this.#observeItem(
+          currentAccount,
+          currentExtension,
+          { itemId: siloItemId(interaction.siloItemId), item: availability.item },
+          'refresh',
+          targetContext,
+          undefined,
+          signal,
         );
-        if (!isClassification(classification)) {
-          throw new InvalidClassificationError(currentExtension.id, classification);
-        }
-        if (classification !== null && classification !== 'silo-post') {
-          const normalized = currentExtension.normalize(
-            availability.item,
-            currentAccount.identity,
-          );
-          if (visibilityRefusal(normalized) === null) {
-            const recorded = await this.#recordItem(
-              currentAccount,
-              interaction.siloItemId,
-              classification,
-              normalized,
-              targetContext,
-              signal,
-            );
-            if (
-              !signal.aborted &&
-              (recorded.stagedForRedelivery || recorded.targets.length > 0)
-            ) {
-              await this.deliverPending();
-            }
-          }
+        if (
+          observed.kind === 'recorded' &&
+          !signal.aborted &&
+          (observed.recorded.stagedForRedelivery || observed.recorded.targets.length > 0)
+        ) {
+          await this.deliverPending();
         }
       }
     } catch (error) {
@@ -1322,6 +1356,147 @@ export class Pipeline implements AuthorAvatarObserver {
       html,
       etag: sourcePageEtag(html),
     };
+  }
+
+  /**
+   * The one per-item observation and recording path shared by polling,
+   * source-page refresh and create-only import.
+   *
+   * Poll and import classify, record silo posts, apply visibility and
+   * blocklist admission to new observations, keep the examined-item feed and
+   * log their outcomes. Refresh only re-records an already admitted
+   * interaction, so it skips silo posts, applies no blocklist and reports no
+   * refusals. Import checks for an existing interaction before classification
+   * or normalization and leaves it untouched.
+   */
+  async #observeItem<Item>(
+    account: SiloAccountRecord,
+    extension: SiloExtension<Item>,
+    fetchedItem: Fetched<Item>,
+    mode: ObservationMode,
+    targetContext: TargetContext,
+    now: Date | undefined,
+    signal?: AbortSignal,
+  ): Promise<ObservedItemOutcome> {
+    throwIfRefreshCancelled(signal);
+    const refresh = mode === 'refresh';
+    if (mode === 'import') {
+      const existing = await this.#repo.findInteractionBySiloItem(
+        account.id,
+        fetchedItem.itemId,
+      );
+      if (existing !== undefined) {
+        return { kind: 'skipped-existing' };
+      }
+    }
+
+    const classification = extension.classify(fetchedItem.item, account.identity);
+    if (!isClassification(classification)) {
+      throw new InvalidClassificationError(extension.id, classification);
+    }
+    if (classification === null) {
+      // No record, and no audit trail beyond this line: persisting every
+      // unclassifiable item would grow the store without bound (ADR-0008).
+      if (refresh) return { kind: 'refresh-skipped' };
+      this.#logger.info('item classified as nothing', {
+        siloAccountId: account.id,
+        extensionId: extension.id,
+        siloItemId: fetchedItem.itemId,
+        reason: 'the extension classified the item as nothing to propagate',
+      });
+      return { kind: 'dropped' };
+    }
+
+    if (classification === 'silo-post') {
+      // A refresh only updates an already admitted interaction; it never
+      // records silo-post context. Poll and import store it so they do not
+      // re-derive it, but it never becomes a Webmention.
+      if (refresh) return { kind: 'refresh-skipped' };
+      const normalized = extension.normalize(fetchedItem.item, account.identity);
+      await this.#recordSiloPost(account, fetchedItem.itemId, normalized);
+      this.#forgetExamined(account.id, fetchedItem.itemId);
+      this.#logger.info('item is a silo post and produces no Webmention', {
+        siloAccountId: account.id,
+        extensionId: extension.id,
+        siloItemId: fetchedItem.itemId,
+        type: classification,
+        authorIdentity: normalized.authorIdentity,
+        siloPermalink: normalized.siloPermalink,
+        reason: 'a silo post is the subject interactions are found on',
+      });
+      return { kind: 'silo-post' };
+    }
+
+    const normalized = extension.normalize(fetchedItem.item, account.identity);
+
+    let refusal = visibilityRefusal(normalized);
+    let blocklistScope: ChannelScope | undefined;
+    if (refusal === null && !refresh) {
+      // Already-recorded interactions keep updating, refetching and delivering
+      // normally; the blocklist only gates a new observation that would create
+      // a record. A non-public refusal keeps its previous reason and payload,
+      // with no channel scope. Import already found no existing interaction
+      // before classification.
+      const existing =
+        mode === 'import'
+          ? undefined
+          : await this.#repo.findInteractionBySiloItem(account.id, fetchedItem.itemId);
+      if (existing === undefined) {
+        const channelScope = resolveChannelScope(
+          account.extensionId,
+          account.identity.accountId,
+          normalized.channelKey,
+        );
+        if (
+          await this.blocklist.isBlocked({
+            scope: channelScope,
+            authorIdentity: normalized.authorIdentity,
+          })
+        ) {
+          refusal = BLOCKLIST_REFUSAL_REASON;
+          blocklistScope = channelScope;
+        }
+      }
+    }
+    if (refusal !== null) {
+      if (refresh) return { kind: 'refresh-skipped' };
+      const refusedAt = now ?? this.#clock.now();
+      const scopeField =
+        blocklistScope === undefined ? {} : { channelScope: formatChannelScope(blocklistScope) };
+      this.#noteExamined({
+        siloAccountId: account.id,
+        siloItemId: fetchedItem.itemId,
+        type: classification,
+        authorIdentity: normalized.authorIdentity,
+        ...scopeField,
+        body: normalized.body,
+        reason: refusal,
+        examinedAt: refusedAt,
+      });
+      this.#logger.info('interaction produces no Webmention', {
+        siloAccountId: account.id,
+        extensionId: extension.id,
+        siloItemId: fetchedItem.itemId,
+        type: classification,
+        authorIdentity: normalized.authorIdentity,
+        ...scopeField,
+        siloPermalink: normalized.siloPermalink,
+        reason: refusal,
+        examinedAt: refusedAt.toISOString(),
+      });
+      return { kind: 'suppressed' };
+    }
+
+    const recorded = await this.#recordItem(
+      account,
+      fetchedItem.itemId,
+      classification,
+      normalized,
+      targetContext,
+      signal,
+    );
+    this.#forgetExamined(account.id, fetchedItem.itemId);
+    return { kind: 'recorded', recorded };
   }
 
   /**
