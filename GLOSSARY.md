@@ -163,7 +163,16 @@ _Avoid_: cron job, timer, worker
 **force full run**: An operator-requested pass of a **scheduled task** that sets aside normal time gates, backoff, remembered negative results and `unavailable` marks. Eligibility rules, terminal delivery states and silo rate limits still apply.
 _Avoid_: force sync, hard refresh
 
-**Telegram history import**: An operator-initiated offline import of a Telegram Desktop single-chat JSON export that records missing direct comments as interactions under the same classification and recording rules as live polling. It leaves existing interactions untouched and never advances the polling cursor.
+**Telegram exporter account**: A Telegram user account used by the separate Telegram history exporter to read a channel and its linked discussion group. It is distinct from the luigi **user** and every **silo account**.
+_Avoid_: Telegram account, bot account, user account
+
+**Telegram history exporter**: The operator-run tool outside luigi that reads a channel and its linked discussion group through a Telegram exporter account and produces one Telegram history bundle.
+_Avoid_: importer, sync client, bot
+
+**Telegram history bundle**: A versioned metadata snapshot of one Telegram channel, its linked discussion group, and the relevant comment threads, produced for Telegram history import. It carries Telegram message facts.
+_Avoid_: export, backup, dump
+
+**Telegram history import**: An operator-initiated offline import of a Telegram history bundle that records missing direct comments as interactions under the same classification and recording rules as live polling. It leaves existing interactions untouched and never advances the polling cursor.
 _Avoid_: backfill, history sync, Telegram history fetch
 
 ## Deployment terms
