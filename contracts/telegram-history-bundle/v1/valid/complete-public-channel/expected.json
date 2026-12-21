@@ -3,15 +3,15 @@
   "counts": {
     "channelPosts": 2,
     "threads": 2,
-    "threadMessages": 13,
+    "threadMessages": 14,
     "automaticForwardRoots": 2,
-    "directComments": 9,
+    "directComments": 10,
     "nestedReplies": 2,
     "ignoredMessages": 4,
-    "authors": 7,
+    "authors": 8,
     "avatarStates": {
       "available": 5,
-      "none": 1,
+      "none": 2,
       "unavailable": 1
     },
     "avatarFiles": 4
@@ -188,7 +188,7 @@
       "source": "thread-message",
       "postId": 401,
       "messageId": 74,
-      "senderRef": "chat:2000000002",
+      "senderRef": "chat:supergroup:2000000002",
       "authorIdentity": "telegram:chat:-1002000000002",
       "classification": "in-reply-to",
       "siloItemId": "comment:-1002000000002:74",
@@ -221,6 +221,10 @@
           },
           {
             "url": "https://example.test/launch?from=post",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/caption/74",
             "role": "in-body"
           }
         ],
@@ -363,6 +367,40 @@
           },
           {
             "url": "https://example.test/ben/78",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    },
+    {
+      "source": "thread-message",
+      "postId": 401,
+      "messageId": 79,
+      "senderRef": "chat:basic:2000000003",
+      "authorIdentity": "telegram:chat:-2000000003",
+      "classification": "in-reply-to",
+      "siloItemId": "comment:-1002000000002:79",
+      "normalized": {
+        "authorIdentity": "telegram:chat:-2000000003",
+        "authorProfile": {
+          "displayName": "Synthetic Basic Group"
+        },
+        "channelKey": "channel:-1002000000001",
+        "body": "Comment from the basic group peer.",
+        "siloPermalink": "https://t.me/synthetic_discussion/79",
+        "publishedAt": 1797900900,
+        "links": [
+          {
+            "url": "https://t.me/synthetic_channel/401",
+            "role": "reply-to"
+          },
+          {
+            "url": "https://example.test/notes/401",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/launch?from=post",
             "role": "in-body"
           }
         ],
@@ -516,7 +554,19 @@
       }
     },
     {
-      "typedId": "chat:2000000002",
+      "typedId": "chat:basic:2000000003",
+      "authorIdentity": "telegram:chat:-2000000003",
+      "authorNativeId": null,
+      "profile": {
+        "displayName": "Synthetic Basic Group"
+      },
+      "avatar": {
+        "state": "none",
+        "action": "preserve-existing"
+      }
+    },
+    {
+      "typedId": "chat:supergroup:2000000002",
       "authorIdentity": "telegram:chat:-1002000000002",
       "authorNativeId": null,
       "profile": {

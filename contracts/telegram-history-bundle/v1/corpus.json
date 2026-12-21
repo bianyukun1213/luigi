@@ -104,6 +104,24 @@
       "description": "authors gains user:510000099, which no thread message references."
     },
     {
+      "name": "author-missing-title",
+      "bundle": "invalid/author-missing-title.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "Author user:510000003 omits the required non-empty title."
+    },
+    {
+      "name": "isbot-on-channel-author",
+      "bundle": "invalid/isbot-on-channel-author.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "Channel author channel:2000000001 carries isBot, which is valid only for user authors."
+    },
+    {
       "name": "dangling-reply-reference",
       "bundle": "invalid/dangling-reply-reference.zip",
       "base": "complete-public-channel",
@@ -201,6 +219,15 @@
       "violation": "avatar-unsupported-bytes",
       "expectedStatus": 400,
       "description": "The shared avatar bytes become plain text, consistently renamed and rehashed, which is not a supported image format."
+    },
+    {
+      "name": "archive-crc-mismatch",
+      "bundle": "invalid/archive-crc-mismatch.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "archive-crc-mismatch",
+      "expectedStatus": 400,
+      "description": "The shared PNG avatar has correct bytes and matching manifest SHA-256/size, but its ZIP CRC-32 differs from the actual uncompressed bytes."
     },
     {
       "name": "missing-manifest",

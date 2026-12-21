@@ -5,25 +5,31 @@
  * entries with method 0 (stored), a fixed 1980-01-01 00:00:00 DOS timestamp,
  * UTF-8 names and Unix regular-file attributes, so the same logical entries
  * always produce the same bytes on every OS and zlib version. The reader
- * understands exactly those stored entries and exposes the raw central
- * directory facts the contract checks need, including symlink mode bits and
- * duplicate names.
+ * accepts stored (method 0) and deflated (method 8) entries, including
+ * streaming data-descriptor archives in Go archive/zip layout, and exposes the
+ * central-directory facts the contract checks need, including symlink mode
+ * bits, duplicate names and the declared CRC-32.
  */
+
+import { inflateRawSync } from 'node:zlib';
+
+import { crc32 } from './integrity.ts';
 
 export interface ZipEntryInput {
   readonly name: string;
   readonly data: Uint8Array;
   /** Sets the Unix symlink mode bits and stores `data` as the link target. */
   readonly symlink?: boolean;
+  /** Test-only override so an invalid fixture can carry a deliberately wrong CRC. */
+  readonly crc32Override?: number;
 }
 
 export interface ZipEntry {
   readonly name: string;
   readonly data: Uint8Array;
   readonly method: number;
+  /** The CRC-32 declared by the central directory; callers verify it against `data`. */
   readonly crc32: number;
-  readonly externalAttributes: number;
-  readonly versionMadeBy: number;
   /** Unix permission/type bits from the central directory, when made on Unix. */
   readonly unixMode: number | null;
   readonly isSymlink: boolean;
@@ -43,27 +49,6 @@ const FIXED_DOS_DATE = 0x0021; // 1980-01-01
 const MODE_REGULAR_FILE = 0o100644;
 const MODE_SYMLINK = 0o120777;
 
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let index = 0; index < 256; index += 1) {
-    let value = index;
-    for (let bit = 0; bit < 8; bit += 1) {
-      value = (value & 1) === 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-    }
-    table[index] = value >>> 0;
-  }
-  return table;
-})();
-
-function crc32(bytes: Uint8Array): number {
-  let value = 0xffffffff;
-  for (let index = 0; index < bytes.length; index += 1) {
-    const byte = bytes[index] ?? 0;
-    value = (CRC_TABLE[(value ^ byte) & 0xff] ?? 0) ^ (value >>> 8);
-  }
-  return (value ^ 0xffffffff) >>> 0;
-}
-
 /** Deterministically encode stored ZIP entries in the order supplied. */
 export function encodeStoredZip(entries: readonly ZipEntryInput[]): Uint8Array {
   if (entries.length > 0xffff) throw new ZipFormatError('too many entries for a non-ZIP64 archive');
@@ -73,7 +58,7 @@ export function encodeStoredZip(entries: readonly ZipEntryInput[]): Uint8Array {
   for (const entry of entries) {
     const name = Buffer.from(entry.name, 'utf8');
     const data = Buffer.from(entry.data);
-    const checksum = crc32(entry.data);
+    const checksum = (entry.crc32Override ?? crc32(entry.data)) >>> 0;
     const mode = entry.symlink === true ? MODE_SYMLINK : MODE_REGULAR_FILE;
     const externalAttributes = (mode << 16) >>> 0;
 
@@ -136,7 +121,7 @@ function findEndOfCentralDirectory(view: DataView): number {
   return -1;
 }
 
-/** Parse a stored-only ZIP and expose the central-directory facts verbatim. */
+/** Parse a stored or deflated ZIP and expose the central-directory facts verbatim. */
 export function decodeZip(bytes: Uint8Array): ZipEntry[] {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (bytes.length < 22) throw new ZipFormatError('not a ZIP archive');
@@ -189,19 +174,45 @@ export function decodeZip(bytes: Uint8Array): ZipEntry[] {
     const dataEnd = dataStart + compressedSize;
     if (dataEnd > bytes.length) throw new ZipFormatError(`truncated data for ${name}`);
     if ((flags & 0x0001) !== 0) throw new ZipFormatError(`encrypted entry ${name}`);
-    if ((flags & 0x0008) !== 0) throw new ZipFormatError(`data descriptor entries are not supported`);
-    if (method !== 0 || localMethod !== 0) {
-      throw new ZipFormatError(`fixture reader only supports stored entries (saw method ${method})`);
+    if (method !== 0 && method !== 8) {
+      throw new ZipFormatError(`unsupported compression method ${method} for ${name}`);
     }
-    if (
+    if (method !== localMethod) throw new ZipFormatError(`local and central compression methods differ for ${name}`);
+    const hasDataDescriptor = (flags & 0x0008) !== 0;
+    if (hasDataDescriptor) {
+      // A data-descriptor writer (such as Go's archive/zip) leaves the local
+      // CRC and sizes zero and carries the true values after the data and in
+      // the central directory. Some writers also fill both in; accept either.
+      const localMatches =
+        (localChecksum === 0 || localChecksum === checksum) &&
+        (localCompressedSize === 0 || localCompressedSize === compressedSize) &&
+        (localUncompressedSize === 0 || localUncompressedSize === uncompressedSize);
+      if (!localMatches) throw new ZipFormatError(`inconsistent local header for ${name}`);
+    } else if (
       localChecksum !== checksum ||
       localCompressedSize !== compressedSize ||
-      localUncompressedSize !== uncompressedSize ||
-      compressedSize !== uncompressedSize
+      localUncompressedSize !== uncompressedSize
     ) {
       throw new ZipFormatError(`inconsistent header sizes for ${name}`);
     }
-    const data = bytes.slice(dataStart, dataEnd);
+    if (method === 0 && compressedSize !== uncompressedSize) {
+      throw new ZipFormatError(`stored entry sizes differ for ${name}`);
+    }
+    const compressed = bytes.subarray(dataStart, dataEnd);
+    let data: Uint8Array;
+    if (method === 0) {
+      data = bytes.slice(dataStart, dataEnd);
+    } else {
+      try {
+        data = new Uint8Array(inflateRawSync(compressed));
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new ZipFormatError(`deflate stream for ${name} is malformed: ${reason}`);
+      }
+      if (data.length !== uncompressedSize) {
+        throw new ZipFormatError(`deflated entry size differs for ${name}`);
+      }
+    }
     const madeOnUnix = versionMadeBy >>> 8 === 3;
     const unixMode = madeOnUnix ? externalAttributes >>> 16 : null;
     const isSymlink = unixMode !== null && (unixMode & 0o170000) === 0o120000;
@@ -212,8 +223,6 @@ export function decodeZip(bytes: Uint8Array): ZipEntry[] {
       data,
       method,
       crc32: checksum,
-      externalAttributes,
-      versionMadeBy,
       unixMode,
       isSymlink,
       isDirectory,

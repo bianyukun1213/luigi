@@ -20,6 +20,7 @@
   "discussion": {
     "kind": "chat",
     "id": 2000000012,
+    "chatType": "supergroup",
     "title": "Synthetic Private Discussion"
   },
   "range": {

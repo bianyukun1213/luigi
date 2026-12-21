@@ -28,7 +28,7 @@ detail appears anywhere.
 
 | Name | What it pins down |
 | --- | --- |
-| `complete-public-channel` | Two public original channel posts (`401`, `402`) whose discussion automatic-forward roots are different ids (`70`, `80`); direct comments, nested replies, user/channel/chat effective senders, a bot sender, rich `entities` and `captionEntities` including a `text_link` after an astral emoji, a media-only comment with empty body, an edited comment, `caption`, and all three avatar states. Two authors share identical PNG bytes under one `avatars/<sha256>.png` entry; the other available avatars cover JPEG, WebP and GIF. The requested range is unbounded. |
+| `complete-public-channel` | Two public original channel posts (`401`, `402`) whose discussion automatic-forward roots are different ids (`70`, `80`); direct comments, nested replies, user/channel/chat effective senders (both a supergroup chat and a basic-group chat), a bot sender, rich `entities` and `captionEntities` including a `text_link` after an astral emoji, a media-only comment with empty body, an edited comment, a `caption` whose caption-derived link must appear in the normalized comment, and all three avatar states. Two authors share identical PNG bytes under one `avatars/<sha256>.png` entry; the other available avatars cover JPEG, WebP and GIF. The requested range is unbounded. |
 | `bounded-private-channel` | A bounded requested range (`since`, `until`, `minPostId`, `maxPostId`) and inclusive coverage; a private channel and private discussion without usernames, so every permalink uses `https://t.me/c/<raw-id>/<message-id>`; profile fields with display name only; `none` and `unavailable` avatars; no avatar files in the ZIP. |
 | `empty-complete-snapshot` | A valid complete snapshot with no linked discussion (`discussion: null`), no posts, no threads, no authors and an empty archive besides `manifest.json`. It pins the explicit empty-range representation. |
 
@@ -50,10 +50,17 @@ normative and are checked against every valid fixture by
   same unit.
 - All ids are positive JSON-safe integers (`1..9007199254740991`) in Telegram's
   raw MTProto namespace. They are never Bot API dialog ids and never luigi ids.
-- A typed peer id is the string `<kind>:<positive-decimal-id>` with `kind` one
-  of `user`, `channel` or `chat`, for example `user:510000001`.
+- A typed peer id is a string. Users and channels are `<kind>:<positive-decimal-id>`
+  (`user:<id>`, `channel:<id>`). A `chat` peer always carries its Bot API
+  dialog-id shape explicitly: `chat:supergroup:<id>` for a supergroup and
+  `chat:basic:<id>` for a basic group. Examples: `user:510000001`,
+  `channel:2000000001`, `chat:supergroup:2000000002`,
+  `chat:basic:2000000003`. The bare `chat:<id>` form is invalid because the
+  two chat shapes convert to different Bot API dialog ids.
 - `exporterAccount` is a `user` peer and `channel` is a `channel` peer.
-  `discussion` is a `chat` peer or `null` when the channel has no linked group.
+  `discussion` is `{ "kind": "chat", "chatType": "supergroup", "id": ... }`
+  (with optional `title`/`username`) or `null` when the channel has no linked
+  group; a channel's linked discussion group is always a supergroup.
   Titles are non-empty trimmed text; `username` is the public Telegram username
   without a leading `@`. An absent field means Telegram supplied no value.
 
@@ -63,10 +70,17 @@ normative and are checked against every valid fixture by
 distinct `senderRef` values used by messages in `threads`, including the
 automatic-forward root. An author entry carries:
 
-- `title`: the user's display name or the channel/chat title;
+- `title`: required non-empty trimmed user display name or channel/chat title;
 - `username`: optional public username without `@`;
-- `isBot`: optional boolean, present only for `user` authors;
+- `isBot`: optional boolean, allowed only on `user:<id>` author entries; the
+  JSON Schema and reference validator both reject it on `channel:` and
+  `chat:` entries;
 - `avatar`: one of the three states below.
+
+The JSON Schema applies a different closed author shape per typed-id kind:
+user authors allow `isBot`; channel and both chat authors do not. Missing or
+blank author `title` is rejected by both the schema and the reference
+validator.
 
 `available` avatars carry `mediaType`, lowercase hex `sha256`, byte `size` and
 archive `path`. The only accepted media types are `image/jpeg`, `image/png`,
@@ -84,8 +98,9 @@ fields; they preserve any existing avatar and never erase one.
 channel posts. `range.coverage` always has `complete`, `oldestPostId`,
 `newestPostId`, `oldestPostAt` and `newestPostAt`.
 
-- A v1 bundle is acceptable only when `complete` is `true`; partial snapshots
-  are rejected.
+- A v1 bundle is acceptable only when `complete` is `true`; the JSON Schema
+  fixes it to `true` and the reference validator reports
+  `incomplete-coverage` for any other value.
 - Every exported post lies inside every non-null requested bound.
 - With no posts, all four coverage bounds are `null`.
 - With posts, the bounds are the exact extremes of `posts`: smallest and largest
@@ -170,7 +185,13 @@ backslash, empty segment, NUL or `..` segment. Duplicate names, symbolic links,
 other non-regular entries, encrypted entries and unreadable archives are
 rejected. Stored and deflated entries are both ordinary ZIP; the checked-in
 artifacts use stored entries, sorted names and a fixed 1980-01-01 timestamp so
-their bytes are reproducible on every platform.
+their bytes are reproducible on every platform. Deflate (method 8) is
+supported, including streaming archives with general-purpose bit 3 set: the
+local header may carry zero CRC and sizes, the trailing data descriptor and
+central directory carry the true values. The contract test accepts a deflated
+data-descriptor archive in Go `archive/zip` layout. The CRC-32 declared by the
+central directory is recomputed over the uncompressed bytes and must match; a
+mismatch is the `archive-crc-mismatch` violation.
 
 Budgets, checked by the importer before any write: compressed upload at most
 64 MiB, uncompressed manifest at most 64 MiB, total avatar bytes at most
@@ -191,10 +212,10 @@ use the existing luigi Telegram rules from `src/extensions/telegram.ts`.
 {
   "fixture": "complete-public-channel",
   "counts": {
-    "channelPosts": 2, "threads": 2, "threadMessages": 13,
-    "automaticForwardRoots": 2, "directComments": 9, "nestedReplies": 2,
-    "ignoredMessages": 4, "authors": 7,
-    "avatarStates": { "available": 5, "none": 1, "unavailable": 1 },
+    "channelPosts": 2, "threads": 2, "threadMessages": 14,
+    "automaticForwardRoots": 2, "directComments": 10, "nestedReplies": 2,
+    "ignoredMessages": 4, "authors": 8,
+    "avatarStates": { "available": 5, "none": 2, "unavailable": 1 },
     "avatarFiles": 4
   },
   "observations": [
@@ -228,6 +249,9 @@ available bytes; it is absent for `none`/`unavailable`. Its `links` are in the
 existing order and keep the existing roles: `reply-to` for the original
 channel-post URL, then in-body links from the subject post, then from the
 message's `text`/`entities` or `caption`/`captionEntities`, deduplicated by URL.
+For a Bot API message the manifest's `captionEntities` field becomes
+`caption_entities`; the main fixture's caption comment therefore includes its
+caption-derived in-body link.
 
 An `authors[]` entry has `typedId`, `authorIdentity`, `authorNativeId`
 (`null` for channel and chat senders), `profile` (text profile fields only) and
@@ -249,8 +273,14 @@ Given raw id `r`:
   id `"<r>"`.
 - `channel`: Bot API dialog id `-(1000000000000 + r)`; author identity
   `telegram:channel:<dialog id>`; no author native id.
-- `chat`: Bot API dialog id `-(1000000000000 + r)`; author identity
-  `telegram:chat:<dialog id>`; no author native id.
+- `chat:supergroup`: Bot API dialog id `-(1000000000000 + r)`; author identity
+  `telegram:chat:<dialog id>`; no author native id. For example raw
+  `chat:supergroup:2000000002` becomes dialog id `-1002000000002` and identity
+  `telegram:chat:-1002000000002`.
+- `chat:basic`: Bot API dialog id `-r`; author identity
+  `telegram:chat:<dialog id>`; no author native id. For example raw
+  `chat:basic:2000000003` becomes dialog id `-2000000003` and identity
+  `telegram:chat:-2000000003`.
 
 Every comment's `channelKey` is `channel:<channel dialog id>`, never the
 discussion group's id. Permalinks use `https://t.me/<username>/<message id>`
@@ -269,9 +299,9 @@ report that code among its reasons:
 | --- | --- |
 | `version` | `unsupported-version` (version 2), `unsupported-format`, `manifest-schema-invalid` (version is a string) |
 | `completeness` | `incomplete-coverage`, `coverage-bounds-mismatch`, `post-outside-requested-range`, `post-without-thread` |
-| `references` | `dangling-author-reference`, `unreferenced-author`, `dangling-reply-reference`, `reply-target-not-earlier`, `thread-root-mismatch`, `dangling-post-reference`, `missing-automatic-forward-root`, `root-sender-not-channel` |
+| `references` | `dangling-author-reference`, `unreferenced-author`, `manifest-schema-invalid` (author missing title; `isBot` on a channel author), `dangling-reply-reference`, `reply-target-not-earlier`, `thread-root-mismatch`, `dangling-post-reference`, `missing-automatic-forward-root`, `root-sender-not-channel` |
 | `hashes` | `avatar-content-hash-mismatch`, `avatar-path-mismatch`, `avatar-size-mismatch`, `avatar-media-type-mismatch`, `avatar-unsupported-bytes` |
-| `archive` | `archive-missing-manifest`, `archive-missing-root-manifest`, `archive-unexpected-entry`, `archive-unreferenced-avatar`, `archive-missing-avatar`, `archive-duplicate-entry`, `archive-unsafe-path`, `archive-symlink-entry`, `manifest-malformed-json`, `manifest-schema-invalid`, `archive-malformed` |
+| `archive` | `archive-missing-manifest`, `archive-missing-root-manifest`, `archive-unexpected-entry`, `archive-unreferenced-avatar`, `archive-missing-avatar`, `archive-duplicate-entry`, `archive-unsafe-path`, `archive-symlink-entry`, `archive-crc-mismatch`, `manifest-malformed-json`, `manifest-schema-invalid`, `archive-malformed` |
 
 All checked-in invalid cases expect the importer's malformed/incomplete `400`
 outcome. A case may violate more than one rule as a consequence of its primary
@@ -294,4 +324,7 @@ The contract test checks the index, byte-for-byte artifact determinism, archive
 and manifest validity, content-addressing, the expected outcomes against the
 existing pure Telegram classification/normalization/author-presentation
 rules, corpus coverage facts, every invalid case's violation code and the
-schema's closed-object shape. It imports no production import code.
+schema's closed-object shape. It also compiles the JSON Schema with Ajv and
+checks, for every valid and manifest-bearing invalid fixture, that schema-only
+acceptance agrees with the reference validator's structural verdict. It
+imports no production import code.

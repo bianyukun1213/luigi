@@ -6,13 +6,18 @@
  * code. It is deliberately not imported by production code.
  */
 
-import { createHash } from 'node:crypto';
-
 import { decodeZip } from './archive.ts';
 import type { ZipEntry } from './archive.ts';
+import {
+  AVATAR_EXTENSION_BY_MEDIA_TYPE,
+  crc32,
+  sha256Hex,
+  sniffImageMediaType,
+} from './integrity.ts';
 import type {
   AvailableAvatar,
   BundleManifest,
+  ChatType,
   ManifestEntity,
   ManifestPost,
   PeerKind,
@@ -25,14 +30,8 @@ export interface ContractIssue {
   readonly message: string;
 }
 
-const AVAILABLE_MEDIA_EXTENSIONS: Readonly<Record<string, string>> = {
-  'image/jpeg': 'jpg',
-  'image/png': 'png',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-};
 const AVATAR_FILE_PATTERN = /^avatars\/[0-9a-f]{64}\.(jpg|png|webp|gif)$/;
-const TYPED_ID_PATTERN = /^(user|channel|chat):([1-9][0-9]*)$/;
+const TYPED_ID_PATTERN = /^(?:(user|channel):([1-9][0-9]*)|chat:(basic|supergroup):([1-9][0-9]*))$/;
 const USERNAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const ENTITY_TYPE_PATTERN = /^[a-z][a-z0-9_]*$/;
 const MAX_SAFE_INTEGER = 9007199254740991;
@@ -44,26 +43,6 @@ function issue(code: string, path: string, message: string): ContractIssue {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
-function sniffImageMediaType(bytes: Uint8Array): string | undefined {
-  const starts = (prefix: readonly number[], offset = 0): boolean =>
-    bytes.length >= offset + prefix.length &&
-    prefix.every((value, index) => bytes[offset + index] === value);
-  const ascii = (offset: number, text: string): boolean =>
-    starts(
-      Array.from(text, (character) => character.charCodeAt(0)),
-      offset,
-    );
-  if (starts([0xff, 0xd8, 0xff])) return 'image/jpeg';
-  if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
-  if (ascii(0, 'GIF87a') || ascii(0, 'GIF89a')) return 'image/gif';
-  if (ascii(0, 'RIFF') && ascii(8, 'WEBP')) return 'image/webp';
-  return undefined;
 }
 
 // -- structural validation (the JSON Schema, in code) -------------------------
@@ -243,7 +222,11 @@ function validateAvatarShape(raw: unknown, path: string, errors: string[]): void
   const state = raw['state'];
   if (state === 'available') {
     closed(raw, ['state', 'mediaType', 'sha256', 'size', 'path'], path, errors);
-    if (typeof raw['mediaType'] !== 'string' || AVAILABLE_MEDIA_EXTENSIONS[raw['mediaType']] === undefined) {
+    if (
+      typeof raw['mediaType'] !== 'string' ||
+      AVATAR_EXTENSION_BY_MEDIA_TYPE[raw['mediaType'] as keyof typeof AVATAR_EXTENSION_BY_MEDIA_TYPE] ===
+        undefined
+    ) {
       errors.push(`${path}.mediaType: expected image/jpeg, image/png, image/webp or image/gif`);
     }
     if (typeof raw['sha256'] !== 'string' || !/^[0-9a-f]{64}$/.test(raw['sha256'])) {
@@ -262,17 +245,25 @@ function validateAvatarShape(raw: unknown, path: string, errors: string[]): void
   }
 }
 
-function validateAuthorShape(raw: unknown, path: string, errors: string[]): void {
+function validateAuthorShape(
+  raw: unknown,
+  path: string,
+  errors: string[],
+  kind: PeerKind,
+): void {
   if (!isPlainObject(raw)) {
     errors.push(`${path}: expected an object`);
     return;
   }
   closed(raw, ['title', 'username', 'isBot', 'avatar'], path, errors);
-  if ('title' in raw && !isTrimmedText(raw['title'])) {
-    errors.push(`${path}.title: expected non-empty trimmed text`);
+  if (!isTrimmedText(raw['title'])) {
+    errors.push(`${path}.title: expected required non-empty trimmed text`);
   }
   if ('username' in raw && !isUsername(raw['username'])) {
     errors.push(`${path}.username: expected a Telegram username without @`);
+  }
+  if (kind !== 'user' && 'isBot' in raw) {
+    errors.push(`${path}.isBot: only user authors carry isBot`);
   }
   if ('isBot' in raw && typeof raw['isBot'] !== 'boolean') {
     errors.push(`${path}.isBot: expected a boolean`);
@@ -328,8 +319,11 @@ function validateManifestShape(raw: Record<string, unknown>): string[] {
     if (!isPlainObject(discussion)) {
       errors.push('$.discussion: expected an object or null');
     } else {
-      closed(discussion, ['kind', 'id', 'title', 'username'], '$.discussion', errors);
+      closed(discussion, ['kind', 'id', 'chatType', 'title', 'username'], '$.discussion', errors);
       if (discussion['kind'] !== 'chat') errors.push('$.discussion.kind: expected chat');
+      if (discussion['chatType'] !== 'supergroup') {
+        errors.push('$.discussion.chatType: a linked discussion group is a supergroup');
+      }
       if (!isPositiveId(discussion['id'])) errors.push('$.discussion.id: expected a positive integer');
       validateOptionalPeerFacts(discussion, '$.discussion', errors);
     }
@@ -389,8 +383,12 @@ function validateManifestShape(raw: Record<string, unknown>): string[] {
     errors.push('$.authors: expected an object keyed by typed id');
   } else {
     for (const [typedId, author] of Object.entries(authors)) {
-      if (!isTypedId(typedId)) errors.push(`$.authors: invalid typed id key ${typedId}`);
-      validateAuthorShape(author, `$.authors[${typedId}]`, errors);
+      if (!isTypedId(typedId)) {
+        errors.push(`$.authors: invalid typed id key ${typedId}`);
+        validateAuthorShape(author, `$.authors[${typedId}]`, errors, 'channel');
+      } else {
+        validateAuthorShape(author, `$.authors[${typedId}]`, errors, parseTypedId(typedId).kind);
+      }
     }
   }
 
@@ -437,10 +435,19 @@ function unsafeEntryName(name: string): boolean {
   return name.split('/').some((segment) => segment === '' || segment === '..');
 }
 
-function parseTypedId(typedId: string): { readonly kind: PeerKind; readonly id: number } {
+function parseTypedId(
+  typedId: string,
+): { readonly kind: PeerKind; readonly chatType?: ChatType; readonly id: number } {
   const match = TYPED_ID_PATTERN.exec(typedId);
   if (match === null) throw new Error(`not a typed id: ${typedId}`);
-  return { kind: match[1] as PeerKind, id: Number(match[2]) };
+  if (match[1] !== undefined) {
+    return { kind: match[1] as 'user' | 'channel', id: Number(match[2]) };
+  }
+  return {
+    kind: 'chat',
+    chatType: match[3] as ChatType,
+    id: Number(match[4]),
+  };
 }
 
 function checkEntityRanges(
@@ -679,10 +686,6 @@ function validateArchiveAndSemantics(
     if (!referencedSenders.has(typedId)) {
       issues.push(issue('unreferenced-author', `$.authors[${typedId}]`, 'no thread message uses this sender'));
     }
-    const parsed = parseTypedId(typedId);
-    if (authors[typedId]?.isBot !== undefined && parsed.kind !== 'user') {
-      issues.push(issue('isbot-on-non-user', `$.authors[${typedId}].isBot`, 'isBot applies only to users'));
-    }
   }
 
   // Archive entry set and content-addressed avatar files.
@@ -690,7 +693,7 @@ function validateArchiveAndSemantics(
   for (const [typedId, author] of Object.entries(authors)) {
     if (author.avatar.state !== 'available') continue;
     const avatar = author.avatar;
-    const extension = AVAILABLE_MEDIA_EXTENSIONS[avatar.mediaType];
+    const extension = AVATAR_EXTENSION_BY_MEDIA_TYPE[avatar.mediaType];
     if (extension === undefined) continue;
     const expectedPath = `avatars/${avatar.sha256}.${extension}`;
     if (avatar.path !== expectedPath) {
@@ -787,6 +790,15 @@ export function validateBundle(bytes: Uint8Array): ContractIssue[] {
   for (const entry of entries) {
     if (unsafeEntryName(entry.name)) {
       issues.push(issue('archive-unsafe-path', `zip:${entry.name}`, 'entry path is absolute, traversing or non-canonical'));
+    }
+    if (crc32(entry.data) !== entry.crc32) {
+      issues.push(
+        issue(
+          'archive-crc-mismatch',
+          `zip:${entry.name}`,
+          `declared CRC-32 ${entry.crc32} differs from the uncompressed bytes`,
+        ),
+      );
     }
     if (entry.isSymlink) {
       issues.push(issue('archive-symlink-entry', `zip:${entry.name}`, 'symbolic links are not allowed'));

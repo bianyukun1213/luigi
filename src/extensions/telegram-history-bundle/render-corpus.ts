@@ -6,12 +6,12 @@
  * cases. Run `build-fixtures.ts` after editing any fixture source.
  */
 
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { encodeStoredZip } from './archive.ts';
 import type { ZipEntryInput } from './archive.ts';
+import { AVATAR_EXTENSION_BY_MEDIA_TYPE, crc32, sha256Hex } from './integrity.ts';
 import type {
   AvailableAvatar,
   BundleManifest,
@@ -66,7 +66,7 @@ function webpBytes(tag: number): Uint8Array {
 const AVATAR_BYTES: Readonly<Record<string, Readonly<Record<string, Uint8Array>>>> = {
   'complete-public-channel': {
     'channel:2000000001': jpegBytes(2),
-    'chat:2000000002': gifBytes(4),
+    'chat:supergroup:2000000002': gifBytes(4),
     'user:510000001': pngBytes(1),
     'user:510000002': pngBytes(1),
     'user:510000005': webpBytes(3),
@@ -74,17 +74,6 @@ const AVATAR_BYTES: Readonly<Record<string, Readonly<Record<string, Uint8Array>>
   'bounded-private-channel': {},
   'empty-complete-snapshot': {},
 };
-
-const MEDIA_TYPE_EXTENSION: Readonly<Record<string, string>> = {
-  'image/jpeg': 'jpg',
-  'image/png': 'png',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-};
-
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex');
-}
 
 function sortedEntries(entries: readonly ZipEntryInput[]): ZipEntryInput[] {
   return [...entries].sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
@@ -103,7 +92,7 @@ function avatarBytesFor(
   if (bytes.length !== avatar.size) {
     throw new Error(`${fixture}: ${typedId} avatar size does not match its bytes`);
   }
-  const extension = MEDIA_TYPE_EXTENSION[avatar.mediaType];
+  const extension = AVATAR_EXTENSION_BY_MEDIA_TYPE[avatar.mediaType];
   if (extension === undefined || avatar.path !== `avatars/${avatar.sha256}.${extension}`) {
     throw new Error(`${fixture}: ${typedId} avatar path/mediaType is inconsistent`);
   }
@@ -187,6 +176,7 @@ function invalidArtifact(
     name: entry.name,
     data: new Uint8Array(entry.data),
     ...(entry.symlink === true ? { symlink: true } : {}),
+    ...(entry.crc32Override === undefined ? {} : { crc32Override: entry.crc32Override }),
   }));
   const setManifest = (): void => {
     entries = replaceEntry(entries, 'manifest.json', serializeManifest(manifest));
@@ -339,6 +329,24 @@ function invalidArtifact(
       break;
     case 'manifest-invalid-shape':
       entries = replaceEntry(entries, 'manifest.json', new TextEncoder().encode('{}\n'));
+      break;
+    case 'archive-crc-mismatch': {
+      const path = availableAvatarOf(manifest, 'user:510000001').path;
+      entries = entries.map((entry) =>
+        entry.name === path
+          ? { ...entry, crc32Override: (crc32(entry.data) ^ 0xffffffff) >>> 0 }
+          : entry,
+      );
+      break;
+    }
+    case 'author-missing-title': {
+      const author = manifest.authors['user:510000003'];
+      if (author === undefined) throw new Error('author user:510000003 not found');
+      delete (author as { title?: string }).title;
+      break;
+    }
+    case 'isbot-on-channel-author':
+      manifest.authors['channel:2000000001']!.isBot = false;
       break;
     default:
       throw new Error(`${baseName}: no renderer mutation for invalid case ${invalid.name}`);

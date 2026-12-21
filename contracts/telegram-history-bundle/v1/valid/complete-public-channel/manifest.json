@@ -21,6 +21,7 @@
   "discussion": {
     "kind": "chat",
     "id": 2000000002,
+    "chatType": "supergroup",
     "title": "Synthetic Discussion",
     "username": "synthetic_discussion"
   },
@@ -51,7 +52,13 @@
         "path": "avatars/f78b536b15391d293d4aeca04ee8fd60f42de101dd48d63806def45d80976b5a.jpg"
       }
     },
-    "chat:2000000002": {
+    "chat:basic:2000000003": {
+      "title": "Synthetic Basic Group",
+      "avatar": {
+        "state": "none"
+      }
+    },
+    "chat:supergroup:2000000002": {
       "title": "Synthetic Discussion",
       "username": "synthetic_discussion",
       "avatar": {
@@ -244,7 +251,7 @@
         },
         {
           "id": 74,
-          "senderRef": "chat:2000000002",
+          "senderRef": "chat:supergroup:2000000002",
           "replyToMessageId": 70,
           "threadRootMessageId": 70,
           "date": 1797900400,
@@ -305,6 +312,14 @@
               "length": 27
             }
           ]
+        },
+        {
+          "id": 79,
+          "senderRef": "chat:basic:2000000003",
+          "replyToMessageId": 70,
+          "threadRootMessageId": 70,
+          "date": 1797900900,
+          "text": "Comment from the basic group peer."
         }
       ]
     },

@@ -96,8 +96,8 @@
     },
     "typedId": {
       "type": "string",
-      "description": "Typed raw MTProto peer id: <kind>:<positive decimal id>.",
-      "pattern": "^(user|channel|chat):[1-9][0-9]*$"
+      "description": "Typed raw MTProto peer id. Users and channels are <kind>:<positive decimal id>; chats carry their Bot API dialog-id shape as chat:<basic|supergroup>:<positive decimal id>.",
+      "pattern": "^(?:(?:user|channel):[1-9][0-9]*|chat:(?:basic|supergroup):[1-9][0-9]*)$"
     },
     "exporter": {
       "type": "object",
@@ -164,7 +164,8 @@
       "additionalProperties": false,
       "required": [
         "kind",
-        "id"
+        "id",
+        "chatType"
       ],
       "properties": {
         "kind": {
@@ -172,6 +173,10 @@
         },
         "id": {
           "$ref": "#/$defs/positiveId"
+        },
+        "chatType": {
+          "const": "supergroup",
+          "description": "A channel's linked discussion group is always a supergroup; basic groups cannot be discussion metadata."
         },
         "title": {
           "$ref": "#/$defs/trimmedText"
@@ -481,23 +486,64 @@
         }
       ]
     },
-    "author": {
+    "userAuthor": {
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "title",
         "avatar"
       ],
       "properties": {
         "title": {
           "$ref": "#/$defs/trimmedText",
-          "description": "Current display name for a user, or current chat/channel title."
+          "description": "Required current display name for a user."
         },
         "username": {
           "$ref": "#/$defs/username"
         },
         "isBot": {
           "type": "boolean",
-          "description": "Present only for kind user."
+          "description": "Present only for user authors."
+        },
+        "avatar": {
+          "$ref": "#/$defs/avatar"
+        }
+      }
+    },
+    "channelAuthor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "avatar"
+      ],
+      "properties": {
+        "title": {
+          "$ref": "#/$defs/trimmedText",
+          "description": "Required current channel title."
+        },
+        "username": {
+          "$ref": "#/$defs/username"
+        },
+        "avatar": {
+          "$ref": "#/$defs/avatar"
+        }
+      }
+    },
+    "chatAuthor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "avatar"
+      ],
+      "properties": {
+        "title": {
+          "$ref": "#/$defs/trimmedText",
+          "description": "Required current chat title."
+        },
+        "username": {
+          "$ref": "#/$defs/username"
         },
         "avatar": {
           "$ref": "#/$defs/avatar"
@@ -506,13 +552,22 @@
     },
     "authors": {
       "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/author"
-      },
       "propertyNames": {
         "$ref": "#/$defs/typedId"
       },
-      "description": "Every distinct effective sender referenced by a thread message, keyed by typed raw MTProto peer id."
+      "patternProperties": {
+        "^user:[1-9][0-9]*$": {
+          "$ref": "#/$defs/userAuthor"
+        },
+        "^channel:[1-9][0-9]*$": {
+          "$ref": "#/$defs/channelAuthor"
+        },
+        "^chat:(?:basic|supergroup):[1-9][0-9]*$": {
+          "$ref": "#/$defs/chatAuthor"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Every distinct effective sender referenced by a thread message, keyed by typed raw MTProto peer id. Titles are required; isBot is allowed only on user entries."
     },
     "requestedRange": {
       "type": "object",
@@ -582,8 +637,8 @@
       ],
       "properties": {
         "complete": {
-          "type": "boolean",
-          "description": "A v1 bundle is accepted only when this is true."
+          "const": true,
+          "description": "A v1 bundle is accepted only when coverage is complete."
         },
         "oldestPostId": {
           "oneOf": [

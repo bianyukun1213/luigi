@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateRawSync } from 'node:zlib';
+import { Ajv2020 } from 'ajv/dist/2020.js';
 
 import { telegramAuthorProfile, telegramClassify, telegramNormalize } from '../telegram.ts';
 import type {
@@ -20,11 +21,18 @@ import type {
   SiloIdentity,
 } from '../../extension/interface.ts';
 import { decodeZip } from './archive.ts';
+import {
+  AVATAR_EXTENSION_BY_MEDIA_TYPE,
+  crc32,
+  sha256Hex,
+  sniffImageMediaType,
+} from './integrity.ts';
 import { renderCorpus } from './render-corpus.ts';
 import { validateBundle } from './reference-validator.ts';
 import type {
   AuthorFacts,
   BundleManifest,
+  ChatType,
   ContractCorpus,
   ManifestPost,
   PeerKind,
@@ -53,12 +61,6 @@ const IDENTITY: SiloIdentity = {
 };
 const DIALOG_ID_BASE = 1_000_000_000_000;
 const VALID_CATEGORIES = ['version', 'completeness', 'references', 'hashes', 'archive'] as const;
-const AVATAR_MEDIA_TYPES: Readonly<Record<string, string>> = {
-  jpg: 'image/jpeg',
-  png: 'image/png',
-  webp: 'image/webp',
-  gif: 'image/gif',
-};
 
 interface ExpectedCounts {
   readonly channelPosts: number;
@@ -152,38 +154,99 @@ function readBytes(relativePath: string): Uint8Array {
   return new Uint8Array(readFileSync(join(CONTRACT_DIR, relativePath)));
 }
 
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex');
+/**
+ * Build a ZIP the way Go's archive/zip Writer streams non-raw entries: method
+ * 8 (raw deflate), general-purpose bit 3 set, zero CRC and sizes in the local
+ * header, a 16-byte data descriptor after the compressed data, and the true
+ * CRC/sizes in the central directory.
+ */
+function encodeGoStyleDeflatedZip(
+  entries: readonly { readonly name: string; readonly data: Uint8Array }[],
+): Uint8Array {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, 'utf8');
+    const data = Buffer.from(entry.data);
+    const compressed = deflateRawSync(data);
+    const checksum = crc32(data);
+    const flags = 0x0008;
+    const local = Buffer.alloc(30 + name.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(flags, 6);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0x0021, 12);
+    local.writeUInt32LE(0, 14);
+    local.writeUInt32LE(0, 18);
+    local.writeUInt32LE(0, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.writeUInt16LE(0, 28);
+    name.copy(local, 30);
+    const descriptor = Buffer.alloc(16);
+    descriptor.writeUInt32LE(0x08074b50, 0);
+    descriptor.writeUInt32LE(checksum, 4);
+    descriptor.writeUInt32LE(compressed.length, 8);
+    descriptor.writeUInt32LE(data.length, 12);
+    const central = Buffer.alloc(46 + name.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE((3 << 8) | 20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(flags, 8);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0x0021, 14);
+    central.writeUInt32LE(checksum, 16);
+    central.writeUInt32LE(compressed.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE((0o100644 << 16) >>> 0, 38);
+    central.writeUInt32LE(offset, 42);
+    name.copy(central, 46);
+    localParts.push(local, compressed, descriptor);
+    centralParts.push(central);
+    offset += local.length + compressed.length + descriptor.length;
+  }
+  const centralDirectory = Buffer.concat(centralParts);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralDirectory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  end.writeUInt16LE(0, 20);
+  return new Uint8Array(Buffer.concat([...localParts, centralDirectory, end]));
 }
 
-function sniffImageMediaType(bytes: Uint8Array): string | undefined {
-  const starts = (prefix: readonly number[], offset = 0): boolean =>
-    bytes.length >= offset + prefix.length &&
-    prefix.every((value, index) => bytes[offset + index] === value);
-  const ascii = (offset: number, text: string): boolean =>
-    starts(
-      Array.from(text, (character) => character.charCodeAt(0)),
-      offset,
-    );
-  if (starts([0xff, 0xd8, 0xff])) return 'image/jpeg';
-  if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
-  if (ascii(0, 'GIF87a') || ascii(0, 'GIF89a')) return 'image/gif';
-  if (ascii(0, 'RIFF') && ascii(8, 'WEBP')) return 'image/webp';
-  return undefined;
-}
-
-function parseTypedId(typedId: string): { readonly kind: PeerKind; readonly id: number } {
-  const match = /^(user|channel|chat):([1-9][0-9]*)$/.exec(typedId);
+function parseTypedId(
+  typedId: string,
+): { readonly kind: PeerKind; readonly chatType?: ChatType; readonly id: number } {
+  const match = /^(?:(user|channel):([1-9][0-9]*)|chat:(basic|supergroup):([1-9][0-9]*))$/.exec(
+    typedId,
+  );
   assert.ok(match, `not a typed id: ${typedId}`);
-  return { kind: match[1] as PeerKind, id: Number(match[2]) };
+  if (match[1] !== undefined) {
+    return { kind: match[1] as 'user' | 'channel', id: Number(match[2]) };
+  }
+  return { kind: 'chat', chatType: match[3] as ChatType, id: Number(match[4]) };
 }
 
-function dialogId(kind: PeerKind, rawId: number): number {
-  return kind === 'user' ? rawId : -(DIALOG_ID_BASE + rawId);
+function dialogId(kind: PeerKind, rawId: number, chatType?: ChatType): number {
+  if (kind === 'user') return rawId;
+  if (kind === 'chat' && chatType === 'basic') return -rawId;
+  return -(DIALOG_ID_BASE + rawId);
 }
 
-function authorIdentityFor(kind: PeerKind, rawId: number): string {
-  const dialog = dialogId(kind, rawId);
+function authorIdentityFor(kind: PeerKind, rawId: number, chatType?: ChatType): string {
+  const dialog = dialogId(kind, rawId, chatType);
   if (kind === 'user') return `telegram:${dialog}`;
   return `telegram:${kind}:${dialog}`;
 }
@@ -201,10 +264,11 @@ function senderChatObject(
   kind: 'channel' | 'chat',
   id: number,
   author: AuthorFacts,
+  chatType?: ChatType,
 ): TelegramChat {
   return {
-    id: dialogId(kind, id),
-    type: kind === 'channel' ? 'channel' : 'supergroup',
+    id: dialogId(kind, id, chatType),
+    type: kind === 'channel' ? 'channel' : chatType === 'basic' ? 'group' : 'supergroup',
     ...(author.title === undefined ? {} : { title: author.title }),
     ...(author.username === undefined ? {} : { username: author.username }),
   };
@@ -228,7 +292,7 @@ function postSnapshot(manifest: BundleManifest, post: ManifestPost): TelegramPos
 function discussionChat(manifest: BundleManifest): TelegramChat {
   assert.ok(manifest.discussion !== null, 'fixture needs a linked discussion');
   return {
-    id: dialogId('chat', manifest.discussion.id),
+    id: dialogId('chat', manifest.discussion.id, manifest.discussion.chatType),
     type: 'supergroup',
     ...(manifest.discussion.title === undefined ? {} : { title: manifest.discussion.title }),
     ...(manifest.discussion.username === undefined
@@ -246,7 +310,9 @@ function messageFromThreadMessage(
   const sender = parseTypedId(message.senderRef);
   const from = sender.kind === 'user' ? userObject(sender.id, author) : undefined;
   const senderChat =
-    sender.kind === 'user' ? undefined : senderChatObject(sender.kind, sender.id, author);
+    sender.kind === 'user'
+      ? undefined
+      : senderChatObject(sender.kind, sender.id, author, sender.chatType);
   return {
     message_id: message.id,
     date: message.date,
@@ -258,7 +324,7 @@ function messageFromThreadMessage(
     ...(message.entities === undefined ? {} : { entities: message.entities }),
     ...(message.captionEntities === undefined
       ? {}
-      : { captionEntities: message.captionEntities }),
+      : { caption_entities: message.captionEntities }),
   };
 }
 
@@ -275,7 +341,7 @@ function representativeMessageForAuthor(
     chat: { id: dialogId('chat', manifest.discussion?.id ?? 1), type: 'supergroup' },
     ...(sender.kind === 'user'
       ? { from: userObject(sender.id, author) }
-      : { sender_chat: senderChatObject(sender.kind, sender.id, author) }),
+      : { sender_chat: senderChatObject(sender.kind, sender.id, author, sender.chatType) }),
     text: 'profile representative',
   };
 }
@@ -456,9 +522,7 @@ test('valid archives hold only the root manifest and referenced content-addresse
       if (author.avatar.state !== 'available') continue;
       const { mediaType, sha256, size, path } = author.avatar;
       assert.match(sha256, /^[0-9a-f]{64}$/);
-      const extension = Object.keys(AVATAR_MEDIA_TYPES).find(
-        (candidate) => AVATAR_MEDIA_TYPES[candidate] === mediaType,
-      );
+      const extension = AVATAR_EXTENSION_BY_MEDIA_TYPE[mediaType];
       assert.ok(extension, `unexpected media type ${mediaType}`);
       assert.equal(path, `avatars/${sha256}.${extension}`);
       referenced.add(path);
@@ -478,6 +542,30 @@ test('valid archives hold only the root manifest and referenced content-addresse
       assert.ok(sharedPaths.length > 0, 'the main fixture must share avatar bytes across authors');
     }
   }
+});
+
+test('a deflated ZIP with data descriptors in Go archive/zip layout is accepted', () => {
+  const corpus = loadCorpus();
+  const fixture = corpus.valid.find((candidate) => candidate.name === 'complete-public-channel');
+  assert.ok(fixture);
+  const entries = decodeZip(readBytes(fixture.bundle)).map((entry) => ({
+    name: entry.name,
+    data: entry.data,
+  }));
+  const goStyleZip = encodeGoStyleDeflatedZip(entries);
+  const decoded = decodeZip(goStyleZip);
+  assert.deepEqual(
+    decoded.map((entry) => entry.name),
+    entries.map((entry) => entry.name),
+  );
+  decoded.forEach((entry, index) => {
+    assert.equal(entry.method, 8, 'the Go-style fixture must really be deflated');
+    assert.deepEqual(
+      Buffer.from(entry.data),
+      Buffer.from(entries[index]?.data ?? new Uint8Array()),
+    );
+  });
+  assert.deepEqual(validateBundle(goStyleZip), []);
 });
 
 test('expected outcomes agree with the manifest and the existing Telegram rules', () => {
@@ -529,7 +617,10 @@ test('expected outcomes agree with the manifest and the existing Telegram rules'
         assert.equal(observation.postId, thread.postId);
         assert.equal(observation.messageId, threadMessage.id);
         assert.equal(observation.senderRef, threadMessage.senderRef);
-        assert.equal(observation.authorIdentity, authorIdentityFor(sender.kind, sender.id));
+        assert.equal(
+          observation.authorIdentity,
+          authorIdentityFor(sender.kind, sender.id, sender.chatType),
+        );
         if (threadMessage.id === thread.rootMessageId) {
           assert.equal(observation.classification, null);
           assert.equal(observation.ignoredReason, 'automatic-forward-root');
@@ -570,7 +661,11 @@ test('expected outcomes agree with the manifest and the existing Telegram rules'
         assert.equal(
           observation.siloItemId,
           siloItemId(
-            `comment:${dialogId('chat', manifest.discussion?.id ?? 0)}:${threadMessage.id}`,
+            `comment:${dialogId(
+              'chat',
+              manifest.discussion?.id ?? 0,
+              manifest.discussion?.chatType,
+            )}:${threadMessage.id}`,
           ),
         );
         const normalized = telegramNormalize(item, IDENTITY);
@@ -595,7 +690,10 @@ test('expected outcomes agree with the manifest and the existing Telegram rules'
       const expectedAuthor = expectedAuthors.get(typedId);
       assert.ok(expectedAuthor, `${fixture.name} lacks expected author ${typedId}`);
       const parsed = parseTypedId(typedId);
-      assert.equal(expectedAuthor.authorIdentity, authorIdentityFor(parsed.kind, parsed.id));
+      assert.equal(
+        expectedAuthor.authorIdentity,
+        authorIdentityFor(parsed.kind, parsed.id, parsed.chatType),
+      );
       assert.equal(expectedAuthor.authorNativeId, parsed.kind === 'user' ? String(parsed.id) : null);
       const profile = telegramAuthorProfile(representativeMessageForAuthor(manifest, typedId));
       assert.deepEqual(profile, expectedAuthor.profile);
@@ -619,11 +717,26 @@ test('expected outcomes agree with the manifest and the existing Telegram rules'
   }
 });
 
+test('the caption comment keeps its caption-derived in-body link', () => {
+  const expected = readJson<ExpectedFixture>('valid/complete-public-channel/expected.json');
+  const observation = expected.observations.find(
+    (candidate) => candidate.source === 'thread-message' && candidate.messageId === 74,
+  );
+  assert.ok(observation?.normalized);
+  assert.deepEqual(observation.normalized.links, [
+    { url: 'https://t.me/synthetic_channel/401', role: 'reply-to' },
+    { url: 'https://example.test/notes/401', role: 'in-body' },
+    { url: 'https://example.test/launch?from=post', role: 'in-body' },
+    { url: 'https://example.test/caption/74', role: 'in-body' },
+  ]);
+});
+
 test('the valid corpus exercises every accepted classification, sender, content and avatar fact', () => {
   const corpus = loadCorpus();
   const classifications = new Set<string>();
   const ignoredReasons = new Set<string>();
   const senderKinds = new Set<string>();
+  const chatTypes = new Set<string>();
   const entityTypes = new Set<string>();
   const avatarStates = new Set<string>();
   const avatarUsersByPath = new Map<string, number>();
@@ -640,6 +753,7 @@ test('the valid corpus exercises every accepted classification, sender, content 
     const manifest = readJson<BundleManifest>(fixture.manifest);
     const expected = readJson<ExpectedFixture>(fixture.expected);
     assert.equal(manifest.range.coverage.complete, true);
+    if (manifest.discussion !== null) assert.equal(manifest.discussion.chatType, 'supergroup');
     if (manifest.range.requested.since === null && manifest.range.requested.minPostId === null) {
       unboundedCoverage += 1;
     } else {
@@ -653,6 +767,7 @@ test('the valid corpus exercises every accepted classification, sender, content 
       for (const message of thread.messages) {
         const sender = parseTypedId(message.senderRef);
         senderKinds.add(sender.kind);
+        if (sender.chatType !== undefined) chatTypes.add(sender.chatType);
         for (const entity of [...(message.entities ?? []), ...(message.captionEntities ?? [])]) {
           entityTypes.add(entity.type);
         }
@@ -667,7 +782,9 @@ test('the valid corpus exercises every accepted classification, sender, content 
       if (post.caption !== undefined) captionFacts += 1;
     }
     for (const [typedId, author] of Object.entries(manifest.authors)) {
-      senderKinds.add(parseTypedId(typedId).kind);
+      const parsedAuthor = parseTypedId(typedId);
+      senderKinds.add(parsedAuthor.kind);
+      if (parsedAuthor.chatType !== undefined) chatTypes.add(parsedAuthor.chatType);
       avatarStates.add(author.avatar.state);
       if (author.avatar.state === 'available') {
         avatarUsersByPath.set(
@@ -694,6 +811,7 @@ test('the valid corpus exercises every accepted classification, sender, content 
   assert.deepEqual([...classifications].sort(), ['in-reply-to', 'null', 'silo-post']);
   assert.deepEqual([...ignoredReasons].sort(), ['automatic-forward-root', 'nested-reply']);
   assert.deepEqual([...senderKinds].sort(), ['channel', 'chat', 'user']);
+  assert.deepEqual([...chatTypes].sort(), ['basic', 'supergroup']);
   for (const entityType of ['bold', 'url', 'text_link']) {
     assert.ok(entityTypes.has(entityType), `no fixture uses a ${entityType} entity`);
   }
@@ -721,6 +839,75 @@ test('every invalid fixture is rejected with its documented language-neutral vio
         .map((issue) => issue.code)
         .join(', ')}`,
     );
+  }
+});
+
+test('the JSON Schema and reference validator agree on structural acceptance and rejection', () => {
+  const schema = readJson<Record<string, unknown>>('manifest.schema.json');
+  const ajv = new Ajv2020({ allErrors: true, strict: false });
+  const validate = ajv.compile(schema);
+  const corpus = loadCorpus();
+  for (const fixture of corpus.valid) {
+    assert.equal(
+      validate(readJson<BundleManifest>(fixture.manifest)),
+      true,
+      `${fixture.name} must satisfy the JSON Schema: ${JSON.stringify(validate.errors)}`,
+    );
+  }
+  const referenceSchemaCodes = new Set([
+    'manifest-schema-invalid',
+    'unsupported-version',
+    'unsupported-format',
+    'incomplete-coverage',
+  ]);
+  let checked = 0;
+  for (const invalid of corpus.invalid) {
+    let parsedManifest: unknown;
+    try {
+      const manifestEntry = decodeZip(readBytes(invalid.bundle)).find(
+        (entry) => entry.name === 'manifest.json',
+      );
+      if (manifestEntry === undefined) continue;
+      parsedManifest = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(manifestEntry.data),
+      ) as unknown;
+    } catch {
+      continue;
+    }
+    const schemaAccepts = Boolean(validate(parsedManifest));
+    const issues = validateBundle(readBytes(invalid.bundle));
+    const referenceRejectsStructurally = issues.some((issue) =>
+      referenceSchemaCodes.has(issue.code),
+    );
+    assert.equal(
+      schemaAccepts,
+      !referenceRejectsStructurally,
+      `${invalid.name}: schemaAccepts=${String(schemaAccepts)}; reference codes=${issues
+        .map((issue) => issue.code)
+        .join(', ')}`,
+    );
+    checked += 1;
+  }
+  assert.ok(checked >= 20, 'the schema agreement check must see the manifest-bearing invalid cases');
+  for (const name of [
+    'version-2',
+    'format-unknown',
+    'version-string',
+    'incomplete-coverage',
+    'manifest-invalid-shape',
+    'author-missing-title',
+    'isbot-on-channel-author',
+  ]) {
+    const invalid = corpus.invalid.find((candidate) => candidate.name === name);
+    assert.ok(invalid, `missing invalid case ${name}`);
+    const manifestEntry = decodeZip(readBytes(invalid.bundle)).find(
+      (entry) => entry.name === 'manifest.json',
+    );
+    assert.ok(manifestEntry);
+    const parsedManifest = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(manifestEntry.data),
+    ) as unknown;
+    assert.equal(validate(parsedManifest), false, `schema-only consumers must reject ${name}`);
   }
 });
 

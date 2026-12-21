@@ -5,6 +5,8 @@
  */
 
 export type PeerKind = 'user' | 'channel' | 'chat';
+/** Bot API dialog-id shape for a raw `chat` peer: basic group or supergroup. */
+export type ChatType = 'basic' | 'supergroup';
 export type AvatarState = 'available' | 'none' | 'unavailable';
 export type AvatarMediaType = 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
 
@@ -53,6 +55,7 @@ export interface ManifestThread {
 export interface Peer {
   readonly kind: PeerKind;
   readonly id: number;
+  readonly chatType?: ChatType;
   readonly title?: string;
   readonly username?: string;
 }
@@ -77,7 +80,8 @@ export interface AbsentAvatar {
 export type ManifestAvatar = AvailableAvatar | AbsentAvatar;
 
 export interface AuthorFacts {
-  readonly title?: string;
+  /** Required display name, channel/chat title. */
+  readonly title: string;
   readonly username?: string;
   readonly isBot?: boolean;
   readonly avatar: ManifestAvatar;
@@ -110,7 +114,7 @@ export interface BundleManifest {
   readonly exporter: ExporterFacts;
   readonly exporterAccount: Peer & { readonly kind: 'user' };
   readonly channel: Peer & { readonly kind: 'channel' };
-  readonly discussion: (Peer & { readonly kind: 'chat' }) | null;
+  readonly discussion: (Peer & { readonly kind: 'chat'; readonly chatType: 'supergroup' }) | null;
   readonly range: BundleRange;
   readonly authors: Readonly<Record<string, AuthorFacts>>;
   readonly posts: readonly ManifestPost[];
