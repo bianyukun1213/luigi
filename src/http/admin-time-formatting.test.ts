@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
-import type { TaskView } from '../scheduling/task-registry.ts';
 import {
   attributeOf,
   descendantElements,
@@ -13,41 +12,32 @@ import {
   visibleBodyTextOf,
 } from '../fixtures/html-dom.ts';
 import type { HtmlElement } from '../fixtures/html-dom.ts';
-import { renderTasksPage } from './admin-views.ts';
+import { renderAccountsPage } from './admin-views.ts';
 
 /**
- * The admin's time display and automatic refresh: the server always renders
- * an ISO-8601 fallback in `<time datetime>`, one shared inline script rewrites
- * each timestamp for the browser's locale and local time zone, and the same
- * script honours the Tasks page's meta refresh declaration. Script tests
- * execute the actual inline script.
+ * The admin's time display and automatic refresh: a server-rendered page
+ * still renders an ISO-8601 fallback in `<time datetime>`, one shared inline
+ * script rewrites each timestamp for the browser's locale and local time zone,
+ * and the same script honours a meta refresh declaration when a page carries
+ * one. Script tests execute the actual inline script.
  */
 
 const NEXT_CHECK = new Date('2026-01-02T03:04:05.000Z');
 
-function task(overrides: Partial<TaskView> = {}): TaskView {
-  return {
-    id: 'poll',
-    label: 'Account poll',
-    enabled: true,
-    forceSupported: false,
-    kind: 'due-driven',
-    intervalMs: 30_000,
-    running: false,
-    pendingWake: false,
-    pendingForce: false,
-    nextCheckAt: undefined,
-    nextDueAt: undefined,
-    lastStartedAt: undefined,
-    lastFinishedAt: undefined,
-    lastSummary: undefined,
-    lastError: undefined,
-    ...overrides,
-  };
-}
-
 function pageWithTime(): string {
-  return renderTasksPage([task({ nextCheckAt: NEXT_CHECK })], '/admin');
+  return renderAccountsPage(
+    [
+      {
+        id: 'rec-1',
+        extensionId: 'fake',
+        identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
+        lastPolledAt: NEXT_CHECK,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        connected: true,
+      },
+    ],
+    '/admin',
+  );
 }
 
 function inlineScriptText(html: string): string {
@@ -139,7 +129,7 @@ function runPageScript(
   return { calls, selectors, timeouts, reloads: () => reloadCount };
 }
 
-test('the Tasks page keeps ISO-8601 fallbacks in time elements and adds one inline formatting script after the content', () => {
+test('a server-rendered admin page keeps ISO-8601 fallbacks in time elements and adds one inline formatting script after the content', () => {
   const html = pageWithTime();
   const iso = NEXT_CHECK.toISOString();
 
@@ -186,39 +176,24 @@ test("the script formats each datetime with the browser's locale and local time 
   assert.equal(en.title, iso);
 });
 
-test('the shared script honours the meta refresh declaration only while work is in flight', () => {
-  const runningHtml = renderTasksPage(
-    [task({ nextCheckAt: NEXT_CHECK, running: true })],
-    '/admin',
-  );
-  const content = refreshContentOf(runningHtml);
-  assert.equal(content, '2', 'the server renders the plain-HTML meta refresh while a pass runs');
-  const running = runPageScript(runningHtml, 'en-US', [], content);
+test('the shared script still honours an explicit meta refresh declaration without the Tasks shell emitting one', () => {
+  const html = pageWithTime();
+  assert.equal(refreshContentOf(html), undefined, 'the page declares no auto refresh');
+  const running = runPageScript(html, 'en-US', [], '2');
   assert.equal(running.timeouts.length, 1, 'the inline script schedules one automatic reload');
   assert.equal(running.timeouts[0]?.milliseconds, 2_000, 'the reload waits the declared number of seconds');
   assert.equal(running.reloads(), 0, 'no reload before the delay elapses');
   running.timeouts[0]?.callback();
   assert.equal(running.reloads(), 1, 'the scheduled callback reloads the page');
 
-  const queuedHtml = renderTasksPage(
-    [task({ nextCheckAt: NEXT_CHECK, pendingWake: true })],
-    '/admin',
-  );
-  const queued = runPageScript(queuedHtml, 'en-US', [], refreshContentOf(queuedHtml));
-  assert.equal(refreshContentOf(queuedHtml), '2');
-  assert.equal(queued.timeouts.length, 1);
-  queued.timeouts[0]?.callback();
-  assert.equal(queued.reloads(), 1, 'a pending wake also triggers the automatic reload');
-
-  const idleHtml = pageWithTime();
-  const idle = runPageScript(idleHtml, 'en-US', [], refreshContentOf(idleHtml));
+  const idle = runPageScript(html, 'en-US', [], refreshContentOf(html));
   assert.deepEqual(idle.timeouts, [], 'the idle page schedules no reload');
   assert.equal(idle.reloads(), 0);
 
   // The visible content keeps the ISO fallback when the script has not run.
-  assert.match(visibleBodyTextOf(runningHtml), new RegExp(NEXT_CHECK.toISOString().replace(/[.]/g, '\\.')));
+  assert.match(visibleBodyTextOf(html), new RegExp(NEXT_CHECK.toISOString().replace(/[.]/g, '\\.')));
   assert.equal(
-    descendantElements(elementsOfTag(runningHtml, 'table')[0] as HtmlElement).some(
+    descendantElements(elementsOfTag(html, 'table')[0] as HtmlElement).some(
       (element) => element.tagName === 'time' && attributeOf(element, 'datetime') === NEXT_CHECK.toISOString(),
     ),
     true,
