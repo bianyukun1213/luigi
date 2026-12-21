@@ -19,11 +19,11 @@ import (
 // Limits carries the bundle budgets. A zero field falls back to the v1
 // contract default, so tests can tighten individual limits.
 type Limits struct {
-	MaxArchiveBytes      int64
-	MaxManifestBytes     int64
-	MaxTotalAvatarBytes  int64
-	MaxAvatarBytes       int64
-	MaxEntries           int64
+	MaxArchiveBytes     int64
+	MaxManifestBytes    int64
+	MaxTotalAvatarBytes int64
+	MaxAvatarBytes      int64
+	MaxEntries          int64
 }
 
 // DefaultLimits returns the budgets fixed by the v1 contract.
@@ -263,7 +263,13 @@ func VerifyArchive(path string, limits Limits) (*Manifest, error) {
 		return nil, err
 	}
 
-	referencedAvatars := map[string]Avatar{}
+	type avatarAuthor struct {
+		key    string
+		avatar Avatar
+		path   string
+	}
+	var referenced []avatarAuthor
+	referencedPaths := map[string]bool{}
 	for key, author := range manifest.Authors {
 		if author.Avatar.State != AvatarStateAvailable {
 			continue
@@ -272,14 +278,15 @@ func VerifyArchive(path string, limits Limits) (*Manifest, error) {
 		if author.Avatar.Path != expectedPath {
 			return nil, fmt.Errorf("author %s avatar path does not match its content address", key)
 		}
-		referencedAvatars[expectedPath] = author.Avatar
+		referenced = append(referenced, avatarAuthor{key: key, avatar: author.Avatar, path: expectedPath})
+		referencedPaths[expectedPath] = true
 	}
 
 	for name := range entries {
 		if name == "manifest.json" {
 			continue
 		}
-		if _, ok := referencedAvatars[name]; !ok {
+		if !referencedPaths[name] {
 			if avatarNamePattern.MatchString(name) {
 				return nil, fmt.Errorf("archive contains unreferenced avatar %q", name)
 			}
@@ -287,29 +294,42 @@ func VerifyArchive(path string, limits Limits) (*Manifest, error) {
 		}
 	}
 
-	var totalAvatarBytes int64
-	for name, avatar := range referencedAvatars {
-		entry, ok := entries[name]
+	// Every author declares its own size/hash/media type and must match the
+	// stored bytes, even when several authors share one content-addressed file.
+	avatarData := map[string][]byte{}
+	digests := map[string]string{}
+	for _, item := range referenced {
+		entry, ok := entries[item.path]
 		if !ok {
-			return nil, fmt.Errorf("archive is missing referenced avatar %q", name)
+			return nil, fmt.Errorf("archive is missing referenced avatar %q", item.path)
 		}
+		avatar := item.avatar
 		if avatar.Size > limits.MaxAvatarBytes {
-			return nil, budgetError(fmt.Sprintf("avatar %s is %d bytes, above the %d byte limit", name, avatar.Size, limits.MaxAvatarBytes))
+			return nil, budgetError(fmt.Sprintf("avatar %s is %d bytes, above the %d byte limit", item.path, avatar.Size, limits.MaxAvatarBytes))
 		}
-		data, err := readEntry(entry, limits.MaxAvatarBytes)
-		if err != nil {
-			return nil, fmt.Errorf("read avatar %s: %w", name, err)
+		data, cached := avatarData[item.path]
+		if !cached {
+			var err error
+			data, err = readEntry(entry, limits.MaxAvatarBytes)
+			if err != nil {
+				return nil, fmt.Errorf("read avatar %s: %w", item.path, err)
+			}
+			avatarData[item.path] = data
+			digest := sha256.Sum256(data)
+			digests[item.path] = hex.EncodeToString(digest[:])
 		}
 		if int64(len(data)) != avatar.Size {
-			return nil, fmt.Errorf("avatar %s declared %d bytes but holds %d", name, avatar.Size, len(data))
+			return nil, fmt.Errorf("author %s declares %d avatar bytes but %s holds %d", item.key, avatar.Size, item.path, len(data))
 		}
-		digest := sha256.Sum256(data)
-		if hex.EncodeToString(digest[:]) != avatar.SHA256 {
-			return nil, fmt.Errorf("avatar %s bytes do not match the declared sha256", name)
+		if digests[item.path] != avatar.SHA256 {
+			return nil, fmt.Errorf("avatar %s bytes do not match the sha256 declared by author %s", item.path, item.key)
 		}
 		if sniffImageMediaType(data) != avatar.MediaType {
-			return nil, fmt.Errorf("avatar %s bytes do not match the declared media type", name)
+			return nil, fmt.Errorf("avatar %s bytes do not match the media type declared by author %s", item.path, item.key)
 		}
+	}
+	var totalAvatarBytes int64
+	for _, data := range avatarData {
 		totalAvatarBytes += int64(len(data))
 		if totalAvatarBytes > limits.MaxTotalAvatarBytes {
 			return nil, budgetError(fmt.Sprintf("avatar bytes exceed the %d byte total limit", limits.MaxTotalAvatarBytes))

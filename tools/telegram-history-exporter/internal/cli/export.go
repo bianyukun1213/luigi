@@ -177,7 +177,7 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 		ShowQR:         a.showQR,
 	}, func(ctx context.Context, active *exporter.Authorized) error {
 		exported, exportErr := exporter.Export(ctx, active, exporter.ExportOptions{
-			ChannelSelector:     normalizedChannel,
+			ChannelSelector:     *channelFlag,
 			Since:               since.ptr(),
 			Until:               until.ptr(),
 			MinPostID:           minPostID.ptr(),
@@ -200,6 +200,10 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 		return 1
 	}
 	if manifest == nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			a.errorf("cancelled: %v", ctxErr)
+			return 1
+		}
 		a.errorf("export finished without producing a manifest")
 		return 1
 	}

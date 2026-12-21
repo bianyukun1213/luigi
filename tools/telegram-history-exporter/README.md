@@ -5,9 +5,12 @@ This is the standalone Go CLI for the Telegram exporter account described in
 It is a separate Go module built on `github.com/gotd/td`; it does not use the
 luigi Node runtime, Docker image, database, configuration, or `gotd/cli` state.
 
-This foundation implements exporter account login, in-memory reuse, encrypted
-named sessions, and logout. Channel selection, history traversal, avatars, and
-bundle production are later tickets.
+It implements exporter account login, in-memory reuse, encrypted named
+sessions, logout, and `export`: resolving a public broadcast channel, reading
+its complete visible channel history and linked discussion threads, and
+writing a validated `telegram-history-bundle/v1` ZIP. The interactive
+joined-channel chooser and avatar capture are later tickets; until then
+`--channel` is required and every author carries avatar state `unavailable`.
 
 ## Build and test
 
@@ -27,16 +30,82 @@ server in `internal/telegramtest`. They cover QR login, phone/code login,
 optional two-factor authentication, encrypted session reopen, wrong-passphrase
 refusal, logout revocation and failure handling, in-memory reuse, output
 redaction, credential-flag rejection, and isolation from `gotd/cli` state.
-An end-to-end test builds the CLI with a test-only transport hook and runs that
-binary for QR login, reopen, and logout against the loopback server. All tests
-use only synthetic accounts and credentials.
+Export tests use synthetic channel, discussion group, thread, media and fault
+fixtures: username/link selection, multi-page history and thread completeness,
+inclusive time/id bounds, native automatic-forward roots, effective
+user/channel/chat senders, entities, FloodWait retries, permission/transport
+failures, cancellation, overwrite protection, budgets and archive contents.
+Contract tests round-trip the shared fixtures under
+`contracts/telegram-history-bundle/v1` and reject the invalid corpus. An
+end-to-end test builds the CLI with a test-only transport hook and runs that
+binary for QR login, encrypted reopen, export (named session and in-memory)
+and logout against the loopback server. All tests use only synthetic accounts
+and credentials.
 
 ## Commands
 
 ```text
 telegram-history-exporter login [--method qr|phone] [--session PATH]
+telegram-history-exporter export --channel SELECTOR --output PATH [options]
 telegram-history-exporter logout --session PATH
 ```
+
+### Export
+
+```text
+telegram-history-exporter export --channel @username --output bundle.zip \
+  [--session PATH] [--since UNIX] [--until UNIX] \
+  [--min-post-id N] [--max-post-id N] [--force] [--method qr|phone]
+```
+
+`--channel` accepts a public `@username` or a public `t.me/<username>` link
+(`http://`, `https://` or scheme-less `t.me/...`; case, query, fragment and
+trailing slash are normalized). Raw numeric ids and private/invite links such
+as `t.me/+hash` or `t.me/joinchat/...` are rejected before any network call.
+The username must resolve to a broadcast channel. The linked discussion
+supergroup comes from `channels.getFullChannel` metadata; a channel without a
+linked group produces a valid complete bundle with `discussion: null` and no
+posts or threads.
+
+The default range is all original channel posts currently visible to the
+exporter account. `--since`/`--until` bound the original post send time
+inclusively and `--min-post-id`/`--max-post-id` bound the original channel post
+id inclusively; both kinds combine as an intersection. Each selected post
+contributes its whole current comment thread regardless of comment timestamps.
+Only posts with at least one comment are exported. The automatic-forward root
+comes from Telegram's native `messages.getDiscussionMessage` relation and
+`messages.getReplies` pagination; unrelated group messages, replies to other
+threads, service events, empty/deleted messages and reactions are excluded.
+Every exported thread contains the root and comments in ascending discussion
+message id order, with immediate native reply parents and effective typed
+senders (`user:`, `channel:`, `chat:supergroup:`, `chat:basic:`). Original post
+ids and discussion message ids stay in their own namespaces.
+
+The manifest is validated against the `telegram-history-bundle/v1` contract
+before publishing. The ZIP contains exactly one root entry, `manifest.json`, in
+this slice; no avatar bytes are fetched and every author's `avatar` is
+`{"state":"unavailable"}`. Text vs caption, `entities`/`captionEntities` with
+UTF-16 offsets, edit time, media-only markers and coverage follow the shared
+contract.
+
+An existing output path is refused before account work unless `--force` is
+given. Output is written to a temporary file in the destination directory,
+fsynced, reopened and validated, then atomically renamed. A failure,
+cancellation or exhaustion of bounded FloodWait retries removes the temporary
+file and leaves any previous bundle unchanged. Budgets are a 64 MiB compressed
+archive, a 64 MiB manifest, 64 MiB of total avatar bytes, 1 MiB per avatar and
+at most 10,000 entries; exceeding a budget fails with guidance to narrow the
+post range using the range flags. There is no delta/incremental state.
+
+`export` follows the same session rules as `login`: without `--session` it
+logs in inside the process and leaves no session file on disk; with
+`--session` an existing encrypted session is reopened (wrong passphrase fails
+before contacting Telegram) or a new encrypted session is created after login.
+The exporter makes only read calls for the selected channel and its linked
+discussion threads. It never joins, invites, sends, edits, deletes or reacts.
+Success output is a short summary line; errors, logs and summaries never
+contain session material, passphrases, application credentials, access hashes,
+message bodies or avatar bytes.
 
 `login` defaults to `--method qr`. QR login prints a scannable code and waits
 until it is accepted in Telegram (Settings > Devices > Scan QR). Phone login
@@ -71,8 +140,9 @@ command still removes local state, prints a warning that remote revocation was
 not confirmed, and exits with status 1. An already-revoked remote authorization
 (`401`) counts as revoked.
 
-Exit status 0 means success, 1 means an authentication/session/network
-operation failed, and 2 means invalid command-line usage.
+Exit status 0 means success, 1 means an authentication/session/export/network
+operation failed, and 2 means invalid command-line usage (including invalid
+selectors and inverted range bounds).
 
 ## Environment
 

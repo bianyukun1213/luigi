@@ -48,6 +48,7 @@ func TestBuiltCLIQRLoginReopenAndLogoutAgainstFakeServer(t *testing.T) {
 	}
 
 	srv := telegramtest.NewServer(t, telegramtest.Options{})
+	srv.SetHistory(fixtureMainHistory())
 	options := srv.TelegramOptions()
 	sessionRoot := t.TempDir()
 	cfg := e2eTransportConfig{DC: options.DC, SessionRoot: sessionRoot}
@@ -139,6 +140,39 @@ func TestBuiltCLIQRLoginReopenAndLogoutAgainstFakeServer(t *testing.T) {
 		t.Fatalf("built CLI reopen started a new QR login: exports %d -> %d", exportsAfterLogin, got)
 	}
 
+	exportDir := t.TempDir()
+	exportPath := filepath.Join(exportDir, "history.zip")
+	code, stdout, stderr = run("export", "--channel", "@synthetic_channel", "--output", exportPath, "--session", sessionPath)
+	if code != 0 {
+		t.Fatalf("built CLI export exit = %d, want 0; stderr: %s", code, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("built CLI export wrote stderr: %s", stderr)
+	}
+	if !strings.Contains(stdout, "Exported @synthetic_channel") || strings.Contains(stdout, "Excellent summary") {
+		t.Fatalf("unexpected built CLI export output: %s", stdout)
+	}
+	if got := srv.Count("auth.exportLoginToken"); got != exportsAfterLogin {
+		t.Fatalf("built CLI export started a new QR login: exports %d -> %d", exportsAfterLogin, got)
+	}
+	if got := srv.Count("auth.signIn"); got != 0 {
+		t.Fatalf("built CLI export used a new phone login: signIn=%d", got)
+	}
+	_, manifest := readZipManifest(t, exportPath)
+	assertMainManifest(t, manifest)
+	exportRaw, err := os.ReadFile(exportPath)
+	if err != nil {
+		t.Fatalf("read built CLI export: %v", err)
+	}
+	if bytes.Contains(exportRaw, []byte(passphrase)) || bytes.Contains(exportRaw, []byte(telegramtest.DefaultAPIHash)) {
+		t.Fatal("built CLI export leaked a secret fixture")
+	}
+	for _, secret := range []string{passphrase, telegramtest.DefaultAPIHash, "fake-qr-login-token"} {
+		if strings.Contains(stdout+stderr, secret) {
+			t.Fatal("built CLI export output leaked a secret fixture")
+		}
+	}
+
 	code, stdout, stderr = run("logout", "--session", sessionPath)
 	if code != 0 {
 		t.Fatalf("built CLI logout exit = %d, want 0; stderr: %s", code, stderr)
@@ -154,6 +188,32 @@ func TestBuiltCLIQRLoginReopenAndLogoutAgainstFakeServer(t *testing.T) {
 	}
 	if _, err := os.Stat(sessionPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("built CLI logout left session file behind: %v", err)
+	}
+
+	// A one-off export without --session logs in with QR in process memory and
+	// leaves only the requested ZIP on disk.
+	inMemoryDir := t.TempDir()
+	inMemoryPath := filepath.Join(inMemoryDir, "memory.zip")
+	code, stdout, stderr = run("export", "--channel", "t.me/synthetic_channel", "--output", inMemoryPath)
+	if code != 0 {
+		t.Fatalf("built CLI in-memory export exit = %d, want 0; stderr: %s", code, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("built CLI in-memory export wrote stderr: %s", stderr)
+	}
+	if !strings.Contains(stdout, "Exported @synthetic_channel") {
+		t.Fatalf("unexpected built CLI in-memory export output: %s", stdout)
+	}
+	entries, err := os.ReadDir(inMemoryDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "memory.zip" {
+		t.Fatalf("built CLI in-memory export left unexpected files: %v (err %v)", entries, err)
+	}
+	if _, err := os.Stat(sessionPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("built CLI in-memory export created a session file: %v", err)
+	}
+	_, memoryManifest := readZipManifest(t, inMemoryPath)
+	if len(memoryManifest.Posts) != 2 || memoryManifest.ExportedAt <= 0 {
+		t.Fatalf("unexpected built CLI in-memory manifest: posts=%d exportedAt=%d", len(memoryManifest.Posts), memoryManifest.ExportedAt)
 	}
 	for _, secret := range []string{passphrase, telegramtest.DefaultAPIHash, "fake-qr-login-token"} {
 		if strings.Contains(stdout+stderr, secret) {

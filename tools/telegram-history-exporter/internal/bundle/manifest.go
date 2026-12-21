@@ -152,17 +152,17 @@ type Thread struct {
 
 // Manifest is the root document of a telegram-history-bundle/v1 archive.
 type Manifest struct {
-	Format          string           `json:"format"`
-	Version         int              `json:"version"`
-	ExportedAt      int64            `json:"exportedAt"`
-	Exporter        Exporter         `json:"exporter"`
-	ExporterAccount Peer             `json:"exporterAccount"`
-	Channel         Peer             `json:"channel"`
-	Discussion      *Discussion      `json:"discussion"`
-	Range           Range            `json:"range"`
+	Format          string            `json:"format"`
+	Version         int               `json:"version"`
+	ExportedAt      int64             `json:"exportedAt"`
+	Exporter        Exporter          `json:"exporter"`
+	ExporterAccount Peer              `json:"exporterAccount"`
+	Channel         Peer              `json:"channel"`
+	Discussion      *Discussion       `json:"discussion"`
+	Range           Range             `json:"range"`
 	Authors         map[string]Author `json:"authors"`
-	Posts           []Post           `json:"posts"`
-	Threads         []Thread         `json:"threads"`
+	Posts           []Post            `json:"posts"`
+	Threads         []Thread          `json:"threads"`
 }
 
 // NewManifest returns a manifest skeleton with the fixed envelope fields and

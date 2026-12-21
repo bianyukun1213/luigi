@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	historyPageLimit = 100
+	historyPageLimit     = 100
 	defaultMaxFloodWaits = 3
 )
 
@@ -500,6 +500,11 @@ func fetchChannelHistory(ctx context.Context, runner *rpcRunner, meta *metadata,
 			}
 			message, ok := raw.(*tg.Message)
 			if !ok || message == nil {
+				continue
+			}
+			// Only original broadcast-channel posts are candidates; regular
+			// non-post or service/empty records from the channel peer stay out.
+			if !message.Post {
 				continue
 			}
 			if postInRange(message.ID, message.Date, opts) {

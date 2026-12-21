@@ -83,12 +83,12 @@ func NewServer(t testing.TB, opts Options) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := cluster.NewCluster(cluster.Options{Protocol: transport.Intermediate})
 	s := &Server{
-		t:         t,
-		ctx:       ctx,
-		apiID:     opts.APIID,
-		apiHash:   opts.APIHash,
-		phone:     opts.Phone,
-		code:      opts.Code,
+		t:                t,
+		ctx:              ctx,
+		apiID:            opts.APIID,
+		apiHash:          opts.APIHash,
+		phone:            opts.Phone,
+		code:             opts.Code,
 		twoFactor:        opts.Password != "",
 		calls:            map[string]int{},
 		faults:           map[string][]*tgerr.Error{},
