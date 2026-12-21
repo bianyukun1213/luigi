@@ -1,0 +1,841 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { Pipeline } from '../core/pipeline.ts';
+import { resolveChannelScope } from '../core/blocklist.ts';
+import { ownSiteDomainsFrom } from '../core/own-sites.ts';
+import { computeTargets } from '../core/targets.ts';
+import type { AvatarUploader } from '../core/avatar-storage.ts';
+import { ExtensionRegistry } from '../extension/registry.ts';
+import type { SiloIdentity } from '../extension/interface.ts';
+import { InMemoryRepository } from '../repository/memory.ts';
+import type { Repository } from '../repository/interface.ts';
+import {
+  CollectingLogger,
+  FakeClock,
+  FakeUploader,
+  ScriptedTransport,
+} from '../fixtures/test-doubles.ts';
+import {
+  BASE_URL,
+  countingIds,
+  testCredentialCipher,
+} from '../fixtures/harness.ts';
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
+import { REQUIRED_COMMAND_MESSAGES } from './command-message-fixtures.ts';
+import {
+  TELEGRAM_EXTENSION_ID,
+  canonicalizeTelegramUrl,
+  expandTelegramLinkUrl,
+  telegramExtension,
+} from './telegram.ts';
+import type { TelegramItem } from './telegram.ts';
+import { parseTelegramHistoryBundle, previewTelegramHistoryImport, telegramHistoryObservations } from './telegram-history.ts';
+import type { ParsedTelegramHistoryBundle } from './telegram-history.ts';
+import type { BundleManifest, ContractCorpus } from './telegram-history-bundle/types.ts';
+
+/**
+ * Issue #56: end-to-end pipeline imports of shared `telegram-history-bundle/v1`
+ * fixtures through the real Pipeline, real Telegram extension rules, and
+ * ordinary repositories, source pages, targets and delivery.
+ */
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CONTRACT_DIR = join(HERE, '../../contracts/telegram-history-bundle/v1');
+const OWN_SITE = 'example.test';
+const BOT_TOKEN = '123456:SYNTHETIC-BOT-TOKEN';
+
+interface ExpectedNormalized {
+  readonly authorIdentity: string;
+  readonly authorNativeId?: string;
+  readonly authorProfile?: {
+    readonly displayName?: string;
+    readonly handle?: string;
+    readonly profileUrl?: string;
+  };
+  readonly channelKey?: string;
+  readonly body: string;
+  readonly siloPermalink: string;
+  readonly publishedAt: number;
+  readonly links: ReadonlyArray<{ readonly url: string; readonly role: string }>;
+  readonly isPublic: boolean;
+}
+
+interface ExpectedObservation {
+  readonly source: 'channel-post' | 'thread-message';
+  readonly postId: number;
+  readonly messageId?: number;
+  readonly classification: 'silo-post' | 'in-reply-to' | null;
+  readonly siloItemId?: string;
+  readonly normalized?: ExpectedNormalized;
+}
+
+interface ExpectedFixture {
+  readonly fixture: string;
+  readonly observations: readonly ExpectedObservation[];
+}
+
+function readJson<T>(relativePath: string): T {
+  return JSON.parse(readFileSync(join(CONTRACT_DIR, relativePath), 'utf8')) as T;
+}
+
+function fixtureBytes(name: string): Uint8Array {
+  return new Uint8Array(readFileSync(join(CONTRACT_DIR, 'valid', name, 'bundle.zip')));
+}
+
+function loadFixture(name: string): { parsed: ParsedTelegramHistoryBundle; manifest: BundleManifest; expected: ExpectedFixture } {
+  return {
+    parsed: parseTelegramHistoryBundle(fixtureBytes(name)),
+    manifest: readJson<BundleManifest>(`valid/${name}/manifest.json`),
+    expected: readJson<ExpectedFixture>(`valid/${name}/expected.json`),
+  };
+}
+
+const getMeFetch: typeof globalThis.fetch = async (input) => {
+  const url = String(input);
+  if (url.endsWith('/getMe')) {
+    return Response.json({
+      ok: true,
+      result: {
+        id: 900_000_000,
+        is_bot: true,
+        first_name: 'Luigi',
+        username: 'luigi_test_bot',
+      },
+    });
+  }
+  return Response.json(
+    { ok: false, error_code: 400, description: `unexpected Bot API call ${url}` },
+    { status: 400 },
+  );
+};
+
+interface TelegramWalkthrough {
+  readonly repo: Repository;
+  readonly pipeline: Pipeline;
+  readonly accountId: string;
+  readonly identity: SiloIdentity;
+  readonly transport: ScriptedTransport;
+  readonly clock: FakeClock;
+  readonly uploader: FakeUploader | undefined;
+}
+
+async function telegramWalkthrough(
+  options: {
+    readonly avatarStorage?: AvatarUploader;
+    readonly onAvatarWork?: () => void;
+    readonly ownSites?: readonly string[];
+  } = {},
+): Promise<TelegramWalkthrough> {
+  const clock = new FakeClock('2026-01-01T00:00:00.000Z');
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const registry = new ExtensionRegistry();
+  registry.register(telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES }));
+  const transport = new ScriptedTransport();
+  const pipeline = new Pipeline({
+    repo,
+    registry,
+    transport,
+    baseUrl: BASE_URL,
+    ownSites: options.ownSites ?? [OWN_SITE],
+    clock,
+    logger: new CollectingLogger(),
+    mintOpaqueId: countingIds('opaque'),
+    fetch: getMeFetch,
+    credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
+    ...(options.avatarStorage === undefined ? {} : { avatarStorage: options.avatarStorage }),
+    ...(options.onAvatarWork === undefined ? {} : { onAvatarWork: options.onAvatarWork }),
+  });
+  const account = await pipeline.connectAccount({
+    extensionId: TELEGRAM_EXTENSION_ID,
+    credential: BOT_TOKEN,
+  });
+  assert.equal(account.identity.accountId, 'telegram:900000000');
+  return {
+    repo,
+    pipeline,
+    accountId: account.id,
+    identity: account.identity,
+    transport,
+    clock,
+    uploader: options.avatarStorage instanceof FakeUploader ? options.avatarStorage : undefined,
+  };
+}
+
+async function previewFor(
+  w: TelegramWalkthrough,
+  parsed: ParsedTelegramHistoryBundle,
+): Promise<Awaited<ReturnType<typeof previewTelegramHistoryImport>>> {
+  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
+  const ownDomains = ownSiteDomainsFrom([OWN_SITE]);
+  return previewTelegramHistoryImport(parsed, {
+    interactionExists: async (siloItemId) =>
+      (await w.repo.findInteractionBySiloItem(w.accountId, siloItemId)) !== undefined,
+    isBlocked: async ({ channelKey, authorIdentity }) =>
+      w.repo.isBlocklistedIncludingExtensionWide({
+        scope: resolveChannelScope(TELEGRAM_EXTENSION_ID, w.identity.accountId, channelKey),
+        authorIdentity,
+      }),
+    countTargets: (normalized) =>
+      computeTargets(normalized.links, ownDomains, {
+        siloPermalink: normalized.siloPermalink,
+        mappings,
+        canonicalizeSiloUrl: (url) => canonicalizeTelegramUrl(url),
+        expandLinkUrl: (url) => expandTelegramLinkUrl(url),
+      }).length,
+  });
+}
+
+function importBundle(
+  w: TelegramWalkthrough,
+  parsed: ParsedTelegramHistoryBundle,
+): Promise<Awaited<ReturnType<Pipeline['importObservedItems']>>> {
+  return w.pipeline.importObservedItems<TelegramItem>(
+    w.accountId,
+    telegramHistoryObservations(parsed),
+  );
+}
+
+async function countState(w: TelegramWalkthrough): Promise<{
+  interactions: number;
+  siloPosts: number;
+  authors: number;
+  pages: number;
+  targets: number;
+  jobs: number;
+}> {
+  const interactions = await w.repo.listInteractions(w.accountId);
+  let pages = 0;
+  let targets = 0;
+  for (const interaction of interactions) {
+    const page = await w.repo.findSourcePageByInteraction(interaction.id);
+    if (page === undefined) continue;
+    pages += 1;
+    targets += (await w.repo.listTargets(page.id)).length;
+  }
+  return {
+    interactions: interactions.length,
+    siloPosts: (await w.repo.listSiloPosts(w.accountId)).length,
+    authors: (await w.repo.listAuthors({ extensionId: TELEGRAM_EXTENSION_ID })).length,
+    pages,
+    targets,
+    jobs: (await w.repo.listAllAvatarJobs()).length,
+  };
+}
+
+test('bounded-private-channel imports its missing direct comment end to end with ordinary source page, targets and delivery', async () => {
+  const w = await telegramWalkthrough();
+  const { parsed, expected } = loadFixture('bounded-private-channel');
+  const seeded = await w.repo.getSiloAccount(w.accountId);
+  assert.ok(seeded !== undefined);
+  await w.repo.updateSiloAccount({
+    ...seeded,
+    cursor: 'live-cursor',
+    lastPolledAt: new Date('2025-12-31T23:00:00.000Z'),
+    lossWindows: [
+      {
+        from: new Date('2025-12-31T22:00:00.000Z'),
+        to: new Date('2025-12-31T22:30:00.000Z'),
+        reason: 'synthetic live gap',
+      },
+    ],
+  });
+  const accountBefore = await w.repo.getSiloAccount(w.accountId);
+  assert.ok(accountBefore !== undefined);
+
+  const preview = await previewFor(w, parsed);
+  assert.equal(preview.messages, 2);
+  assert.equal(preview.recognizedPosts, 1);
+  assert.equal(preview.directComments, 1);
+  assert.equal(preview.automaticForwardRoots, 1);
+  assert.equal(preview.nestedReplies, 0);
+  assert.equal(preview.ignored, 1);
+  assert.equal(preview.skippedExisting, 0);
+  assert.equal(preview.blocked, 0);
+  assert.equal(preview.sourcePagesToCreate, 1);
+  assert.equal(preview.targetsToCreate, 2);
+  assert.deepEqual(preview.rangeCoverage, {
+    requested: parsed.manifest.range.requested,
+    coverage: parsed.manifest.range.coverage,
+  });
+  assert.deepEqual(preview.avatarAvailability, {
+    available: 0,
+    none: 1,
+    unavailable: 1,
+    files: 0,
+  });
+
+  const result = await importBundle(w, parsed);
+  assert.equal(result.fetched, 3);
+  assert.equal(result.siloPosts, 1);
+  assert.equal(result.created, 1);
+  assert.equal(result.skippedExisting, 0);
+  assert.equal(result.dropped, 1);
+  assert.equal(result.suppressed, 0);
+  assert.equal(result.sourcePagesMinted.length, preview.sourcePagesToCreate);
+  assert.equal(result.targetsCreated.length, preview.targetsToCreate);
+  assert.equal(result.delivery.attempted, 2);
+  assert.equal(result.delivery.sent, 2);
+  assert.deepEqual(
+    w.transport.requests.map((request) => request.target).sort(),
+    ['https://example.test/eve/91', 'https://example.test/private-post/501'],
+  );
+
+  const interactions = await w.repo.listInteractions(w.accountId);
+  assert.equal(interactions.length, 1);
+  const interaction = interactions[0];
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.siloItemId, 'comment:-1002000000012:91');
+  assert.equal(interaction.type, 'in-reply-to');
+  assert.equal(interaction.authorIdentity, 'telegram:510000011');
+  assert.equal(interaction.authorDisplayName, 'Eve Synthetic');
+  assert.equal(interaction.authorHandle, undefined);
+  assert.equal(interaction.authorProfileUrl, undefined);
+  assert.equal(interaction.authorAvatarUrl, undefined);
+  assert.equal(interaction.body, 'Private comment by Eve: https://example.test/eve/91');
+  assert.equal(interaction.siloPermalink, 'https://t.me/c/2000000012/91');
+  assert.equal(interaction.publishedAt.getTime(), 1_797_800_600 * 1_000);
+  assert.deepEqual(interaction.links, [
+    { url: 'https://t.me/c/2000000011/501', role: 'reply-to' },
+    { url: 'https://example.test/private-post/501', role: 'in-body' },
+    { url: 'https://example.test/eve/91', role: 'in-body' },
+  ]);
+  assert.ok(interaction.authorId !== undefined);
+  const author = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000011');
+  assert.ok(author !== undefined);
+  assert.equal(author.id, interaction.authorId);
+  assert.equal(author.displayName, 'Eve Synthetic');
+  assert.equal(author.handle, undefined);
+  assert.equal(author.profileUrl, undefined);
+  assert.equal(author.avatarUrl, undefined);
+  assert.equal(author.avatarVersion, 0);
+  assert.equal(await w.repo.getAvatarJob(author.id), undefined);
+
+  const siloPosts = await w.repo.listSiloPosts(w.accountId);
+  assert.equal(siloPosts.length, 1);
+  const siloPost = siloPosts[0];
+  assert.ok(siloPost !== undefined);
+  assert.equal(siloPost.siloItemId, 'channel-post:-1002000000011:501');
+  assert.equal(siloPost.authorIdentity, 'telegram:channel:-1002000000011');
+  assert.equal(siloPost.body, 'Private synthetic post with https://example.test/private-post/501.');
+  assert.equal(siloPost.siloPermalink, 'https://t.me/c/2000000011/501');
+  assert.equal(siloPost.authorDisplayName, undefined);
+
+  const page = await w.repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  assert.equal(page.state, 'live');
+  const targets = await w.repo.listTargets(page.id);
+  assert.equal(targets.length, 2);
+  assert.deepEqual(targets.map((target) => target.state).sort(), ['sent', 'sent']);
+  assert.equal((await w.repo.listAuthors({ extensionId: TELEGRAM_EXTENSION_ID })).length, 1);
+
+  assert.deepEqual(await w.repo.getSiloAccount(w.accountId), accountBefore);
+  assert.equal(expected.observations.filter((entry) => entry.classification === 'in-reply-to').length, result.created);
+});
+
+test('complete-public-channel imports every direct comment as the accepted fixture normalizes it', async () => {
+  const uploader = new FakeUploader();
+  let wakes = 0;
+  const w = await telegramWalkthrough({
+    avatarStorage: uploader,
+    onAvatarWork: () => {
+      wakes += 1;
+    },
+  });
+  const { parsed, expected } = loadFixture('complete-public-channel');
+  const staleAda = await w.repo.createAuthor({
+    extensionId: TELEGRAM_EXTENSION_ID,
+    authorNativeId: '510000001',
+    authorIdentity: 'telegram:510000001',
+    displayName: 'Stale Ada',
+    handle: '@stale_ada',
+    profileUrl: 'https://t.me/stale_ada',
+  });
+
+  const preview = await previewFor(w, parsed);
+  assert.equal(preview.messages, 14);
+  assert.equal(preview.threads, 2);
+  assert.equal(preview.recognizedPosts, 2);
+  assert.equal(preview.directComments, 10);
+  assert.equal(preview.automaticForwardRoots, 2);
+  assert.equal(preview.nestedReplies, 2);
+  assert.equal(preview.ignored, 4);
+  assert.equal(preview.skippedExisting, 0);
+  assert.equal(preview.blocked, 0);
+  assert.ok(preview.sourcePagesToCreate === 10);
+  assert.ok(preview.targetsToCreate > 10);
+  assert.deepEqual(preview.avatarAvailability, {
+    available: 5,
+    none: 2,
+    unavailable: 1,
+    files: 4,
+  });
+
+  const result = await importBundle(w, parsed);
+  assert.equal(result.fetched, expected.observations.length);
+  assert.equal(result.fetched, 16);
+  assert.equal(result.siloPosts, 2);
+  assert.equal(result.created, 10);
+  assert.equal(result.skippedExisting, 0);
+  assert.equal(result.dropped, 4);
+  assert.equal(result.suppressed, 0);
+  assert.equal(result.sourcePagesMinted.length, preview.sourcePagesToCreate);
+  assert.equal(result.targetsCreated.length, preview.targetsToCreate);
+  assert.equal(result.delivery.attempted, preview.targetsToCreate);
+  assert.equal(result.delivery.sent, preview.targetsToCreate);
+  assert.equal(w.transport.requests.length, preview.targetsToCreate);
+  assert.equal(wakes, 0, 'this slice does not apply available avatar bytes');
+  assert.equal(uploader.uploads.length, 0);
+  assert.equal(await w.repo.listAllAvatarJobs().then((jobs) => jobs.length), 0);
+
+  const interactions = await w.repo.listInteractions(w.accountId);
+  assert.equal(interactions.length, 10);
+  const expectedDirect = new Map(
+    expected.observations
+      .filter((observation) => observation.classification === 'in-reply-to')
+      .map((observation) => [observation.siloItemId ?? '', observation] as const),
+  );
+  for (const interaction of interactions) {
+    const observation = expectedDirect.get(interaction.siloItemId);
+    assert.ok(observation?.normalized !== undefined, `unexpected interaction ${interaction.siloItemId}`);
+    const normalized = observation.normalized;
+    assert.equal(interaction.type, 'in-reply-to');
+    assert.equal(interaction.authorIdentity, normalized.authorIdentity);
+    assert.equal(interaction.authorDisplayName, normalized.authorProfile?.displayName);
+    assert.equal(interaction.authorHandle, normalized.authorProfile?.handle);
+    assert.equal(interaction.authorProfileUrl, normalized.authorProfile?.profileUrl);
+    assert.equal(interaction.body, normalized.body);
+    assert.equal(interaction.siloPermalink, normalized.siloPermalink);
+    assert.equal(interaction.publishedAt.getTime(), normalized.publishedAt * 1_000);
+    assert.deepEqual(interaction.links, normalized.links);
+    assert.equal(interaction.authorAvatarUrl, undefined);
+    if (normalized.authorNativeId !== undefined) {
+      assert.ok(interaction.authorId !== undefined);
+      const author = await w.repo.getAuthor(interaction.authorId);
+      assert.equal(author?.authorNativeId, normalized.authorNativeId);
+    } else {
+      assert.equal(interaction.authorId, undefined, `${interaction.siloItemId} has no shared author`);
+    }
+  }
+
+  const mediaOnly = interactions.find(
+    (interaction) => interaction.siloItemId === 'comment:-1002000000002:73',
+  );
+  assert.ok(mediaOnly !== undefined);
+  assert.equal(mediaOnly.body, '');
+  assert.equal(mediaOnly.authorIdentity, 'telegram:510000003');
+  assert.equal(mediaOnly.authorDisplayName, 'Cy Synthetic');
+
+  const channelAuthored = interactions.find(
+    (interaction) => interaction.siloItemId === 'comment:-1002000000002:72',
+  );
+  assert.ok(channelAuthored !== undefined);
+  assert.equal(channelAuthored.authorIdentity, 'telegram:channel:-1002000000001');
+  assert.equal(channelAuthored.authorDisplayName, 'Synthetic Channel');
+  assert.equal(channelAuthored.authorHandle, '@synthetic_channel');
+  assert.equal(channelAuthored.authorProfileUrl, 'https://t.me/synthetic_channel');
+  assert.equal(channelAuthored.authorId, undefined);
+
+  const discussionAuthored = interactions.find(
+    (interaction) => interaction.siloItemId === 'comment:-1002000000002:74',
+  );
+  assert.ok(discussionAuthored !== undefined);
+  assert.equal(discussionAuthored.authorIdentity, 'telegram:chat:-1002000000002');
+  assert.equal(discussionAuthored.authorDisplayName, 'Synthetic Discussion');
+  assert.equal(discussionAuthored.authorHandle, '@synthetic_discussion');
+
+  const basicGroupAuthored = interactions.find(
+    (interaction) => interaction.siloItemId === 'comment:-1002000000002:79',
+  );
+  assert.ok(basicGroupAuthored !== undefined);
+  assert.equal(basicGroupAuthored.authorIdentity, 'telegram:chat:-2000000003');
+  assert.equal(basicGroupAuthored.authorDisplayName, 'Synthetic Basic Group');
+  assert.equal(basicGroupAuthored.authorHandle, undefined);
+
+  const botAuthored = interactions.find(
+    (interaction) => interaction.siloItemId === 'comment:-1002000000002:77',
+  );
+  assert.ok(botAuthored?.authorId !== undefined);
+  const botAuthor = await w.repo.getAuthor(botAuthored.authorId);
+  assert.equal(botAuthor?.authorNativeId, '510000005');
+  assert.equal(botAuthor?.displayName, 'Synthetic Notify Bot');
+
+  const updatedAda = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000001');
+  assert.ok(updatedAda !== undefined);
+  assert.equal(updatedAda.id, staleAda.id, 'the existing author record is reused');
+  assert.equal(updatedAda.displayName, 'Ada Synthetic');
+  assert.equal(updatedAda.handle, '@ada_synthetic');
+  assert.equal(updatedAda.profileUrl, 'https://t.me/ada_synthetic');
+
+  const siloPosts = await w.repo.listSiloPosts(w.accountId);
+  assert.deepEqual(
+    siloPosts.map((post) => post.siloItemId).sort(),
+    ['channel-post:-1002000000001:401', 'channel-post:-1002000000001:402'],
+  );
+  assert.equal(siloPosts.find((post) => post.siloItemId.endsWith(':402'))?.body,
+    'Second synthetic post with a link https://example.test/post-402 and a short note.');
+
+  const previewAfter = await previewFor(w, parsed);
+  assert.equal(previewAfter.skippedExisting, 10);
+  assert.equal(previewAfter.sourcePagesToCreate, 0);
+  assert.equal(previewAfter.targetsToCreate, 0);
+  assert.equal(previewAfter.directComments, 10);
+  assert.equal(previewAfter.ignored, 4);
+  assert.equal(previewAfter.recognizedPosts, 2);
+
+  const transportBefore = w.transport.requests.length;
+  const stateBefore = await countState(w);
+  const second = await importBundle(w, parsed);
+  assert.equal(second.fetched, 16);
+  assert.equal(second.created, 0);
+  assert.equal(second.skippedExisting, 10);
+  assert.equal(second.dropped, 4);
+  assert.equal(second.siloPosts, 2);
+  assert.deepEqual(second.sourcePagesMinted, []);
+  assert.deepEqual(second.targetsCreated, []);
+  assert.equal(second.delivery.attempted, 0);
+  assert.equal(w.transport.requests.length, transportBefore);
+  assert.deepEqual(await countState(w), stateBefore);
+});
+
+test('empty-complete-snapshot imports nothing and leaves the repository and account unchanged', async () => {
+  const w = await telegramWalkthrough();
+  const { parsed } = loadFixture('empty-complete-snapshot');
+  const accountBefore = await w.repo.getSiloAccount(w.accountId);
+  const preview = await previewFor(w, parsed);
+  assert.deepEqual(
+    { ...preview, rangeCoverage: undefined, avatarAvailability: undefined },
+    {
+      messages: 0,
+      threads: 0,
+      recognizedPosts: 0,
+      directComments: 0,
+      automaticForwardRoots: 0,
+      nestedReplies: 0,
+      ignored: 0,
+      skippedExisting: 0,
+      blocked: 0,
+      sourcePagesToCreate: 0,
+      targetsToCreate: 0,
+      rangeCoverage: undefined,
+      avatarAvailability: undefined,
+    },
+  );
+  assert.deepEqual(preview.rangeCoverage, {
+    requested: parsed.manifest.range.requested,
+    coverage: parsed.manifest.range.coverage,
+  });
+  assert.deepEqual(preview.avatarAvailability, {
+    available: 0,
+    none: 0,
+    unavailable: 0,
+    files: 0,
+  });
+
+  const result = await importBundle(w, parsed);
+  assert.deepEqual(
+    {
+      fetched: result.fetched,
+      siloPosts: result.siloPosts,
+      created: result.created,
+      skippedExisting: result.skippedExisting,
+      dropped: result.dropped,
+      suppressed: result.suppressed,
+      sourcePages: result.sourcePagesMinted.length,
+      targets: result.targetsCreated.length,
+      attempted: result.delivery.attempted,
+    },
+    {
+      fetched: 0,
+      siloPosts: 0,
+      created: 0,
+      skippedExisting: 0,
+      dropped: 0,
+      suppressed: 0,
+      sourcePages: 0,
+      targets: 0,
+      attempted: 0,
+    },
+  );
+  assert.deepEqual(await countState(w), {
+    interactions: 0,
+    siloPosts: 0,
+    authors: 0,
+    pages: 0,
+    targets: 0,
+    jobs: 0,
+  });
+  assert.deepEqual(await w.repo.getSiloAccount(w.accountId), accountBefore);
+  assert.equal(w.transport.requests.length, 0);
+});
+
+test('invalid or over-budget bundles are rejected before any repository write', async () => {
+  const corpus = readJson<ContractCorpus>('corpus.json');
+  const w = await telegramWalkthrough();
+  const accountBefore = await w.repo.getSiloAccount(w.accountId);
+  for (const invalid of corpus.invalid) {
+    const bytes = new Uint8Array(readFileSync(join(CONTRACT_DIR, invalid.bundle)));
+    assert.throws(
+      () => parseTelegramHistoryBundle(bytes),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, new RegExp(invalid.violation));
+        return true;
+      },
+      invalid.name,
+    );
+    assert.deepEqual(await countState(w), {
+      interactions: 0,
+      siloPosts: 0,
+      authors: 0,
+      pages: 0,
+      targets: 0,
+      jobs: 0,
+    });
+    assert.deepEqual(await w.repo.getSiloAccount(w.accountId), accountBefore);
+    assert.equal(w.transport.requests.length, 0);
+  }
+});
+
+test('an existing interaction stays untouched by another import, including a tombstoned page and unchanged poll metadata', async () => {
+  const w = await telegramWalkthrough();
+  const { parsed } = loadFixture('bounded-private-channel');
+  await importBundle(w, parsed);
+  const interaction = await w.repo.findInteractionBySiloItem(w.accountId, 'comment:-1002000000012:91');
+  assert.ok(interaction !== undefined);
+  const page = await w.repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  const author = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000011');
+  assert.ok(author !== undefined);
+
+  // Pretend a live observation later stored a different profile for this author.
+  await w.repo.applyAuthorProfile(author.id, {
+    displayName: 'Live Eve',
+    handle: '@live_eve',
+    profileUrl: 'https://t.me/live_eve',
+  });
+  const account = await w.repo.getSiloAccount(w.accountId);
+  assert.ok(account !== undefined);
+  await w.repo.updateSiloAccount({
+    ...account,
+    cursor: 'keep-this-cursor',
+    lastPolledAt: new Date('2025-12-31T23:45:00.000Z'),
+    lossWindows: [
+      {
+        from: new Date('2025-12-31T23:00:00.000Z'),
+        to: new Date('2025-12-31T23:20:00.000Z'),
+        reason: 'keep this gap',
+      },
+    ],
+  });
+  const accountBefore = await w.repo.getSiloAccount(w.accountId);
+  const authorBefore = await w.repo.getAuthor(author.id);
+  const interactionBefore = await w.repo.getInteraction(interaction.id);
+  const pageBefore = await w.repo.getSourcePage(page.id);
+  const targetsBefore = await w.repo.listTargets(page.id);
+  const siloPostsBefore = await w.repo.listSiloPosts(w.accountId);
+  assert.ok(authorBefore !== undefined && interactionBefore !== undefined && pageBefore !== undefined);
+  const transportBefore = w.transport.requests.length;
+
+  const repeated = await importBundle(w, parsed);
+  assert.equal(repeated.fetched, 3);
+  assert.equal(repeated.created, 0);
+  assert.equal(repeated.skippedExisting, 1);
+  assert.equal(repeated.dropped, 1);
+  assert.equal(repeated.siloPosts, 1);
+  assert.equal(repeated.delivery.attempted, 0);
+  assert.equal(w.transport.requests.length, transportBefore);
+  assert.deepEqual(await w.repo.getSiloAccount(w.accountId), accountBefore);
+  assert.deepEqual(await w.repo.getAuthor(author.id), authorBefore);
+  assert.deepEqual(await w.repo.getInteraction(interaction.id), interactionBefore);
+  assert.deepEqual(await w.repo.getSourcePage(page.id), pageBefore);
+  assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
+  assert.deepEqual(await w.repo.listSiloPosts(w.accountId), siloPostsBefore);
+  assert.equal(interactionBefore.authorDisplayName, 'Live Eve');
+  assert.equal(interactionBefore.authorHandle, '@live_eve');
+
+  // Existing tombstone semantics: a tombstoned page stays untouched by history import.
+  await w.repo.updateSourcePage({ ...pageBefore, state: 'tombstone' });
+  const tombstonedPage = await w.repo.getSourcePage(page.id);
+  const tombstonedInteraction = await w.repo.getInteraction(interaction.id);
+  const tombstonedTargets = await w.repo.listTargets(page.id);
+  const third = await importBundle(w, parsed);
+  assert.equal(third.skippedExisting, 1);
+  assert.equal(third.created, 0);
+  assert.equal(third.delivery.attempted, 0);
+  assert.equal(w.transport.requests.length, transportBefore);
+  assert.deepEqual(await w.repo.getSourcePage(page.id), tombstonedPage);
+  assert.deepEqual(await w.repo.getInteraction(interaction.id), tombstonedInteraction);
+  assert.deepEqual(await w.repo.listTargets(page.id), tombstonedTargets);
+  assert.deepEqual(await w.repo.getSiloAccount(w.accountId), accountBefore);
+});
+
+test('profile facts merge additively and unavailable avatars preserve the stored author avatar state', async () => {
+  const uploader = new FakeUploader();
+  let wakes = 0;
+  const w = await telegramWalkthrough({
+    avatarStorage: uploader,
+    onAvatarWork: () => {
+      wakes += 1;
+    },
+  });
+  const { parsed } = loadFixture('bounded-private-channel');
+  const existing = await w.repo.createAuthor({
+    extensionId: TELEGRAM_EXTENSION_ID,
+    authorNativeId: '510000011',
+    authorIdentity: 'telegram:510000011',
+    displayName: 'Stored Eve',
+    handle: '@stored_eve',
+    profileUrl: 'https://t.me/stored_eve',
+    avatarUrl: 'https://avatars.example/avatars/old-eve',
+    avatarVersion: 4,
+  });
+  const pendingJob = await w.repo.replaceAvatarJob({
+    authorId: existing.id,
+    mode: 'download',
+    descriptor: 'existing-avatar-descriptor',
+    snapshotVersion: 4,
+    nextAttemptAt: new Date('2026-01-01T00:00:00.000Z'),
+  });
+  const existingInteraction = await w.repo.createInteraction({
+    siloAccountId: w.accountId,
+    siloItemId: 'existing-live-comment',
+    type: 'in-reply-to',
+    authorIdentity: 'telegram:510000011',
+    authorId: existing.id,
+    authorDisplayName: 'Stored Eve',
+    authorHandle: '@stored_eve',
+    authorProfileUrl: 'https://t.me/stored_eve',
+    authorAvatarUrl: 'https://avatars.example/avatars/old-eve',
+    avatarVersion: 4,
+    body: 'Seen live.',
+    siloPermalink: 'https://t.me/c/2000000012/1',
+    publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+    links: [{ url: 'https://example.test/live/1', role: 'in-body' }],
+    contentHash: 'existing-live-hash',
+  });
+  await w.repo.createSourcePageWithTargets(
+    { interactionId: existingInteraction.id, opaqueId: 'existing-live-page', state: 'live' },
+    ['https://example.test/live/1'],
+  );
+
+  const result = await importBundle(w, parsed);
+  assert.equal(result.created, 1);
+  assert.equal(result.delivery.attempted, 2);
+  assert.equal(wakes, 0, 'none/unavailable avatar states queue no avatar work');
+  assert.equal(uploader.uploads.length, 0);
+
+  const author = await w.repo.getAuthor(existing.id);
+  assert.ok(author !== undefined);
+  assert.equal(author.displayName, 'Eve Synthetic', 'the supplied title updates the author');
+  assert.equal(author.handle, '@stored_eve', 'the absent bundle username keeps the stored handle');
+  assert.equal(author.profileUrl, 'https://t.me/stored_eve', 'the absent bundle username keeps the stored profile URL');
+  assert.equal(author.avatarUrl, 'https://avatars.example/avatars/old-eve', 'the existing avatar URL is preserved');
+  assert.equal(author.avatarVersion, 4);
+  const job = await w.repo.getAvatarJob(author.id);
+  assert.ok(job !== undefined, 'pending avatar work is preserved for a none/unavailable state');
+  assert.equal(job.id, pendingJob.id);
+  assert.equal(job.mode, 'download');
+  assert.equal(job.descriptor, 'existing-avatar-descriptor');
+  assert.equal(job.snapshotVersion, 4);
+
+  const refreshedExisting = await w.repo.getInteraction(existingInteraction.id);
+  assert.ok(refreshedExisting !== undefined);
+  assert.equal(refreshedExisting.authorDisplayName, 'Eve Synthetic');
+  assert.equal(refreshedExisting.authorHandle, '@stored_eve');
+  assert.equal(refreshedExisting.authorProfileUrl, 'https://t.me/stored_eve');
+  assert.equal(refreshedExisting.authorAvatarUrl, 'https://avatars.example/avatars/old-eve');
+  assert.equal(refreshedExisting.avatarVersion, 4);
+  assert.equal(refreshedExisting.body, 'Seen live.');
+
+  const imported = await w.repo.findInteractionBySiloItem(w.accountId, 'comment:-1002000000012:91');
+  assert.ok(imported !== undefined);
+  assert.equal(imported.authorId, existing.id);
+  assert.equal(imported.authorDisplayName, 'Eve Synthetic');
+  assert.equal(imported.authorHandle, '@stored_eve');
+  assert.equal(imported.authorProfileUrl, 'https://t.me/stored_eve');
+  assert.equal(imported.authorAvatarUrl, 'https://avatars.example/avatars/old-eve');
+  assert.equal(imported.avatarVersion, 4);
+});
+
+test('available avatar bytes stay representation-only and a none state preserves stored avatar state in this slice', async () => {
+  const uploader = new FakeUploader();
+  let wakes = 0;
+  const w = await telegramWalkthrough({
+    avatarStorage: uploader,
+    onAvatarWork: () => {
+      wakes += 1;
+    },
+  });
+  const { parsed } = loadFixture('complete-public-channel');
+  const ada = await w.repo.createAuthor({
+    extensionId: TELEGRAM_EXTENSION_ID,
+    authorNativeId: '510000001',
+    authorIdentity: 'telegram:510000001',
+    displayName: 'Stored Ada',
+    handle: '@stored_ada',
+    profileUrl: 'https://t.me/stored_ada',
+    avatarUrl: 'https://avatars.example/avatars/old-ada',
+    avatarVersion: 2,
+  });
+  const cy = await w.repo.createAuthor({
+    extensionId: TELEGRAM_EXTENSION_ID,
+    authorNativeId: '510000003',
+    authorIdentity: 'telegram:510000003',
+    displayName: 'Stored Cy',
+    handle: '@stored_cy',
+    profileUrl: 'https://t.me/stored_cy',
+    avatarUrl: 'https://avatars.example/avatars/old-cy',
+    avatarVersion: 3,
+  });
+  const cyJob = await w.repo.replaceAvatarJob({
+    authorId: cy.id,
+    mode: 'download',
+    descriptor: 'cy-pending-avatar',
+    snapshotVersion: 3,
+    nextAttemptAt: new Date('2026-01-01T00:00:00.000Z'),
+  });
+
+  const result = await importBundle(w, parsed);
+  assert.equal(result.created, 10);
+  assert.equal(wakes, 0, 'available avatar bytes are not applied by this slice');
+  assert.equal(uploader.uploads.length, 0);
+  assert.equal((await w.repo.listAllAvatarJobs()).length, 1, 'only the pre-existing job remains');
+
+  const adaAfter = await w.repo.getAuthor(ada.id);
+  assert.ok(adaAfter !== undefined);
+  assert.equal(adaAfter.displayName, 'Ada Synthetic');
+  assert.equal(adaAfter.handle, '@ada_synthetic');
+  assert.equal(adaAfter.profileUrl, 'https://t.me/ada_synthetic');
+  assert.equal(adaAfter.avatarUrl, 'https://avatars.example/avatars/old-ada');
+  assert.equal(adaAfter.avatarVersion, 2);
+  assert.equal(await w.repo.getAvatarJob(ada.id), undefined);
+
+  const cyAfter = await w.repo.getAuthor(cy.id);
+  assert.ok(cyAfter !== undefined);
+  assert.equal(cyAfter.displayName, 'Cy Synthetic');
+  assert.equal(cyAfter.handle, '@stored_cy');
+  assert.equal(cyAfter.profileUrl, 'https://t.me/stored_cy');
+  assert.equal(cyAfter.avatarUrl, 'https://avatars.example/avatars/old-cy');
+  assert.equal(cyAfter.avatarVersion, 3);
+  const cyJobAfter = await w.repo.getAvatarJob(cy.id);
+  assert.ok(cyJobAfter !== undefined);
+  assert.equal(cyJobAfter.id, cyJob.id);
+  assert.equal(cyJobAfter.descriptor, 'cy-pending-avatar');
+  assert.equal(cyJobAfter.snapshotVersion, 3);
+
+  const cyInteraction = await w.repo.findInteractionBySiloItem(
+    w.accountId,
+    'comment:-1002000000002:73',
+  );
+  assert.ok(cyInteraction !== undefined);
+  assert.equal(cyInteraction.authorDisplayName, 'Cy Synthetic');
+  assert.equal(cyInteraction.authorHandle, '@stored_cy');
+  assert.equal(cyInteraction.authorProfileUrl, 'https://t.me/stored_cy');
+  assert.equal(cyInteraction.authorAvatarUrl, 'https://avatars.example/avatars/old-cy');
+  assert.equal(cyInteraction.avatarVersion, 3);
+});

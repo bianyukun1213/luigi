@@ -1,9 +1,13 @@
 /**
  * Self-contained reference validator for the `telegram-history-bundle/v1`
- * corpus. It is test tooling: a readable executable statement of the
- * language-neutral contract in README.md, used to accept every valid fixture
- * and to reject every invalid one with a stable, language-neutral violation
- * code. It is deliberately not imported by production code.
+ * corpus. It is a readable executable statement of the language-neutral
+ * contract in README.md, used to accept every valid fixture and to reject
+ * every invalid one with a stable, language-neutral violation code.
+ *
+ * `validateBundle` is the fixture-tooling entry point that decodes a ZIP
+ * itself. Production code reads the archive through its bounded ZIP reader
+ * first and then calls `validateBundleEntries` with the already-bounded
+ * entries, so the two paths share one definition of the manifest rules.
  */
 
 import { decodeZip } from './archive.ts';
@@ -768,18 +772,12 @@ function validateArchiveAndSemantics(
 }
 
 /**
- * Validate one candidate bundle ZIP against the complete v1 contract.
- * An empty issue list means the bundle is accepted.
+ * Validate already-decoded ZIP entries against the complete v1 contract.
+ * An empty issue list means the bundle is accepted. Budget and unsafe-entry
+ * enforcement belongs to the caller's bounded archive reader.
  */
-export function validateBundle(bytes: Uint8Array): ContractIssue[] {
+export function validateBundleEntries(entries: readonly ZipEntry[]): ContractIssue[] {
   const issues: ContractIssue[] = [];
-  let entries: ZipEntry[];
-  try {
-    entries = decodeZip(bytes);
-  } catch (error) {
-    return [issue('archive-malformed', '', errorText(error))];
-  }
-
   const nameCounts = new Map<string, number>();
   for (const entry of entries) nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
   for (const [name, count] of nameCounts) {
@@ -873,4 +871,18 @@ export function validateBundle(bytes: Uint8Array): ContractIssue[] {
   const bundle = parsed as unknown as BundleManifest;
   validateArchiveAndSemantics(entries, bundle, issues);
   return issues;
+}
+
+/**
+ * Validate one candidate bundle ZIP against the complete v1 contract.
+ * An empty issue list means the bundle is accepted.
+ */
+export function validateBundle(bytes: Uint8Array): ContractIssue[] {
+  let entries: ZipEntry[];
+  try {
+    entries = decodeZip(bytes);
+  } catch (error) {
+    return [issue('archive-malformed', '', errorText(error))];
+  }
+  return validateBundleEntries(entries);
 }
