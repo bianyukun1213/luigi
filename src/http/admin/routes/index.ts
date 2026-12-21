@@ -4,6 +4,7 @@ import { registerAccountsRoutes } from './accounts.ts';
 import type { AdminRouteContext } from './context.ts';
 import { registerExtensionsRoutes } from './extensions.ts';
 import { registerHealthRoutes } from './health.ts';
+import { registerMappingsRoutes } from './mappings.ts';
 import { registerOwnSitesRoutes } from './own-sites.ts';
 import { registerTasksRoutes } from './tasks.ts';
 
@@ -22,5 +23,6 @@ export function registerProtectedAdminRoutes(
   registerOwnSitesRoutes(plugin, context);
   registerHealthRoutes(plugin, context);
   registerExtensionsRoutes(plugin, context);
+  registerMappingsRoutes(plugin, context);
   registerTasksRoutes(plugin, context);
 }

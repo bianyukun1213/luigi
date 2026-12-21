@@ -166,6 +166,15 @@ test('one temporary raw fallback hands administration requests to the old handle
     listExtensionViews() {
       return [];
     },
+    async listSyndicationMappings() {
+      return [];
+    },
+    async getDiscoveryState() {
+      return {};
+    },
+    async importSyndicationMappings() {
+      return [];
+    },
     async listTaskViews() {
       return [];
     },

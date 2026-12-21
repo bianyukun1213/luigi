@@ -16,19 +16,17 @@ import { silentLogger } from '../core/logger.ts';
 import { adminRootPath } from '../core/opaque-id.ts';
 import type { Pipeline } from '../core/pipeline.ts';
 import { TargetNotResendableError } from '../core/pipeline.ts';
-import {
-  MappingImportError,
-  parseMappingImportDocument,
-} from '../core/syndication-mappings.ts';
+import { parseMappingImportDocument } from '../core/syndication-mappings.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
   AuthorRecord,
   DeliveryState,
+  DiscoveryStateRecord,
   InteractionRecord,
   Repository,
   SiloAccountRecord,
+  SyndicationMappingRecord,
 } from '../repository/interface.ts';
-import { isActiveSyndicationMapping } from '../repository/interface.ts';
 import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
 import type { TaskDescriptor, TaskView } from '../scheduling/task-registry.ts';
 import { TaskRegistry, taskViews } from '../scheduling/task-registry.ts';
@@ -37,7 +35,6 @@ import {
   renderBlocklistPage,
   renderInteractionPage,
   renderInteractionsPage,
-  renderMappingsPage,
 } from './admin-views.ts';
 import type {
   AdminAccountView,
@@ -48,6 +45,7 @@ import type {
   InteractionScope,
 } from './admin-views.ts';
 import { AdminAuthenticator } from './admin/auth.ts';
+import { AdminHttpError } from './admin/errors.ts';
 import type { AdminExtensionView } from './admin/surface.ts';
 
 export type { AdminAccountView } from './admin-views.ts';
@@ -163,14 +161,11 @@ interface RedirectStatusResponse {
 
 class HttpRequestError extends Error {
   readonly status: number;
-  /** The standard Fastify error field for migrated routes' central error policy. */
-  readonly statusCode: number;
 
   constructor(status: number, message: string) {
     super(message);
     this.name = 'HttpRequestError';
     this.status = status;
-    this.statusCode = status;
   }
 }
 
@@ -276,22 +271,6 @@ export class AdminSurface {
           this.#adminRoot,
           scope,
         ),
-      );
-      return;
-    }
-
-    if (pathname === '/admin/mappings') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const mappings = await this.#repository.listSyndicationMappings();
-      const discovery = await this.#repository.getDiscoveryState();
-      sendHtml(
-        response,
-        method,
-        200,
-        renderMappingsPage(mappings, discovery.lastRunAt, this.#adminRoot),
       );
       return;
     }
@@ -409,26 +388,6 @@ export class AdminSurface {
       return;
     }
 
-    if (pathname === '/admin/api/mappings/import') {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const body = await readJsonValue(request);
-      let mappings;
-      try {
-        mappings = parseMappingImportDocument(body);
-      } catch (error) {
-        if (error instanceof MappingImportError) {
-          throw new HttpRequestError(400, error.message);
-        }
-        throw error;
-      }
-      const imported = await this.#pipeline.importSyndicationMappings(mappings);
-      sendJson(response, method, 200, { imported: imported.length, mappings: imported });
-      return;
-    }
-
     if (pathname === '/admin/api/blocklist') {
       if (method === 'GET' || method === 'HEAD') {
         const scope = url.searchParams.has('scope')
@@ -461,22 +420,6 @@ export class AdminSurface {
         return;
       }
       methodNotAllowed(response, method, 'GET, HEAD, POST, DELETE');
-      return;
-    }
-
-    if (pathname === '/admin/api/mappings') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const mappings = await this.#repository.listSyndicationMappings();
-      const discovery = await this.#repository.getDiscoveryState();
-      sendJson(response, method, 200, {
-        count: mappings.length,
-        activeCount: mappings.filter(isActiveSyndicationMapping).length,
-        lastDiscoveryAt: discovery.lastRunAt?.toISOString() ?? null,
-        mappings,
-      });
       return;
     }
 
@@ -853,6 +796,26 @@ export class AdminSurface {
     });
   }
 
+  /** Every stored syndication mapping, as the mappings page and list API expose it. */
+  async listSyndicationMappings(): Promise<SyndicationMappingRecord[]> {
+    return this.#repository.listSyndicationMappings();
+  }
+
+  /** The discovery state, including the time of the last completed run. */
+  async getDiscoveryState(): Promise<DiscoveryStateRecord> {
+    return this.#repository.getDiscoveryState();
+  }
+
+  /**
+   * Validate one mapping import document with the existing domain parser and
+   * persist its entries through the pipeline. A malformed document throws
+   * `MappingImportError` for the route to map to Luigi's public 400.
+   */
+  async importSyndicationMappings(document: unknown): Promise<SyndicationMappingRecord[]> {
+    const mappings = parseMappingImportDocument(document);
+    return this.#pipeline.importSyndicationMappings(mappings);
+  }
+
   /** Every registered task's current state, as the Tasks page and JSON API show it. */
   async listTaskViews(): Promise<TaskView[]> {
     return taskViews(this.#tasks);
@@ -870,13 +833,13 @@ export class AdminSurface {
   ): TaskDescriptor {
     const descriptor = this.#tasks.get(id);
     if (descriptor === undefined) {
-      throw new HttpRequestError(404, `no such scheduled task: ${id}`);
+      throw new AdminHttpError(404, `no such scheduled task: ${id}`);
     }
     if (!descriptor.enabled || descriptor.loop === undefined) {
-      throw new HttpRequestError(409, `scheduled task is disabled: ${id}`);
+      throw new AdminHttpError(409, `scheduled task is disabled: ${id}`);
     }
     if (options.force === true && !descriptor.forceSupported) {
-      throw new HttpRequestError(400, `scheduled task does not support force: ${id}`);
+      throw new AdminHttpError(400, `scheduled task does not support force: ${id}`);
     }
     this.#logger.info('task run requested', {
       taskId: descriptor.id,

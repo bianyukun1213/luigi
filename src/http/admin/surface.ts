@@ -1,4 +1,8 @@
 import type { CredentialFlow } from '../../extension/interface.ts';
+import type {
+  DiscoveryStateRecord,
+  SyndicationMappingRecord,
+} from '../../repository/interface.ts';
 import type { ScheduledLoopWakeOptions } from '../../scheduling/scheduled-loop.ts';
 import type { TaskDescriptor, TaskView } from '../../scheduling/task-registry.ts';
 import type { AdminAuthenticator } from './auth.ts';
@@ -28,6 +32,16 @@ export interface AdminRouteSurface {
   listAccountPageViews(): Promise<AdminAccountView[]>;
   /** The registered extensions as the JSON API exposes them. */
   listExtensionViews(): AdminExtensionView[];
+  /** Every stored syndication mapping, as the mappings page and list API expose it. */
+  listSyndicationMappings(): Promise<SyndicationMappingRecord[]>;
+  /** The discovery state, including the time of the last completed run. */
+  getDiscoveryState(): Promise<DiscoveryStateRecord>;
+  /**
+   * Parse one mapping import document with the existing domain parser and
+   * persist its entries through the pipeline. A malformed document throws the
+   * domain `MappingImportError` for the route to map to Luigi's public 400.
+   */
+  importSyndicationMappings(document: unknown): Promise<SyndicationMappingRecord[]>;
   /** Every registered task's current state, as the Tasks page and JSON API show it. */
   listTaskViews(): Promise<TaskView[]>;
   /** Wake one scheduled task's loop; rejections carry a public HTTP status. */
