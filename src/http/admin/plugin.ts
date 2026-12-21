@@ -10,9 +10,8 @@ import type { AdminRouteSurface } from './surface.ts';
  *
  * Authentication is an `onRequest` hook inside this plugin, so it runs before
  * body parsing, schema validation and every protected handler, and only for
- * routes registered here. Paths no registered route matches fall through to
- * the temporary raw legacy bridge installed by `buildHttpApp`, not to this
- * guard.
+ * routes registered here. Paths no registered route matches stay Fastify's
+ * native 404 and never enter this guard or a handler.
  */
 export function registerAdminRoutes(app: FastifyInstance, admin: AdminRouteSurface): void {
   const context = { admin, adminRoot: admin.adminRoot };

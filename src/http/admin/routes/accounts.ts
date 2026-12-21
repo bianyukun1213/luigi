@@ -8,9 +8,9 @@ import type { AdminRouteContext } from './context.ts';
 
 /**
  * The Accounts family: the Eta accounts page, the JSON account API and the
- * OAuth redirect routes. The legacy dispatch for these paths is gone; they are
- * Fastify routes inside the protected plugin, so authentication runs in
- * `onRequest` before body parsing, schema validation or a handler.
+ * OAuth redirect routes. They are Fastify routes inside the protected plugin,
+ * so authentication runs in `onRequest` before body parsing, schema validation
+ * or a handler.
  *
  * The browser's connect, redirect-start and disconnect forms reuse these same
  * existing paths with `application/x-www-form-urlencoded` bodies. The media

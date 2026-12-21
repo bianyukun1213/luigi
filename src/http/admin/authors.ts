@@ -8,8 +8,8 @@ import type {
 import type { AuthorRecord } from '../../repository/interface.ts';
 
 /**
- * The Authors JSON family's view types and pure record-to-JSON mappers,
- * shared by the protected Fastify routes and the temporary legacy bridge.
+ * The Authors JSON family's view types and pure record-to-JSON mappers used by
+ * the protected administration routes.
  */
 
 /** The refresh state one author entry exposes alongside its current profile. */
