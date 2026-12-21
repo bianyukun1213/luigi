@@ -68,6 +68,8 @@ export interface FakeExtensionOptions {
   ) => ItemAvailability<FakeItem> | Promise<ItemAvailability<FakeItem>>;
   readonly disposition?: (error: unknown) => ErrorDisposition;
   readonly canonicalize?: (url: string, identity: SiloIdentity) => SiloItemId | null;
+  /** Link wrapper expansion. Absent leaves the extension without the optional method. */
+  readonly expandLinkUrl?: (url: string, identity: SiloIdentity) => string | null;
   /** Deferred avatar retrieval. Absent leaves the extension without the optional method. */
   readonly fetchAvatar?: (
     ctx: ExtensionContext,
@@ -130,6 +132,7 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
   const fetchAuthorProfile = options.fetchAuthorProfile;
   const writeConfiguredReply = options.writeConfiguredReply;
   const writeAccountStatusReply = options.writeAccountStatusReply;
+  const expandLinkUrl = options.expandLinkUrl;
 
   return {
     id: options.id ?? 'fake',
@@ -280,6 +283,15 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
       log.record('canonicalizeSiloUrl', [url, who.accountId]);
       return options.canonicalize === undefined ? null : options.canonicalize(url, who);
     },
+
+    ...(expandLinkUrl === undefined
+      ? {}
+      : {
+          expandLinkUrl(url: string, who: SiloIdentity): string | null {
+            log.record('expandLinkUrl', [url, who.accountId]);
+            return expandLinkUrl(url, who);
+          },
+        }),
 
     classifyError(error): ErrorDisposition {
       log.record('classifyError', [String(error)]);

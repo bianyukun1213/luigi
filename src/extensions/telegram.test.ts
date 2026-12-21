@@ -19,7 +19,7 @@ import type { ExtensionContext, SiloIdentity } from '../extension/interface.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { jpegBytes, pngBytes } from '../fixtures/avatar-images.ts';
 import { hasElementWithClass } from '../fixtures/html-dom.ts';
-import { CollectingLogger, FakeClock, ScriptedTransport } from '../fixtures/test-doubles.ts';
+import { CollectingLogger, FakeClock, ScriptedTransport, settle } from '../fixtures/test-doubles.ts';
 import {
   adminEnvironment,
   countingIds,
@@ -441,6 +441,16 @@ function entityFor(text: string, url: string, type: 'url' | 'text_link' = 'url')
       ...(type === 'text_link' ? { url } : {}),
     },
   ];
+}
+
+function wrapperFor(destination: string, rhash: string): string {
+  return `https://t.me/iv?url=${encodeURIComponent(destination)}&rhash=${rhash}`;
+}
+
+function linkedLabelEntity(text: string, label: string, url: string): TelegramMessageEntity {
+  const offset = text.indexOf(label);
+  assert.ok(offset >= 0, `the fixture text contains the label ${label}`);
+  return { type: 'text_link', offset, length: label.length, url };
 }
 
 function channelPostMessage(id = 10, overrides: Partial<TelegramMessage> = {}): TelegramMessage {
@@ -1535,6 +1545,570 @@ test('a direct Telegram comment that links to the own site delivers that target 
   );
 });
 
+test('a direct Telegram comment under an Instant View channel post delivers a Webmention to the decoded own-site target and renders an exact-match link', async (t) => {
+  const destination = 'https://own.example/posts/instant-view?ref=telegram#notes';
+  const wrapper = `https://t.me/iv?url=${encodeURIComponent(destination)}&rhash=template-1`;
+  const postText = `New article: ${wrapper}`;
+  const post = channelPostMessage(10, {
+    text: postText,
+    entities: entityFor(postText, wrapper),
+  });
+  const comment = directCommentMessage(501, {
+    text: 'Great article!',
+    entities: [],
+  });
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: post },
+      { update_id: 102, message: comment },
+    ],
+  });
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const { repo, transport, pipeline, account } = await telegramPipelineHarness(fake, clock);
+  const poll = await pipeline.recordPoll(account.id);
+
+  assert.equal(poll.siloPosts, 1);
+  assert.equal(poll.created, 1);
+  assert.equal(poll.updated, 0);
+  assert.equal(poll.dropped, 0);
+  assert.equal(poll.suppressed, 0);
+  assert.equal(poll.sourcePagesMinted.length, 1);
+  assert.equal(poll.targetsCreated.length, 1);
+  assert.equal(poll.delivery.attempted, 1);
+
+  const siloPost = await repo.findSiloPostBySiloItem(account.id, 'channel-post:-1001111:10');
+  assert.ok(siloPost !== undefined);
+  assert.equal(siloPost.siloItemId, 'channel-post:-1001111:10');
+  assert.equal(
+    await repo.findSourcePageByInteraction(siloPost.id),
+    undefined,
+    'the channel post stays a silo post with no source page',
+  );
+  const interaction = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:501');
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.type, 'in-reply-to');
+  assert.deepEqual(
+    interaction.links,
+    [
+      { url: 'https://t.me/own_channel/10', role: 'reply-to' },
+      { url: wrapper, role: 'in-body' },
+    ],
+    'the stored interaction keeps the published Instant View wrapper',
+  );
+  const page = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  assert.equal(page.state, 'live');
+  const targets = await repo.listTargets(page.id);
+  assert.equal(targets.length, 1);
+  const [target] = targets;
+  assert.equal(target?.targetUrl, destination);
+  assert.equal(target?.state, 'sent');
+  assert.equal(target?.attempts, 1);
+  assert.equal(transport.requests.length, 1);
+  assert.equal(transport.requests[0]?.target, destination);
+  assert.ok(transport.requests[0]?.source.endsWith(`/i/${page.opaqueId}`));
+  assert.equal(transport.requests[0]?.source, `https://luigi.example/i/${page.opaqueId}`);
+
+  const rendered = await pipeline.renderSourcePage(page.opaqueId);
+  assert.equal(rendered?.statusCode, 200);
+  const html = rendered?.html ?? '';
+  assert.ok(
+    html.includes(`<a class="u-in-reply-to" href="${destination}">`),
+    'the served source page contains an exact-match link to the decoded destination',
+  );
+  assert.equal(html.includes(wrapper), false, 'the published wrapper is not the rendered target');
+  assert.equal(html.includes(encodeURIComponent(destination)), false);
+
+  // Replaying unchanged content duplicates nothing.
+  fake.state.updates.push({ update_id: 103, message: comment });
+  const replay = await pipeline.recordPoll(account.id);
+  assert.equal(replay.created, 0);
+  assert.equal(replay.updated, 0);
+  assert.equal(transport.requests.length, 1);
+  assert.deepEqual(await repo.listTargets(page.id), targets);
+
+  // An edit changes the stored body while the inherited wrapper still reaches
+  // the same target, page URL and row.
+  fake.state.updates.push({
+    update_id: 104,
+    edited_message: { ...comment, text: 'Edited appreciation!', date: 1_010 },
+  });
+  const edited = await pipeline.recordPoll(account.id);
+  assert.equal(edited.updated, 1);
+  assert.equal(transport.requests.length, 2);
+  assert.equal(transport.requests[1]?.target, destination);
+  const editedInteraction = await repo.findInteractionBySiloItem(
+    account.id,
+    'comment:-1002222:501',
+  );
+  assert.ok(editedInteraction !== undefined);
+  assert.equal(editedInteraction.id, interaction.id);
+  assert.equal(editedInteraction.body, 'Edited appreciation!');
+  assert.notEqual(editedInteraction.contentHash, interaction.contentHash);
+  assert.deepEqual(editedInteraction.links, interaction.links);
+  const editedPage = await repo.findSourcePageByInteraction(editedInteraction.id);
+  assert.equal(editedPage?.opaqueId, page.opaqueId);
+  const editedTargets = await repo.listTargets(page.id);
+  assert.equal(editedTargets.length, 1);
+  assert.equal(editedTargets[0]?.id, target?.id);
+  assert.equal(editedTargets[0]?.targetUrl, destination);
+  assert.equal(editedTargets[0]?.attempts, 2);
+  assert.deepEqual(edited.targetsCreated, []);
+});
+
+test('plain and Instant View links to the same own-site post merge into one target row while a wrapper to a foreign site produces no target', async (t) => {
+  const destination = 'https://own.example/posts/merged?ref=iv#top';
+  const foreignDestination = 'https://friend.example/posts/not-owned';
+  const postWrapperA = wrapperFor(destination, 'post-a');
+  const postWrapperB = wrapperFor(destination, 'post-b');
+  const commentWrapperC = wrapperFor(destination, 'comment-c');
+  const captionWrapperD = wrapperFor(destination, 'caption-d');
+  const foreignWrapper = wrapperFor(foreignDestination, 'foreign');
+
+  const postText = `Read ${postWrapperA} and the follow-up`;
+  const post = channelPostMessage(10, {
+    text: postText,
+    entities: [
+      ...entityFor(postText, postWrapperA),
+      linkedLabelEntity(postText, 'the follow-up', postWrapperB),
+    ],
+  });
+  const commentText = `Plain ${destination} and wrapped ${commentWrapperC}`;
+  const combinedComment = directCommentMessage(501, {
+    text: commentText,
+    entities: [
+      ...entityFor(commentText, destination),
+      ...entityFor(commentText, commentWrapperC),
+    ],
+  });
+  const caption = `Caption-only comment: ${captionWrapperD}`;
+  const captionComment = directCommentMessage(504, {
+    text: undefined,
+    entities: [],
+    caption,
+    caption_entities: entityFor(caption, captionWrapperD),
+    photo: photoAttachment('instant-view-caption-delivery'),
+  });
+  const nestedText = `Nested reply linking ${destination}`;
+  const nested = replyToCommentMessage(
+    503,
+    discussionMessage(501, {
+      from: BOB,
+      text: commentText,
+      entities: entityFor(commentText, destination),
+    }),
+    { text: nestedText, entities: entityFor(nestedText, destination) },
+  );
+  const foreignPostText = `Somewhere else: ${foreignWrapper}`;
+  const foreignPost = channelPostMessage(11, {
+    text: foreignPostText,
+    entities: entityFor(foreignPostText, foreignWrapper),
+  });
+  const foreignComment = directCommentMessage(502, {
+    text: 'Interesting link.',
+    entities: [],
+    reply_to_message: autoForwardCopy(510, 11),
+    message_thread_id: 510,
+  });
+
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: post },
+      { update_id: 102, message: combinedComment },
+      { update_id: 103, channel_post: foreignPost },
+      { update_id: 104, message: foreignComment },
+      { update_id: 105, message: captionComment },
+      { update_id: 106, message: nested },
+    ],
+  });
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const { repo, transport, pipeline, account } = await telegramPipelineHarness(fake, clock);
+  const poll = await pipeline.recordPoll(account.id);
+
+  assert.equal(poll.siloPosts, 2);
+  assert.equal(poll.created, 3, 'two direct comments under the own post and one under the foreign post');
+  assert.equal(poll.dropped, 1, 'the nested reply stays a non-interaction');
+  assert.equal(poll.suppressed, 0);
+  assert.equal(poll.sourcePagesMinted.length, 2, 'only interactions with an own-site target mint pages');
+  assert.equal(poll.targetsCreated.length, 2);
+  assert.equal(poll.delivery.attempted, 2);
+  assert.equal(transport.requests.length, 2);
+  assert.deepEqual(
+    transport.requests.map((request) => request.target),
+    [destination, destination],
+  );
+  assert.equal(
+    transport.requests.some((request) => request.target === foreignDestination),
+    false,
+  );
+
+  const combined = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:501');
+  assert.ok(combined !== undefined);
+  assert.deepEqual(combined.links, [
+    { url: 'https://t.me/own_channel/10', role: 'reply-to' },
+    { url: postWrapperA, role: 'in-body' },
+    { url: postWrapperB, role: 'in-body' },
+    { url: destination, role: 'in-body' },
+    { url: commentWrapperC, role: 'in-body' },
+  ]);
+  const combinedPage = await repo.findSourcePageByInteraction(combined.id);
+  assert.ok(combinedPage !== undefined);
+  const combinedTargets = await repo.listTargets(combinedPage.id);
+  assert.equal(combinedTargets.length, 1, 'plain and wrapper links to one destination produce one target row');
+  assert.equal(combinedTargets[0]?.targetUrl, destination);
+  assert.equal(combinedTargets[0]?.state, 'sent');
+  assert.equal(combinedTargets[0]?.attempts, 1);
+  const combinedHtml = (await pipeline.renderSourcePage(combinedPage.opaqueId))?.html ?? '';
+  assert.equal(
+    combinedHtml.split(`<a class="u-in-reply-to" href="${destination}">`).length - 1,
+    1,
+    'the destination is linked exactly once as the primary target',
+  );
+  assert.equal(combinedHtml.includes('u-mention'), false);
+  assert.equal(combinedHtml.includes('href="https://t.me/iv'), false);
+
+  const captioned = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:504');
+  assert.ok(captioned !== undefined);
+  assert.equal(captioned.type, 'in-reply-to');
+  assert.equal(captioned.body, caption);
+  assert.deepEqual(captioned.links, [
+    { url: 'https://t.me/own_channel/10', role: 'reply-to' },
+    { url: postWrapperA, role: 'in-body' },
+    { url: postWrapperB, role: 'in-body' },
+    { url: captionWrapperD, role: 'in-body' },
+  ]);
+  const captionedPage = await repo.findSourcePageByInteraction(captioned.id);
+  assert.ok(captionedPage !== undefined);
+  const captionedTargets = await repo.listTargets(captionedPage.id);
+  assert.equal(captionedTargets.length, 1);
+  assert.equal(captionedTargets[0]?.targetUrl, destination);
+  assert.equal(captionedTargets[0]?.state, 'sent');
+  const captionedHtml = (await pipeline.renderSourcePage(captionedPage.opaqueId))?.html ?? '';
+  assert.ok(captionedHtml.includes(`href="${destination}"`));
+  assert.ok(captionedHtml.includes(`<div class="e-content">${caption.replaceAll('&', '&amp;')}</div>`));
+
+  const foreign = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:502');
+  assert.ok(foreign !== undefined);
+  assert.equal(foreign.type, 'in-reply-to');
+  assert.deepEqual(foreign.links, [
+    { url: 'https://t.me/own_channel/11', role: 'reply-to' },
+    { url: foreignWrapper, role: 'in-body' },
+  ]);
+  assert.equal(
+    await repo.findSourcePageByInteraction(foreign.id),
+    undefined,
+    'a wrapper to a foreign destination produces no target or source page',
+  );
+  assert.equal(
+    await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:503'),
+    undefined,
+    'a nested reply carrying a wrapper stays nothing',
+  );
+  const foreignSiloPost = await repo.findSiloPostBySiloItem(account.id, 'channel-post:-1001111:11');
+  assert.ok(foreignSiloPost !== undefined);
+  assert.equal(await repo.findSourcePageByInteraction(foreignSiloPost.id), undefined);
+});
+
+test('startup recalculation resolves stored Telegram Instant View wrappers, promotes targetless interactions, adds missing targets and keeps existing rows, tombstones, delivery state and mapping triggers', async (t) => {
+  const promoteDestination = 'https://own.example/posts/promote?ref=iv#start';
+  const existingPlainDestination = 'https://own.example/posts/existing-plain';
+  const addedDestination = 'https://own.example/posts/added?ref=iv#later';
+  const tombstonePlainDestination = 'https://own.example/posts/tombstoned-plain';
+  const tombstoneDestination = 'https://own.example/posts/tombstoned-wrapped';
+  const mappedDestination = 'https://own.example/posts/mapped?ref=iv#same';
+  const promoteWrapper = wrapperFor(promoteDestination, 'promote');
+  const addedWrapper = wrapperFor(addedDestination, 'added');
+  const tombstoneWrapper = wrapperFor(tombstoneDestination, 'tombstone');
+  const mappedWrapper = wrapperFor(mappedDestination, 'mapped');
+
+  const promotePostText = `Read ${promoteWrapper}`;
+  const promotePost = channelPostMessage(10, {
+    text: promotePostText,
+    entities: entityFor(promotePostText, promoteWrapper),
+  });
+  const existingPostText = `Plain ${existingPlainDestination}`;
+  const existingPost = channelPostMessage(11, {
+    text: existingPostText,
+    entities: entityFor(existingPostText, existingPlainDestination),
+  });
+  const tombstonePostText = `Plain ${tombstonePlainDestination}`;
+  const tombstonePost = channelPostMessage(12, {
+    text: tombstonePostText,
+    entities: entityFor(tombstonePostText, tombstonePlainDestination),
+  });
+  const mappedPostText = `Mapped ${mappedWrapper}`;
+  const mappedPost = channelPostMessage(13, {
+    text: mappedPostText,
+    entities: entityFor(mappedPostText, mappedWrapper),
+  });
+
+  const promoteComment = directCommentMessage(501, {
+    text: 'Lovely post!',
+    entities: [],
+  });
+  const addedText = `Also wrapped ${addedWrapper}`;
+  const existingComment = directCommentMessage(502, {
+    text: addedText,
+    entities: entityFor(addedText, addedWrapper),
+    reply_to_message: autoForwardCopy(511, 11),
+    message_thread_id: 511,
+  });
+  const tombstoneText = `Wrapped ${tombstoneWrapper}`;
+  const tombstoneComment = directCommentMessage(503, {
+    text: tombstoneText,
+    entities: entityFor(tombstoneText, tombstoneWrapper),
+    reply_to_message: autoForwardCopy(512, 12),
+    message_thread_id: 512,
+  });
+  const mappedComment = directCommentMessage(504, {
+    text: 'Mapped thanks.',
+    entities: [],
+    reply_to_message: autoForwardCopy(513, 13),
+    message_thread_id: 513,
+  });
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: promotePost },
+      { update_id: 102, message: promoteComment },
+      { update_id: 103, channel_post: existingPost },
+      { update_id: 104, message: existingComment },
+      { update_id: 105, channel_post: tombstonePost },
+      { update_id: 106, message: tombstoneComment },
+      { update_id: 107, channel_post: mappedPost },
+      { update_id: 108, message: mappedComment },
+    ],
+  });
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const mintOpaqueId = countingIds('opaque');
+
+  // The first process behaves like a Telegram extension from before ticket
+  // #30: it stores the published wrapper links but cannot expand them.
+  const legacyExtension = localExtension(fake, () => clock.now());
+  delete legacyExtension.expandLinkUrl;
+  const legacyRegistry = new ExtensionRegistry();
+  legacyRegistry.register(legacyExtension);
+  const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+  const firstTransport = new ScriptedTransport();
+  const firstPipeline = pipelineFor({
+    repo,
+    clock,
+    transport: firstTransport,
+    registry: legacyRegistry,
+    mintOpaqueId,
+  });
+  const account = await firstPipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
+  await firstPipeline.importSyndicationMappings([
+    { siloCopyUrl: 'https://t.me/own_channel/13', ownSiteUrl: mappedDestination },
+  ]);
+  const initial = await firstPipeline.recordPoll(account.id);
+
+  assert.equal(initial.siloPosts, 4);
+  assert.equal(initial.created, 4);
+  assert.equal(initial.dropped, 0);
+  assert.equal(initial.sourcePagesMinted.length, 3);
+  assert.equal(initial.targetsCreated.length, 3);
+  assert.equal(firstTransport.requests.length, 3);
+  assert.deepEqual(
+    firstTransport.requests.map((request) => request.target).sort(),
+    [existingPlainDestination, tombstonePlainDestination, mappedDestination].sort(),
+    'the mapping trigger compares the raw channel-post URL even while the wrapper cannot expand',
+  );
+
+  const promoted = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:501');
+  const existing = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:502');
+  const tombstoned = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:503');
+  const mapped = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:504');
+  assert.ok(
+    promoted !== undefined &&
+      existing !== undefined &&
+      tombstoned !== undefined &&
+      mapped !== undefined,
+  );
+  assert.deepEqual(promoted.links, [
+    { url: 'https://t.me/own_channel/10', role: 'reply-to' },
+    { url: promoteWrapper, role: 'in-body' },
+  ]);
+  assert.deepEqual(existing.links, [
+    { url: 'https://t.me/own_channel/11', role: 'reply-to' },
+    { url: existingPlainDestination, role: 'in-body' },
+    { url: addedWrapper, role: 'in-body' },
+  ]);
+  assert.deepEqual(mapped.links, [
+    { url: 'https://t.me/own_channel/13', role: 'reply-to' },
+    { url: mappedWrapper, role: 'in-body' },
+  ]);
+  assert.equal(
+    await repo.findSourcePageByInteraction(promoted.id),
+    undefined,
+    'the wrapper-only interaction starts targetless with its wrapper link stored',
+  );
+
+  const existingPage = await repo.findSourcePageByInteraction(existing.id);
+  assert.ok(existingPage !== undefined);
+  const originalExistingTargets = await repo.listTargets(existingPage.id);
+  assert.equal(originalExistingTargets.length, 1);
+  const originalExistingTarget = originalExistingTargets[0];
+  assert.ok(originalExistingTarget !== undefined);
+  assert.equal(originalExistingTarget.targetUrl, existingPlainDestination);
+  assert.equal(originalExistingTarget.state, 'sent');
+  assert.equal(originalExistingTarget.attempts, 1);
+
+  const tombstonePage = await repo.findSourcePageByInteraction(tombstoned.id);
+  assert.ok(tombstonePage !== undefined);
+  const originalTombstoneTargets = await repo.listTargets(tombstonePage.id);
+  assert.equal(originalTombstoneTargets.length, 1);
+  assert.equal(originalTombstoneTargets[0]?.targetUrl, tombstonePlainDestination);
+  assert.equal(originalTombstoneTargets[0]?.state, 'sent');
+  const storedTombstone = { ...tombstonePage, state: 'tombstone' as const };
+  await repo.updateSourcePage(storedTombstone);
+
+  const mappedPage = await repo.findSourcePageByInteraction(mapped.id);
+  assert.ok(mappedPage !== undefined);
+  const originalMappedTargets = await repo.listTargets(mappedPage.id);
+  assert.equal(originalMappedTargets.length, 1);
+  assert.equal(originalMappedTargets[0]?.targetUrl, mappedDestination);
+  assert.equal(originalMappedTargets[0]?.state, 'sent');
+  assert.equal(originalMappedTargets[0]?.attempts, 1);
+
+  // A new process starts over the same records with the real Telegram
+  // extension, which can now expand the stored wrapper links.
+  const secondTransport = new ScriptedTransport();
+  const resolvingExtension = localExtension(fake, () => clock.now());
+  const resolvingRegistry = new ExtensionRegistry();
+  resolvingRegistry.register(resolvingExtension);
+  const secondPipeline = pipelineFor({
+    repo,
+    clock,
+    transport: secondTransport,
+    registry: resolvingRegistry,
+    mintOpaqueId,
+  });
+  await secondPipeline.recalculateTargetsForRecordedInteractions();
+  assert.equal(secondTransport.requests.length, 0, 'recalculation itself delivers nothing');
+
+  const promotedAfter = await repo.getInteraction(promoted.id);
+  assert.ok(promotedAfter !== undefined);
+  assert.deepEqual(
+    promotedAfter.links,
+    [
+      { url: 'https://t.me/own_channel/10', role: 'reply-to' },
+      { url: promoteWrapper, role: 'in-body' },
+    ],
+    'recalculation leaves the stored published wrapper link untouched',
+  );
+  const promotedPage = await repo.findSourcePageByInteraction(promotedAfter.id);
+  assert.ok(promotedPage !== undefined);
+  assert.equal(promotedPage.state, 'live');
+  assert.equal(promotedPage.opaqueId, 'opaque-4');
+  const promotedTargets = await repo.listTargets(promotedPage.id);
+  assert.equal(promotedTargets.length, 1);
+  assert.equal(promotedTargets[0]?.targetUrl, promoteDestination);
+  assert.equal(promotedTargets[0]?.state, 'unsent');
+  assert.equal(promotedTargets[0]?.attempts, 0);
+
+  assert.deepEqual(
+    await repo.findSourcePageByInteraction(existing.id),
+    existingPage,
+    'the existing live page and its permanent URL stay unchanged',
+  );
+  const expandedTargets = await repo.listTargets(existingPage.id);
+  assert.equal(expandedTargets.length, 2);
+  const oldExistingTarget = expandedTargets.find((target) => target.id === originalExistingTarget.id);
+  assert.deepEqual(oldExistingTarget, originalExistingTarget, 'the existing target row is untouched');
+  const addedTarget = expandedTargets.find((target) => target.targetUrl === addedDestination);
+  assert.ok(addedTarget !== undefined);
+  assert.notEqual(addedTarget.id, originalExistingTarget.id);
+  assert.equal(addedTarget.state, 'unsent');
+  assert.equal(addedTarget.attempts, 0);
+
+  assert.deepEqual(
+    await repo.findSourcePageByInteraction(tombstoned.id),
+    storedTombstone,
+    'the tombstoned page stays tombstoned',
+  );
+  assert.deepEqual(
+    await repo.listTargets(tombstonePage.id),
+    originalTombstoneTargets,
+    'a tombstoned page gains no target from a resolved wrapper',
+  );
+  assert.deepEqual(
+    await repo.findSourcePageByInteraction(mapped.id),
+    mappedPage,
+    'the mapped page keeps its permanent URL',
+  );
+  assert.deepEqual(
+    await repo.listTargets(mappedPage.id),
+    originalMappedTargets,
+    'the mapped target and the resolved direct target naming the same URL merge into the existing row',
+  );
+  assert.deepEqual(
+    (await repo.getInteraction(mapped.id))?.links,
+    [
+      { url: 'https://t.me/own_channel/13', role: 'reply-to' },
+      { url: mappedWrapper, role: 'in-body' },
+    ],
+  );
+
+  // Ordinary pending delivery sends only the newly created targets.
+  await secondPipeline.deliverPending();
+  assert.deepEqual(
+    secondTransport.requests.map((request) => [request.source, request.target]).sort(),
+    [
+      [`https://luigi.example/i/${existingPage.opaqueId}`, addedDestination],
+      [`https://luigi.example/i/${promotedPage.opaqueId}`, promoteDestination],
+    ].sort(),
+  );
+  const promotedDelivered = await repo.listTargets(promotedPage.id);
+  assert.equal(promotedDelivered[0]?.state, 'sent');
+  assert.equal(promotedDelivered[0]?.attempts, 1);
+  const existingAfterDelivery = await repo.listTargets(existingPage.id);
+  assert.deepEqual(
+    existingAfterDelivery.find((target) => target.id === originalExistingTarget.id),
+    originalExistingTarget,
+    'the existing sent target keeps its delivery state',
+  );
+  const addedDelivered = existingAfterDelivery.find((target) => target.id === addedTarget.id);
+  assert.equal(addedDelivered?.state, 'sent');
+  assert.equal(addedDelivered?.attempts, 1);
+  assert.deepEqual(await repo.listTargets(tombstonePage.id), originalTombstoneTargets);
+  assert.deepEqual(await repo.listTargets(mappedPage.id), originalMappedTargets);
+  assert.equal(
+    secondTransport.requests.some(
+      (request) =>
+        request.target === existingPlainDestination ||
+        request.target === tombstonePlainDestination ||
+        request.target === mappedDestination,
+    ),
+    false,
+    'existing sent targets, tombstoned targets and the merged mapped target are not delivered again',
+  );
+
+  const renderedPromoted = await secondPipeline.renderSourcePage(promotedPage.opaqueId);
+  assert.ok(renderedPromoted !== undefined);
+  assert.ok(
+    renderedPromoted.html.includes(`href="${promoteDestination}"`),
+    'the promoted page links to the decoded destination exactly',
+  );
+  assert.equal(renderedPromoted.html.includes('t.me/iv'), false);
+  const renderedExisting = await secondPipeline.renderSourcePage(existingPage.opaqueId);
+  assert.ok(renderedExisting !== undefined);
+  assert.ok(renderedExisting.html.includes(`href="${existingPlainDestination}"`));
+  assert.ok(renderedExisting.html.includes(`href="${addedDestination}"`));
+  await settle();
+
+  // Recalculating again with the same resolving extension duplicates nothing.
+  const existingTargetsBefore = await repo.listTargets(existingPage.id);
+  const promotedPageBefore = await repo.findSourcePageByInteraction(promoted.id);
+  const mappedTargetsBefore = await repo.listTargets(mappedPage.id);
+  await secondPipeline.recalculateTargetsForRecordedInteractions();
+  await secondPipeline.deliverPending();
+  assert.equal(secondTransport.requests.length, 2);
+  assert.deepEqual(await repo.findSourcePageByInteraction(promoted.id), promotedPageBefore);
+  assert.deepEqual(await repo.listTargets(existingPage.id), existingTargetsBefore);
+  assert.deepEqual(await repo.listTargets(mappedPage.id), mappedTargetsBefore);
+  assert.deepEqual(await repo.findSourcePageByInteraction(tombstoned.id), storedTombstone);
+});
+
 test('Telegram comments and channel posts carry the subject channel chat id as the native channel key', async (t) => {
   const CHANNEL_TWO: TelegramChat = {
     id: -1003333,
@@ -1631,6 +2205,222 @@ test('Telegram URLs canonicalize only t.me post links, in public and private spe
   assert.equal(canonicalizeTelegramUrl('https://t.me/own_channel'), null);
   assert.equal(canonicalizeTelegramUrl('https://t.me/+invite'), null);
   assert.equal(canonicalizeTelegramUrl('not a url'), null);
+});
+
+test('Telegram Instant View links expand to the decoded destination on every recognized web host and scheme', () => {
+  const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
+  const identity: SiloIdentity = { accountId: 'telegram:900', displayName: '@luigi_test_bot' };
+  const expandLinkUrl = extension.expandLinkUrl;
+  assert.ok(expandLinkUrl !== undefined, 'Telegram exposes the optional link wrapper expansion');
+  const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
+  const destination = 'https://own.example/posts/1?ref=iv&lang=en#section';
+  const encoded = encodeURIComponent(destination);
+  for (const scheme of ['http', 'https']) {
+    for (const host of ['t.me', 'www.t.me', 'telegram.me', 'www.telegram.me', 'telegram.dog']) {
+      for (const path of ['/iv', '/iv/', '/iv///']) {
+        const wrapper = `${scheme}://${host}${path}?url=${encoded}`;
+        assert.equal(expand(wrapper), destination, wrapper);
+      }
+    }
+  }
+});
+
+test('Telegram Instant View expansion ignores rhash and unrelated parameters, trims the decoded destination and unwraps one layer only', () => {
+  const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
+  const identity: SiloIdentity = { accountId: 'telegram:900', displayName: '@luigi_test_bot' };
+  const expandLinkUrl = extension.expandLinkUrl;
+  assert.ok(expandLinkUrl !== undefined);
+  const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
+  const destination = 'https://own.example/posts/1?q=a%20b+c&flag=1#frag';
+  const encoded = encodeURIComponent(destination);
+
+  assert.equal(expand(`https://t.me/iv?url=${encoded}`), destination);
+  assert.equal(expand(`https://t.me/iv?url=${encoded}&rhash=abc`), destination);
+  assert.equal(expand(`https://t.me/iv?rhash=abc&url=${encoded}`), destination);
+  assert.equal(expand(`https://t.me/iv?url=${encoded}&rhash=template&utm_source=telegram&other=x`), destination);
+  assert.equal(expand(`https://t.me/iv?url=%20%0A${encoded}%09`), destination);
+  assert.equal(
+    expand(`https://t.me/iv?url=${encodeURIComponent(`  ${destination}\n`)}`),
+    destination,
+    'surrounding whitespace is trimmed from the decoded value',
+  );
+  assert.equal(expand(destination), null, 'a plain own-site link is not a wrapper');
+
+  const inner = `https://t.me/iv?url=${encoded}&rhash=inner`;
+  const outer = `https://t.me/iv?url=${encodeURIComponent(inner)}&rhash=outer`;
+  assert.equal(expand(outer), inner, 'only one layer is read; the inner wrapper is returned unchanged');
+  assert.equal(expand(inner), destination, 'the inner wrapper itself resolves on its own');
+});
+
+test('Telegram Instant View expansion returns null for malformed wrappers and non-http(s) destinations', () => {
+  const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
+  const identity: SiloIdentity = { accountId: 'telegram:900', displayName: '@luigi_test_bot' };
+  const expandLinkUrl = extension.expandLinkUrl;
+  assert.ok(expandLinkUrl !== undefined);
+  const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
+  const encoded = encodeURIComponent('https://own.example/posts/1');
+  const rejected = [
+    `https://example.com/iv?url=${encoded}`,
+    `https://sub.t.me/iv?url=${encoded}`,
+    `https://t.me.evil.example/iv?url=${encoded}`,
+    `https://t.me/ivx?url=${encoded}`,
+    `https://t.me/iv/post?url=${encoded}`,
+    `https://t.me/IV?url=${encoded}`,
+    `https://t.me/iv?rhash=abc`,
+    'https://t.me/iv',
+    'https://t.me/iv?url=',
+    'https://t.me/iv?url=%20%0A',
+    'https://t.me/iv?url',
+    'https://t.me/iv?url=%E0%A4%A',
+    'https://t.me/iv?url=https%3A%2F%2Fown.example%2Fposts%2F%ZZ',
+    `ftp://t.me/iv?url=${encoded}`,
+    `tg://iv?url=${encoded}`,
+    `https://t.me/iv?url=${encodeURIComponent('/posts/1')}`,
+    `https://t.me/iv?url=${encodeURIComponent('posts/1')}`,
+    `https://t.me/iv?url=${encodeURIComponent('//own.example/posts/1')}`,
+    `https://t.me/iv?url=${encodeURIComponent('ftp://own.example/posts/1')}`,
+    `https://t.me/iv?url=${encodeURIComponent('mailto:someone@own.example')}`,
+    `https://t.me/iv?url=${encodeURIComponent('javascript:alert(1)')}`,
+    `https://t.me/iv?url=${encodeURIComponent('tg://resolve?domain=own.example')}`,
+    `https://t.me/iv?url=${encodeURIComponent('not a url')}`,
+    'not a url',
+    '',
+    'https://[bad/iv',
+  ];
+  for (const url of rejected) {
+    assert.equal(expand(url), null, JSON.stringify(url));
+  }
+});
+
+test('Telegram Instant View expansion percent-decodes the url query value and preserves a literal plus', () => {
+  const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
+  const identity: SiloIdentity = { accountId: 'telegram:900', displayName: '@luigi_test_bot' };
+  const expandLinkUrl = extension.expandLinkUrl;
+  assert.ok(expandLinkUrl !== undefined);
+  const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
+
+  const literalPlusDestination = 'https://own.example/posts/1?q=a+b';
+  assert.equal(
+    expand(
+      `https://t.me/iv?url=${encodeURIComponent('https://own.example/posts/1?q=a')}+b&lang=en&rhash=t`,
+    ),
+    literalPlusDestination,
+    'a literal + in the wrapper query stays a + in the destination query',
+  );
+  assert.equal(
+    expand(`https://t.me/iv?url=https://own.example/posts/1?q=a+b&rhash=t`),
+    'https://own.example/posts/1?q=a+b',
+    'an unencoded + inside the url parameter is preserved',
+  );
+
+  const encodedPlusDestination = 'https://own.example/posts/1?q=a+b';
+  assert.equal(
+    expand(`https://t.me/iv?url=${encodeURIComponent(encodedPlusDestination)}&rhash=t`),
+    encodedPlusDestination,
+    'an encoded %2B decodes to a + in the destination',
+  );
+  assert.equal(
+    expand('https://t.me/iv?url=https%3A%2F%2Fown.example%2Fposts%2F1%3Fq%3Da%2Bb'),
+    encodedPlusDestination,
+  );
+
+  assert.equal(expand('https://t.me/iv?url=%E0%A4%A'), null, 'malformed percent-encoding returns null');
+  assert.equal(expand('https://t.me/iv?url=%ZZ'), null, 'an invalid escape returns null');
+});
+
+test('Telegram normalization keeps published Instant View wrapper URLs from text and captions, url and text_link entities, comment bodies and the subject post', async (t) => {
+  const destinations = {
+    subjectText: 'https://own.example/posts/iv-subject-text?ref=channel#part',
+    subjectCaption: 'https://own.example/posts/iv-subject-caption?ref=channel#part',
+    commentText: 'https://own.example/posts/iv-comment-text?ref=body#part',
+    commentLabel: 'https://own.example/posts/iv-comment-label?ref=body#part',
+    captionText: 'https://own.example/posts/iv-caption-text?ref=body#part',
+    captionLabel: 'https://own.example/posts/iv-caption-label?ref=body#part',
+  };
+  const wrappers = {
+    subjectText: wrapperFor(destinations.subjectText, 'subject-text'),
+    subjectCaption: wrapperFor(destinations.subjectCaption, 'subject-caption'),
+    commentText: wrapperFor(destinations.commentText, 'comment-text'),
+    commentLabel: wrapperFor(destinations.commentLabel, 'comment-label'),
+    captionText: wrapperFor(destinations.captionText, 'caption-text'),
+    captionLabel: wrapperFor(destinations.captionLabel, 'caption-label'),
+  };
+  const postText = `Channel post: ${wrappers.subjectText}`;
+  const postCaption = 'Channel caption links to a labelled review';
+  const post = channelPostMessage(10, {
+    text: postText,
+    entities: entityFor(postText, wrappers.subjectText),
+    caption: postCaption,
+    caption_entities: [linkedLabelEntity(postCaption, 'a labelled review', wrappers.subjectCaption)],
+  });
+  const commentText = `Comment body: ${wrappers.commentText} and a labelled note`;
+  const textComment = directCommentMessage(501, {
+    text: commentText,
+    entities: [
+      ...entityFor(commentText, wrappers.commentText),
+      linkedLabelEntity(commentText, 'a labelled note', wrappers.commentLabel),
+    ],
+  });
+  const caption = `Caption body: ${wrappers.captionText} and another label`;
+  const captionComment = directCommentMessage(502, {
+    text: undefined,
+    entities: [],
+    caption,
+    caption_entities: [
+      ...entityFor(caption, wrappers.captionText),
+      linkedLabelEntity(caption, 'another label', wrappers.captionLabel),
+    ],
+    photo: photoAttachment('instant-view-caption-photo'),
+  });
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: post },
+      { update_id: 102, message: textComment },
+      { update_id: 103, message: captionComment },
+    ],
+  });
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  const byId = new Map(
+    fetched.items.map((entry) => [String(entry.itemId), entry.item] as const),
+  );
+  const postItem = byId.get('channel-post:-1001111:10');
+  const textItem = byId.get('comment:-1002222:501');
+  const captionItem = byId.get('comment:-1002222:502');
+  assert.ok(postItem !== undefined && textItem !== undefined && captionItem !== undefined);
+
+  assert.equal(extension.classify(postItem, identity), 'silo-post');
+  assert.equal(extension.classify(textItem, identity), 'in-reply-to');
+  assert.equal(extension.classify(captionItem, identity), 'in-reply-to');
+
+  const expandLinkUrl = extension.expandLinkUrl;
+  assert.ok(expandLinkUrl !== undefined);
+  for (const [key, wrapper] of Object.entries(wrappers)) {
+    assert.equal(
+      expandLinkUrl.call(extension, wrapper, identity),
+      destinations[key as keyof typeof destinations],
+      `${key} wrapper resolves from the normalized published URL`,
+    );
+  }
+
+  const normalizedText = extension.normalize(textItem, identity);
+  assert.deepEqual(normalizedText.links, [
+    { url: 'https://t.me/own_channel/10', role: 'reply-to' },
+    { url: wrappers.subjectText, role: 'in-body' },
+    { url: wrappers.subjectCaption, role: 'in-body' },
+    { url: wrappers.commentText, role: 'in-body' },
+    { url: wrappers.commentLabel, role: 'in-body' },
+  ]);
+  const normalizedCaption = extension.normalize(captionItem, identity);
+  assert.equal(normalizedCaption.body, caption);
+  assert.deepEqual(normalizedCaption.links, [
+    { url: 'https://t.me/own_channel/10', role: 'reply-to' },
+    { url: wrappers.subjectText, role: 'in-body' },
+    { url: wrappers.subjectCaption, role: 'in-body' },
+    { url: wrappers.captionText, role: 'in-body' },
+    { url: wrappers.captionLabel, role: 'in-body' },
+  ]);
 });
 
 test('an outage after a successful empty first poll still records its loss window when updates resume', async (t) => {

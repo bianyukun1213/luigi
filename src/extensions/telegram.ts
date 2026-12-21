@@ -90,6 +90,13 @@ const DEFAULT_PAGE_SIZE = 100;
 const MAX_TRACKED_POSTS = 200;
 const MAX_TRACKED_LINKS = 5_000;
 const MAX_TRACKED_THREADS = 5_000;
+const TELEGRAM_WEB_HOSTS: readonly string[] = [
+  't.me',
+  'www.t.me',
+  'telegram.me',
+  'www.telegram.me',
+  'telegram.dog',
+];
 
 export interface TelegramUser {
   readonly id: number;
@@ -819,6 +826,11 @@ export function telegramExtension(
       return canonical === null ? null : siloItemId(canonical);
     },
 
+    expandLinkUrl(url: string, identity: SiloIdentity): string | null {
+      void identity;
+      return expandTelegramLinkUrl(url);
+    },
+
     classifyError(error: unknown): ErrorDisposition {
       if (!(error instanceof SiloError)) return 'transient';
       switch (error.status) {
@@ -946,7 +958,7 @@ export function canonicalizeTelegramUrl(url: string): string | null {
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
   const host = parsed.hostname.toLowerCase();
-  if (!['t.me', 'www.t.me', 'telegram.me', 'www.telegram.me', 'telegram.dog'].includes(host)) {
+  if (!TELEGRAM_WEB_HOSTS.includes(host)) {
     return null;
   }
   let segments: string[];
@@ -979,6 +991,55 @@ export function canonicalizeTelegramUrl(url: string): string | null {
     }
   }
   return null;
+}
+
+/**
+ * Read the destination of a Telegram Instant View link wrapper (ADR-0033).
+ * The wrapper is an absolute http(s) URL on one of Telegram's web hosts whose
+ * path is `/iv`, with a non-empty `url` query parameter naming an absolute
+ * http(s) destination. `rhash` and every other query parameter play no part,
+ * and exactly one layer is read: the trimmed decoded value is returned as is,
+ * with no network request and no recursive unwrapping.
+ */
+export function expandTelegramLinkUrl(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (!TELEGRAM_WEB_HOSTS.includes(parsed.hostname.toLowerCase())) return null;
+  if (!/^\/iv\/*$/.test(parsed.pathname)) return null;
+  // Read the raw query instead of `searchParams`: form decoding turns a literal
+  // `+` in the destination into a space, while the destination is percent
+  // encoded and must keep its own characters.
+  let raw: string | undefined;
+  const query = parsed.search.startsWith('?') ? parsed.search.slice(1) : parsed.search;
+  for (const pair of query.split('&')) {
+    const separator = pair.indexOf('=');
+    const name = separator === -1 ? pair : pair.slice(0, separator);
+    if (name !== 'url') continue;
+    raw = separator === -1 ? '' : pair.slice(separator + 1);
+    break;
+  }
+  if (raw === undefined) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  const destination = decoded.trim();
+  if (destination === '') return null;
+  let destinationUrl: URL;
+  try {
+    destinationUrl = new URL(destination);
+  } catch {
+    return null;
+  }
+  if (destinationUrl.protocol !== 'http:' && destinationUrl.protocol !== 'https:') return null;
+  return destination;
 }
 
 // -- update processing --------------------------------------------------------

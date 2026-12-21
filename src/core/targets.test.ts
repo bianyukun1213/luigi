@@ -94,6 +94,143 @@ test('the interaction subject comes first, whichever order the silo listed it in
   );
 });
 
+test('a link wrapper expands to its link destination before own-site matching', () => {
+  const wrapper = 'https://wrapper.example/go?to=https%3A%2F%2Fown.example%2Fposts%2F1';
+  const destination = 'https://own.example/posts/1?x=1#frag';
+  const targets = computeTargets([link(wrapper, 'reply-to')], OWN, {
+    expandLinkUrl: (url) => (url === wrapper ? `  ${destination}  ` : null),
+  });
+
+  assert.deepEqual(targets, [{ url: destination, role: 'reply-to' }]);
+});
+
+test('a resolver returning null leaves the published URL as the candidate', () => {
+  const targets = computeTargets([link('https://own.example/posts/1', 'reply-to')], OWN, {
+    expandLinkUrl: () => null,
+  });
+
+  assert.deepEqual(targets, [{ url: 'https://own.example/posts/1', role: 'reply-to' }]);
+});
+
+test('a resolver returning an empty or whitespace-only string yields no candidate instead of falling back', () => {
+  const published = 'https://own.example/posts/1';
+  for (const empty of ['', '   ', '\n\t']) {
+    assert.deepEqual(
+      computeTargets([link(published, 'reply-to')], OWN, {
+        expandLinkUrl: () => empty,
+      }),
+      [],
+      JSON.stringify(empty),
+    );
+  }
+
+  assert.deepEqual(
+    computeTargets([link(published, 'reply-to')], OWN, { expandLinkUrl: () => null }),
+    [{ url: published, role: 'reply-to' }],
+    'a null return still falls back to the published URL',
+  );
+});
+
+test('a wrapper whose destination is on a foreign site produces no target', () => {
+  const wrapper = 'https://wrapper.example/go?to=https%3A%2F%2Ffriend.example%2Fposts%2F1';
+  const targets = computeTargets([link(wrapper, 'reply-to')], OWN, {
+    expandLinkUrl: () => 'https://friend.example/posts/1',
+  });
+
+  assert.deepEqual(targets, []);
+});
+
+test('wrappers and a plain link to the same destination dedupe under the existing role priority', () => {
+  const destination = 'https://own.example/posts/1';
+  const wrapperA = 'https://wrapper.example/go?to=https%3A%2F%2Fown.example%2Fposts%2F1&variant=a';
+  const wrapperB = 'https://wrapper.example/go?to=https%3A%2F%2Fown.example%2Fposts%2F1&variant=b';
+  const expandLinkUrl = (url: string): string | null =>
+    url.startsWith('https://wrapper.example/go?') ? destination : null;
+
+  assert.deepEqual(
+    computeTargets(
+      [
+        link(wrapperA, 'mentioned'),
+        link(destination, 'quoted-post'),
+        link(wrapperB, 'reply-to'),
+      ],
+      OWN,
+      { expandLinkUrl },
+    ),
+    [{ url: destination, role: 'reply-to' }],
+  );
+});
+
+test('mapping triggers compare the raw silo-published URL under the existing canonicalizer', () => {
+  const wrapper = 'https://wrapper.example/go?to=https%3A%2F%2Fown.example%2Fposts%2F1';
+  const decoded = 'https://own.example/posts/1';
+  const copy = 'https://mirror.example/items/copy-1';
+  const mappings = [
+    {
+      siloCopyUrl: copy,
+      ownSiteUrl: 'https://own.example/mapped-from-copy',
+    },
+  ];
+  // The canonicalizer recognizes the wrapper spelling and its mirror spelling;
+  // it knows nothing about the decoded destination.
+  const canonicalizeSiloUrl = (url: string): string | null => {
+    if (url === wrapper || url === copy) return 'copy-1';
+    return null;
+  };
+
+  assert.deepEqual(
+    computeTargets([link(wrapper, 'reply-to')], OWN, {
+      mappings,
+      canonicalizeSiloUrl,
+      expandLinkUrl: (url) => (url === wrapper ? decoded : null),
+    }),
+    [
+      { url: 'https://own.example/mapped-from-copy', role: 'reply-to' },
+      { url: decoded, role: 'reply-to' },
+    ],
+  );
+
+  // A canonicalizer that only recognizes the decoded destination cannot make
+  // the mapping trigger from the raw wrapper link.
+  assert.deepEqual(
+    computeTargets([link(wrapper, 'reply-to')], OWN, {
+      mappings,
+      canonicalizeSiloUrl: (url) => (url === decoded ? 'copy-1' : url === copy ? 'copy-1' : null),
+      expandLinkUrl: (url) => (url === wrapper ? decoded : null),
+    }),
+    [{ url: decoded, role: 'reply-to' }],
+  );
+});
+
+test('a mapped target and a resolved direct target naming the same URL merge under role priority', () => {
+  const copy = 'https://social.example/@alice/copy-1';
+  const destination = 'https://own.example/posts/1';
+  const wrapper = 'https://wrapper.example/go?to=https%3A%2F%2Fown.example%2Fposts%2F1';
+  const mappings = [{ siloCopyUrl: copy, ownSiteUrl: destination }];
+  const expandLinkUrl = (url: string): string | null => (url === wrapper ? destination : null);
+
+  // The mapping is triggered by the silo permalink (reply-to) while the resolved
+  // direct candidate is only mentioned: the merged target keeps reply-to.
+  assert.deepEqual(
+    computeTargets([link(wrapper, 'mentioned')], OWN, {
+      siloPermalink: copy,
+      mappings,
+      expandLinkUrl,
+    }),
+    [{ url: destination, role: 'reply-to' }],
+  );
+
+  // A resolved direct reply-to outranks a mapped quoted-post.
+  assert.deepEqual(
+    computeTargets(
+      [link(wrapper, 'reply-to'), link(copy, 'quoted-post')],
+      OWN,
+      { mappings, expandLinkUrl },
+    ),
+    [{ url: destination, role: 'reply-to' }],
+  );
+});
+
 test('a mapping from the interaction silo permalink produces its own-site post as a target', () => {
   const targets = computeTargets([], OWN, {
     siloPermalink: 'https://social.example/@alice/copy-1',

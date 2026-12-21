@@ -49,6 +49,15 @@ export interface TargetOptions {
    * not recognize compare byte for byte instead.
    */
   readonly canonicalizeSiloUrl?: (url: string) => string | null;
+  /**
+   * The extension's link wrapper expansion for a silo-published URL. It returns
+   * the link destination (ADR-0033), or `null` when the URL is no wrapper. A
+   * missing resolver and a `null` or `undefined` return fall back to the
+   * published URL. Any returned string is the candidate, trimmed, so an empty
+   * or whitespace-only result yields no own-site target. Mapping triggers keep
+   * comparing the published URL itself.
+   */
+  readonly expandLinkUrl?: (url: string) => string | null;
 }
 
 /**
@@ -58,9 +67,14 @@ export interface TargetOptions {
  * or quoted-post). One entry per distinct URL, ordered so the interaction's
  * subject comes first.
  *
- * A URL is never rewritten here. It is stored and rendered exactly as the silo
- * gave it, so what a receiver is asked to verify is byte-identical to what the
- * silo published.
+ * A direct candidate is the link destination the extension expands a link
+ * wrapper to (ADR-0033), otherwise the URL as the silo published it. The
+ * destination is stripped of surrounding whitespace and otherwise kept byte for
+ * byte: it is stored and rendered exactly as computed, so what a receiver is
+ * asked to verify matches the target the source page links to. Stored links
+ * keep the published URL; expansion happens only here. Only an absent resolver
+ * or a `null`/`undefined` return falls back to the published URL; a returned
+ * string that trims empty is the candidate and therefore matches no own site.
  */
 export function computeTargets(
   links: readonly LinkRef[],
@@ -69,12 +83,15 @@ export function computeTargets(
 ): ComputedTarget[] {
   const directByUrl = new Map<string, ComputedTarget>();
   for (const link of links) {
-    if (!isOwnSiteUrl(link.url, ownSiteDomains)) {
+    const expanded = options.expandLinkUrl?.(link.url);
+    const candidate =
+      expanded === null || expanded === undefined ? link.url : expanded.trim();
+    if (!isOwnSiteUrl(candidate, ownSiteDomains)) {
       continue;
     }
-    const existing = directByUrl.get(link.url);
+    const existing = directByUrl.get(candidate);
     if (existing === undefined || ROLE_PRIORITY[link.role] < ROLE_PRIORITY[existing.role]) {
-      directByUrl.set(link.url, { url: link.url, role: link.role });
+      directByUrl.set(candidate, { url: candidate, role: link.role });
     }
   }
 

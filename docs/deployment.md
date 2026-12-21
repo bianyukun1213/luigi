@@ -1210,6 +1210,34 @@ extension. Channel post URLs are recognized in both
 syndication mapping can point either at the post's own-site link or at the
 channel post itself.
 
+For target computation, a Telegram Instant View link is a **link wrapper** on
+`t.me`, `www.t.me`, `telegram.me`, `www.telegram.me` or `telegram.dog` whose
+http(s) path is `/iv` (trailing slashes allowed) and whose query has a non-empty
+`url` parameter naming an absolute http(s) URL. The trimmed decoded value of
+`url` is the **link destination**; `rhash` is optional, other query parameters
+are ignored and the destination is kept exactly as decoded, including any query
+string or fragment. Resolution applies to every link candidate from message or
+caption `url` and `text_link` entities, in the comment body and in the links
+inherited from the subject channel post. The destination is matched against the
+configured own sites, so a plain own-site link and any number of Instant View
+links to the same post produce one target row under the existing role priority.
+A destination on another site produces no target. Wrong scheme, host or path, a
+missing, empty, relative or non-http(s) destination, `tg://` wrappers and
+malformed wrappers fall back to the published URL. The parser reads one layer
+only, with no network request, no redirects and no recursive unwrapping. The
+stored interaction and its content hash keep the published wrapper URL, and
+classification, edit detection, deduplication and re-poll behavior are
+unchanged. Startup recalculation resolves stored wrapper links the same way: a
+targetless interaction is promoted through the ordinary first-page path, an
+existing live page gains a missing target, and existing target rows, tombstones
+and delivery state keep their rules.
+
+Syndication mapping triggers still compare the raw silo-published reply-to and
+quoted-post URLs using `canonicalizeSiloUrl`; Instant View `url` and `rhash`
+parameters are never consulted for a mapping match. A mapped target and a
+resolved direct target naming the same own-site URL merge under the existing
+rules.
+
 Comments carry the commenter's first and last name, `@username`, and
 `https://t.me/<username>` profile link when Telegram supplies them; a
 `sender_chat` attribution uses the chat title, username, and the chat photo from

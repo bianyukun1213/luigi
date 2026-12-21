@@ -18,7 +18,7 @@ import {
   hasClass,
   hasElementWithClass,
 } from '../fixtures/html-dom.ts';
-import { ScriptedTransport, fields, one } from '../fixtures/test-doubles.ts';
+import { ScriptedTransport, fields, one, settle } from '../fixtures/test-doubles.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { stubFetch } from '../fixtures/test-doubles.ts';
@@ -1295,4 +1295,167 @@ test('an account-status read failure propagates before cursor save, writes no re
   assert.equal(retried.created, 1);
   assert.deepEqual(received, ['enabled']);
   assert.notEqual((await w.repo.getSiloAccount(w.account.id))?.cursor, cursorBefore);
+});
+
+test('recording an observation computes targets from the resolved link destination while storing the raw link and hash', async () => {
+  const wrapper = 'https://wrapper.example/go?to=https%3A%2F%2Fown.example%2Fposts%2F1';
+  const destination = 'https://own.example/posts/1?ref=wrapped#section';
+  const rawItem = item({
+    id: 'wrapped-comment',
+    classified: 'in-reply-to',
+    body: 'A comment carrying a wrapped link.',
+    links: [link(wrapper, 'reply-to')],
+  });
+  const transport = new ScriptedTransport();
+  const resolving = await walkthrough({
+    extension: fakeExtension({
+      id: 'fake',
+      items: [rawItem],
+      expandLinkUrl: (url) => (url === wrapper ? destination : null),
+    }),
+    transport,
+  });
+  const poll = await resolving.pipeline.recordPoll(resolving.account.id);
+  assert.equal(poll.created, 1);
+  assert.deepEqual(
+    poll.sourcePagesMinted.map((page) => page.opaqueId),
+    ['opaque-1'],
+  );
+
+  const interaction = await resolving.repo.findInteractionBySiloItem(
+    resolving.account.id,
+    'wrapped-comment',
+  );
+  assert.ok(interaction !== undefined);
+  assert.deepEqual(
+    interaction.links,
+    [link(wrapper, 'reply-to')],
+    'the stored link keeps the published wrapper URL',
+  );
+  const page = await resolving.repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(page !== undefined);
+  assert.deepEqual(
+    (await resolving.repo.listTargets(page.id)).map((target) => [
+      target.targetUrl,
+      target.state,
+      target.attempts,
+    ]),
+    [[destination, 'sent', 1]],
+  );
+  assert.deepEqual(
+    transport.requests.map((request) => [request.source, request.target]),
+    [[`${resolving.baseUrl}/i/${page.opaqueId}`, destination]],
+  );
+  const resolverCall = resolving.log.calls.find((call) => call.method === 'expandLinkUrl');
+  assert.deepEqual(
+    resolverCall?.values,
+    [wrapper, resolving.account.identity.accountId],
+    'the resolver receives the published URL and the account-bound identity',
+  );
+
+  const rendered = await resolving.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  const parsed = mf2(rendered.html, { baseUrl: rendered.sourceUrl });
+  assert.deepEqual(parsed.items[0]?.properties['in-reply-to'], [destination]);
+  assert.ok(
+    rendered.html.includes(`href="${destination}"`),
+    'the stored source page links to the decoded destination exactly',
+  );
+  assert.equal(rendered.html.includes(wrapper), false, 'the wrapper URL is not rendered as a target');
+  await settle();
+
+  // The same item recorded by an extension with no resolver stays raw and targetless.
+  const plain = await walkthrough({
+    extension: fakeExtension({ id: 'fake', items: [rawItem] }),
+  });
+  const plainPoll = await plain.pipeline.recordPoll(plain.account.id);
+  assert.deepEqual(plainPoll.sourcePagesMinted, []);
+  const plainInteraction = await plain.repo.findInteractionBySiloItem(
+    plain.account.id,
+    'wrapped-comment',
+  );
+  assert.ok(plainInteraction !== undefined);
+  assert.deepEqual(plainInteraction.links, [link(wrapper, 'reply-to')]);
+  assert.equal(
+    plainInteraction.contentHash,
+    interaction.contentHash,
+    'the content hash keeps using the raw normalized values',
+  );
+  assert.equal(
+    plain.log.calls.some((call) => call.method === 'expandLinkUrl'),
+    false,
+    'an extension without the optional method is never asked to expand',
+  );
+});
+
+test('a source page refresh resolves the edited stored wrapper link and adds the decoded target', async () => {
+  const wrapperOne = 'https://wrapper.example/go?to=https%3A%2F%2Fown.example%2Fposts%2F1';
+  const wrapperTwo = 'https://wrapper.example/go?to=https%3A%2F%2Fown.example%2Fposts%2F2';
+  const destinationOne = 'https://own.example/posts/1';
+  const destinationTwo = 'https://own.example/posts/2';
+  const transport = new ScriptedTransport();
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [
+      item({ id: 'reply-1', body: 'original', links: [link(wrapperOne, 'reply-to')] }),
+    ],
+    expandLinkUrl: (url) =>
+      url === wrapperOne ? destinationOne : url === wrapperTwo ? destinationTwo : null,
+  });
+  const w = await walkthrough({ extension, transport });
+  const poll = await w.pipeline.recordPoll(w.account.id);
+  const page = poll.sourcePagesMinted[0];
+  assert.ok(page !== undefined);
+  assert.deepEqual(
+    (await w.repo.listTargets(page.id)).map((target) => [
+      target.targetUrl,
+      target.state,
+      target.attempts,
+    ]),
+    [[destinationOne, 'sent', 1]],
+  );
+
+  extension.setItems([
+    item({
+      id: 'reply-1',
+      body: 'edited on the silo',
+      links: [link(wrapperTwo, 'reply-to')],
+    }),
+  ]);
+  const triggering = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(triggering !== undefined);
+  assert.ok(
+    triggering.html.includes(destinationOne),
+    'the triggering response is still the stored snapshot',
+  );
+  await settle();
+
+  const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1');
+  assert.ok(interaction !== undefined);
+  assert.deepEqual(
+    interaction.links,
+    [link(wrapperTwo, 'reply-to')],
+    'the refreshed record stores the raw edited wrapper link',
+  );
+  assert.deepEqual(
+    (await w.repo.listTargets(page.id)).map((target) => [
+      target.targetUrl,
+      target.state,
+      target.attempts,
+    ]),
+    [
+      [destinationOne, 'sent', 2],
+      [destinationTwo, 'sent', 1],
+    ],
+  );
+  assert.deepEqual(
+    transport.requests.slice(1).map((request) => request.target).sort(),
+    [destinationOne, destinationTwo].sort(),
+  );
+
+  const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(rendered.html.includes(`href="${destinationTwo}"`));
+  assert.equal(rendered.html.includes(destinationOne), false);
+  await settle();
 });
