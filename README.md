@@ -328,6 +328,14 @@ reference describes
 [syndication mappings](docs/deployment.md#syndication-mappings), and
 [discovery](docs/deployment.md#discovery).
 
+The admin UI and JSON API share one Fastify HTTP boundary. Unknown paths and
+unsupported methods answer the standard JSON `404` without an `Allow` header;
+every registered protected route authenticates before body parsing; failures
+use the standard `{statusCode, error, message}` envelope (with optional `code`
+and a `validation` array on schema failures); and JSON and URL-encoded form
+bodies share the 1,048,576-byte limit. See the
+[HTTP contract](docs/deployment.md#http-contract) for the full rules.
+
 `npm run demo` runs the whole journey offline against fake applications; use
 `npm run demo -- --keep-open` to inspect it in the browser. See
 [Local demonstration](docs/deployment.md#local-demonstration) and

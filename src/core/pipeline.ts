@@ -68,8 +68,8 @@ import type { OwnSiteDomains } from './own-sites.ts';
 import { ownSiteDomainsFrom } from './own-sites.ts';
 import { ExtensionRegistrationCoordinator } from './registrations.ts';
 import type { CoreServices } from './services.ts';
-import type { SourcePageView } from './source-page.ts';
-import { renderSourcePage, sourcePageEtag } from './source-page.ts';
+import type { SourcePageHtmlRenderer, SourcePageView } from './source-page.ts';
+import { sourcePageEtag, sourcePagePresentation } from './source-page.ts';
 import { SourcePageRefreshQueue } from './source-page-refresh-queue.ts';
 import type { SourcePageRefreshWork } from './source-page-refresh-queue.ts';
 import type { MappingPair } from './syndication-mappings.ts';
@@ -153,6 +153,8 @@ export interface PipelineOptions extends CoreServices {
   readonly credentialCipher: CredentialCipher;
   /** The origin `luigi` is served from, e.g. `https://luigi.example`. */
   readonly baseUrl: string;
+  /** The web layer's pure renderer for a completed source-page presentation. */
+  readonly sourcePageRenderer: SourcePageHtmlRenderer;
   /**
    * The domains the user configured as their own. Canonicalized once here; the
    * repository keeps no own-site records (ADR-0010).
@@ -230,6 +232,7 @@ export class Pipeline implements AuthorAvatarObserver {
   readonly #cipher: CredentialCipher;
   readonly #signal: AbortSignal;
   readonly #baseUrl: string;
+  readonly #sourcePageRenderer: SourcePageHtmlRenderer;
   readonly #ownSiteDomains: OwnSiteDomains;
   readonly #avatarStorage: AvatarUploader | undefined;
   readonly #onAvatarWork: (() => void) | undefined;
@@ -261,6 +264,7 @@ export class Pipeline implements AuthorAvatarObserver {
     this.#cipher = options.credentialCipher;
     this.#signal = options.signal ?? new AbortController().signal;
     this.#baseUrl = options.baseUrl;
+    this.#sourcePageRenderer = options.sourcePageRenderer;
     this.#ownSiteDomains = ownSiteDomainsFrom(options.ownSites);
     this.#avatarStorage = options.avatarStorage;
     this.#onAvatarWork = options.onAvatarWork;
@@ -1306,13 +1310,14 @@ export class Pipeline implements AuthorAvatarObserver {
       }).map((target) => target.url),
       state: page.state,
     };
-    const html = renderSourcePage(view);
+    const presentation = sourcePagePresentation(view);
+    const html = this.#sourcePageRenderer(presentation);
 
     return {
       opaqueId: page.opaqueId,
       sourceUrl,
-      state: page.state,
-      statusCode: page.state === 'tombstone' ? 410 : 200,
+      state: presentation.state,
+      statusCode: presentation.statusCode,
       contentType: HTML_CONTENT_TYPE,
       html,
       etag: sourcePageEtag(html),

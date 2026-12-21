@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { ADMIN_TOKEN_ENV, parseConfiguration } from '../config/configuration.ts';
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { Pipeline } from '../core/pipeline.ts';
@@ -114,6 +115,7 @@ async function seedAccount(dataDirectory: string): Promise<void> {
       baseUrl: 'https://public.example',
       ownSites: ['own.example'],
       credentialCipher: testCredentialCipher(),
+      sourcePageRenderer: renderSourcePageHtml,
       mintOpaqueId: countingIds('seed-page'),
       fetch: stubFetch(),
     });

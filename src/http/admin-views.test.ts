@@ -14,6 +14,16 @@ import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension } from '../fixtures/fake-extension.ts';
 import { adminEnvironment, item, link, testCredentialCipher, walkthrough } from '../fixtures/harness.ts';
 import type { Walkthrough } from '../fixtures/harness.ts';
+import type { HtmlElement } from '../fixtures/html-dom.ts';
+import {
+  attributeOf,
+  descendantElements,
+  elementsOf,
+  elementsOfTag,
+  elementsWithClass,
+  hasClass,
+  textOf,
+} from '../fixtures/html-dom.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 import { startService } from '../service/service.ts';
@@ -94,10 +104,11 @@ async function viewHtml(base: string, path: string, cookie: string): Promise<str
 }
 
 function listedOwnSites(html: string): string[] {
-  const list = /<ul class="own-sites">([\s\S]*?)<\/ul>/.exec(html);
-  assert.ok(list !== null, 'the own-sites list is present');
-  const body = list[1] ?? '';
-  return [...body.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((entry) => entry[1] ?? '');
+  const lists = elementsWithClass(html, 'own-sites');
+  assert.equal(lists.length, 1, 'the own-sites list is present');
+  return descendantElements(lists[0] as NonNullable<(typeof lists)[number]>)
+    .filter((element) => element.tagName === 'li')
+    .map((element) => textOf(element));
 }
 
 interface TabLink {
@@ -108,20 +119,18 @@ interface TabLink {
 }
 
 function tabLinks(html: string): TabLink[] {
-  const nav = /<nav\b[^>]*aria-label="Admin views"[^>]*>([\s\S]*?)<\/nav>/.exec(html);
-  assert.ok(nav !== null, 'the shared admin tab header is present');
-  const links: TabLink[] = [];
-  for (const match of (nav[1] ?? '').matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)) {
-    const attrs = match[1] ?? '';
-    const classes = (/\bclass="([^"]*)"/.exec(attrs)?.[1] ?? '').split(/\s+/);
-    links.push({
-      label: (match[2] ?? '').replace(/<[^>]*>/g, '').trim(),
-      href: /\bhref="([^"]*)"/.exec(attrs)?.[1] ?? '',
-      current: /\baria-current="page"/.test(attrs),
-      visuallyActive: classes.includes('active'),
-    });
-  }
-  return links;
+  const nav = elementsOf(html).find(
+    (element) => element.tagName === 'nav' && attributeOf(element, 'aria-label') === 'Admin views',
+  );
+  assert.ok(nav !== undefined, 'the shared admin tab header is present');
+  return descendantElements(nav)
+    .filter((element) => element.tagName === 'a')
+    .map((element) => ({
+      label: textOf(element).replace(/\s+/g, ' ').trim(),
+      href: attributeOf(element, 'href') ?? '',
+      current: attributeOf(element, 'aria-current') === 'page',
+      visuallyActive: hasClass(element, 'active'),
+    }));
 }
 
 /** Assert the shared tab header's order, links, and the one active tab. */
@@ -186,8 +195,11 @@ test('the landing page is the Accounts tab and carries no interaction, examined,
   await w.repo.recordDiscoveryRun(discoveryAt);
 
   const landing = await viewHtml(base, '/admin', cookie);
-  assert.match(landing, /<h1>Silo accounts<\/h1>/);
-  assert.ok(landing.includes('data-account-id'), 'the silo accounts table is rendered');
+  assert.deepEqual(
+    elementsOfTag(landing, 'h1').map((element) => textOf(element)),
+    ['Silo accounts'],
+  );
+  assert.ok(elementsWithClass(landing, 'account').length > 0, 'the silo accounts table is rendered');
   assert.ok(landing.includes('@alice@fake.example'), 'the account identity is rendered');
   assert.equal(landing.includes('data-interaction-id'), false, 'no interaction rows on the landing page');
   assert.equal(
@@ -223,11 +235,17 @@ test('Interactions keeps the interaction list and examined window, Mappings keep
   const cookie = await enterAdmin(base);
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
   assert.ok(interaction !== undefined);
-  await w.repo.upsertSyndicationMapping({
+  const storedMapping = await w.repo.upsertSyndicationMapping({
     siloCopyUrl: 'https://fake.example/@bob/1',
     ownSiteUrl: 'https://own.example/post/1',
     manual: true,
   });
+  await w.repo.upsertSyndicationMapping({
+    siloCopyUrl: 'https://fake.example/@bob/inactive',
+    ownSiteUrl: 'https://own.example/post/inactive',
+    discovered: true,
+  });
+  await w.repo.syncDiscoveredSyndicationMappings('https://own.example/post/inactive', []);
   const discoveryAt = new Date('2026-02-03T04:05:06.000Z');
   await w.repo.recordDiscoveryRun(discoveryAt);
 
@@ -237,28 +255,81 @@ test('Interactions keeps the interaction list and examined window, Mappings keep
     interactions.includes(`href="/admin/interactions/${interaction.id}"`),
     'the interaction list links to the detail view',
   );
-  assert.match(interactions, /<h2>Examined without a Webmention<\/h2>/);
+  assert.ok(
+    elementsOfTag(interactions, 'h2').some(
+      (heading) => textOf(heading).trim() === 'Examined without a Webmention',
+    ),
+    'the examined window has its heading',
+  );
   assert.ok(interactions.includes('private-1'), 'the examined window is rendered');
   assert.equal(interactions.includes('mappings-summary'), false, 'no mappings summary on Interactions');
   assert.equal(interactions.includes('Last discovery run'), false);
 
   const detail = await viewHtml(base, `/admin/interactions/${interaction.id}`, cookie);
-  assert.match(detail, /<h1>Interaction /);
+  assert.ok(
+    elementsOfTag(detail, 'h1').some((heading) => textOf(heading).startsWith('Interaction ')),
+  );
   assert.ok(detail.includes('like-1'));
   assert.ok(
-    detail.includes('<dt>Silo permalink</dt><dd><code>https://fake.example/@bob/1</code></dd>'),
+    elementsOfTag(detail, 'dt').some((term) => textOf(term).trim() === 'Silo permalink'),
+    'the interaction detail labels the silo address as Silo permalink',
+  );
+  assert.ok(
+    elementsOfTag(detail, 'code').some(
+      (code) => textOf(code).trim() === 'https://fake.example/@bob/1',
+    ),
     'the interaction detail labels the silo address as Silo permalink',
   );
   assert.equal(detail.includes('Silo URL'), false);
 
   const mappings = await viewHtml(base, '/admin/mappings', cookie);
-  assert.ok(mappings.includes('data-mapping-id'), 'the mapping rows are rendered');
-  assert.ok(mappings.includes('https://own.example/post/1'));
-  assert.ok(mappings.includes('https://fake.example/@bob/1'));
-  assert.match(mappings, /class="mapping-count">1</);
-  assert.match(mappings, /class="active-mapping-count">1</);
-  assert.match(mappings, /Last discovery run:/);
-  assert.ok(mappings.includes(discoveryAt.toISOString()), 'the last discovery time');
+  assertTabHeader(mappings, 'Mappings');
+  const cellTextOf = (row: HtmlElement, className: string): string => {
+    const cell = descendantElements(row).find((element) => hasClass(element, className));
+    assert.ok(cell !== undefined, `the mapping row has a ${className} cell`);
+    return textOf(cell).trim();
+  };
+  const mappingRows = elementsWithClass(mappings, 'mapping');
+  assert.equal(mappingRows.length, 2, 'both stored mappings are rendered');
+  const manualRow = mappingRows.find(
+    (row) => attributeOf(row, 'data-mapping-id') === storedMapping.id,
+  );
+  assert.ok(manualRow !== undefined, 'the manual mapping row carries its stored id');
+  assert.equal(attributeOf(manualRow, 'data-active'), 'true');
+  assert.equal(cellTextOf(manualRow, 'own-site-url'), 'https://own.example/post/1');
+  assert.equal(cellTextOf(manualRow, 'silo-copy-url'), 'https://fake.example/@bob/1');
+  assert.equal(cellTextOf(manualRow, 'mapping-state').toLowerCase(), 'active');
+  assert.equal(cellTextOf(manualRow, 'manual-claim').toLowerCase(), 'yes');
+  assert.equal(cellTextOf(manualRow, 'discovered-claim').toLowerCase(), 'no');
+  const updated = descendantElements(manualRow).find((element) => element.tagName === 'time');
+  assert.ok(updated !== undefined, 'the mapping update time is rendered as time');
+  assert.equal(attributeOf(updated, 'datetime'), storedMapping.updatedAt.toISOString());
+  assert.equal(textOf(updated), storedMapping.updatedAt.toISOString());
+
+  const inactiveRow = mappingRows.find(
+    (row) => cellTextOf(row, 'own-site-url') === 'https://own.example/post/inactive',
+  );
+  assert.ok(inactiveRow !== undefined, 'the inactive mapping row is rendered');
+  assert.equal(attributeOf(inactiveRow, 'data-active'), 'false');
+  assert.equal(cellTextOf(inactiveRow, 'silo-copy-url'), 'https://fake.example/@bob/inactive');
+  assert.equal(cellTextOf(inactiveRow, 'mapping-state').toLowerCase(), 'inactive');
+  assert.equal(cellTextOf(inactiveRow, 'manual-claim').toLowerCase(), 'no');
+  assert.equal(cellTextOf(inactiveRow, 'discovered-claim').toLowerCase(), 'no');
+
+  const summary = elementsWithClass(mappings, 'mappings-summary')[0];
+  assert.ok(summary !== undefined, 'the mappings summary is rendered');
+  const summaryText = textOf(summary).replace(/\s+/g, ' ').trim();
+  assert.match(summaryText, /Mappings: 2 total, 1 active\./);
+  assert.match(summaryText, /Last discovery run:/);
+  const discoveryTime = descendantElements(summary).find((element) => element.tagName === 'time');
+  assert.ok(discoveryTime !== undefined, 'the last discovery time is rendered as time');
+  assert.equal(attributeOf(discoveryTime, 'datetime'), discoveryAt.toISOString());
+  assert.equal(textOf(discoveryTime), discoveryAt.toISOString());
+  assert.equal(textOf(elementsWithClass(mappings, 'mapping-count')[0] as HtmlElement).trim(), '2');
+  assert.equal(
+    textOf(elementsWithClass(mappings, 'active-mapping-count')[0] as HtmlElement).trim(),
+    '1',
+  );
   assert.equal(mappings.includes('data-interaction-id'), false, 'no interaction rows on Mappings');
   assert.equal(mappings.includes('Examined without a Webmention'), false, 'no examined window on Mappings');
 });
@@ -347,33 +418,46 @@ test('rendered admin pages contain the token in no link, form action, or script 
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
   assert.ok(interaction !== undefined);
   const readOnlyPages = [
-    '/admin',
     '/admin/own-sites',
     '/admin/mappings',
     '/admin/interactions',
     '/admin/interactions?scope=all',
     '/admin/tasks',
   ];
-  const pages = [...readOnlyPages, `/admin/interactions/${encodeURIComponent(interaction.id)}`];
+  const pages = [
+    ...readOnlyPages,
+    '/admin',
+    `/admin/interactions/${encodeURIComponent(interaction.id)}`,
+  ];
   const sharedScripts = new Set<string>();
 
   for (const path of pages) {
     const html = await viewHtml(base, path, cookie);
-    assert.match(html, /^<!doctype html><html lang="en">/i, `${path} is English HTML`);
-    const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.equal(
+      elementsOfTag(html, 'html')[0]?.attrs.find((attr) => attr.name === 'lang')?.value,
+      'en',
+      `${path} is English HTML`,
+    );
+    const scripts = elementsOfTag(html, 'script');
     assert.equal(scripts.length, 1, `${path} carries only the shared inline script`);
-    assert.equal(/<script\b[^>]*\bsrc=/i.test(html), false, `${path} loads no external script`);
-    const script = scripts[0]?.[1] ?? '';
+    assert.equal(
+      scripts.every((element) => attributeOf(element, 'src') === undefined),
+      true,
+      `${path} loads no external script`,
+    );
+    const script = textOf(scripts[0] as NonNullable<(typeof scripts)[number]>);
     assert.match(script, /Intl\.DateTimeFormat/, `${path} formats times in the browser`);
     assert.equal(script.includes(ADMIN_TOKEN), false, `${path} keeps the token out of the script`);
     sharedScripts.add(script);
     assert.equal(html.includes(ADMIN_TOKEN), false, `${path} does not embed the token`);
     if (readOnlyPages.includes(path)) {
-      assert.equal(
-        /<form\b|<input\b|<button\b|<textarea\b|<select\b/i.test(html),
-        false,
-        `${path} offers no edit control or mutating form`,
-      );
+      for (const tag of ['form', 'input', 'button', 'textarea', 'select']) {
+        assert.equal(
+          elementsOfTag(html, tag).length,
+          0,
+          `${path} offers no edit control or mutating ${tag}`,
+        );
+      }
     }
     for (const attribute of html.matchAll(/\b(?:href|action)\s*=\s*"([^"]*)"/gi)) {
       const value = attribute[1] ?? '';
@@ -388,6 +472,24 @@ test('rendered admin pages contain the token in no link, form action, or script 
     }
   }
   assert.equal(sharedScripts.size, 1, 'every admin page serves the same shared script');
+
+  const accountsHtml = await viewHtml(base, '/admin', cookie);
+  const accountsForms = elementsOfTag(accountsHtml, 'form');
+  assert.ok(accountsForms.length >= 2, 'the accounts page offers connect and disconnect forms');
+  for (const form of accountsForms) {
+    assert.equal(attributeOf(form, 'method')?.toLowerCase(), 'post');
+    const action = attributeOf(form, 'action') ?? '';
+    assert.equal(action.startsWith('/admin/api/'), true, `accounts form action: ${action}`);
+  }
+  assert.equal(
+    accountsForms.some(
+      (form) =>
+        attributeOf(form, 'action') ===
+        `/admin/api/accounts/${encodeURIComponent(w.account.id)}/disconnect`,
+    ),
+    true,
+    'the connected account carries its disconnect form',
+  );
 });
 
 test('the account list shows each account with extension, identity, last successful poll, last delivery, and current interval', async (t) => {

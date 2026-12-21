@@ -1,0 +1,20 @@
+<% layout('layout') %>
+<h1>Interactions and deliveries</h1>
+<p class="intro">Read-only view of what <code>luigi</code> examined and delivered. Open an interaction to see each target and resend a failed or errored delivery, or re-send a sent one whose receiver failed verification.</p>
+<nav class="interaction-scope" aria-label="Interaction scope"><% for (const link of it.scopeLinks) { %><a class="filter<%= link.current ? ' active' : '' %>"<% if (link.current) { %> aria-current="page"<% } %> href="<%= link.href %>"><%= link.label %></a> <% } %></nav>
+<table class="interactions">
+<thead><tr><th>Interaction</th><th>Author</th><th>Account</th><th>Targets</th><th>Outcome</th></tr></thead>
+<tbody>
+<% if (it.interactions.length === 0) { %><tr><td colspan="5"><%= it.emptyMessage %></td></tr>
+<% } else { %><% for (const row of it.interactions) { %><tr class="interaction" data-interaction-id="<%= row.id %>"><td class="interaction"><a href="<%= row.href %>"><code><%= row.type %></code></a><div class="body"><%= row.excerpt %></div><code class="silo-item-id"><%= row.siloItemId %></code></td><td class="author"><span class="author"><%= row.authorIdentity %></span></td><td class="account"><% if (row.account.unknown) { %><span class="never">unknown account</span><% } else { %><% if (row.account.extensionName !== undefined) { %><%= row.account.extensionName %> <% } %><code><%= row.account.extensionId ?? '' %></code><% if (row.account.identity !== undefined) { %><br><% if (row.account.identity.displayName !== undefined) { %><%= row.account.identity.displayName %> <% } %><code><%= row.account.identity.accountId %></code><% } %><% } %></td><td class="targets"><% if (row.targets.length === 0) { %><span class="never"><%= row.gone ? 'gone' : 'no targets' %></span><% } else { %><% for (let index = 0; index < row.targets.length; index += 1) { %><% if (index > 0) { %><br><% } %><span class="delivery-state"><%= row.targets[index].state %></span><% if (row.targets[index].reasonCode !== undefined) { %> <code class="reason-code"><%= row.targets[index].reasonCode %></code><% } %><% } %><% } %></td><td class="outcome"><% if (row.targets.length === 0) { %><% if (row.gone) { %><span class="gone-state"><%= it.goneExplanation %></span><% } else { %><span class="no-webmention"><%= it.noTargetsExplanation %></span><% } %><% } else { %><span class="target-count"><%= row.targets.length %> target<%= row.targets.length === 1 ? '' : 's' %></span><% } %></td></tr>
+<% } %><% } %></tbody>
+</table>
+<h2>Examined without a Webmention</h2>
+<p class="intro">A recent, process-local window of interactions <code>luigi</code> examined that produced no Webmention. They have no stored interaction record; this window keeps the latest 200 explanations in memory and is cleared on restart.</p>
+<table class="examined">
+<thead><tr><th>Classification</th><th>Item</th><th>Author</th><th>Reason</th><th>Account</th></tr></thead>
+<tbody>
+<% if (it.examined.length === 0) { %><tr><td colspan="5">No examined items were refused or dropped.</td></tr>
+<% } else { %><% for (const row of it.examined) { %><tr class="examined-item" data-silo-item-id="<%= row.siloItemId %>"><td class="kind"><code><%= row.type %></code></td><td class="item"><code><%= row.siloItemId %></code><% if (row.excerpt !== undefined) { %><div class="body"><%= row.excerpt %></div><% } %></td><td class="author"><% if (row.authorIdentity === undefined) { %><span class="never">unknown</span><% } else { %><%= row.authorIdentity %><% } %></td><td class="reason"><%= row.reason %></td><td class="account"><% if (row.account.unknown) { %><span class="never">unknown account</span><% } else { %><%= row.account.extensionName %><% if (row.account.identity !== undefined) { %><br><% if (row.account.identity.displayName !== undefined) { %><%= row.account.identity.displayName %> <% } %><code><%= row.account.identity.accountId %></code><% } %><% } %></td></tr>
+<% } %><% } %></tbody>
+</table>

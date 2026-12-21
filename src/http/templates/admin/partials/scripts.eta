@@ -1,0 +1,20 @@
+<script>(() => {
+  const format = new Intl.DateTimeFormat(navigator.language, { dateStyle: 'medium', timeStyle: 'medium' });
+  for (const element of document.querySelectorAll('time[datetime]')) {
+    const iso = element.getAttribute('datetime');
+    if (iso === null) continue;
+    const instant = new Date(iso);
+    if (Number.isNaN(instant.getTime())) continue;
+    element.title = iso;
+    element.textContent = format.format(instant);
+  }
+  const refresh = typeof document.querySelector === 'function'
+    ? document.querySelector('meta[http-equiv=refresh]')
+    : null;
+  if (refresh != null && typeof setTimeout === 'function' && typeof location !== 'undefined') {
+    const seconds = Number(refresh.getAttribute('content'));
+    if (Number.isFinite(seconds) && seconds > 0) {
+      setTimeout(() => location.reload(), seconds * 1000);
+    }
+  }
+})();</script>

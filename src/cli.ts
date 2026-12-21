@@ -419,12 +419,12 @@ class AdminClient {
       payload = undefined;
     }
     if (!response.ok) {
+      // Fastify's standard error envelope carries the public explanation in
+      // `message`; any other failure body falls back to the HTTP status.
       const message =
-        isRecord(payload) && typeof payload['error'] === 'string'
-          ? payload['error']
-          : text.trim() !== ''
-            ? text.trim()
-            : `HTTP ${response.status}`;
+        isRecord(payload) && typeof payload['message'] === 'string'
+          ? payload['message']
+          : `HTTP ${response.status}`;
       throw new AdminHttpError(response.status, message);
     }
     return payload;

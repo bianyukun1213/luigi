@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { mf2 } from 'microformats-parser';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { SiloError, siloItemId } from '../extension/interface.ts';
 import {
   elementsOfTag,
@@ -1024,6 +1025,7 @@ async function mastodonPipelineHarness(
     registry,
     transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
@@ -1193,6 +1195,7 @@ test('a malformed Mastodon status HTML fragment still polls, normalizes and deli
     registry,
     transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
@@ -1567,6 +1570,7 @@ test('Mastodon interactions reach the own site through the pipeline: a like, a b
     registry,
     transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
@@ -1691,6 +1695,7 @@ test('Mastodon admits public self-reply, self-favourite and self-boost as ordina
     registry,
     transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
@@ -1824,6 +1829,7 @@ test('after a Mastodon username change the same reply, favourite and boost keep 
     registry,
     transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
@@ -1972,6 +1978,7 @@ test('Mastodon self-interactions stay admitted with the stable identity after th
     registry,
     transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
@@ -2263,6 +2270,7 @@ test('a Mastodon blocklist entry under the stable identity and account scope sti
     registry,
     transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
@@ -2327,6 +2335,7 @@ test('a revoked Mastodon credential disables the account, a rate limit lengthens
     registry,
     transport,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,
@@ -2612,6 +2621,7 @@ test('a Mastodon poll stores and escapes reply, favourite and boost text profile
     registry,
     transport: new ScriptedTransport(),
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: 'https://luigi.example',
     ownSites: ['own.example'],
     clock,

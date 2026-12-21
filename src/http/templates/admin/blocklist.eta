@@ -1,0 +1,28 @@
+<% layout('layout') %>
+<h1>Account blocklist</h1>
+<p class="intro">The account blocklist is empty by default, which gives the default allow-all: every public interaction is allowed unless its author is listed for the interaction's channel scope or in an extension-wide entry for the interaction's extension. Matching is exact and case-sensitive against the canonical author identity. The extension-wide scope <code><%= it.examples.extensionWide %></code> (native channel key <code>*</code>) is accepted only where the extension declares extension-wide blocklist support; it covers every channel of that extension, while each per-channel entry stays independent. The connected account's own author identity is an ordinary entry: add it or remove it with the same forms to suppress or admit your own new interactions. Entries apply only to newly observed interactions; existing interactions, source pages, targets, and deliveries stay untouched. Blocked observations appear in the examined-without-a-Webmention window on the <a href="<%= it.interactionsHref %>">Interactions</a> tab.</p>
+<% if (it.notice !== undefined) { %><p class="notice notice-<%= it.notice.kind %>" role="status"><%= it.notice.text %></p><% } %>
+<% if (it.error !== undefined) { %><p class="error" role="alert"><%= it.error %></p><% } %>
+<h2>Filter by channel scope</h2>
+<nav class="blocklist-filters" aria-label="Blocklist scope filters"><% for (const link of it.filterLinks) { %><a class="filter<% if (link.active) { %> active<% } %>"<% if (link.active) { %> aria-current="page"<% } %> href="<%= link.href %>"><%= link.label %></a> <% } %></nav>
+<% if (it.filter === undefined) { %><p class="active-filter">Showing all blocklist entries.</p><% } else { %><p class="active-filter">Showing entries for channel scope <code><%= it.filter %></code>.</p><% } %>
+<table class="blocklist">
+<thead><tr><th>Channel scope</th><th>Author identity</th><th>Created</th><th>Remove</th></tr></thead>
+<tbody>
+<% if (it.rows.length === 0) { %><% if (it.filter === undefined) { %><tr class="blocklist-empty"><td colspan="4">The blocklist is empty. Every public interaction is allowed by default.</td></tr><% } else { %><tr class="blocklist-filtered-empty"><td colspan="4">No blocklist entries match channel scope <code><%= it.filter %></code>. Choose All to see every stored entry.</td></tr><% } %><% } %>
+<% for (const row of it.rows) { %><tr class="blocklist-entry">
+<td class="scope"><code class="blocklist-scope"><%= row.scope %></code></td>
+<td class="author"><code class="blocklist-author"><%= row.authorIdentity %></code></td>
+<td class="created"><%~ include('partials/timestamp', { timestamp: row.createdAt }) %></td>
+<td class="remove"><form class="remove-entry" method="post" action="<%= it.removeAction %>"><input type="hidden" name="scope" value="<%= row.scope %>"><input type="hidden" name="authorIdentity" value="<%= row.authorIdentity %>"><button type="submit">Remove</button></form></td>
+</tr><% } %>
+</tbody>
+</table>
+<h2>Add an entry</h2>
+<form class="add-entry" method="post" action="<%= it.addAction %>">
+<% if (it.filter !== undefined) { %><input type="hidden" name="filter" value="<%= it.filter %>"><% } %>
+<p><label for="blocklist-scope">Channel scope</label><br><input id="blocklist-scope" name="scope" type="text" list="blocklist-scopes" placeholder="<%= it.examples.scope %>" value="<%= it.submittedScope %>" size="40"></p>
+<datalist id="blocklist-scopes"><% for (const scope of it.scopes) { %><option value="<%= scope %>"></option><% } %></datalist>
+<p><label for="blocklist-author">Author identity</label><br><input id="blocklist-author" name="authorIdentity" type="text" placeholder="<%= it.examples.author %>" value="<%= it.submittedAuthorIdentity %>" size="40"></p>
+<p><button type="submit">Add entry</button></p>
+</form>

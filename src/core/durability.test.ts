@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import type { Clock } from './clock.ts';
 import { Pipeline } from './pipeline.ts';
 import { defaultDeliveryBackoff } from '../delivery/delivery.ts';
@@ -136,6 +137,7 @@ async function boot(repo: Repository, clock: Clock, options: BootOptions = {}): 
     mintOpaqueId: countingIds('opaque'),
     fetch: stubFetch(),
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
   });
 
   if (options.seed !== undefined) {

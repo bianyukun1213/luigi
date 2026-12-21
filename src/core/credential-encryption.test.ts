@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import type { CredentialCipher } from './credential-cipher.ts';
 import {
   CREDENTIAL_REENTRY_REASON,
@@ -69,6 +70,7 @@ function pipelineFor(
     mintOpaqueId: countingIds('opaque'),
     fetch: stubFetch(),
     credentialCipher: cipher,
+    sourcePageRenderer: renderSourcePageHtml,
   });
 }
 

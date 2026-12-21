@@ -1,12 +1,15 @@
-import { createServer } from 'node:http';
-import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+
+import type { FastifyInstance } from 'fastify';
 
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import { normalizeBasePath } from '../core/opaque-id.ts';
-import type { RenderedSourcePage } from '../core/pipeline.ts';
 import type { AdminSurface } from './admin.ts';
+import type { SourcePageRenderer } from './app.ts';
+import { buildHttpApp } from './app.ts';
+
+export type { SourcePageRenderer } from './app.ts';
 
 /**
  * The one HTTP listener (ADR-0007, ADR-0012).
@@ -14,12 +17,9 @@ import type { AdminSurface } from './admin.ts';
  * `/i/<opaqueId>` and, when a public base path is configured, its prefixed
  * equivalent are fetchable with no token because a Webmention receiver fetches
  * them to verify a mention. The token-guarded admin surface lives on this same
- * listener under `<basePath>/admin`. The listener binds the configured address.
+ * listener under `<basePath>/admin`. The adapter keeps the existing start,
+ * bound-address and idempotent close interface; Fastify owns the application.
  */
-
-export interface SourcePageRenderer {
-  renderSourcePage(opaqueId: string): Promise<RenderedSourcePage | undefined>;
-}
 
 export interface HttpServerOptions {
   readonly pipeline: SourcePageRenderer;
@@ -50,7 +50,7 @@ export class LuigiHttpServer {
   readonly #logger: Logger;
   readonly #admin: AdminSurface | undefined;
   readonly #basePath: string;
-  #server: Server | undefined;
+  #app: FastifyInstance | undefined;
   #bound: BoundAddress | undefined;
 
   constructor(options: HttpServerOptions) {
@@ -62,191 +62,55 @@ export class LuigiHttpServer {
     this.#basePath = normalizeBasePath(options.basePath);
   }
 
-  /** Bind the configured address and begin accepting requests. */
+  /**
+   * Bind the configured address and begin accepting requests. A running
+   * listener keeps its address; a start while the listener is still starting is
+   * refused. A failed bind leaves no listener behind, so a later start may try
+   * again.
+   */
   async start(): Promise<BoundAddress> {
-    if (this.#server !== undefined) {
+    if (this.#app !== undefined) {
       if (this.#bound === undefined) {
         throw new Error('the HTTP listener is already starting');
       }
       return this.#bound;
     }
 
-    const server = createServer((request, response) => {
-      void this.#handle(request, response).catch((error: unknown) => {
-        this.#logger.error('http request failed', { error: String(error) });
-        if (!response.headersSent) {
-          response.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
-        }
-        response.end('internal server error');
-      });
+    // Fastify instances cannot reopen after close, so each start owns a fresh
+    // application built through the one construction boundary.
+    const app = buildHttpApp({
+      pipeline: this.#pipeline,
+      logger: this.#logger,
+      ...(this.#admin === undefined ? {} : { admin: this.#admin }),
+      basePath: this.#basePath,
     });
-    this.#server = server;
+    this.#app = app;
 
     try {
-      await new Promise<void>((resolve, reject) => {
-        const onError = (error: Error): void => {
-          server.off('listening', onListening);
-          reject(error);
-        };
-        const onListening = (): void => {
-          server.off('error', onError);
-          resolve();
-        };
-        server.once('error', onError);
-        server.once('listening', onListening);
-        server.listen(this.#port, this.#host);
-      });
+      await app.listen({ host: this.#host, port: this.#port });
     } catch (error) {
-      this.#server = undefined;
+      this.#app = undefined;
+      this.#bound = undefined;
       try {
-        server.close();
+        await app.close();
       } catch {
-        // The bind failed, so there is nothing to close.
+        // The bind failed, so there is nothing left to close.
       }
       throw error;
     }
 
-    server.on('error', (error) => {
-      this.#logger.error('http listener error', { error: String(error) });
-    });
-
-    const address = server.address() as AddressInfo;
+    const address = app.server.address() as AddressInfo;
     this.#bound = { host: address.address, port: address.port };
     return this.#bound;
   }
 
   /** Stop accepting connections and close the listener. Idempotent. */
   async close(): Promise<void> {
-    const server = this.#server;
-    this.#server = undefined;
+    const app = this.#app;
+    this.#app = undefined;
     this.#bound = undefined;
-    if (server === undefined) return;
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-    });
+    if (app === undefined) return;
+    app.server.closeAllConnections();
+    await app.close();
   }
-
-  // -- routing -----------------------------------------------------------------
-
-  async #handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const method = request.method ?? 'GET';
-    const pathname = requestPath(request.url);
-    if (this.#admin !== undefined && (await this.#admin.handle(request, response))) {
-      return;
-    }
-    const sourcePathname = this.#sourcePathname(pathname);
-    const match = /^\/i\/([^/]+)$/.exec(sourcePathname);
-
-    if (match === null) {
-      // Anything this listener does not know is simply not found.
-      sendText(response, method, 404, 'not found');
-      return;
-    }
-
-    if (method !== 'GET' && method !== 'HEAD') {
-      response.setHeader('allow', 'GET, HEAD');
-      sendText(response, method, 405, 'method not allowed');
-      return;
-    }
-
-    let opaqueId: string;
-    try {
-      opaqueId = decodeURIComponent(match[1] ?? '');
-    } catch {
-      sendText(response, method, 404, 'not found');
-      return;
-    }
-    if (opaqueId === '' || opaqueId.includes('/')) {
-      sendText(response, method, 404, 'not found');
-      return;
-    }
-
-    const page = await this.#pipeline.renderSourcePage(opaqueId);
-    if (page === undefined) {
-      sendText(response, method, 404, 'not found');
-      return;
-    }
-
-    // A tombstone still has a permanent URL; it reports the subject is gone
-    // rather than becoming a 404 (ticket 07). A live page and a tombstone both
-    // carry a validator over their exact bytes, and a matching If-None-Match
-    // answers 304 without a body.
-    const validators: Record<string, string> = { etag: page.etag };
-    if (ifNoneMatchMatches(request.headers['if-none-match'], page.etag)) {
-      response.writeHead(304, {
-        ...validators,
-        'cache-control': 'no-cache',
-      });
-      response.end();
-      return;
-    }
-
-    sendBody(response, method, page.statusCode, page.contentType, page.html, {
-      ...validators,
-      'cache-control': 'no-cache',
-    });
-  }
-
-  #sourcePathname(pathname: string): string {
-    if (this.#basePath !== '' && pathname.startsWith(`${this.#basePath}/`)) {
-      return pathname.slice(this.#basePath.length);
-    }
-    return pathname;
-  }
-}
-
-function ifNoneMatchMatches(
-  header: string | string[] | undefined,
-  etag: string,
-): boolean {
-  if (header === undefined) return false;
-  const value = Array.isArray(header) ? header.join(',') : header;
-  const ours = opaqueTag(etag);
-  for (const candidate of value.split(',')) {
-    const tag = candidate.trim();
-    if (tag === '*') return true;
-    if (opaqueTag(tag) === ours) return true;
-  }
-  return false;
-}
-
-/** Weak comparison: a W/ prefix is ignored for If-None-Match on GET and HEAD. */
-function opaqueTag(tag: string): string {
-  const trimmed = tag.trim();
-  return trimmed.startsWith('W/') ? trimmed.slice(2) : trimmed;
-}
-
-function requestPath(url: string | undefined): string {
-  try {
-    return new URL(url ?? '/', 'http://localhost').pathname;
-  } catch {
-    return '/';
-  }
-}
-
-function sendText(
-  response: ServerResponse,
-  method: string,
-  status: number,
-  text: string,
-): void {
-  sendBody(response, method, status, 'text/plain; charset=utf-8', text);
-}
-
-function sendBody(
-  response: ServerResponse,
-  method: string,
-  status: number,
-  contentType: string,
-  text: string,
-  extraHeaders: Readonly<Record<string, string>> = {},
-): void {
-  const body = Buffer.from(text, 'utf8');
-  response.writeHead(status, {
-    'content-type': contentType,
-    'content-length': String(body.length),
-    ...extraHeaders,
-  });
-  response.end(method === 'HEAD' ? undefined : body);
 }

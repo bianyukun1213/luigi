@@ -14,6 +14,13 @@ import type {
 } from './telegram.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { item, link } from '../fixtures/harness.ts';
+import {
+  attributeOf,
+  descendantElements,
+  elementsOf,
+  hasClass,
+  textOf,
+} from '../fixtures/html-dom.ts';
 import { startServer } from '../fixtures/local-server.ts';
 import {
   authHeaders,
@@ -287,6 +294,50 @@ async function postForm(
   };
 }
 
+interface BlocklistPageRow {
+  readonly scope: string;
+  readonly authorIdentity: string;
+  readonly createdAt: string | undefined;
+}
+
+function blocklistPageRows(html: string): BlocklistPageRow[] {
+  return elementsOf(html)
+    .filter((element) => element.tagName === 'tr' && hasClass(element, 'blocklist-entry'))
+    .map((row) => {
+      const descendants = descendantElements(row);
+      const codeText = (className: string): string => {
+        const code = descendants.find(
+          (element) => element.tagName === 'code' && hasClass(element, className),
+        );
+        return code === undefined ? '' : textOf(code);
+      };
+      const time = descendants.find((element) => element.tagName === 'time');
+      return {
+        scope: codeText('blocklist-scope'),
+        authorIdentity: codeText('blocklist-author'),
+        createdAt: time === undefined ? undefined : attributeOf(time, 'datetime'),
+      };
+    });
+}
+
+function blocklistFilterHrefs(html: string): (string | undefined)[] {
+  const nav = elementsOf(html).find(
+    (element) =>
+      element.tagName === 'nav' &&
+      attributeOf(element, 'aria-label') === 'Blocklist scope filters',
+  );
+  assert.ok(nav !== undefined, 'the Blocklist scope filter navigation is rendered');
+  return descendantElements(nav)
+    .filter((element) => element.tagName === 'a')
+    .map((element) => attributeOf(element, 'href'));
+}
+
+function blocklistAlerts(html: string): string[] {
+  return elementsOf(html)
+    .filter((element) => attributeOf(element, 'role') === 'alert')
+    .map((element) => textOf(element));
+}
+
 test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses new comments across Telegram channels and leaves other authors, extensions and channels alone', async (t) => {
   const botApi = await startFakeTelegramBotApi(t);
   const running = runningTelegramService(t, botApi);
@@ -367,15 +418,18 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
   };
   const listedPage = await page('/admin/blocklist');
   assert.equal(listedPage.status, 200);
-  assert.match(listedPage.html, /<code class="blocklist-scope">telegram:\*<\/code>/);
-  assert.match(
-    listedPage.html,
-    /<code class="blocklist-scope">telegram:\*<\/code>[\s\S]*?<td class="created"><time datetime="2026-01-01T00:00:00.000Z">/,
+  const wildcardRow = blocklistPageRows(listedPage.html).find(
+    (row) => row.scope === 'telegram:*' && row.authorIdentity === BOB_IDENTITY,
+  );
+  assert.ok(wildcardRow !== undefined, 'the wildcard row is listed');
+  assert.equal(
+    wildcardRow.createdAt,
+    '2026-01-01T00:00:00.000Z',
     'the wildcard row shows its stored creation time like every other row',
   );
   assert.ok(
-    listedPage.html.includes(
-      `<a class="filter" href="/admin/blocklist?scope=${encodeURIComponent('telegram:*')}">telegram:*</a>`,
+    blocklistFilterHrefs(listedPage.html).includes(
+      `/admin/blocklist?scope=${encodeURIComponent('telegram:*')}`,
     ),
     'the stored wildcard scope is offered as a filter link',
   );
@@ -383,9 +437,15 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
     `/admin/blocklist?scope=${encodeURIComponent('telegram:*')}`,
   );
   assert.equal(filteredPage.status, 200);
-  assert.ok(filteredPage.html.includes(`<code class="blocklist-scope">telegram:*</code>`));
-  assert.ok(filteredPage.html.includes(`<code class="blocklist-author">${BOB_IDENTITY}</code>`));
-  assert.equal(filteredPage.html.includes(`<code class="blocklist-scope">${SCOPE_A}</code>`), false);
+  assert.deepEqual(
+    blocklistPageRows(filteredPage.html).map((row) => `${row.scope} ${row.authorIdentity}`),
+    [`telegram:* ${BOB_IDENTITY}`],
+    'the filter narrows the page to the wildcard scope row',
+  );
+  assert.equal(
+    blocklistPageRows(filteredPage.html).some((row) => row.scope === SCOPE_A),
+    false,
+  );
 
   // The page's existing add form adds an extension-wide entry for a fresh
   // author and its existing remove form removes that entry again.
@@ -408,30 +468,31 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
     authorIdentity: 'mastodon:instance.example:123',
   });
   assert.equal(pageRejected.status, 400);
-  assert.match(pageRejected.body, /extension-wide/i);
-  assert.match(pageRejected.body, /role="alert"/);
-  assert.ok(pageRejected.body.includes('mastodon:*'));
+  const pageRejectedAlerts = blocklistAlerts(pageRejected.body);
+  assert.equal(pageRejectedAlerts.length, 1);
+  assert.match(pageRejectedAlerts[0] ?? '', /extension-wide/i);
+  assert.ok((pageRejectedAlerts[0] ?? '').includes('mastodon:*'));
   const apiRejected = await apiAdd(
     first.base,
     'mastodon:*',
     'mastodon:instance.example:123',
   );
   assert.equal(apiRejected.status, 400);
-  assert.match(String(apiRejected.body.error), /extension-wide/i);
-  assert.ok(String(apiRejected.body.error).includes('mastodon:*'));
+  assert.match(String(apiRejected.body.message), /extension-wide/i);
+  assert.ok(String(apiRejected.body.message).includes('mastodon:*'));
   const filterRejected = await apiList(
     first.base,
     `?${new URLSearchParams({ scope: 'mastodon:*' }).toString()}`,
   );
   assert.equal(filterRejected.status, 400);
-  assert.match(String(filterRejected.body.error), /extension-wide/i);
+  assert.match(String(filterRejected.body.message), /extension-wide/i);
   const removeRejected = await apiRemove(
     first.base,
     'mastodon:*',
     'mastodon:instance.example:123',
   );
   assert.equal(removeRejected.status, 400);
-  assert.match(String(removeRejected.body.error), /extension-wide/i);
+  assert.match(String(removeRejected.body.message), /extension-wide/i);
 
   // The CLI uses the same service and accepts the wildcard scope.
   const cliAdded = await cli(
@@ -663,8 +724,10 @@ test('telegram:* and per-channel rows survive a SQLite restart and still refuse 
   });
   assert.equal(page.status, 200);
   const html = await page.text();
-  assert.ok(html.includes('<code class="blocklist-scope">telegram:*</code>'));
-  assert.ok(html.includes(`<code class="blocklist-scope">${SCOPE_B}</code>`));
+  assert.deepEqual(
+    blocklistPageRows(html).map((row) => `${row.scope} ${row.authorIdentity}`),
+    [`telegram:* ${BOB_IDENTITY}`, `${SCOPE_B} ${CAROL_IDENTITY}`],
+  );
   const cliListed = await cli(
     ['blocklist', 'list', 'telegram:*', '--config', second.configPath],
     { cwd: running.directory },

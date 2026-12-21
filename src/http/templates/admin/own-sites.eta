@@ -1,0 +1,6 @@
+<% layout('layout') %>
+<h1>Own sites</h1>
+<p class="intro">The domains <code>luigi</code> accepts as targets. The list comes from the configuration file and is read-only here; change it in the file and restart the service.</p>
+<ul class="own-sites">
+<% for (const site of it.ownSites) { %><li><%= site %></li>
+<% } %></ul>

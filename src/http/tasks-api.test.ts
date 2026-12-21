@@ -9,6 +9,7 @@ import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension } from '../fixtures/fake-extension.ts';
 import { startServer } from '../fixtures/local-server.ts';
 import { item, link } from '../fixtures/harness.ts';
+import { elementsOfTag, refreshContentOf, titleOf } from '../fixtures/html-dom.ts';
 import { ADMIN_TOKEN, authHeaders, runningService } from '../fixtures/running-service.ts';
 import {
   CollectingLogger,
@@ -98,6 +99,19 @@ async function waitFor(
 
 interface TasksBody {
   readonly tasks: readonly TaskJson[];
+}
+
+interface StandardErrorBody {
+  readonly statusCode: number;
+  readonly code?: string;
+  readonly error: string;
+  readonly message: string;
+  readonly validation?: readonly unknown[];
+}
+
+async function standardError(response: Response): Promise<StandardErrorBody> {
+  assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+  return (await response.json()) as StandardErrorBody;
 }
 
 async function getTasks(base: string): Promise<readonly TaskJson[]> {
@@ -291,22 +305,33 @@ test('GET /admin/api/tasks returns the five-task contract with the existing auth
   const anonymous = await fetch(`${base}/admin/api/tasks`);
   assert.equal(anonymous.status, 401);
   assert.match(anonymous.headers.get('content-type') ?? '', /^application\/json/);
-  assert.deepEqual(await anonymous.json(), { error: 'unauthorized' });
+  assert.deepEqual(await anonymous.json(), {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
 
   const wrong = await fetch(`${base}/admin/api/tasks`, {
     headers: { authorization: 'Bearer wrong' },
   });
   assert.equal(wrong.status, 401);
 
-  // Only GET and HEAD; trigger routes belong to the later ticket.
+  // Only GET and HEAD; other methods miss the route and get Fastify's 404.
   for (const method of ['POST', 'PUT', 'DELETE']) {
     const rejected = await fetch(`${base}/admin/api/tasks`, {
       method,
       headers: authHeaders(),
     });
-    assert.equal(rejected.status, 405, `${method} is not allowed`);
-    assert.equal(rejected.headers.get('allow'), 'GET, HEAD');
-    assert.deepEqual(await rejected.json(), { error: 'method not allowed' });
+    assert.equal(rejected.status, 404, `${method} misses the route`);
+    assert.equal(rejected.headers.get('allow'), null);
+    const body = (await rejected.json()) as {
+      statusCode: number;
+      error: string;
+      message: string;
+    };
+    assert.equal(body.statusCode, 404);
+    assert.equal(body.error, 'Not Found');
+    assert.match(body.message, /not found/i);
   }
 });
 
@@ -321,7 +346,8 @@ test('the Tasks tab lists all five tasks, marks itself active between Mappings a
   assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
   const html = await response.text();
 
-  assert.match(html, /^<!doctype html><html lang="en">/);
+  assert.equal(elementsOfTag(html, 'html')[0]?.attrs.find((attr) => attr.name === 'lang')?.value, 'en');
+  assert.equal(titleOf(html), 'luigi admin — Scheduled tasks');
   assert.equal((html.match(/<script\b/gi) ?? []).length, 1, 'the Tasks page carries only the shared time-formatting script');
   assert.equal(html.includes(ADMIN_TOKEN), false, 'the token never appears in the markup');
 
@@ -394,7 +420,7 @@ test('the Tasks tab lists all five tasks, marks itself active between Mappings a
   assert.match(cell(avatarsRow, 'last-summary'), /class="never"/);
   assert.match(cell(avatarsRow, 'last-error'), /class="never"/);
 
-  assert.equal(html.includes('http-equiv="refresh"'), false, 'an all-idle page does not refresh itself');
+  assert.equal(refreshContentOf(html), undefined, 'an all-idle page does not refresh itself');
 });
 
 test('running and pending-wake states show up in the API and page, and meta refresh exists only while work is in flight', async (t) => {
@@ -1007,7 +1033,7 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
   }
 });
 
-test('POST /admin/api/tasks/:id/run answers 404 for unknown ids, 409 for a disabled task, 405 with Allow for other methods, 400 for malformed encoding, and 401 without authentication', async (t) => {
+test('POST /admin/api/tasks/:id/run answers standard 404/409/400/401 errors and native 404 for other methods', async (t) => {
   const running = runningTasks(t);
   const waits = recordingWait();
   const logger = new CollectingLogger();
@@ -1020,49 +1046,60 @@ test('POST /admin/api/tasks/:id/run answers 404 for unknown ids, 409 for a disab
   for (const headers of [{}, { authorization: 'Bearer wrong' }]) {
     const anonymous = await fetch(`${base}/admin/api/tasks/poll/run`, { method: 'POST', headers });
     assert.equal(anonymous.status, 401);
-    assert.match(anonymous.headers.get('content-type') ?? '', /^application\/json/);
-    assert.deepEqual(await anonymous.json(), { error: 'unauthorized' });
+    assert.deepEqual(await standardError(anonymous), {
+      statusCode: 401,
+      error: 'Unauthorized',
+      message: 'unauthorized',
+    });
   }
 
   const unknown = await runTask(base, 'no-such-task');
   assert.equal(unknown.status, 404);
-  assert.match(unknown.headers.get('content-type') ?? '', /^application\/json/);
-  const unknownBody = (await unknown.json()) as { error: string };
-  assert.equal(typeof unknownBody.error, 'string');
-  assert.ok(unknownBody.error.includes('no-such-task'));
+  const unknownBody = await standardError(unknown);
+  assert.equal(unknownBody.statusCode, 404);
+  assert.equal(unknownBody.error, 'Not Found');
+  assert.ok(unknownBody.message.includes('no-such-task'));
 
   const disabled = await runTask(base, 'avatars');
   assert.equal(disabled.status, 409, 'avatars without avatar storage is disabled');
-  const disabledBody = (await disabled.json()) as { error: string };
-  assert.equal(typeof disabledBody.error, 'string');
-  assert.match(disabledBody.error, /disabled/i);
+  const disabledBody = await standardError(disabled);
+  assert.equal(disabledBody.statusCode, 409);
+  assert.equal(disabledBody.error, 'Conflict');
+  assert.match(disabledBody.message, /disabled/i);
 
   const malformed = await runTask(base, '%E0%A4%A');
   assert.equal(malformed.status, 400, 'a malformed path segment decodes safely');
-  const malformedBody = (await malformed.json()) as { error: string };
-  assert.equal(typeof malformedBody.error, 'string');
+  const malformedBody = await standardError(malformed);
+  assert.equal(malformedBody.statusCode, 400);
+  assert.equal(malformedBody.error, 'Bad Request');
+  assert.equal(typeof malformedBody.message, 'string');
 
   for (const method of ['GET', 'PUT', 'DELETE']) {
     const rejected = await fetch(`${base}/admin/api/tasks/poll/run`, {
       method,
       headers: authHeaders(),
     });
-    assert.equal(rejected.status, 405, `${method} is not allowed on the run route`);
-    assert.equal(rejected.headers.get('allow'), 'POST');
-    assert.deepEqual(await rejected.json(), { error: 'method not allowed' });
+    assert.equal(rejected.status, 404, `${method} misses the run route`);
+    assert.equal(rejected.headers.get('allow'), null);
+    const body = await standardError(rejected);
+    assert.equal(body.statusCode, 404);
+    assert.equal(body.error, 'Not Found');
   }
   const head = await fetch(`${base}/admin/api/tasks/poll/run`, {
     method: 'HEAD',
     headers: authHeaders(),
   });
-  assert.equal(head.status, 405);
-  assert.equal(head.headers.get('allow'), 'POST');
+  assert.equal(head.status, 404);
+  assert.equal(head.headers.get('allow'), null);
 
   // Only the exact run path is a trigger: sibling and deeper paths stay unknown JSON routes.
   for (const path of ['/admin/api/tasks/poll', '/admin/api/tasks/poll/run/extra', '/admin/api/tasks/run']) {
     const response = await fetch(`${base}${path}`, { method: 'POST', headers: authHeaders() });
     assert.equal(response.status, 404, `${path} is not a trigger route`);
     assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+    const body = await standardError(response);
+    assert.equal(body.statusCode, 404);
+    assert.equal(body.error, 'Not Found');
   }
 
   // The id is percent-decoded with the shared safe decoder: an encoded known id still resolves.
@@ -1194,15 +1231,20 @@ test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks
     `<time datetime="${expectedNextCheck}">${expectedNextCheck}</time>`,
   );
 
-  // Missing authentication keeps the existing HTML guard.
+  // Missing authentication is the shared protected-route JSON 401 envelope.
   const anonymous = await fetch(`${base}/admin/tasks/poll/run`, { method: 'POST' });
   assert.equal(anonymous.status, 401);
-  assert.equal(await anonymous.text(), 'unauthorized');
+  assert.deepEqual(await standardError(anonymous), {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
 
   // The HTML trigger errors use the same statuses as the API.
   const wrongMethod = await fetch(`${base}/admin/tasks/poll/run`, { headers: authHeaders() });
-  assert.equal(wrongMethod.status, 405);
-  assert.equal(wrongMethod.headers.get('allow'), 'POST');
+  assert.equal(wrongMethod.status, 404);
+  assert.equal(wrongMethod.headers.get('allow'), null);
+  assert.equal((await standardError(wrongMethod)).error, 'Not Found');
   const unknown = await fetch(`${base}/admin/tasks/no-such-task/run`, {
     method: 'POST',
     headers: authHeaders(),
@@ -2501,18 +2543,21 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and its t
   for (const body of ['{', '{"force":true', 'not json']) {
     const response = await runTaskWithBody(base, 'poll', body);
     assert.equal(response.status, 400, `${JSON.stringify(body)} is invalid JSON`);
-    assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
-    const parsed = (await response.json()) as { error: string };
-    assert.equal(typeof parsed.error, 'string');
-    assert.match(parsed.error, /json/i);
+    const parsed = await standardError(response);
+    assert.equal(parsed.statusCode, 400);
+    assert.equal(parsed.code, 'FST_ERR_CTP_INVALID_JSON_BODY');
+    assert.match(parsed.message, /json/i);
   }
   await expectNoTrigger('invalid JSON');
 
   for (const body of ['[]', 'null', 'true', '"force"', '42']) {
     const response = await runTaskWithBody(base, 'poll', body);
     assert.equal(response.status, 400, `${body} is not a JSON object`);
-    const parsed = (await response.json()) as { error: string };
-    assert.match(parsed.error, /object/i);
+    const parsed = await standardError(response);
+    assert.equal(parsed.statusCode, 400);
+    assert.equal(parsed.code, 'FST_ERR_VALIDATION');
+    assert.match(parsed.message, /object/i);
+    assert.ok(Array.isArray(parsed.validation) && parsed.validation.length > 0);
   }
   await expectNoTrigger('non-object JSON');
 
@@ -2526,18 +2571,30 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and its t
   ]) {
     const response = await runTaskWithBody(base, 'poll', body);
     assert.equal(response.status, 400, `${body} has a non-boolean force`);
-    const parsed = (await response.json()) as { error: string };
-    assert.equal(typeof parsed.error, 'string');
-    assert.match(parsed.error, /force/);
+    const parsed = await standardError(response);
+    assert.equal(parsed.statusCode, 400);
+    assert.equal(parsed.code, 'FST_ERR_VALIDATION');
+    assert.match(parsed.message, /force/);
+    assert.ok(Array.isArray(parsed.validation) && parsed.validation.length > 0);
   }
   await expectNoTrigger('non-boolean force');
+
+  // An explicitly JSON-typed empty body is a parser error, while a request
+  // with no body and no content type remains an ordinary run (below).
+  const emptyJson = await runTaskWithBody(base, 'poll', '');
+  assert.equal(emptyJson.status, 400, 'explicitly JSON-typed empty body is refused');
+  const emptyJsonBody = await standardError(emptyJson);
+  assert.equal(emptyJsonBody.statusCode, 400);
+  assert.equal(emptyJsonBody.code, 'FST_ERR_CTP_EMPTY_JSON_BODY');
+  await expectNoTrigger('empty JSON body');
 
   // A disabled task answers 409 before force support is considered.
   const disabled = await runTaskWithBody(base, 'avatars', '{"force":true}');
   assert.equal(disabled.status, 409, 'disabled avatars answers 409 even with force true');
-  assert.match(((await disabled.json()) as { error: string }).error, /disabled/i);
+  assert.match((await standardError(disabled)).message, /disabled/i);
   const unknown = await runTaskWithBody(base, 'no-such-task', '{"force":true}');
   assert.equal(unknown.status, 404, 'an unknown id is still 404 with force true');
+  assert.equal((await standardError(unknown)).statusCode, 404);
 
   const rejected = logger.entries.filter(
     (entry) => entry.level === 'info' && entry.message === 'task run requested',
@@ -2553,7 +2610,8 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and its t
   }, 'the forced discovery pass to finish');
 
   // Every accepted body shape answers 202 with the current task state, and
-  // omitted, empty, {} and false all remain ordinary while true is forced.
+  // omitted, {} and false all remain ordinary while true is forced. Extra JSON
+  // fields are accepted and ignored.
   const settled = async (): Promise<void> => {
     await waitFor(async () => {
       const task = await taskOf(base, 'poll');
@@ -2562,9 +2620,9 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and its t
   };
   const accepted: Array<{ body: string | undefined; force: boolean }> = [
     { body: undefined, force: false },
-    { body: '', force: false },
     { body: '{}', force: false },
     { body: '{"force":false}', force: false },
+    { body: '{"force":false,"note":"ignored"}', force: false },
     { body: '{"force":true}', force: true },
   ];
   for (const variant of accepted) {
@@ -2837,7 +2895,7 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
   );
 });
 
-test('admin JSON and form bodies share the 1,000,000-byte limit and oversize bodies answer 413 without a trigger', async (t) => {
+test('admin JSON and form bodies share the 1,048,576-byte limit and oversize bodies answer 413 without a trigger', async (t) => {
   const running = runningTasks(t);
   const waits = recordingWait();
   const logger = new CollectingLogger();
@@ -2846,14 +2904,16 @@ test('admin JSON and form bodies share the 1,000,000-byte limit and oversize bod
   });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
 
+  const limit = 1_048_576;
   const json = '{"force":false}';
-  const jsonAtLimit = ' '.repeat(1_000_000 - Buffer.byteLength(json)) + json;
-  assert.equal(Buffer.byteLength(jsonAtLimit), 1_000_000);
+  const jsonAtLimit = ' '.repeat(limit - Buffer.byteLength(json)) + json;
+  assert.equal(Buffer.byteLength(jsonAtLimit), limit);
   const acceptedJson = await runTaskWithBody(base, 'avatars', jsonAtLimit);
   assert.equal(acceptedJson.status, 409, 'a JSON body of exactly the limit is read and parsed');
 
   const formPrefix = 'force=false&pad=';
-  const formAtLimit = formPrefix + 'x'.repeat(1_000_000 - formPrefix.length);
+  const formAtLimit = formPrefix + 'x'.repeat(limit - formPrefix.length);
+  assert.equal(Buffer.byteLength(formAtLimit), limit);
   const acceptedForm = await fetch(`${base}/admin/tasks/avatars/run`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
@@ -2862,20 +2922,27 @@ test('admin JSON and form bodies share the 1,000,000-byte limit and oversize bod
   assert.equal(acceptedForm.status, 409, 'a URL-encoded body of exactly the limit is read and parsed');
 
   const jsonOver = `${jsonAtLimit} `;
-  assert.equal(Buffer.byteLength(jsonOver), 1_000_001);
+  assert.equal(Buffer.byteLength(jsonOver), limit + 1);
   const overJson = await runTaskWithBody(base, 'avatars', jsonOver);
   assert.equal(overJson.status, 413);
-  assert.deepEqual(await overJson.json(), { error: 'request body is too large' });
+  const overJsonBody = await standardError(overJson);
+  assert.equal(overJsonBody.statusCode, 413);
+  assert.equal(overJsonBody.code, 'FST_ERR_CTP_BODY_TOO_LARGE');
+  assert.equal(overJsonBody.error, 'Payload Too Large');
+  assert.equal(typeof overJsonBody.message, 'string');
 
   const formOver = `${formAtLimit}x`;
-  assert.equal(Buffer.byteLength(formOver), 1_000_001);
+  assert.equal(Buffer.byteLength(formOver), limit + 1);
   const overForm = await fetch(`${base}/admin/tasks/avatars/run`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
     body: formOver,
   });
   assert.equal(overForm.status, 413);
-  assert.deepEqual(await overForm.json(), { error: 'request body is too large' });
+  const overFormBody = await standardError(overForm);
+  assert.equal(overFormBody.statusCode, 413);
+  assert.equal(overFormBody.code, 'FST_ERR_CTP_BODY_TOO_LARGE');
+  assert.equal(overFormBody.error, 'Payload Too Large');
 
   const triggers = logger.entries.filter(
     (entry) => entry.level === 'info' && entry.message === 'task run requested',

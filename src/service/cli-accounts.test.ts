@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { parseConfiguration } from '../config/configuration.ts';
 import type { Configuration } from '../config/configuration.ts';
 import { runCli } from '../cli.ts';
@@ -328,7 +329,7 @@ test('every admin request the CLI makes carries the management token in its Auth
       return;
     }
     response.writeHead(404, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ error: 'not found' }));
+    response.end(JSON.stringify({ statusCode: 404, error: 'Not Found', message: 'not found' }));
   });
   t.after(() => server.close());
   const port = Number(new URL(server.origin).port);
@@ -358,6 +359,47 @@ test('every admin request the CLI makes carries the management token in its Auth
       `${request.method} ${request.path} carries the management token`,
     );
   }
+});
+
+test('the admin client reads the standard error message and ignores a non-standard error field', async (t) => {
+  const directory = tempDir(t);
+  let failure: Record<string, unknown> = {
+    statusCode: 400,
+    error: 'Bad Request',
+    message: 'the standard rejection message',
+  };
+  const server = await startServer((_request, response) => {
+    response.writeHead(Number(failure['statusCode']), { 'content-type': 'application/json' });
+    response.end(JSON.stringify(failure));
+  });
+  t.after(() => server.close());
+  const port = Number(new URL(server.origin).port);
+  const configPath = join(directory, 'client.json');
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      ownSites: ['own.example'],
+      publicUrl: 'https://public.example',
+      dataDir: join(directory, 'data'),
+      listen: `127.0.0.1:${port}`,
+      extensions: REQUIRED_EXTENSIONS,
+    }),
+    'utf8',
+  );
+
+  const standard = await cli(['link', '--config', configPath], { cwd: directory });
+  assert.equal(standard.code, 1);
+  assert.equal(standard.stdout, '');
+  assert.match(standard.stderr, /rejected the request \(400 the standard rejection message\)/);
+
+  // A body that only carries the retired `{error: message}` shape has no
+  // standard message to read, so the CLI falls back to the HTTP status.
+  failure = { statusCode: 400, error: 'the non-standard error field is ignored' };
+  const nonStandard = await cli(['link', '--config', configPath], { cwd: directory });
+  assert.equal(nonStandard.code, 1);
+  assert.equal(nonStandard.stdout, '');
+  assert.equal(nonStandard.stderr.includes('the non-standard error field is ignored'), false);
+  assert.match(nonStandard.stderr, /rejected the request \(400 HTTP 400\)/);
 });
 
 test('connecting through a paste-token flow shows its label and hint before reading the token, stores the identity, and polls immediately', async (t) => {
@@ -738,6 +780,7 @@ test('an admin request without a management token cannot complete a redirect or 
     baseUrl: 'https://public.example',
     ownSites: ['own.example'],
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
   }).connectAccount({ extensionId: 'fake', credential: 'a-token' });
 
   const callbackWithoutState = await fetch(`${base}/admin/oauth/callback`);

@@ -72,13 +72,21 @@ test('the authors API is guarded by the existing admin authentication', async (t
 
   const unauthenticated = await fetch(`${base}/admin/api/authors`);
   assert.equal(unauthenticated.status, 401);
-  assert.deepEqual(await unauthenticated.json(), { error: 'unauthorized' });
+  assert.deepEqual(await unauthenticated.json(), {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
 
   const wrongToken = await fetch(`${base}/admin/api/authors`, {
     headers: { authorization: 'Bearer not-the-token' },
   });
   assert.equal(wrongToken.status, 401);
-  assert.deepEqual(await wrongToken.json(), { error: 'unauthorized' });
+  assert.deepEqual(await wrongToken.json(), {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
 
   const entry = await fetch(`${base}/admin?token=${encodeURIComponent(ADMIN_TOKEN)}`, {
     redirect: 'manual',
@@ -93,9 +101,33 @@ test('the authors API is guarded by the existing admin authentication', async (t
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: '{}',
   });
-  assert.equal(wrongMethod.status, 405);
-  assert.match(wrongMethod.headers.get('allow') ?? '', /GET/);
-  assert.match(wrongMethod.headers.get('allow') ?? '', /HEAD/);
+  assert.equal(wrongMethod.status, 404);
+  assert.equal(wrongMethod.headers.get('allow'), null);
+  assert.deepEqual(await wrongMethod.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'Route POST:/admin/api/authors not found',
+  });
+
+  // An unsupported method is a Fastify route miss: authentication guards only
+  // the registered GET route at this path.
+  const anonymousWrongMethod = await fetch(`${base}/admin/api/authors`, { method: 'POST' });
+  assert.equal(anonymousWrongMethod.status, 404);
+  assert.deepEqual(await anonymousWrongMethod.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'Route POST:/admin/api/authors not found',
+  });
+
+  const list = await fetch(`${base}/admin/api/authors`, { headers: authHeaders() });
+  const head = await fetch(`${base}/admin/api/authors`, {
+    method: 'HEAD',
+    headers: authHeaders(),
+  });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('content-type'), list.headers.get('content-type'));
+  assert.equal(head.headers.get('content-length'), list.headers.get('content-length'));
+  assert.equal(await head.text(), '');
 });
 
 test('the authors API lists current profiles, filters by extension and survives all pages being tombstoned', async (t) => {
@@ -235,6 +267,57 @@ test('the authors API lists current profiles, filters by extension and survives 
   );
   const none = await listAuthors(base, '?extension=missing');
   assert.deepEqual(none.body, { count: 0, authors: [] });
+
+  // The extensionId alias stays equivalent, both names trim surrounding
+  // whitespace and the first submitted value wins.
+  const aliasFilter = await listAuthors(base, '?extensionId=chat');
+  assert.equal(aliasFilter.status, 200);
+  assert.equal(aliasFilter.body.count, 1);
+  assert.deepEqual(
+    aliasFilter.body.authors.map((author) => author.authorIdentity),
+    ['chat:501'],
+  );
+  const trimmedExtension = await listAuthors(base, '?extension=%20fake%20');
+  assert.equal(trimmedExtension.status, 200);
+  assert.equal(trimmedExtension.body.count, 2);
+  assert.deepEqual(
+    trimmedExtension.body.authors.map((author) => author.extensionId),
+    ['fake', 'fake'],
+  );
+  const trimmedAlias = await listAuthors(base, '?extensionId=%20chat%20');
+  assert.equal(trimmedAlias.status, 200);
+  assert.deepEqual(
+    trimmedAlias.body.authors.map((author) => author.authorIdentity),
+    ['chat:501'],
+  );
+  const extensionWins = await listAuthors(base, '?extension=chat&extensionId=fake');
+  assert.equal(extensionWins.status, 200);
+  assert.deepEqual(
+    extensionWins.body.authors.map((author) => author.authorIdentity),
+    ['chat:501'],
+  );
+  const repeated = await listAuthors(base, '?extension=fake&extension=chat');
+  assert.equal(repeated.status, 200);
+  assert.equal(repeated.body.count, 2);
+  assert.deepEqual(
+    repeated.body.authors.map((author) => author.extensionId),
+    ['fake', 'fake'],
+  );
+  for (const query of [
+    '?extension=',
+    '?extension=%20%20',
+    '?extensionId=',
+    '?extensionId=%20',
+    '?extension=&extensionId=fake',
+  ]) {
+    const blank = await fetch(`${base}/admin/api/authors${query}`, { headers: authHeaders() });
+    assert.equal(blank.status, 400, query);
+    assert.deepEqual(await blank.json(), {
+      statusCode: 400,
+      error: 'Bad Request',
+      message: 'extension must be a non-empty string',
+    });
+  }
 
   // A later observation replaces the current profile values; the listing
   // exposes only those current values, never the old name or handle.

@@ -1,58 +1,67 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { errorMessage } from '../core/errors.ts';
-import { AuthorReferenceError, authorRefreshStatus } from '../core/author-refresh.ts';
+import { AuthorReferenceError } from '../core/author-refresh.ts';
+import type { AuthorRefreshSummary } from '../core/author-refresh.ts';
 import type {
-  AuthorAvatarObservation,
-  AuthorRefreshOutcome,
-  AuthorRefreshSummary,
-  AuthorRefreshTrigger,
-} from '../core/author-refresh.ts';
-import type { AddBlocklistEntryOptions, BlocklistEntry } from '../core/blocklist.ts';
+  AddBlocklistEntryOptions,
+  BlocklistEntry,
+  BlocklistEntryInput,
+} from '../core/blocklist.ts';
 import { BlocklistValidationError, formatChannelScope } from '../core/blocklist.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import { adminRootPath } from '../core/opaque-id.ts';
 import type { Pipeline } from '../core/pipeline.ts';
 import { TargetNotResendableError } from '../core/pipeline.ts';
-import {
-  MappingImportError,
-  parseMappingImportDocument,
-} from '../core/syndication-mappings.ts';
-import type { CredentialFlow } from '../extension/interface.ts';
+import { parseMappingImportDocument } from '../core/syndication-mappings.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
-  AuthorRecord,
+  AddBlocklistEntryResult,
   DeliveryState,
+  DiscoveryStateRecord,
   InteractionRecord,
   Repository,
   SiloAccountRecord,
+  SyndicationMappingRecord,
+  TargetRecord,
 } from '../repository/interface.ts';
-import { isActiveSyndicationMapping } from '../repository/interface.ts';
 import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
-import type { TaskDescriptor } from '../scheduling/task-registry.ts';
-import { TaskRegistry, taskJson, taskView, taskViews } from '../scheduling/task-registry.ts';
-import {
-  interactionPath,
-  renderAccountsPage,
-  renderBlocklistPage,
-  renderInteractionPage,
-  renderInteractionsPage,
-  renderMappingsPage,
-  renderOwnSitesPage,
-  renderTasksPage,
-} from './admin-views.ts';
+import type { TaskDescriptor, TaskView } from '../scheduling/task-registry.ts';
+import { TaskRegistry, taskViews } from '../scheduling/task-registry.ts';
+import type { AdminAccountView } from './admin/views/accounts.ts';
+import type { BlocklistViewState } from './admin/views/blocklist.ts';
+import { adminAuthorRefreshResponse, adminAuthorView } from './admin/authors.ts';
 import type {
-  AdminAccountView,
+  AdminAuthorRefreshResponse,
+  AdminAuthorView,
+} from './admin/authors.ts';
+import { AdminAuthenticator } from './admin/auth.ts';
+import { AdminHttpError, AmbiguousAuthorReferenceError } from './admin/errors.ts';
+import type {
+  AdminBlocklistPageView,
+  AdminExtensionView,
+  AdminOAuthCallbackOutcome,
+  AdminOAuthCallbackQuery,
+  AdminRedirectStart,
+  AdminRedirectStatus,
+  AdminResendOutcome,
+} from './admin/surface.ts';
+import { interactionPath } from './admin/views/interactions.ts';
+import type {
   AdminExaminedView,
   AdminInteractionView,
-  BlocklistNotice,
-  BlocklistViewState,
   InteractionScope,
-} from './admin-views.ts';
+} from './admin/views/interactions.ts';
 
-export type { AdminAccountView } from './admin-views.ts';
+export type { AdminAccountView } from './admin/views/accounts.ts';
+export type {
+  AdminAuthorRefreshResponse,
+  AdminAuthorRefreshView,
+  AdminAuthorView,
+} from './admin/authors.ts';
+export { ADMIN_COOKIE_NAME } from './admin/auth.ts';
+export type { AdminExtensionView } from './admin/surface.ts';
 
 /**
  * The token-guarded admin surface (ADR-0012).
@@ -67,62 +76,9 @@ export type { AdminAccountView } from './admin-views.ts';
  * is guarded by the unguessable flow state instead.
  */
 
-export const ADMIN_COOKIE_NAME = 'luigi_admin';
 const ADMIN_CALLBACK_SUFFIX = '/oauth/callback';
 export const ADMIN_CALLBACK_PATH = `/admin${ADMIN_CALLBACK_SUFFIX}`;
-
-export interface AdminExtensionView {
-  readonly id: string;
-  readonly displayName: string;
-  readonly credentialFlow: CredentialFlow;
-}
-
-/** The refresh state one author entry exposes alongside its current profile. */
-export interface AdminAuthorRefreshView {
-  readonly state: 'never' | 'scheduled' | 'retrying' | 'unavailable';
-  readonly lastAttemptAt: string | null;
-  readonly lastSuccessAt: string | null;
-  readonly nextDueAt: string | null;
-  readonly consecutiveFailures: number;
-  readonly lastError: string | null;
-  readonly unavailableAt: string | null;
-}
-
-/**
- * One author in the admin JSON listing: only the current stored profile
- * values (including the uploaded avatar URL and version), the stable ids, the
- * record timestamps and the refresh state. No alias history exists.
- */
-export interface AdminAuthorView {
-  readonly id: string;
-  readonly extensionId: string;
-  readonly authorNativeId: string;
-  readonly authorIdentity: string;
-  readonly displayName: string | null;
-  readonly handle: string | null;
-  readonly profileUrl: string | null;
-  readonly avatarUrl: string | null;
-  readonly avatarVersion: number;
-  readonly refresh: AdminAuthorRefreshView;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-}
-
-/** The response body of `POST /api/authors/refresh`, one refresh's summary. */
-export interface AdminAuthorRefreshResponse {
-  readonly ok: boolean;
-  readonly outcome: AuthorRefreshOutcome;
-  readonly trigger: AuthorRefreshTrigger;
-  readonly extensionId: string;
-  readonly authorId: string;
-  readonly authorNativeId: string;
-  readonly authorIdentity: string;
-  readonly updatedPages: number;
-  readonly profileChanged: boolean;
-  readonly avatar: AuthorAvatarObservation;
-  readonly reason: string | null;
-  readonly author: AdminAuthorView;
-}
+const OAUTH_COMPLETION_FAILED_MESSAGE = 'the authorization flow could not be completed';
 
 export interface AdminSurfaceOptions {
   readonly pipeline: Pipeline;
@@ -154,35 +110,10 @@ interface RedirectFlow {
   error?: string;
 }
 
-interface RedirectStartResponse {
-  readonly flowId: string;
-  readonly state: string;
-  readonly redirectUri: string;
-  readonly authorizationUrl: string;
-}
-
-interface RedirectStatusResponse {
-  readonly flowId: string;
-  readonly status: RedirectFlowStatus;
-  readonly account?: AdminAccountView;
-  readonly error?: string;
-}
-
-class HttpRequestError extends Error {
-  readonly status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = 'HttpRequestError';
-    this.status = status;
-  }
-}
-
 export class AdminSurface {
   readonly #pipeline: Pipeline;
   readonly #repository: Repository;
   readonly #registry: ExtensionRegistry;
-  readonly #token: string;
   readonly #ownSites: readonly string[];
   readonly #localBaseUrl: () => string;
   readonly #adminRoot: string;
@@ -191,643 +122,23 @@ export class AdminSurface {
   readonly #tasks: TaskRegistry;
   readonly #flowsById = new Map<string, RedirectFlow>();
   readonly #flowsByState = new Map<string, RedirectFlow>();
+  /** Luigi's administration credential policy shared by every protected route. */
+  readonly auth: AdminAuthenticator;
 
   constructor(options: AdminSurfaceOptions) {
     this.#pipeline = options.pipeline;
     this.#repository = options.repository;
     this.#registry = options.registry;
-    this.#token = options.token;
     this.#ownSites = options.ownSites;
     this.#localBaseUrl = options.localBaseUrl;
     this.#adminRoot = adminRootPath(options.basePath);
+    this.auth = new AdminAuthenticator(options.token, this.#adminRoot);
     this.#logger = options.logger ?? silentLogger;
     this.#onAccountsChanged = options.onAccountsChanged;
     this.#tasks = options.tasks ?? new TaskRegistry();
   }
 
-  /** Handle an admin request. Returns true when the request was consumed. */
-  async handle(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
-    const method = request.method ?? 'GET';
-    const url = requestUrl(request.url);
-    const pathname = this.#adminPathname(url.pathname);
-    if (pathname === null) return false;
-
-    if (pathname === ADMIN_CALLBACK_PATH) {
-      await this.#handleCallback(response, url);
-      return true;
-    }
-
-    // The management link is the browser's one entry point: a valid token in
-    // the query sets the cookie and redirects to the same address without it.
-    if (
-      pathname === '/admin' &&
-      (method === 'GET' || method === 'HEAD') &&
-      url.searchParams.has('token')
-    ) {
-      const candidate = url.searchParams.get('token') ?? '';
-      if (this.#matchesToken(candidate)) {
-        const redirect = url.searchParams;
-        redirect.delete('token');
-        const remaining = redirect.toString();
-        const location =
-          remaining === '' ? this.#adminRoot : `${this.#adminRoot}?${remaining}`;
-        response.writeHead(302, {
-          location,
-          'set-cookie': this.#cookieHeader(),
-          'content-length': '0',
-        });
-        response.end();
-        return true;
-      }
-      // A bad query token does not defeat a valid cookie or header; with
-      // neither present the authorization check below answers 401.
-    }
-
-    if (!this.#isAuthorized(request)) {
-      if (pathname === '/admin/api' || pathname.startsWith('/admin/api/')) {
-        sendJson(response, method, 401, { error: 'unauthorized' });
-      } else {
-        sendText(response, method, 401, 'unauthorized');
-      }
-      return true;
-    }
-
-    try {
-      await this.#route(method, pathname, request, response);
-    } catch (error) {
-      if (error instanceof HttpRequestError) {
-        sendJson(response, method, error.status, { error: error.message });
-        return true;
-      }
-      this.#logger.error('admin request failed', { error: String(error) });
-      if (!response.headersSent) {
-        sendJson(response, method, 500, { error: 'internal server error' });
-      } else {
-        response.end();
-      }
-    }
-    return true;
-  }
-
-  // -- routing -----------------------------------------------------------------
-
-  async #route(
-    method: string,
-    pathname: string,
-    request: IncomingMessage,
-    response: ServerResponse,
-  ): Promise<void> {
-    const url = requestUrl(request.url);
-    if (pathname === '/admin') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const accounts = await this.#accountViews();
-      const rows = accounts.map((account) => ({
-        ...account,
-        extensionName: this.#registry.get(account.extensionId)?.displayName,
-      }));
-      sendHtml(response, method, 200, renderAccountsPage(rows, this.#adminRoot));
-      return;
-    }
-
-    if (pathname === '/admin/own-sites') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      sendHtml(response, method, 200, renderOwnSitesPage(this.#ownSites, this.#adminRoot));
-      return;
-    }
-
-    if (pathname === '/admin/interactions') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const scopeValues = url.searchParams.getAll('scope');
-      const scope: InteractionScope =
-        scopeValues.length === 1 && scopeValues[0] === 'all' ? 'all' : 'default';
-      sendHtml(
-        response,
-        method,
-        200,
-        renderInteractionsPage(
-          await this.#interactionViews(scope),
-          await this.#examinedViews(),
-          this.#adminRoot,
-          scope,
-        ),
-      );
-      return;
-    }
-
-    if (pathname === '/admin/mappings') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const mappings = await this.#repository.listSyndicationMappings();
-      const discovery = await this.#repository.getDiscoveryState();
-      sendHtml(
-        response,
-        method,
-        200,
-        renderMappingsPage(mappings, discovery.lastRunAt, this.#adminRoot),
-      );
-      return;
-    }
-
-    if (pathname === '/admin/tasks') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      sendHtml(response, method, 200, renderTasksPage(await taskViews(this.#tasks), this.#adminRoot));
-      return;
-    }
-
-    const taskRunFormRoute = /^\/admin\/tasks\/([^/]+)\/run$/.exec(pathname);
-    if (taskRunFormRoute !== null) {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      // The `Run now` form may carry a checked `force` checkbox; the rest of
-      // its URL-encoded body is not used.
-      const form = await readFormBody(request);
-      const force = formForce(form.get('force'));
-      const id = decodePathPart(taskRunFormRoute[1]);
-      this.#triggerTask(id, { force });
-      sendRedirect303(response, `${this.#adminRoot}/tasks`);
-      return;
-    }
-
-    if (pathname === '/admin/blocklist') {
-      if (method === 'GET' || method === 'HEAD') {
-        const rawScope = url.searchParams.has('scope')
-          ? (url.searchParams.get('scope') ?? '')
-          : undefined;
-        const notice = blocklistNotice(url.searchParams.get('notice'));
-        await this.#sendBlocklistPage(response, method, 200, {
-          ...(rawScope === undefined ? {} : { filter: rawScope }),
-          ...(notice === undefined ? {} : { notice }),
-        });
-        return;
-      }
-      if (method === 'POST') {
-        const form = await readFormBody(request);
-        const scope = form.get('scope') ?? '';
-        const authorIdentity = form.get('authorIdentity') ?? '';
-        const filter = form.get('filter');
-        try {
-          const result = await this.#pipeline.blocklist.addWithResult(
-            { scope, authorIdentity },
-            this.#blocklistAddOptions(),
-          );
-          sendRedirect303(
-            response,
-            `${this.#adminRoot}/blocklist?notice=${result.created ? 'added' : 'exists'}`,
-          );
-        } catch (error) {
-          if (!(error instanceof BlocklistValidationError)) throw error;
-          await this.#sendBlocklistPage(response, method, 400, {
-            error: error.message,
-            submittedScope: scope,
-            submittedAuthorIdentity: authorIdentity,
-            ...(filter === null ? {} : { filter }),
-          });
-        }
-        return;
-      }
-      methodNotAllowed(response, method, 'GET, HEAD, POST');
-      return;
-    }
-
-    if (pathname === '/admin/blocklist/remove') {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const form = await readFormBody(request);
-      const scope = form.get('scope') ?? '';
-      const authorIdentity = form.get('authorIdentity') ?? '';
-      try {
-        const removed = await this.#pipeline.blocklist.remove({ scope, authorIdentity });
-        sendRedirect303(
-          response,
-          `${this.#adminRoot}/blocklist?notice=${removed ? 'removed' : 'absent'}`,
-        );
-      } catch (error) {
-        if (!(error instanceof BlocklistValidationError)) throw error;
-        await this.#sendBlocklistPage(response, method, 400, { error: error.message });
-      }
-      return;
-    }
-
-    const interactionRoute = /^\/admin\/interactions\/([^/]+)$/.exec(pathname);
-    if (interactionRoute !== null) {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const id = decodePathPart(interactionRoute[1]);
-      const interaction = await this.#repository.getInteraction(id);
-      if (interaction === undefined) {
-        throw new HttpRequestError(404, `no such interaction: ${id}`);
-      }
-      sendHtml(
-        response,
-        method,
-        200,
-        renderInteractionPage(await this.#interactionView(interaction), this.#adminRoot),
-      );
-      return;
-    }
-
-    const resendRoute = /^\/admin\/targets\/([^/]+)\/resend$/.exec(pathname);
-    if (resendRoute !== null) {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const id = decodePathPart(resendRoute[1]);
-      let target;
-      try {
-        target = await this.#pipeline.resendTarget(id);
-      } catch (error) {
-        if (error instanceof TargetNotResendableError) {
-          throw new HttpRequestError(409, error.message);
-        }
-        throw error;
-      }
-      if (target === undefined) {
-        throw new HttpRequestError(404, `no such target: ${id}`);
-      }
-      const page = await this.#repository.getSourcePage(target.sourcePageId);
-      const interaction =
-        page === undefined ? undefined : await this.#repository.getInteraction(page.interactionId);
-      const location =
-        interaction === undefined
-          ? `${this.#adminRoot}/interactions`
-          : interactionPath(interaction.id, this.#adminRoot);
-      response.writeHead(303, { location, 'content-length': '0' });
-      response.end();
-      return;
-    }
-
-    if (pathname === '/admin/api/mappings/import') {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const body = await readJsonValue(request);
-      let mappings;
-      try {
-        mappings = parseMappingImportDocument(body);
-      } catch (error) {
-        if (error instanceof MappingImportError) {
-          throw new HttpRequestError(400, error.message);
-        }
-        throw error;
-      }
-      const imported = await this.#pipeline.importSyndicationMappings(mappings);
-      sendJson(response, method, 200, { imported: imported.length, mappings: imported });
-      return;
-    }
-
-    if (pathname === '/admin/api/blocklist') {
-      if (method === 'GET' || method === 'HEAD') {
-        const scope = url.searchParams.has('scope')
-          ? (url.searchParams.get('scope') ?? '')
-          : undefined;
-        const entries = await mapBlocklistValidation(() => this.#pipeline.blocklist.list(scope));
-        sendJson(response, method, 200, {
-          count: entries.length,
-          entries: entries.map(blocklistEntryJson),
-        });
-        return;
-      }
-      if (method === 'POST') {
-        const body = await readJsonBody(request);
-        const scope = requireString(body, 'scope');
-        const authorIdentity = requireString(body, 'authorIdentity');
-        const entry = await mapBlocklistValidation(() =>
-          this.#pipeline.blocklist.add({ scope, authorIdentity }, this.#blocklistAddOptions()),
-        );
-        sendJson(response, method, 200, { entry: blocklistEntryJson(entry) });
-        return;
-      }
-      if (method === 'DELETE') {
-        const scope = requireQueryString(url, 'scope');
-        const authorIdentity = requireQueryString(url, 'authorIdentity');
-        const removed = await mapBlocklistValidation(() =>
-          this.#pipeline.blocklist.remove({ scope, authorIdentity }),
-        );
-        sendJson(response, method, 200, { removed });
-        return;
-      }
-      methodNotAllowed(response, method, 'GET, HEAD, POST, DELETE');
-      return;
-    }
-
-    if (pathname === '/admin/api/mappings') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const mappings = await this.#repository.listSyndicationMappings();
-      const discovery = await this.#repository.getDiscoveryState();
-      sendJson(response, method, 200, {
-        count: mappings.length,
-        activeCount: mappings.filter(isActiveSyndicationMapping).length,
-        lastDiscoveryAt: discovery.lastRunAt?.toISOString() ?? null,
-        mappings,
-      });
-      return;
-    }
-
-    if (pathname === '/admin/api/tasks') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const views = await taskViews(this.#tasks);
-      sendJson(response, method, 200, { tasks: views.map(taskJson) });
-      return;
-    }
-
-    const taskRunApiRoute = /^\/admin\/api\/tasks\/([^/]+)\/run$/.exec(pathname);
-    if (taskRunApiRoute !== null) {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const body = await readJsonBody(request);
-      const force = readForce(body);
-      const id = decodePathPart(taskRunApiRoute[1]);
-      const descriptor = this.#triggerTask(id, { force });
-      sendJson(response, method, 202, { task: taskJson(await taskView(descriptor)) });
-      return;
-    }
-
-    if (pathname === '/admin/api/authors') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const rawFilter = url.searchParams.has('extension')
-        ? url.searchParams.get('extension')
-        : url.searchParams.has('extensionId')
-          ? url.searchParams.get('extensionId')
-          : undefined;
-      let extensionId: string | undefined;
-      if (rawFilter !== undefined && rawFilter !== null) {
-        extensionId = rawFilter.trim();
-        if (extensionId === '') {
-          throw new HttpRequestError(400, 'extension must be a non-empty string');
-        }
-      }
-      const authors = await this.#repository.listAuthors(
-        extensionId === undefined ? {} : { extensionId },
-      );
-      sendJson(response, method, 200, {
-        count: authors.length,
-        authors: authors.map(authorJson),
-      });
-      return;
-    }
-
-    if (pathname === '/admin/api/authors/refresh') {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const body = await readJsonBody(request);
-      const extensionId = requireString(body, 'extensionId').trim();
-      const reference = requireString(body, 'author').trim();
-      if (this.#registry.get(extensionId) === undefined) {
-        throw new HttpRequestError(404, `no extension registered: ${extensionId}`);
-      }
-      let summary: AuthorRefreshSummary;
-      try {
-        summary = await this.#pipeline.authorRefresh.refreshAuthorByReference(
-          extensionId,
-          reference,
-        );
-      } catch (error) {
-        if (error instanceof AuthorReferenceError) {
-          if (error.candidates.length === 0) {
-            throw new HttpRequestError(404, error.message);
-          }
-          sendJson(response, method, 409, {
-            error: error.message,
-            candidates: error.candidates.map(authorJson),
-          });
-          return;
-        }
-        throw error;
-      }
-      const latest = (await this.#repository.getAuthor(summary.authorId)) ?? summary.author;
-      sendJson(response, method, 200, refreshSummaryJson(summary, latest));
-      return;
-    }
-
-    if (pathname === '/admin/api/health') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      sendJson(response, method, 200, { ok: true });
-      return;
-    }
-
-    if (pathname === '/admin/api/extensions') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const extensions: AdminExtensionView[] = this.#registry.ids().map((id) => {
-        const extension = this.#registry.get(id);
-        if (extension === undefined) {
-          throw new Error(`extension ${id} disappeared from the registry`);
-        }
-        return {
-          id: extension.id,
-          displayName: extension.displayName,
-          credentialFlow: extension.credentialFlow,
-        };
-      });
-      sendJson(response, method, 200, { extensions });
-      return;
-    }
-
-    if (pathname === '/admin/api/accounts') {
-      if (method === 'GET' || method === 'HEAD') {
-        const accounts = await this.#accountViews();
-        sendJson(response, method, 200, { accounts });
-        return;
-      }
-      if (method === 'POST') {
-        const body = await readJsonBody(request);
-        const extensionId = requireString(body, 'extensionId');
-        const credential = requireString(body, 'credential');
-        const extension = this.#registry.get(extensionId);
-        if (extension === undefined) {
-          throw new HttpRequestError(404, `no extension registered: ${extensionId}`);
-        }
-        try {
-          const account = await this.#pipeline.connectAccount({ extensionId, credential });
-          this.#onAccountsChanged?.();
-          sendJson(response, method, 200, { account: await this.#accountView(account) });
-        } catch (error) {
-          throw new HttpRequestError(502, errorMessage(error));
-        }
-        return;
-      }
-      methodNotAllowed(response, method, 'GET, HEAD, POST');
-      return;
-    }
-
-    if (pathname === '/admin/api/connect/redirect') {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const body = await readJsonBody(request);
-      const extensionId = requireString(body, 'extensionId');
-      const started = this.#startRedirect(extensionId);
-      sendJson(response, method, 200, started);
-      return;
-    }
-
-    const redirectRoute = /^\/admin\/api\/connect\/redirect\/([^/]+)$/.exec(pathname);
-    if (redirectRoute !== null) {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const flowId = decodePathPart(redirectRoute[1]);
-      const flow = this.#flowsById.get(flowId);
-      if (flow === undefined) {
-        throw new HttpRequestError(404, 'no such authorization flow');
-      }
-      const status: RedirectStatusResponse = {
-        flowId: flow.flowId,
-        status: flow.status,
-        account: flow.account,
-        error: flow.error,
-      };
-      sendJson(response, method, 200, status);
-      return;
-    }
-
-    const disconnect = /^\/admin\/api\/accounts\/([^/]+)(\/disconnect)?$/.exec(pathname);
-    if (disconnect !== null) {
-      const isDisconnectAlias = disconnect[2] !== undefined;
-      if (isDisconnectAlias ? method !== 'POST' : method !== 'DELETE') {
-        methodNotAllowed(response, method, isDisconnectAlias ? 'POST' : 'DELETE');
-        return;
-      }
-      const id = decodePathPart(disconnect[1]);
-      const account = await this.#pipeline.disconnectAccount(id);
-      if (account === undefined) {
-        throw new HttpRequestError(404, `no such silo account: ${id}`);
-      }
-      this.#onAccountsChanged?.();
-      sendJson(response, method, 200, { account: await this.#accountView(account) });
-      return;
-    }
-
-    if (pathname === '/admin/api' || pathname.startsWith('/admin/api/')) {
-      sendJson(response, method, 404, { error: 'not found' });
-      return;
-    }
-    sendText(response, method, 404, 'not found');
-  }
-
-  // -- scheduled task triggers -------------------------------------------------
-
-  /**
-   * Wake one scheduled task's loop for an immediate pass and return its
-   * descriptor without waiting for the pass. An unknown id is a 404 and a
-   * disabled task (no loop) is a 409. Every accepted trigger is logged with
-   * the task id and whether the pass was forced; no request data is carried.
-   */
-  #triggerTask(
-    id: string,
-    options: ScheduledLoopWakeOptions = {},
-  ): TaskDescriptor {
-    const descriptor = this.#tasks.get(id);
-    if (descriptor === undefined) {
-      throw new HttpRequestError(404, `no such scheduled task: ${id}`);
-    }
-    if (!descriptor.enabled || descriptor.loop === undefined) {
-      throw new HttpRequestError(409, `scheduled task is disabled: ${id}`);
-    }
-    if (options.force === true && !descriptor.forceSupported) {
-      throw new HttpRequestError(400, `scheduled task does not support force: ${id}`);
-    }
-    this.#logger.info('task run requested', {
-      taskId: descriptor.id,
-      force: options.force === true,
-    });
-    descriptor.loop.wake(options);
-    return descriptor;
-  }
-
-  // -- blocklist tab -------------------------------------------------------------
-
-  /**
-   * Render the Blocklist tab, optionally filtered. A malformed filter is a
-   * page error: the GET path answers 400 with the core validation message and
-   * the full unfiltered list. An add that failed validation keeps its
-   * submitted values and the active filter it was posted from.
-   */
-  async #sendBlocklistPage(
-    response: ServerResponse,
-    method: string,
-    status: number,
-    state: BlocklistViewState,
-  ): Promise<void> {
-    const allEntries = await this.#pipeline.blocklist.list();
-    const scopes = [...new Set(allEntries.map((entry) => formatChannelScope(entry.scope)))];
-    let entries = allEntries;
-    let filter = state.filter;
-    let error = state.error;
-    let finalStatus = status;
-    if (state.filter !== undefined) {
-      try {
-        entries = await this.#pipeline.blocklist.list(state.filter);
-      } catch (failure) {
-        if (!(failure instanceof BlocklistValidationError)) throw failure;
-        entries = allEntries;
-        filter = undefined;
-        if (error === undefined) {
-          finalStatus = 400;
-          error = failure.message;
-        }
-      }
-    }
-    const viewState: BlocklistViewState = {
-      ...(filter === undefined ? {} : { filter }),
-      ...(state.notice === undefined ? {} : { notice: state.notice }),
-      ...(error === undefined ? {} : { error }),
-      ...(state.submittedScope === undefined ? {} : { submittedScope: state.submittedScope }),
-      ...(state.submittedAuthorIdentity === undefined
-        ? {}
-        : { submittedAuthorIdentity: state.submittedAuthorIdentity }),
-    };
-    sendHtml(
-      response,
-      method,
-      finalStatus,
-      renderBlocklistPage(entries, scopes, viewState, this.#adminRoot),
-    );
-  }
-
-  /** The shared registered-extension rule for both the JSON API and the form. */
+  /** The shared registered-extension rule for every blocklist add edge. */
   #blocklistAddOptions(): AddBlocklistEntryOptions {
     return {
       validateScope: (parsed) => {
@@ -840,14 +151,42 @@ export class AdminSurface {
 
   // -- credential flows ---------------------------------------------------------
 
-  #startRedirect(extensionId: string): RedirectStartResponse {
+  /** Connect one account from a pasted credential and wake account work. */
+  async connectAccount(input: {
+    readonly extensionId: string;
+    readonly credential: string;
+  }): Promise<{ readonly account: AdminAccountView }> {
+    const extension = this.#registry.get(input.extensionId);
+    if (extension === undefined) {
+      throw new AdminHttpError(404, `no extension registered: ${input.extensionId}`);
+    }
+    try {
+      const account = await this.#pipeline.connectAccount(input);
+      this.#onAccountsChanged?.();
+      return { account: await this.#accountView(account) };
+    } catch (error) {
+      throw new AdminHttpError(502, errorMessage(error));
+    }
+  }
+
+  /** Disconnect one account, keeping its record for the history and the page. */
+  async disconnectAccount(id: string): Promise<{ readonly account: AdminAccountView }> {
+    const account = await this.#pipeline.disconnectAccount(id);
+    if (account === undefined) {
+      throw new AdminHttpError(404, `no such silo account: ${id}`);
+    }
+    this.#onAccountsChanged?.();
+    return { account: await this.#accountView(account) };
+  }
+
+  startRedirectFlow(extensionId: string): AdminRedirectStart {
     const extension = this.#registry.get(extensionId);
     if (extension === undefined) {
-      throw new HttpRequestError(404, `no extension registered: ${extensionId}`);
+      throw new AdminHttpError(404, `no extension registered: ${extensionId}`);
     }
     const flow = extension.credentialFlow;
     if (flow.kind !== 'redirect') {
-      throw new HttpRequestError(
+      throw new AdminHttpError(
         400,
         `extension ${extensionId} does not use a redirect credential flow`,
       );
@@ -857,7 +196,7 @@ export class AdminSurface {
     try {
       authorizationUrl = new URL(flow.startUrl);
     } catch {
-      throw new HttpRequestError(500, `extension ${extensionId} declares an invalid startUrl`);
+      throw new AdminHttpError(500, `extension ${extensionId} declares an invalid startUrl`);
     }
     const flowId = randomUUID();
     const state = randomBytes(24).toString('base64url');
@@ -886,14 +225,33 @@ export class AdminSurface {
     };
   }
 
-  async #handleCallback(response: ServerResponse, url: URL): Promise<void> {
-    const state = url.searchParams.get('state');
+  getRedirectFlow(flowId: string): AdminRedirectStatus {
+    const flow = this.#flowsById.get(flowId);
+    if (flow === undefined) {
+      throw new AdminHttpError(404, 'no such authorization flow');
+    }
+    return {
+      flowId: flow.flowId,
+      status: flow.status,
+      ...(flow.account === undefined ? {} : { account: flow.account }),
+      ...(flow.error === undefined ? {} : { error: flow.error }),
+    };
+  }
+
+  async completeOAuthCallback(
+    query: AdminOAuthCallbackQuery,
+  ): Promise<AdminOAuthCallbackOutcome> {
+    const state = query.state;
     let flow: RedirectFlow | undefined;
     if (state !== null) {
       flow = this.#flowsByState.get(state);
       if (flow === undefined) {
-        sendHtml(response, 'GET', 400, callbackPage('Authorization failed', 'unknown authorization state'));
-        return;
+        return {
+          kind: 'result',
+          statusCode: 400,
+          title: 'Authorization failed',
+          detail: 'unknown authorization state',
+        };
       }
     } else {
       // A minimal redirect server may echo only the code. With exactly one
@@ -902,37 +260,42 @@ export class AdminSurface {
       if (pending.length === 1) {
         flow = pending[0];
       } else if (pending.length === 0) {
-        sendText(response, 'GET', 401, 'unauthorized');
-        return;
+        return { kind: 'unauthorized' };
       } else {
-        sendHtml(
-          response,
-          'GET',
-          400,
-          callbackPage('Authorization failed', 'the callback did not carry a state'),
-        );
-        return;
+        return {
+          kind: 'result',
+          statusCode: 400,
+          title: 'Authorization failed',
+          detail: 'the callback did not carry a state',
+        };
       }
     }
     if (flow === undefined) {
-      sendText(response, 'GET', 401, 'unauthorized');
-      return;
+      return { kind: 'unauthorized' };
     }
 
     this.#flowsByState.delete(flow.state);
-    const oauthError = url.searchParams.get('error');
+    const oauthError = query.error;
     if (oauthError !== null && oauthError !== '') {
       flow.status = 'failed';
       flow.error = `authorization failed: ${oauthError}`;
-      sendHtml(response, 'GET', 400, callbackPage('Authorization failed', flow.error));
-      return;
+      return {
+        kind: 'result',
+        statusCode: 400,
+        title: 'Authorization failed',
+        detail: flow.error,
+      };
     }
-    const code = url.searchParams.get('code');
+    const code = query.code;
     if (code === null || code === '') {
       flow.status = 'failed';
       flow.error = 'the authorization callback carried no code';
-      sendHtml(response, 'GET', 400, callbackPage('Authorization failed', flow.error));
-      return;
+      return {
+        kind: 'result',
+        statusCode: 400,
+        title: 'Authorization failed',
+        detail: flow.error,
+      };
     }
 
     try {
@@ -948,27 +311,231 @@ export class AdminSurface {
       flow.status = 'completed';
       flow.account = await this.#accountView(account);
       this.#onAccountsChanged?.();
-      sendHtml(
-        response,
-        'GET',
-        200,
-        callbackPage(
-          'Account connected',
-          `Connected ${account.extensionId} ${account.identity.accountId}. You can return to the terminal.`,
-        ),
-      );
+      return {
+        kind: 'result',
+        statusCode: 200,
+        title: 'Account connected',
+        detail: `Connected ${account.extensionId} ${account.identity.accountId}. You can return to the terminal.`,
+      };
     } catch (error) {
       flow.status = 'failed';
-      flow.error = errorMessage(error);
-      this.#logger.warn('completing a redirect credential flow failed', {
-        extensionId: flow.extensionId,
-        error: flow.error,
-      });
-      sendHtml(response, 'GET', 400, callbackPage('Authorization failed', flow.error));
+      flow.error = OAUTH_COMPLETION_FAILED_MESSAGE;
+      // OAuth completion failures are unexpected server failures. Keep only
+      // the generic public message on the flow, then let the central HTTP
+      // handler log the full original error once and send its generic 500.
+      // Force that 500 even if a thrown error carries a 4xx statusCode field.
+      throw asUnexpectedServerFailure(error);
     }
   }
 
   // -- authentication -----------------------------------------------------------
+
+  /** The configured administration root, including any public prefix. */
+  get adminRoot(): string {
+    return this.#adminRoot;
+  }
+
+  /** The canonical own-site domains from configuration, shown read-only. */
+  get ownSites(): readonly string[] {
+    return this.#ownSites;
+  }
+
+  /** The account list as the JSON API exposes it. */
+  async listAccountViews(): Promise<AdminAccountView[]> {
+    return this.#accountViews();
+  }
+
+  /** The account list with extension display names, as the page shows it. */
+  async listAccountPageViews(): Promise<AdminAccountView[]> {
+    const accounts = await this.#accountViews();
+    return accounts.map((account) => ({
+      ...account,
+      extensionName: this.#registry.get(account.extensionId)?.displayName,
+    }));
+  }
+
+  /** The registered extensions as the JSON API exposes them. */
+  listExtensionViews(): AdminExtensionView[] {
+    return this.#registry.ids().map((id) => {
+      const extension = this.#registry.get(id);
+      if (extension === undefined) {
+        throw new Error(`extension ${id} disappeared from the registry`);
+      }
+      return {
+        id: extension.id,
+        displayName: extension.displayName,
+        credentialFlow: extension.credentialFlow,
+      };
+    });
+  }
+
+  /** The recorded authors as the JSON API exposes them, optionally for one extension. */
+  async listAuthorViews(rawFilter?: string): Promise<AdminAuthorView[]> {
+    let extensionId: string | undefined;
+    if (rawFilter !== undefined) {
+      extensionId = rawFilter.trim();
+      if (extensionId === '') {
+        throw new AdminHttpError(400, 'extension must be a non-empty string');
+      }
+    }
+    const authors = await this.#repository.listAuthors(
+      extensionId === undefined ? {} : { extensionId },
+    );
+    return authors.map(adminAuthorView);
+  }
+
+  /**
+   * Refresh one author through the existing refresh service. Both fields are
+   * trimmed here; a blank field is a public 400, an unregistered extension or
+   * unmatched reference a public 404, and an ambiguous reference the approved
+   * 409 with its candidate listing entries.
+   */
+  async refreshAuthorByReference(
+    extensionId: string,
+    reference: string,
+  ): Promise<AdminAuthorRefreshResponse> {
+    const trimmedExtensionId = extensionId.trim();
+    const trimmedReference = reference.trim();
+    if (trimmedExtensionId === '') {
+      throw new AdminHttpError(400, 'extensionId is required and must be a non-empty string');
+    }
+    if (trimmedReference === '') {
+      throw new AdminHttpError(400, 'author is required and must be a non-empty string');
+    }
+    if (this.#registry.get(trimmedExtensionId) === undefined) {
+      throw new AdminHttpError(404, `no extension registered: ${trimmedExtensionId}`);
+    }
+    let summary: AuthorRefreshSummary;
+    try {
+      summary = await this.#pipeline.authorRefresh.refreshAuthorByReference(
+        trimmedExtensionId,
+        trimmedReference,
+      );
+    } catch (error) {
+      if (error instanceof AuthorReferenceError) {
+        if (error.candidates.length === 0) {
+          throw new AdminHttpError(404, error.message);
+        }
+        throw new AmbiguousAuthorReferenceError(
+          error.message,
+          error.candidates.map(adminAuthorView),
+        );
+      }
+      throw error;
+    }
+    const latest = (await this.#repository.getAuthor(summary.authorId)) ?? summary.author;
+    return adminAuthorRefreshResponse(summary, latest);
+  }
+
+  /** The stored blocklist entries in repository order, optionally for one channel scope. */
+  async listBlocklistEntries(scope?: string): Promise<BlocklistEntry[]> {
+    return await this.#pipeline.blocklist.list(scope);
+  }
+
+  /** Add one entry through the shared blocklist service and registered-extension rule. */
+  async addBlocklistEntry(input: BlocklistEntryInput): Promise<AddBlocklistEntryResult> {
+    return await this.#pipeline.blocklist.addWithResult(input, this.#blocklistAddOptions());
+  }
+
+  /** Remove one entry through the shared blocklist service; whether a row was removed. */
+  async removeBlocklistEntry(input: BlocklistEntryInput): Promise<boolean> {
+    return await this.#pipeline.blocklist.remove(input);
+  }
+
+  /**
+   * Resolve one Blocklist page render. The page lists every stored entry and
+   * distinct stored scope as filter choices; a valid scope filter narrows the
+   * rows, while an invalid filter is a page error with status 400 and the full
+   * unfiltered list. An add that failed validation keeps its submitted values
+   * and the active filter it was posted from.
+   */
+  async blocklistPage(
+    state: BlocklistViewState,
+    status = 200,
+  ): Promise<AdminBlocklistPageView> {
+    const allEntries = await this.#pipeline.blocklist.list();
+    const scopes = [...new Set(allEntries.map((entry) => formatChannelScope(entry.scope)))];
+    let entries = allEntries;
+    let filter = state.filter;
+    let error = state.error;
+    let finalStatus = status;
+    if (state.filter !== undefined) {
+      try {
+        entries = await this.#pipeline.blocklist.list(state.filter);
+      } catch (failure) {
+        if (!(failure instanceof BlocklistValidationError)) throw failure;
+        entries = allEntries;
+        filter = undefined;
+        if (error === undefined) {
+          finalStatus = 400;
+          error = failure.message;
+        }
+      }
+    }
+    const viewState: BlocklistViewState = {
+      ...(filter === undefined ? {} : { filter }),
+      ...(state.notice === undefined ? {} : { notice: state.notice }),
+      ...(error === undefined ? {} : { error }),
+      ...(state.submittedScope === undefined ? {} : { submittedScope: state.submittedScope }),
+      ...(state.submittedAuthorIdentity === undefined
+        ? {}
+        : { submittedAuthorIdentity: state.submittedAuthorIdentity }),
+    };
+    return { status: finalStatus, entries, scopes, state: viewState };
+  }
+
+  /** Every stored syndication mapping, as the mappings page and list API expose it. */
+  async listSyndicationMappings(): Promise<SyndicationMappingRecord[]> {
+    return this.#repository.listSyndicationMappings();
+  }
+
+  /** The discovery state, including the time of the last completed run. */
+  async getDiscoveryState(): Promise<DiscoveryStateRecord> {
+    return this.#repository.getDiscoveryState();
+  }
+
+  /**
+   * Validate one mapping import document with the existing domain parser and
+   * persist its entries through the pipeline. A malformed document throws
+   * `MappingImportError` for the route to map to Luigi's public 400.
+   */
+  async importSyndicationMappings(document: unknown): Promise<SyndicationMappingRecord[]> {
+    const mappings = parseMappingImportDocument(document);
+    return this.#pipeline.importSyndicationMappings(mappings);
+  }
+
+  /** Every registered task's current state, as the Tasks page and JSON API show it. */
+  async listTaskViews(): Promise<TaskView[]> {
+    return taskViews(this.#tasks);
+  }
+
+  /**
+   * Wake one scheduled task's loop for an immediate pass and return its
+   * descriptor without waiting for the pass. An unknown id is a 404 and a
+   * disabled task (no loop) is a 409. Every accepted trigger is logged with
+   * the task id and whether the pass was forced; no request data is carried.
+   */
+  triggerTask(
+    id: string,
+    options: ScheduledLoopWakeOptions = {},
+  ): TaskDescriptor {
+    const descriptor = this.#tasks.get(id);
+    if (descriptor === undefined) {
+      throw new AdminHttpError(404, `no such scheduled task: ${id}`);
+    }
+    if (!descriptor.enabled || descriptor.loop === undefined) {
+      throw new AdminHttpError(409, `scheduled task is disabled: ${id}`);
+    }
+    if (options.force === true && !descriptor.forceSupported) {
+      throw new AdminHttpError(400, `scheduled task does not support force: ${id}`);
+    }
+    this.#logger.info('task run requested', {
+      taskId: descriptor.id,
+      force: options.force === true,
+    });
+    descriptor.loop.wake(options);
+    return descriptor;
+  }
 
   async #accountViews(): Promise<AdminAccountView[]> {
     const accounts = await this.#repository.listSiloAccounts();
@@ -983,7 +550,10 @@ export class AdminSurface {
     return toAccountView(account, await findLastDelivery(this.#repository, account.id));
   }
 
-  async #interactionViews(scope: InteractionScope = 'default'): Promise<AdminInteractionView[]> {
+  /** The recorded interactions for the chosen scope, as the Interactions list shows them. */
+  async listInteractionViews(
+    scope: InteractionScope = 'default',
+  ): Promise<AdminInteractionView[]> {
     const views: AdminInteractionView[] = [];
     for (const account of await this.#repository.listSiloAccounts()) {
       for (const interaction of await this.#repository.listInteractions(account.id)) {
@@ -993,6 +563,39 @@ export class AdminSurface {
       }
     }
     return views;
+  }
+
+  /** One recorded interaction with its account, source page and targets. */
+  async getInteractionView(interactionId: string): Promise<AdminInteractionView | undefined> {
+    const interaction = await this.#repository.getInteraction(interactionId);
+    if (interaction === undefined) return undefined;
+    return this.#interactionView(interaction);
+  }
+
+  /**
+   * Stage one target through the delivery pipeline and resolve where the
+   * browser returns. Domain refusals stay explicit so the route maps them to
+   * the standard HTTP envelope.
+   */
+  async resendTarget(targetId: string): Promise<AdminResendOutcome> {
+    let target: TargetRecord | undefined;
+    try {
+      target = await this.#pipeline.resendTarget(targetId);
+    } catch (error) {
+      if (error instanceof TargetNotResendableError) {
+        return { kind: 'not-resendable', message: error.message };
+      }
+      throw error;
+    }
+    if (target === undefined) return { kind: 'not-found' };
+    const page = await this.#repository.getSourcePage(target.sourcePageId);
+    const interaction =
+      page === undefined ? undefined : await this.#repository.getInteraction(page.interactionId);
+    const location =
+      interaction === undefined
+        ? `${this.#adminRoot}/interactions`
+        : interactionPath(interaction.id, this.#adminRoot);
+    return { kind: 'resent', location };
   }
 
   async #interactionView(
@@ -1017,7 +620,8 @@ export class AdminSurface {
     };
   }
 
-  async #examinedViews(): Promise<AdminExaminedView[]> {
+  /** The process-local examined-without-a-Webmention window, with account labels. */
+  async listExaminedViews(): Promise<AdminExaminedView[]> {
     const accounts = new Map(
       (await this.#repository.listSiloAccounts()).map((account) => [account.id, account]),
     );
@@ -1032,46 +636,17 @@ export class AdminSurface {
     });
   }
 
-  #isAuthorized(request: IncomingMessage): boolean {
-    const header = request.headers.authorization;
-    if (
-      typeof header === 'string' &&
-      header.length > 0 &&
-      this.#matchesAuthorization(header)
-    ) {
-      return true;
-    }
-    const cookie = cookieValue(request.headers.cookie, ADMIN_COOKIE_NAME);
-    return cookie !== undefined && this.#matchesToken(cookie);
-  }
+}
 
-  #matchesAuthorization(header: string): boolean {
-    const trimmed = header.trim();
-    const bearer = /^Bearer\s+(.+)$/i.exec(trimmed);
-    const candidate = bearer?.[1] ?? trimmed;
-    return this.#matchesToken(candidate);
+function asUnexpectedServerFailure(error: unknown): Error & { readonly statusCode: 500 } {
+  const failure = new Error(errorMessage(error), { cause: error }) as Error & {
+    statusCode: 500;
+  };
+  failure.statusCode = 500;
+  if (error instanceof Error && error.stack !== undefined) {
+    failure.stack = error.stack;
   }
-
-  #matchesToken(candidate: string): boolean {
-    const provided = Buffer.from(candidate, 'utf8');
-    const expected = Buffer.from(this.#token, 'utf8');
-    return provided.length === expected.length && timingSafeEqual(provided, expected);
-  }
-
-  #cookieHeader(): string {
-    return (
-      `${ADMIN_COOKIE_NAME}=${encodeURIComponent(this.#token)}; HttpOnly; SameSite=Strict; ` +
-      `Path=${this.#adminRoot}`
-    );
-  }
-
-  /** Map the request path to the canonical `/admin...` route, or null outside it. */
-  #adminPathname(pathname: string): string | null {
-    if (pathname === this.#adminRoot) return '/admin';
-    const prefix = `${this.#adminRoot}/`;
-    if (!pathname.startsWith(prefix)) return null;
-    return `/admin${pathname.slice(this.#adminRoot.length)}`;
-  }
+  return failure;
 }
 
 interface LastDelivery {
@@ -1125,272 +700,4 @@ function toAccountView(
       account.disabledAt === undefined &&
       account.credentialError === undefined,
   };
-}
-
-function requestUrl(raw: string | undefined): URL {
-  try {
-    return new URL(raw ?? '/', 'http://localhost');
-  } catch {
-    return new URL('http://localhost/');
-  }
-}
-
-/** Read one admin request body as UTF-8 text, refusing anything over the shared limit. */
-async function readBodyText(request: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer);
-    size += buffer.length;
-    if (size > 1_000_000) {
-      throw new HttpRequestError(413, 'request body is too large');
-    }
-    chunks.push(buffer);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
-
-async function readJsonValue(request: IncomingMessage): Promise<unknown> {
-  const text = await readBodyText(request);
-  if (text.trim() === '') {
-    return {};
-  }
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new HttpRequestError(400, 'request body must be JSON');
-  }
-}
-
-async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
-  const parsed = await readJsonValue(request);
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new HttpRequestError(400, 'request body must be a JSON object');
-  }
-  return parsed as Record<string, unknown>;
-}
-
-function requireString(body: Record<string, unknown>, name: string): string {
-  const value = body[name];
-  if (typeof value !== 'string' || value.trim() === '') {
-    throw new HttpRequestError(400, `${name} is required and must be a non-empty string`);
-  }
-  return value;
-}
-
-/** Read the optional `force` field of a task run body: only a boolean is accepted. */
-function readForce(body: Record<string, unknown>): boolean {
-  const value = body['force'];
-  if (value === undefined) return false;
-  if (typeof value !== 'boolean') {
-    throw new HttpRequestError(400, 'force must be a boolean');
-  }
-  return value;
-}
-
-/**
- * Read a submitted checkbox: absence is ordinary, and the usual "not checked"
- * spellings stay ordinary too. Any checked value (`on`, `true`, `1`, …) forces.
- */
-function formForce(value: string | null): boolean {
-  if (value === null) return false;
-  const normalized = value.trim().toLowerCase();
-  return !['', 'false', '0', 'off', 'no'].includes(normalized);
-}
-
-/** Read a URL-encoded HTML form body; an absent or empty body yields no fields. */
-async function readFormBody(request: IncomingMessage): Promise<URLSearchParams> {
-  return new URLSearchParams(await readBodyText(request));
-}
-
-/** Map a redirect's notice query value to one of the fixed confirmation codes. */
-function blocklistNotice(value: string | null): BlocklistNotice | undefined {
-  switch (value) {
-    case 'added':
-    case 'exists':
-    case 'removed':
-    case 'absent':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function requireQueryString(url: URL, name: string): string {
-  const value = url.searchParams.get(name);
-  if (value === null || value.trim() === '') {
-    throw new HttpRequestError(400, `${name} is required and must be a non-empty string`);
-  }
-  return value;
-}
-
-/** Map the core blocklist's invalid-input error to the admin API's 400 response. */
-async function mapBlocklistValidation<T>(operation: () => Promise<T>): Promise<T> {
-  try {
-    return await operation();
-  } catch (error) {
-    if (error instanceof BlocklistValidationError) {
-      throw new HttpRequestError(400, error.message);
-    }
-    throw error;
-  }
-}
-
-function blocklistEntryJson(entry: BlocklistEntry): {
-  scope: string;
-  extensionId: string;
-  channelKey: string;
-  authorIdentity: string;
-  createdAt: string;
-} {
-  return {
-    scope: formatChannelScope(entry.scope),
-    extensionId: entry.scope.extensionId,
-    channelKey: entry.scope.channelKey,
-    authorIdentity: entry.authorIdentity,
-    createdAt: entry.createdAt.toISOString(),
-  };
-}
-
-function authorJson(author: AuthorRecord): AdminAuthorView {
-  return {
-    id: author.id,
-    extensionId: author.extensionId,
-    authorNativeId: author.authorNativeId,
-    authorIdentity: author.authorIdentity,
-    displayName: author.displayName ?? null,
-    handle: author.handle ?? null,
-    profileUrl: author.profileUrl ?? null,
-    avatarUrl: author.avatarUrl ?? null,
-    avatarVersion: author.avatarVersion,
-    refresh: {
-      state: authorRefreshStatus(author),
-      lastAttemptAt: author.refresh.lastAttemptAt?.toISOString() ?? null,
-      lastSuccessAt: author.refresh.lastSuccessAt?.toISOString() ?? null,
-      nextDueAt: author.refresh.nextDueAt?.toISOString() ?? null,
-      consecutiveFailures: author.refresh.consecutiveFailures,
-      lastError: author.refresh.lastError ?? null,
-      unavailableAt: author.refresh.unavailableAt?.toISOString() ?? null,
-    },
-    createdAt: author.createdAt.toISOString(),
-    updatedAt: author.updatedAt.toISOString(),
-  };
-}
-
-function refreshSummaryJson(
-  summary: AuthorRefreshSummary,
-  author: AuthorRecord,
-): AdminAuthorRefreshResponse {
-  return {
-    ok: summary.ok,
-    outcome: summary.outcome,
-    trigger: summary.trigger,
-    extensionId: summary.extensionId,
-    authorId: summary.authorId,
-    authorNativeId: summary.authorNativeId,
-    authorIdentity: summary.authorIdentity,
-    updatedPages: summary.updatedPages,
-    profileChanged: summary.profileChanged,
-    avatar: summary.avatar,
-    reason: summary.reason ?? null,
-    author: authorJson(author),
-  };
-}
-
-function decodePathPart(part: string | undefined): string {
-  try {
-    return decodeURIComponent(part ?? '');
-  } catch {
-    throw new HttpRequestError(400, 'malformed path segment');
-  }
-}
-
-function cookieValue(header: string | undefined, name: string): string | undefined {
-  if (header === undefined) return undefined;
-  for (const piece of header.split(';')) {
-    const trimmed = piece.trim();
-    const equals = trimmed.indexOf('=');
-    if (equals === -1) continue;
-    if (trimmed.slice(0, equals) !== name) continue;
-    try {
-      return decodeURIComponent(trimmed.slice(equals + 1));
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-}
-
-function methodNotAllowed(
-  response: ServerResponse,
-  method: string,
-  allow: string,
-): void {
-  response.setHeader('allow', allow);
-  sendJson(response, method, 405, { error: 'method not allowed' });
-}
-
-function callbackPage(title: string, detail: string): string {
-  const escape = (text: string): string =>
-    text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  return (
-    '<!doctype html><html><head><meta charset="utf-8"><title>' +
-    escape(title) +
-    '</title></head><body><h1>' +
-    escape(title) +
-    '</h1><p>' +
-    escape(detail) +
-    '</p></body></html>'
-  );
-}
-
-function sendText(
-  response: ServerResponse,
-  method: string,
-  status: number,
-  text: string,
-): void {
-  sendBody(response, method, status, 'text/plain; charset=utf-8', text);
-}
-
-function sendHtml(
-  response: ServerResponse,
-  method: string,
-  status: number,
-  text: string,
-): void {
-  sendBody(response, method, status, 'text/html; charset=utf-8', text);
-}
-
-function sendJson(
-  response: ServerResponse,
-  method: string,
-  status: number,
-  payload: unknown,
-): void {
-  sendBody(response, method, status, 'application/json; charset=utf-8', JSON.stringify(payload));
-}
-
-function sendRedirect303(response: ServerResponse, location: string): void {
-  response.writeHead(303, { location, 'content-length': '0' });
-  response.end();
-}
-
-function sendBody(
-  response: ServerResponse,
-  method: string,
-  status: number,
-  contentType: string,
-  text: string,
-): void {
-  const body = Buffer.from(text, 'utf8');
-  response.writeHead(status, {
-    'content-type': contentType,
-    'content-length': String(body.length),
-  });
-  response.end(method === 'HEAD' ? undefined : body);
 }

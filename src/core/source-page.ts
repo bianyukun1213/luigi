@@ -2,9 +2,7 @@ import { createHash } from 'node:crypto';
 
 import type { InteractionType } from './interaction-types.ts';
 import { MF2_MENTION_PROPERTY, MF2_PROPERTY } from './interaction-types.ts';
-import { escapeHtml } from './html.ts';
 import type { AuthorProfileText } from './author-profile.ts';
-import { SOURCE_PAGE_STYLE } from './source-page-style.ts';
 
 /**
  * The document served at a Webmention `source` URL.
@@ -18,6 +16,11 @@ import { SOURCE_PAGE_STYLE } from './source-page-style.ts';
  *    otherwise normalized on the way in.
  * 2. The interaction's body is text, not markup. Nothing a silo sends can
  *    inject an element into a page `luigi` serves.
+ *
+ * Core owns every protocol and presentation decision for the page and hands
+ * the complete model to the injected renderer. The renderer owns the document
+ * structure and escaping; this module has no template or HTML-building
+ * knowledge.
  */
 
 export interface SourcePageView extends AuthorProfileText {
@@ -38,6 +41,50 @@ export interface SourcePageView extends AuthorProfileText {
   readonly state: 'live' | 'tombstone';
 }
 
+/** The visible author card, with only usable profile and avatar addresses. */
+export interface SourcePageAuthorPresentation {
+  readonly name: string;
+  readonly nickname?: string;
+  readonly profileUrl?: string;
+  readonly avatarUrl?: string;
+}
+
+/** One linked target: its exact URL, microformats2 property and visible host. */
+export interface SourcePageTargetPresentation {
+  readonly url: string;
+  readonly property: string;
+  readonly host: string;
+}
+
+/**
+ * Everything the document needs, decided by core before rendering. The
+ * template lays out and escapes these values; it makes no protocol choices.
+ */
+export interface SourcePagePresentation {
+  /** The permanent internal URL this page is served at. */
+  readonly sourceUrl: string;
+  readonly title: string;
+  readonly state: 'live' | 'tombstone';
+  /** The HTTP status this page state answers with. */
+  readonly statusCode: 200 | 410;
+  /** The canonical address, entry-level u-url and refresh destination. */
+  readonly destinationUrl: string;
+  /** The visible host label for the destination. */
+  readonly destinationHost: string;
+  /** Whether the document immediately refreshes to the destination. */
+  readonly refresh: boolean;
+  /** ISO 8601 publication time. */
+  readonly publishedAt: string;
+  readonly author: SourcePageAuthorPresentation;
+  /** Plain text. The renderer escapes it, never parses it. */
+  readonly body: string;
+  /** Every linked target, most significant first. */
+  readonly targets: readonly SourcePageTargetPresentation[];
+}
+
+/** The web layer's pure synchronous rendering seam for a source page. */
+export type SourcePageHtmlRenderer = (page: SourcePagePresentation) => string;
+
 function hostOf(url: string): string {
   try {
     return new URL(url).host;
@@ -46,19 +93,50 @@ function hostOf(url: string): string {
   }
 }
 
-export function renderSourcePage(view: SourcePageView): string {
+/**
+ * Decide the complete presentation model for a stored source-page view.
+ * Everything the template renders — title, destination, author card, body,
+ * timestamps and ordered typed targets — is settled here.
+ */
+export function sourcePagePresentation(view: SourcePageView): SourcePagePresentation {
   const visibleName = visibleAuthorName(view);
   const title =
     view.state === 'tombstone'
       ? `Interaction from ${visibleName} (deleted)`
       : `Interaction from ${visibleName}`;
   const destination = resolveDestination(view);
+  const handle = trimmed(view.authorHandle);
+  const profile = trimmed(view.authorProfileUrl);
+  const avatar = trimmed(view.authorAvatarUrl);
+  const profileUrl = profile === '' ? undefined : absoluteHttpUrl(profile);
+  const avatarUrl = avatar === '' ? undefined : absoluteHttpUrl(avatar);
+  const property = MF2_PROPERTY[view.type];
+  const live = view.state === 'live';
 
-  return htmlDocument(title, destination, [
-    '<article class="h-entry card">',
-    ...bodyLines(view, destination),
-    '</article>',
-  ]);
+  return {
+    sourceUrl: view.sourceUrl,
+    title,
+    state: view.state,
+    statusCode: live ? 200 : 410,
+    destinationUrl: destination.url,
+    destinationHost: hostOf(destination.url),
+    refresh: destination.refresh,
+    publishedAt: view.publishedAt.toISOString(),
+    author: {
+      name: visibleName,
+      ...(handle !== '' && handle !== visibleName ? { nickname: handle } : {}),
+      ...(profileUrl === undefined ? {} : { profileUrl }),
+      ...(avatarUrl === undefined ? {} : { avatarUrl }),
+    },
+    body: live ? view.body : '',
+    targets: live
+      ? view.targetUrls.map((url, index) => ({
+          url,
+          property: index === 0 ? property : MF2_MENTION_PROPERTY,
+          host: hostOf(url),
+        }))
+      : [],
+  };
 }
 
 function trimmed(value: string | undefined): string {
@@ -210,119 +288,10 @@ function absoluteHttpUrl(value: string): string | undefined {
   }
 }
 
-function authorCardLine(view: SourcePageView): string {
-  const visibleName = visibleAuthorName(view);
-  const handle = trimmed(view.authorHandle);
-  const profileUrl = trimmed(view.authorProfileUrl);
-  const url = profileUrl === '' ? undefined : absoluteHttpUrl(profileUrl);
-  const avatar = trimmed(view.authorAvatarUrl);
-  const avatarUrl = avatar === '' ? undefined : absoluteHttpUrl(avatar);
-  const photo =
-    avatarUrl === undefined
-      ? ''
-      : `<img class="u-photo" src="${escapeHtml(avatarUrl)}" alt=""> `;
-  // With a valid profile URL both the avatar and the name are inside the
-  // u-url anchor, so a reader can follow either and the h-card still parses
-  // its p-name, u-url and u-photo values. Without one, the plain-name span
-  // sits beside the unlinked image.
-  const name =
-    url === undefined
-      ? `${photo}<span class="p-name">${escapeHtml(visibleName)}</span>`
-      : `<a class="u-url p-name" href="${escapeHtml(url)}">${photo}${escapeHtml(visibleName)}</a>`;
-  const nickname =
-    handle !== '' && handle !== visibleName
-      ? ` <span class="p-nickname">${escapeHtml(handle)}</span>`
-      : '';
-  return `<p class="p-author h-card">${name}${nickname}</p>`;
-}
-
-function htmlDocument(
-  title: string,
-  destination: SourcePageDestination,
-  body: readonly string[],
-): string {
-  return [
-    '<!DOCTYPE html>',
-    '<html lang="en">',
-    '<head>',
-    '<meta charset="utf-8">',
-    '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<title>${escapeHtml(title)}</title>`,
-    `<link rel="canonical" href="${escapeHtml(destination.url)}">`,
-    ...(destination.refresh
-      ? [`<meta http-equiv="refresh" content="0;url=${escapeHtml(destination.url)}">`]
-      : []),
-    '<meta name="robots" content="noindex">',
-    `<style>\n${SOURCE_PAGE_STYLE}\n</style>`,
-    '</head>',
-    '<body>',
-    '<main class="page">',
-    ...body,
-    '</main>',
-    '</body>',
-    '</html>',
-    '',
-  ].join('\n');
-}
-
-function bodyLines(view: SourcePageView, destination: SourcePageDestination): string[] {
-  const lines: string[] = [
-    '<header class="entry-header">',
-    `<time class="dt-published" datetime="${view.publishedAt.toISOString()}">${view.publishedAt.toISOString()}</time>`,
-    authorCardLine(view),
-  ];
-  if (!destination.refresh) {
-    lines.push(
-      `<a class="u-url" href="${escapeHtml(destination.url)}">${escapeHtml(hostOf(destination.url))}</a>`,
-    );
-  }
-  lines.push('</header>');
-
-  if (view.state === 'tombstone') {
-    lines.push(
-      '<p class="e-content">This interaction was deleted on the application it came from.</p>',
-    );
-    return lines;
-  }
-
-  lines.push(`<div class="e-content">${escapeHtml(view.body)}</div>`);
-
-  lines.push('<footer class="entry-footer">');
-  if (destination.refresh) {
-    // The native post on the silo is the entry's one visible u-url and the
-    // destination of the head's zero-delay refresh.
-    lines.push(
-      `<p>Happened on <a class="u-url" href="${escapeHtml(destination.url)}" rel="nofollow">` +
-        `${escapeHtml(hostOf(destination.url))}</a>.</p>`,
-    );
-  }
-  lines.push(...targetLines(view));
-  lines.push('</footer>');
-  return lines;
-}
-
 /**
- * One link per target, the interaction's subject carrying the interaction type's
- * property and the rest carrying a mention property. Every target is linked, so
- * every target can be verified.
- */
-function targetLines(view: SourcePageView): string[] {
-  if (view.targetUrls.length === 0) {
-    return ['<p>This interaction names no page on your own sites.</p>'];
-  }
-
-  const property = MF2_PROPERTY[view.type];
-
-  return view.targetUrls.map((url, index) => {
-    const className = index === 0 ? property : MF2_MENTION_PROPERTY;
-    return `<p><a class="${className}" href="${escapeHtml(url)}">${escapeHtml(hostOf(url))}</a></p>`;
-  });
-}
-
-/**
- * A strong validator over the exact bytes of the served page. The page has no
- * render-time input, so the same stored interaction always produces the same
- * entity tag, including across a restart.
+ * A strong validator over the exact bytes of the served page. The pipeline
+ * applies it to the renderer's UTF-8 output; the same stored interaction and
+ * renderer always produce the same entity tag, including across a restart.
  */
 export function sourcePageEtag(html: string): string {
   const digest = createHash('sha256').update(html, 'utf8').digest('base64url');

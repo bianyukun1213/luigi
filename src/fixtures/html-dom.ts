@@ -29,6 +29,24 @@ export function elementsOfTag(html: string, tagName: string): HtmlElement[] {
   return elementsOf(html).filter((element) => element.tagName === tagName);
 }
 
+/** Every element below one element, in document order. */
+export function descendantElements(root: HtmlElement): HtmlElement[] {
+  const found: HtmlElement[] = [];
+  const pending: HtmlNode[] = [...root.childNodes].reverse();
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (current === undefined) continue;
+    if ('tagName' in current) {
+      found.push(current);
+      for (let index = current.childNodes.length - 1; index >= 0; index -= 1) {
+        const child = current.childNodes[index];
+        if (child !== undefined) pending.push(child);
+      }
+    }
+  }
+  return found;
+}
+
 export function attributesOf(element: HtmlElement): Record<string, string> {
   return Object.fromEntries(
     element.attrs.map((attribute) => [attribute.name, attribute.value]),

@@ -79,6 +79,20 @@ async function startConfigured(
   return { service, clientConfigPath, directory };
 }
 
+/**
+ * The discovery loop starts with an immediate pass. Let that pass record its
+ * real run time before a test writes a fixed discovery timestamp, so the
+ * startup pass cannot overwrite the fixed value while the test is reading it.
+ */
+async function waitForStartupDiscovery(service: ConfiguredService): Promise<void> {
+  const deadline = Date.now() + 8_000;
+  for (;;) {
+    if ((await service.repository.getDiscoveryState()).lastRunAt !== undefined) return;
+    if (Date.now() > deadline) throw new Error('timed out waiting for the startup discovery run');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 interface CliResult {
   readonly code: number;
   readonly stdout: string;
@@ -213,7 +227,14 @@ test('the admin import route validates the whole batch and rejects an unauthenti
     }),
   });
   assert.equal(malformed.status, 400);
-  assert.match(((await malformed.json()) as { error: string }).error, /mapping 2[\s\S]*ownSiteUrl/);
+  const malformedBody = (await malformed.json()) as {
+    statusCode: number;
+    error: string;
+    message: string;
+  };
+  assert.equal(malformedBody.statusCode, 400);
+  assert.equal(malformedBody.error, 'Bad Request');
+  assert.match(malformedBody.message, /mapping 2[\s\S]*ownSiteUrl/);
   assert.equal(
     (await service.repository.listSyndicationMappings()).length,
     0,
@@ -229,7 +250,20 @@ test('the admin import route validates the whole batch and rejects an unauthenti
     body: JSON.stringify(validBody),
   });
   assert.equal(accepted.status, 200);
-  assert.equal((await service.repository.listSyndicationMappings()).length, 1);
+  const acceptedBody = (await accepted.json()) as {
+    imported: number;
+    mappings: Array<Record<string, unknown>>;
+  };
+  assert.equal(acceptedBody.imported, 1);
+  assert.equal(acceptedBody.mappings.length, 1);
+  assert.equal(acceptedBody.mappings[0]?.['siloCopyUrl'], COPY);
+  assert.equal(acceptedBody.mappings[0]?.['ownSiteUrl'], OWN_POST);
+  assert.equal(acceptedBody.mappings[0]?.['manual'], true);
+  assert.equal(acceptedBody.mappings[0]?.['discovered'], false);
+  const stored = await service.repository.listSyndicationMappings();
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0]?.id, acceptedBody.mappings[0]?.['id']);
+  assert.equal(stored[0]?.manual, true);
 });
 
 test('the mappings admin API returns siloCopyUrl and rejects the retired mapping import key', async (t) => {
@@ -246,14 +280,35 @@ test('the mappings admin API returns siloCopyUrl and rejects the retired mapping
   });
   assert.equal(imported.status, 200);
 
+  const discoveryAt = new Date('2026-02-03T04:05:06.000Z');
+  await waitForStartupDiscovery(service);
+  await service.repository.recordDiscoveryRun(discoveryAt);
   const listed = await fetch(`${base}/admin/api/mappings`, {
     headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
   });
   assert.equal(listed.status, 200);
-  const body = (await listed.json()) as { mappings: Array<Record<string, unknown>> };
+  const body = (await listed.json()) as {
+    count: number;
+    activeCount: number;
+    lastDiscoveryAt: string | null;
+    mappings: Array<Record<string, unknown>>;
+  };
+  assert.deepEqual(Object.keys(body).sort(), [
+    'activeCount',
+    'count',
+    'lastDiscoveryAt',
+    'mappings',
+  ]);
+  assert.equal(body.count, 1);
+  assert.equal(body.activeCount, 1);
+  assert.equal(body.lastDiscoveryAt, discoveryAt.toISOString());
   assert.equal(body.mappings.length, 1);
   assert.equal(body.mappings[0]?.['siloCopyUrl'], COPY);
   assert.equal(body.mappings[0]?.['ownSiteUrl'], OWN_POST);
+  assert.equal(body.mappings[0]?.['manual'], true);
+  assert.equal(body.mappings[0]?.['discovered'], false);
+  assert.equal(typeof body.mappings[0]?.['createdAt'], 'string');
+  assert.equal(typeof body.mappings[0]?.['updatedAt'], 'string');
   assert.equal(Object.hasOwn(body.mappings[0] ?? {}, RETIRED_LINK_FIELD), false);
 
   const bare = await fetch(`${base}/admin/api/mappings/import`, {
@@ -263,6 +318,12 @@ test('the mappings admin API returns siloCopyUrl and rejects the retired mapping
   });
   assert.equal(bare.status, 200, 'a bare array of mapping pairs is accepted');
   assert.equal((await service.repository.listSyndicationMappings()).length, 2);
+  const listedAgain = await fetch(`${base}/admin/api/mappings`, {
+    headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+  });
+  const listedAgainBody = (await listedAgain.json()) as { count: number; activeCount: number };
+  assert.equal(listedAgainBody.count, 2);
+  assert.equal(listedAgainBody.activeCount, 2);
 
   const legacy = await fetch(`${base}/admin/api/mappings/import`, {
     method: 'POST',
@@ -270,16 +331,165 @@ test('the mappings admin API returns siloCopyUrl and rejects the retired mapping
     body: JSON.stringify([{ [RETIRED_LINK_FIELD]: OTHER_COPY, ownSiteUrl: OWN_POST }]),
   });
   assert.equal(legacy.status, 400);
-  const failure = (await legacy.json()) as { error: string };
-  assert.match(failure.error, /mapping 1/);
-  assert.ok(failure.error.includes('a retired mapping field is not accepted; use siloCopyUrl'));
-  assert.equal(failure.error.includes(RETIRED_LINK_FIELD), false);
+  const failure = (await legacy.json()) as {
+    statusCode: number;
+    error: string;
+    message: string;
+  };
+  assert.equal(failure.statusCode, 400);
+  assert.equal(failure.error, 'Bad Request');
+  assert.match(failure.message, /mapping 1/);
+  assert.ok(failure.message.includes('a retired mapping field is not accepted; use siloCopyUrl'));
+  assert.equal(failure.message.includes(RETIRED_LINK_FIELD), false);
   assert.equal((await service.repository.listSyndicationMappings()).length, 2);
   assert.deepEqual(
     (await service.repository.listSyndicationMappings()).map((mapping) => mapping.siloCopyUrl).sort(),
     [COPY, OTHER_COPY].sort(),
     'the rejected legacy batch wrote nothing',
   );
+});
+
+test('mapping import follows the JSON media-type boundary and leaves stored mappings unchanged on failure', async (t) => {
+  const { service } = await startConfigured(t);
+  const base = `http://127.0.0.1:${service.address.port}`;
+  const route = `${base}/admin/api/mappings/import`;
+  const auth = { authorization: `Bearer ${ADMIN_TOKEN}` };
+  const json = { ...auth, 'content-type': 'application/json' };
+
+  const seeded = await fetch(route, {
+    method: 'POST',
+    headers: json,
+    body: JSON.stringify({
+      mappings: [
+        {
+          siloCopyUrl: COPY,
+          ownSiteUrl: OWN_POST,
+          note: 'extra fields are accepted and ignored',
+        },
+      ],
+      comment: 'extra top-level fields are ignored too',
+    }),
+  });
+  assert.equal(seeded.status, 200);
+  const seededBody = (await seeded.json()) as {
+    imported: number;
+    mappings: Array<Record<string, unknown>>;
+  };
+  assert.equal(seededBody.imported, 1);
+  assert.equal(seededBody.mappings[0]?.['siloCopyUrl'], COPY);
+  const before = JSON.parse(
+    JSON.stringify(await service.repository.listSyndicationMappings()),
+  ) as unknown;
+  assert.equal((before as unknown[]).length, 1);
+
+  const rejectedCases: readonly {
+    readonly label: string;
+    readonly headers: Record<string, string>;
+    readonly payload?: string;
+    readonly status: number;
+    readonly code?: string;
+    readonly message: RegExp;
+  }[] = [
+    {
+      label: 'an unsupported non-empty media type',
+      headers: { ...auth, 'content-type': 'application/xml' },
+      payload: '<mappings/>',
+      status: 415,
+      code: 'FST_ERR_CTP_INVALID_MEDIA_TYPE',
+      message: /Unsupported Media Type/,
+    },
+    {
+      label: 'malformed JSON',
+      headers: json,
+      payload: '{not json',
+      status: 400,
+      code: 'FST_ERR_CTP_INVALID_JSON_BODY',
+      message: /not valid JSON/i,
+    },
+    {
+      label: 'an explicitly JSON-typed empty body',
+      headers: json,
+      payload: '',
+      status: 400,
+      code: 'FST_ERR_CTP_EMPTY_JSON_BODY',
+      message: /empty/i,
+    },
+    {
+      label: 'a mapping document whose mappings value is not an array',
+      headers: json,
+      payload: JSON.stringify({ mappings: 'not an array' }),
+      status: 400,
+      message: /must be an array/,
+    },
+    {
+      label: 'a non-object mapping entry',
+      headers: json,
+      payload: JSON.stringify([{ siloCopyUrl: OTHER_COPY, ownSiteUrl: OWN_POST }, 42]),
+      status: 400,
+      message: /mapping 2 must be an object/,
+    },
+  ];
+
+  for (const rejected of rejectedCases) {
+    const response = await fetch(route, {
+      method: 'POST',
+      headers: rejected.headers,
+      ...(rejected.payload === undefined ? {} : { body: rejected.payload }),
+    });
+    assert.equal(response.status, rejected.status, rejected.label);
+    const body = (await response.json()) as {
+      statusCode: number;
+      code?: string;
+      error: string;
+      message: string;
+    };
+    assert.equal(body.statusCode, rejected.status, `${rejected.label}: standard statusCode`);
+    assert.equal(body.error, rejected.status === 415 ? 'Unsupported Media Type' : 'Bad Request');
+    assert.equal(typeof body.message, 'string');
+    assert.match(body.message, rejected.message, `${rejected.label}: message`);
+    if (rejected.code !== undefined) {
+      assert.equal(body.code, rejected.code, `${rejected.label}: framework code`);
+    }
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(await service.repository.listSyndicationMappings())) as unknown,
+      before,
+      `${rejected.label} wrote nothing`,
+    );
+  }
+
+  const anonymousMalformed = await fetch(route, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{not json',
+  });
+  assert.equal(anonymousMalformed.status, 401, 'authentication wins over parser failures');
+  const anonymousUnauthorized = (await anonymousMalformed.json()) as {
+    statusCode: number;
+    error: string;
+    message: string;
+  };
+  assert.deepEqual(anonymousUnauthorized, {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await service.repository.listSyndicationMappings())) as unknown,
+    before,
+    'an unauthenticated import wrote nothing',
+  );
+
+  const stillListed = await fetch(`${base}/admin/api/mappings`, { headers: auth });
+  assert.equal(stillListed.status, 200);
+  const listedBody = (await stillListed.json()) as {
+    count: number;
+    activeCount: number;
+    mappings: Array<Record<string, unknown>>;
+  };
+  assert.equal(listedBody.count, 1);
+  assert.equal(listedBody.activeCount, 1);
+  assert.equal(listedBody.mappings[0]?.['id'], seededBody.mappings[0]?.['id']);
+  assert.equal(listedBody.mappings[0]?.['siloCopyUrl'], COPY);
 });
 
 test('the CLI help names the mapping import fields siloCopyUrl and ownSiteUrl', async (t) => {

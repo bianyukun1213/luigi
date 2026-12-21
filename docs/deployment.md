@@ -167,7 +167,7 @@ JSON configuration file holds the non-secret structure above.
 
 | Environment variable | Required when | Purpose |
 | --- | --- | --- |
-| `LUIGI_ADMIN_TOKEN` | Always, for `serve` and every CLI client command | Management token. The CLI sends it in `Authorization: Bearer`; the browser enters with `<admin root>?token=…` (`/admin` or `/luigi/admin`), receives an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root, and is redirected to the token-free URL. Every admin request without a valid header or cookie gets `401`. |
+| `LUIGI_ADMIN_TOKEN` | Always, for `serve` and every CLI client command | Management token. The CLI sends it in `Authorization: Bearer`; the browser enters with `<admin root>?token=…` (`/admin` or `/luigi/admin`), receives an `HttpOnly`, `SameSite=Strict` cookie whose path is the admin root, and is redirected to the token-free URL. Every registered protected admin route without a valid header or cookie gets `401`; an unknown path or unsupported method gets `404`. |
 | `LUIGI_ENCRYPTION_KEY` | Always, for `serve` | The single AES-256-GCM key as exactly 64 hexadecimal characters (32 bytes) that encrypts stored silo-account credentials. |
 | `LUIGI_MASTODON_CLIENT_SECRET` | `serve` with the `extensions.mastodon` block present | OAuth application client secret for that Mastodon extension. |
 | `LUIGI_<EXTENSION_ID>_CLIENT_SECRET` | `serve` with an alias block such as `extensions.mastodon-work` present | OAuth application client secret for the alias. The variable name is the extension id uppercased with every character outside `A`–`Z` and `0`–`9` replaced by `_`, so `mastodon-work` reads `LUIGI_MASTODON_WORK_CLIENT_SECRET`. |
@@ -514,6 +514,70 @@ transient photo lookup or download failures leave the comment recorded and
 delivered, with a durable retry job that later uses the account's current
 credential.
 
+## HTTP contract
+
+One Fastify application serves the source pages, the admin pages and forms and
+the JSON administration API. Management clients share this HTTP boundary:
+
+- **Routing and HEAD.** Unknown paths and an unsupported method on a known path
+  answer Fastify's standard JSON `404`, with no `Allow` header. Every
+  successful `GET` route also answers `HEAD` with the same status and headers
+  and an empty body. A request for a path with no registered route under the
+  admin root answers `404`, with or without credentials. Every registered
+  protected admin route authenticates in `onRequest`, before body parsing,
+  schema validation or the handler; a missing or invalid credential gets `401`
+  even when the body is malformed, has an unsupported media type or exceeds
+  the body limit.
+- **Authentication, Cookie and OAuth.** The management token is compared in
+  constant time. The CLI and API clients send it as `Authorization: Bearer`;
+  the browser enters through `<admin root>?token=…`, which sets the
+  `HttpOnly`, `SameSite=Strict` cookie scoped to the configured admin root and
+  answers `302` to the token-free address. A bad query token leaves a valid
+  cookie or bearer token in effect. The public OAuth callback at
+  `<admin root>/oauth/callback` stays outside the credential hook and is
+  guarded by its unguessable flow state. Successful management form posts
+  answer `303` to the resulting page.
+- **Errors and logging.** Every failure uses Fastify's standard error envelope
+  `{"statusCode":N,"error":"<status label>","message":"…"}`. Framework and
+  plugin errors may add `code`; schema validation failures add a `validation`
+  array; Luigi-originated 4xx failures keep their public message in `message`.
+  Domain responses with additional data keep those fields beside the envelope
+  (an ambiguous author reference answers `409` with its `candidates`). Any
+  unexpected failure logs the complete error once through the existing Winston
+  logger and answers only the generic envelope
+  `{"statusCode":500,"error":"Internal Server Error","message":"internal server error"}`;
+  internal messages never reach the client. Fastify's Pino request logger stays
+  disabled. HTTP failures use the same Winston formatter, rotation and
+  redaction as the rest of the service described under
+  [Logs and diagnosis](#logs-and-diagnosis).
+- **Request bodies and media types.** JSON uses Fastify's built-in parser and
+  URL-encoded forms use the official form parser; `Content-Type` selects the
+  parser. An unsupported non-empty media type answers `415`, and an explicitly
+  JSON-typed zero-byte body answers `400`. A request with neither body nor
+  content type still reaches its handler with no body; the task trigger treats
+  that as an empty input object. JSON and URL-encoded form bodies share the
+  `1,048,576`-byte (1 MiB) limit, and one byte above it answers `413`.
+- **Schemas and forms.** JSON API schemas enforce the object shape, required
+  fields, primitive types and enums with Ajv type coercion disabled, so
+  booleans, numbers and strings are never converted into one another. Extra
+  JSON object fields remain accepted and ignored. Trimming, non-empty checks
+  after trimming, cross-field meaning and domain validation stay in
+  application code. HTML forms keep imperative validation so a rejected
+  submission re-renders its page with `400`, the explanation and the submitted
+  values where the page supports refill.
+- **Repeated fields and query values.** Where a management edge reads one
+  value, the first submitted value of a repeated URL-encoded form field or
+  repeated query key wins, and absent and present-but-empty stay distinct. The
+  interactions list has one narrower rule: `scope=all` selects all
+  interactions only when it is the single plain query value equal to `all`; a
+  repeated `scope`, another spelling or any other shape falls back to the
+  default scope. Task-run form checkboxes keep their spellings (`on`, `true`,
+  `1`, `yes` force; `false`, `0`, `off`, `no` do not).
+
+The source-page `ETag`, `304`, `410`, Cookie, OAuth and redirect semantics are
+unchanged by this boundary; see
+[Source pages and admin views](#source-pages-and-admin-views).
+
 ## Authors
 
 One durable author record is kept per `(extensionId, author native id)` when a
@@ -532,15 +596,24 @@ manual refresh and avatar work.
 
 All routes sit under the configured admin root and use the existing
 `Authorization: Bearer` management-token header or browser-cookie
-authentication; missing or invalid
-authentication answers `401` with `{"error":"unauthorized"}`. No new admin web
-page exists.
+authentication; missing or invalid authentication answers `401` with the
+standard error envelope
+`{"statusCode":401,"error":"Unauthorized","message":"unauthorized"}`. The
+authors routes use the JSON admin API: unsupported methods and other route
+misses answer `404`, schema validation failures carry
+`statusCode`, `code`, `error`, `message` and `validation`, and Luigi-originated
+4xx failures keep their public message in the standard `statusCode`, `error`
+and `message` envelope. An unexpected failure answers a generic `500`
+`internal server error` message and logs the full error.
 
 - `GET <admin root>/api/authors[?extension=<id>]` lists recorded authors in
   deterministic `(extensionId, authorNativeId)` order, optionally filtered to
   one extension. `?extensionId=<id>` is accepted as an equivalent filter name;
-  a blank filter answers `400` with `{"error":"…"}`. The response is
-  `{"count":N,"authors":[…]}`. Each entry has this shape:
+  `extension` wins when both names are present and the first value of a
+  repeated query key is used. The selected value is trimmed; a blank filter
+  answers `400` with
+  `{"statusCode":400,"error":"Bad Request","message":"extension must be a non-empty string"}`.
+  The response is `{"count":N,"authors":[…]}`. Each entry has this shape:
 
   ```json
   {
@@ -577,23 +650,29 @@ page exists.
   set, otherwise `retrying` while `consecutiveFailures` is positive, `never`
   when both `nextDueAt` and `lastSuccessAt` are absent, and `scheduled`
   otherwise. An account-wide retry-after cooldown can make the effective wake
-  time later than `nextDueAt`. Only `GET` and `HEAD` are accepted on this route;
-  other methods answer `405`.
+  time later than `nextDueAt`. A `GET` route also answers `HEAD` with an empty
+  body and the matching headers; unsupported methods answer `404` in the
+  standard error envelope without an `Allow` header.
 
 - `POST <admin root>/api/authors/refresh` takes the JSON body
-  `{"extensionId":"…","author":"…"}`. Both fields must be non-empty strings;
-  malformed JSON, a missing or blank field and any other invalid body answer
-  `400` with `{"error":"…"}`. Only `POST` is accepted; other methods answer
-  `405`. An unregistered extension answers `404` with
-  `{"error":"no extension registered: <id>"}`.
+  `{"extensionId":"…","author":"…"}`. Both fields must be JSON strings and are
+  trimmed before use; unknown extra JSON fields are ignored. Malformed JSON,
+  a missing field and a wrong-type field answer `400` with the standard Fastify
+  validation envelope (`code: "FST_ERR_VALIDATION"` and a `validation` array).
+  A present but blank field answers `400` with the standard envelope and the
+  public message `<field> is required and must be a non-empty string`. Only
+  `POST` is accepted; unsupported methods answer `404`. An unregistered
+  extension answers `404` with the standard envelope and
+  `message: "no extension registered: <id>"`.
 
   `author` is resolved only among the authors of that extension. It is matched
   against the current author native id first, then the canonical author
   identity, then the handle stored on the current author record. Historical
   handles are never consulted. An unmatched reference answers `404` with
-  `{"error":"no author matches …"}`. A handle shared by several authors
-  answers `409` with
-  `{"error":"author reference … is ambiguous: …","candidates":[…]}`
+  the standard envelope and `message: "no author matches …"`. A handle shared
+  by several authors answers `409` with the standard error fields plus
+  `candidates`:
+  `{"statusCode":409,"error":"Conflict","message":"author reference … is ambiguous: …","candidates":[…]}`,
   where each candidate has the full listing entry shape above. No silo lookup
   runs for an unknown or ambiguous reference.
 
@@ -943,9 +1022,10 @@ already consumed are not replayed.
 
 All routes sit under the configured admin root and use the existing
 `Authorization: Bearer` management-token header or cookie authentication; a
-missing or invalid token gets `401`. The Blocklist tab at `<admin root>/blocklist` lists, filters, adds and
-removes the same entries through server-rendered forms. The routes below serve
-JSON clients and the CLI.
+missing or invalid token gets `401` in the standard error envelope. The
+Blocklist tab at `<admin root>/blocklist` lists, filters, adds and removes the
+same entries through server-rendered forms. The routes below serve JSON clients
+and the CLI.
 
 - `GET <admin root>/api/blocklist[?scope=<scope>]` lists stored entries in
   deterministic `(extensionId, channelKey, authorIdentity)` order, optionally
@@ -965,9 +1045,13 @@ JSON clients and the CLI.
   only the extension-wide entry; per-channel entries for the same author stay
   stored.
 
-Malformed JSON, missing or blank fields, malformed scopes and unknown extension
-ids answer `400` with an error message and perform no write. Unsupported
-methods keep the existing `405` JSON response.
+Malformed JSON, a missing or wrong-type field, a blank field, a malformed scope
+and an unknown extension id answer `400` in the standard error envelope and
+perform no write. Schema failures carry `code` and a `validation` array; the
+JSON fields must have their declared string types, extra JSON fields are
+ignored, and the first value of a repeated query key is used. Unsupported
+methods and other unknown paths answer Fastify's standard JSON `404` without
+an `Allow` header.
 
 ### CLI
 
@@ -1310,8 +1394,11 @@ recalculation, while an extension without single-item fetch proceeds from the
 stored interaction data. A fresh observation or edit already carries the item
 and skips that availability check.
 
-A served page carries a strong `ETag` over its stored snapshot; a conditional
-request with a matching validator gets `304`. A live source page is answered
+A served page is rendered through the shared Eta templates and carries a strong
+`ETag` computed over the actual served UTF-8 HTML bytes. A conditional request
+with a matching validator (`If-None-Match` lists, `*` and weak comparison on
+`GET` and `HEAD`) gets `304` with the validator and `Cache-Control: no-cache`
+retained. A live source page is answered
 from its stored snapshot without waiting for the silo. Its subject is
 re-observed in the background by a source page refresh. Any GET or HEAD of a
 live page, including a conditional request answered with 304 and a visit
@@ -1346,11 +1433,19 @@ is `<admin root>` and redirects to `<admin root>` with the token removed from
 the address. The accounts view at `<admin root>` shows each silo account's
 extension, identity, last successful poll, last delivery, current interval, and
 any disabled or credential-re-entry state with its reason. The own-sites view
-at `<admin root>/own-sites` lists the configured `ownSites`. Accounts and own
-sites are read-only in the browser; connect and disconnect accounts from the
-CLI. The Blocklist tab at `<admin root>/blocklist` manages the account blocklist
-through server-rendered add, remove and filter forms. It lists and filters
-extension-wide entries such as `telegram:*` beside per-channel entries; the
+at `<admin root>/own-sites` lists the configured `ownSites` and stays read-only
+in the browser. The Accounts tab at `<admin root>` offers a connect form for
+each registered extension: paste-token and bot-token flows accept a credential,
+while redirect flows provide a Connect button that starts OAuth. Each listed
+silo account also has a Disconnect form. These forms submit to the admin
+account and OAuth routes (`<admin root>/api/accounts`,
+`<admin root>/api/connect/redirect`, and each account's disconnect action), so
+a successful submission returns to the Accounts page or redirects to the
+authorization server. The `luigi connect` and `luigi disconnect` CLI commands
+remain available. The Blocklist tab at `<admin root>/blocklist` manages the
+account blocklist through server-rendered add, remove and filter forms. It
+lists and filters extension-wide entries such as `telegram:*` beside
+per-channel entries; the
 existing add and per-row remove forms carry the canonical wildcard scope like
 any other row. A submitted wildcard scope for another extension re-renders the
 page as an HTML `400` naming the problem and writes nothing.
@@ -1623,7 +1718,10 @@ The operational events are:
   `failed` / `recovered`, `avatar upload attempted` / `failed` / `recovered`,
   and `avatar permanently discarded`, with job, interaction, account, mode,
   attempt and next-attempt fields and no credentials, tokens or image bytes.
-  Unexpected HTTP and background-loop failures are logged with their error.
+  An unexpected HTTP failure logs `http request failed` with the complete error
+  once through Winston and answers only the generic standard `500`; the
+  request logger stays Pino-free. Background-loop failures are logged with
+  their error through the same logger.
 
 ## Local demonstration
 

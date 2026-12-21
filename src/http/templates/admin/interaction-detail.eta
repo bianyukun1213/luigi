@@ -1,0 +1,21 @@
+<% layout('layout') %>
+<h1>Interaction <code><%= it.type %></code></h1>
+<dl class="interaction-meta">
+<dt>Author</dt><dd><%= it.authorIdentity %></dd>
+<dt>Account</dt><dd><% if (it.account.unknown) { %><span class="never">unknown account</span><% } else { %><% if (it.account.extensionName !== undefined) { %><%= it.account.extensionName %> <% } %><% if (it.account.extensionId !== undefined) { %><code><%= it.account.extensionId %></code> <% } %><% if (it.account.identity !== undefined) { %><% if (it.account.identity.displayName !== undefined) { %><%= it.account.identity.displayName %> <% } %><code><%= it.account.identity.accountId %></code><% } %><% } %></dd>
+<dt>Silo item</dt><dd><code><%= it.siloItemId %></code></dd>
+<dt>Published</dt><dd><%~ include('partials/timestamp', { timestamp: it.publishedAt }) %></dd>
+<% if (it.siloPermalink !== undefined) { %><dt>Silo permalink</dt><dd><code><%= it.siloPermalink %></code></dd>
+<% } %><dt>Body</dt><dd class="body"><%= it.body %></dd>
+<dt>Links</dt><dd><% if (it.links.length === 0) { %><p class="links none">No links were reported on the silo.</p><% } else { %><ul class="links"><% for (const link of it.links) { %><li><code><%= link.url %></code> <span class="link-role">(<%= link.role %>)</span></li><% } %></ul><% } %></dd>
+</dl>
+<% if (!it.sourcePage.present) { %><p class="source-page">No source page has been minted for this item.<% if (it.gone) { %> <span class="interaction-state gone"><%= it.goneExplanation %></span><% } %></p>
+<% } else { %><p class="source-page">Source page: <a href="<%= it.sourcePage.localPath %>"><%= it.sourcePage.localPath %></a> <span class="source-state">(<%= it.sourcePage.state %>)</span><% if (it.sourcePage.publicUrl !== undefined) { %> — public URL <code><%= it.sourcePage.publicUrl %></code><% } %></p>
+<% } %><h2>Targets</h2>
+<table class="targets">
+<thead><tr><th>Target</th><th>State</th><th>Attempts</th><th>Last reason or error</th><th>Status code</th><th>Endpoint</th><th>Last attempt</th><th>Next attempt</th><th>Resend</th></tr></thead>
+<tbody>
+<% if (it.targets.length === 0) { %><tr class="no-targets"><td colspan="9"><%= it.noTargetsExplanation %></td></tr>
+<% } else { %><% for (const target of it.targets) { %><tr class="target" data-target-id="<%= target.id %>"><td class="target-url"><code><%= target.targetUrl %></code></td><td class="state"><span class="delivery-state"><%= target.state %></span></td><td class="attempts"><%= target.attempts %></td><td class="reason"><% if (target.reasonCode === undefined) { %><span class="never">none</span><% } else { %><code class="reason-code"><%= target.reasonCode %></code><% } %><p class="reason-text"><%= target.reasonText %></p><% if (target.lastError !== undefined) { %><p class="last-error"><%= target.lastError %></p><% } %></td><td class="status-code"><% if (target.statusCode === undefined) { %><span class="never">none</span><% } else { %><%= target.statusCode %><% } %></td><td class="endpoint"><% if (target.endpoint === undefined) { %><span class="never">none</span><% } else { %><code><%= target.endpoint %></code><% } %></td><td class="last-attempt"><%~ include('partials/timestamp', { timestamp: target.lastAttemptAt }) %></td><td class="next-attempt"><%~ include('partials/timestamp', { timestamp: target.nextAttemptAt }) %></td><td class="resend"><% if (target.resend === undefined) { %><span class="never">not resendable</span><% } else { %><form class="resend" method="post" action="<%= target.resend.action %>"><button type="submit"><%= target.resend.label %></button></form><% } %></td></tr>
+<% } %><% } %></tbody>
+</table>
