@@ -10,7 +10,7 @@ import type { ScheduledLoopWakeOptions } from '../../scheduling/scheduled-loop.t
 import type { TaskDescriptor, TaskView } from '../../scheduling/task-registry.ts';
 import type { AdminAuthorRefreshResponse, AdminAuthorView } from './authors.ts';
 import type { AdminAuthenticator } from './auth.ts';
-import type { AdminAccountView } from './views/accounts.ts';
+import type { AdminAccountView } from './accounts.ts';
 import type {
   AdminExaminedView,
   AdminInteractionView,
@@ -29,21 +29,23 @@ export interface AdminExtensionView {
   readonly credentialFlow: CredentialFlow;
 }
 
-/** The outcome of starting one OAuth redirect flow. */
-export interface AdminRedirectStart {
-  readonly flowId: string;
+/** One OAuth authorization flow resource as the JSON API exposes it. */
+export interface AdminAuthorizationFlow {
+  readonly id: string;
+  readonly extensionId: string;
+  readonly status: 'pending' | 'completed' | 'failed';
   readonly state: string;
   readonly redirectUri: string;
   readonly authorizationUrl: string;
-}
-
-/** One OAuth redirect flow's current status as the API exposes it. */
-export interface AdminRedirectStatus {
-  readonly flowId: string;
-  readonly status: 'pending' | 'completed' | 'failed';
   readonly account?: AdminAccountView;
   readonly error?: string;
 }
+
+/** The outcome of starting one OAuth redirect flow. */
+export type AdminRedirectStart = AdminAuthorizationFlow;
+
+/** One OAuth redirect flow's current status as the API exposes it. */
+export type AdminRedirectStatus = AdminAuthorizationFlow;
 
 /** The query values the public OAuth callback reads. */
 export interface AdminOAuthCallbackQuery {
@@ -76,6 +78,8 @@ export interface AdminRouteSurface {
   readonly auth: AdminAuthenticator;
   /** The account list as the JSON API exposes it. */
   listAccountViews(): Promise<AdminAccountView[]>;
+  /** One silo account by resource id, or undefined when it does not exist. */
+  getAccountView(id: string): Promise<AdminAccountView | undefined>;
   /** The account list with extension display names, as the page shows it. */
   listAccountPageViews(): Promise<AdminAccountView[]>;
   /** The registered extensions as the JSON API exposes them. */
@@ -98,7 +102,7 @@ export interface AdminRouteSurface {
   connectAccount(input: {
     readonly extensionId: string;
     readonly credential: string;
-  }): Promise<{ readonly account: AdminAccountView }>;
+  }): Promise<{ readonly account: AdminAccountView; readonly created: boolean }>;
   /** Disconnect one account, keeping its record and history, and wake work. */
   disconnectAccount(id: string): Promise<{ readonly account: AdminAccountView }>;
   /** Start one OAuth redirect flow for a redirect-credential extension. */

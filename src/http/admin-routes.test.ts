@@ -9,7 +9,7 @@ import type { AdminAuthorView } from './admin/authors.ts';
 import { AdminAuthenticator, ADMIN_COOKIE_NAME } from './admin/auth.ts';
 import { AdminHttpError } from './admin/errors.ts';
 import type { AdminResendOutcome, AdminRouteSurface } from './admin/surface.ts';
-import type { AdminAccountView } from './admin/views/accounts.ts';
+import type { AdminAccountView } from './admin/accounts.ts';
 import type { AdminExaminedView, AdminInteractionView } from './admin-views.ts';
 import { buildHttpApp } from './app.ts';
 import type { SourcePageRenderer } from './app.ts';
@@ -142,6 +142,9 @@ function adminStub(
     async listAccountViews(): Promise<AdminAccountView[]> {
       return [account];
     },
+    async getAccountView(id: string): Promise<AdminAccountView | undefined> {
+      return id === account.id ? account : undefined;
+    },
     async listAccountPageViews(): Promise<AdminAccountView[]> {
       return [account];
     },
@@ -266,7 +269,7 @@ test('registered administration routes run through the protected Fastify plugin'
     '/admin/own-sites',
     '/admin/api/health',
     '/admin/api/extensions',
-    '/admin/api/accounts',
+    '/admin/api/silo-accounts',
   ]) {
     const unauthenticated = await app.inject({ method: 'GET', url: path });
     assert.equal(unauthenticated.statusCode, 401, `${path} needs a credential`);
@@ -339,7 +342,7 @@ test('registered administration routes run through the protected Fastify plugin'
   });
   assert.equal(extensions.statusCode, 200);
   assert.deepEqual(extensions.json(), {
-    extensions: [
+    items: [
       {
         id: 'fake',
         displayName: 'Fake Application',
@@ -350,13 +353,13 @@ test('registered administration routes run through the protected Fastify plugin'
 
   const accountList = await app.inject({
     method: 'GET',
-    url: '/admin/api/accounts',
+    url: '/admin/api/silo-accounts',
     headers: { authorization: `Bearer ${TOKEN}` },
   });
   assert.equal(accountList.statusCode, 200);
   assert.deepEqual(
     accountList.json(),
-    JSON.parse(JSON.stringify({ accounts: [account] })) as unknown,
+    JSON.parse(JSON.stringify({ items: [account] })) as unknown,
   );
 });
 

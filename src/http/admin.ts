@@ -27,7 +27,7 @@ import type {
 import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
 import type { TaskDescriptor, TaskView } from '../scheduling/task-registry.ts';
 import { TaskRegistry, taskViews } from '../scheduling/task-registry.ts';
-import type { AdminAccountView } from './admin/views/accounts.ts';
+import type { AdminAccountView } from './admin/accounts.ts';
 import { adminAuthorRefreshResponse, adminAuthorView } from './admin/authors.ts';
 import type {
   AdminAuthorRefreshResponse,
@@ -36,11 +36,10 @@ import type {
 import { AdminAuthenticator } from './admin/auth.ts';
 import { AdminHttpError } from './admin/errors.ts';
 import type {
+  AdminAuthorizationFlow,
   AdminExtensionView,
   AdminOAuthCallbackOutcome,
   AdminOAuthCallbackQuery,
-  AdminRedirectStart,
-  AdminRedirectStatus,
   AdminResendOutcome,
 } from './admin/surface.ts';
 import { interactionPath } from './admin/views/interactions.ts';
@@ -50,7 +49,7 @@ import type {
   InteractionScope,
 } from './admin/views/interactions.ts';
 
-export type { AdminAccountView } from './admin/views/accounts.ts';
+export type { AdminAccountView } from './admin/accounts.ts';
 export type {
   AdminAuthorRefreshResponse,
   AdminAuthorRefreshView,
@@ -101,6 +100,7 @@ interface RedirectFlow {
   readonly state: string;
   readonly extensionId: string;
   readonly redirectUri: string;
+  readonly authorizationUrl: string;
   status: RedirectFlowStatus;
   account?: AdminAccountView;
   error?: string;
@@ -151,15 +151,21 @@ export class AdminSurface {
   async connectAccount(input: {
     readonly extensionId: string;
     readonly credential: string;
-  }): Promise<{ readonly account: AdminAccountView }> {
+  }): Promise<{ readonly account: AdminAccountView; readonly created: boolean }> {
     const extension = this.#registry.get(input.extensionId);
     if (extension === undefined) {
       throw new AdminHttpError(404, `no extension registered: ${input.extensionId}`);
     }
+    const knownIds = new Set(
+      (await this.#repository.listSiloAccounts()).map((account) => account.id),
+    );
     try {
       const account = await this.#pipeline.connectAccount(input);
       this.#onAccountsChanged?.();
-      return { account: await this.#accountView(account) };
+      return {
+        account: await this.#accountView(account),
+        created: !knownIds.has(account.id),
+      };
     } catch (error) {
       throw new AdminHttpError(502, errorMessage(error));
     }
@@ -175,7 +181,7 @@ export class AdminSurface {
     return { account: await this.#accountView(account) };
   }
 
-  startRedirectFlow(extensionId: string): AdminRedirectStart {
+  startRedirectFlow(extensionId: string): AdminAuthorizationFlow {
     const extension = this.#registry.get(extensionId);
     if (extension === undefined) {
       throw new AdminHttpError(404, `no extension registered: ${extensionId}`);
@@ -209,29 +215,20 @@ export class AdminSurface {
       state,
       extensionId,
       redirectUri,
+      authorizationUrl: authorizationUrl.toString(),
       status: 'pending',
     };
     this.#flowsById.set(flowId, pending);
     this.#flowsByState.set(state, pending);
-    return {
-      flowId,
-      state,
-      redirectUri,
-      authorizationUrl: authorizationUrl.toString(),
-    };
+    return flowResource(pending);
   }
 
-  getRedirectFlow(flowId: string): AdminRedirectStatus {
+  getRedirectFlow(flowId: string): AdminAuthorizationFlow {
     const flow = this.#flowsById.get(flowId);
     if (flow === undefined) {
       throw new AdminHttpError(404, 'no such authorization flow');
     }
-    return {
-      flowId: flow.flowId,
-      status: flow.status,
-      ...(flow.account === undefined ? {} : { account: flow.account }),
-      ...(flow.error === undefined ? {} : { error: flow.error }),
-    };
+    return flowResource(flow);
   }
 
   async completeOAuthCallback(
@@ -339,6 +336,13 @@ export class AdminSurface {
   /** The account list as the JSON API exposes it. */
   async listAccountViews(): Promise<AdminAccountView[]> {
     return this.#accountViews();
+  }
+
+  /** One silo account by resource id, or undefined when it does not exist. */
+  async getAccountView(id: string): Promise<AdminAccountView | undefined> {
+    const account = await this.#repository.getSiloAccount(id);
+    if (account === undefined) return undefined;
+    return this.#accountView(account);
   }
 
   /** The account list with extension display names, as the page shows it. */
@@ -568,6 +572,19 @@ export class AdminSurface {
     });
   }
 
+}
+
+function flowResource(flow: RedirectFlow): AdminAuthorizationFlow {
+  return {
+    id: flow.flowId,
+    extensionId: flow.extensionId,
+    status: flow.status,
+    state: flow.state,
+    redirectUri: flow.redirectUri,
+    authorizationUrl: flow.authorizationUrl,
+    ...(flow.account === undefined ? {} : { account: flow.account }),
+    ...(flow.error === undefined ? {} : { error: flow.error }),
+  };
 }
 
 function asUnexpectedServerFailure(error: unknown): Error & { readonly statusCode: 500 } {

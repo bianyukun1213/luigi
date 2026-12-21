@@ -1,0 +1,4 @@
+<% layout('layout') %>
+<h1>Silo accounts</h1>
+<p class="intro">The silo accounts <code>luigi</code> polls. Connect an account with the forms below or with the <code>luigi</code> CLI, and disconnect an account to delete its stored credential and stop polling it.</p>
+<div id="accounts-root" data-accounts-root></div>

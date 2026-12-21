@@ -5,10 +5,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { AdminAccountView } from './admin-views.ts';
-import type { AdminExtensionView } from './admin/surface.ts';
 import {
-  renderAccountsPage,
+  renderAccountsShell,
   renderAuthorsShell,
   renderBlocklistShell,
   renderMappingsShell,
@@ -19,10 +17,10 @@ import type { HtmlElement } from '../fixtures/html-dom.ts';
 import {
   attributeOf,
   attributesOfTag,
+  descendantElements,
   elementsOf,
   elementsOfTag,
   elementsWithClass,
-  descendantElements,
   hasClass,
   styleTextOf,
   textOf,
@@ -31,23 +29,11 @@ import {
 } from '../fixtures/html-dom.ts';
 
 /**
- * Ticket 34: the shared Eta administration shell renders the accounts page and
- * the own-sites page. Assertions read the parsed document, its attributes,
- * roles and text; no test freezes whitespace, attribute order or tag adjacency.
+ * Ticket 34 and ticket 44: the shared Eta administration shell renders the
+ * Accounts, Own sites and OAuth result documents. The Accounts page is now a
+ * data-free shell with a native client module, so account rows and states are
+ * covered by the client-module tests instead of server-rendered Eta views.
  */
-
-const ACCOUNT: AdminAccountView = {
-  id: 'rec-1',
-  extensionId: 'fake',
-  extensionName: 'Fake Application',
-  identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
-  lastPolledAt: new Date('2026-01-01T00:00:00.000Z'),
-  lastDeliveryAt: new Date('2026-01-01T00:05:00.000Z'),
-  lastDeliveryState: 'sent',
-  pollIntervalMs: 300_000,
-  createdAt: new Date('2026-01-01T00:00:00.000Z'),
-  connected: true,
-};
 
 interface NavLink {
   readonly label: string;
@@ -98,10 +84,6 @@ function assertNavigation(html: string, activeLabel: string, root = '/admin'): v
   }
 }
 
-function oneElements(html: string, tagName: string): HtmlElement[] {
-  return elementsOfTag(html, tagName);
-}
-
 function inlineScriptText(html: string): string {
   const scripts = elementsOfTag(html, 'script').filter(
     (element) => attributeOf(element, 'src') === undefined,
@@ -117,7 +99,12 @@ test('the shared shell renders its document, navigation, inline style and inline
     readonly tab: string;
     readonly module?: string;
   }[] = [
-    { html: renderAccountsPage([ACCOUNT], '/luigi/admin'), title: 'Accounts', tab: 'Accounts' },
+    {
+      html: renderAccountsShell('/luigi/admin'),
+      title: 'Accounts',
+      tab: 'Accounts',
+      module: '/luigi/admin/client/accounts.js',
+    },
     {
       html: renderBlocklistShell('/luigi/admin'),
       title: 'Blocklist',
@@ -151,15 +138,15 @@ test('the shared shell renders its document, navigation, inline style and inline
       attributesOfTag(page.html, 'meta').find((meta) => meta['name'] === 'viewport')?.['content'],
       'width=device-width, initial-scale=1',
     );
-    assert.equal(oneElements(page.html, 'main').length, 1);
-    assert.equal(oneElements(page.html, 'header').length, 1);
+    assert.equal(elementsOfTag(page.html, 'main').length, 1);
+    assert.equal(elementsOfTag(page.html, 'header').length, 1);
     assertNavigation(page.html, page.tab, '/luigi/admin');
 
-    const styles = oneElements(page.html, 'style');
+    const styles = elementsOfTag(page.html, 'style');
     assert.equal(styles.length, 1, 'styles are inline');
     assert.match(textOf(styles[0] as HtmlElement), /\.tabs/);
 
-    const scripts = oneElements(page.html, 'script');
+    const scripts = elementsOfTag(page.html, 'script');
     const inlineScripts = scripts.filter((element) => attributeOf(element, 'src') === undefined);
     assert.equal(inlineScripts.length, 1, 'the shared script is inline');
     assert.match(textOf(inlineScripts[0] as HtmlElement), /Intl\.DateTimeFormat/);
@@ -192,342 +179,48 @@ test('the shared shell renders its document, navigation, inline style and inline
   }
 
   assert.equal(styleTextOf(pages[0]!.html), styleTextOf(pages[1]!.html), 'one shared stylesheet');
+  assert.equal(styleTextOf(pages[0]!.html), styleTextOf(pages[2]!.html), 'one shared stylesheet');
   assert.equal(inlineScriptText(pages[0]!.html), inlineScriptText(pages[1]!.html), 'one shared script');
   for (const page of pages) {
     assert.equal(inlineScriptText(pages[0]!.html), inlineScriptText(page.html), 'one shared script');
   }
 });
 
-test('the accounts page preserves its information, labels, timestamps and state feedback and offers disconnect controls', () => {
-  const html = renderAccountsPage([ACCOUNT], '/admin');
-  assertNavigation(html, 'Accounts');
+test('the Accounts page is an Eta shell with navigation, an empty mount and a native module entry and carries no data', () => {
+  const html = renderAccountsShell('/luigi/admin');
+  assertNavigation(html, 'Accounts', '/luigi/admin');
 
   const heading = elementsOfTag(html, 'h1');
   assert.equal(heading.length, 1);
   assert.equal(textOf(heading[0] as HtmlElement), 'Silo accounts');
-  const intro = visibleBodyTextOf(html);
-  assert.match(intro, /silo accounts/);
-  assert.match(intro, /luigi CLI/);
+  const text = visibleBodyTextOf(html);
+  assert.match(text, /silo accounts/);
+  assert.match(text, /luigi CLI/);
 
-  const table = elementsWithClass(html, 'accounts')[0];
-  assert.ok(table !== undefined, 'the accounts table is present');
-  const headerCells = descendantElements(table)
-    .filter((element) => element.tagName === 'th')
-    .map((element) => textOf(element).trim());
-  assert.deepEqual(headerCells, [
-    'Extension',
-    'Identity',
-    'Last successful poll',
-    'Last delivery',
-    'Current interval',
-    'State',
-    'Actions',
-  ]);
-
-  const rows = elementsWithClass(html, 'account');
-  assert.equal(rows.length, 1);
-  const row = rows[0] as HtmlElement;
-  assert.equal(attributeOf(row, 'data-account-id'), 'rec-1');
-  const rowText = textOf(row);
-  assert.match(rowText, /Fake Application/);
-  assert.match(rowText, /fake/);
-  assert.match(rowText, /Alice/);
-  assert.match(rowText, /@alice@fake\.example/);
-  assert.match(rowText, /Connected/);
-  assert.match(rowText, /sent/);
-  assert.match(rowText, /5 min \(300000 ms\)/);
-
-  const times = descendantElements(row)
-    .filter((element) => element.tagName === 'time')
-    .map((element) => ({
-      datetime: attributeOf(element, 'datetime'),
-      text: textOf(element),
-    }));
-  assert.deepEqual(times, [
-    { datetime: '2026-01-01T00:00:00.000Z', text: '2026-01-01T00:00:00.000Z' },
-    { datetime: '2026-01-01T00:05:00.000Z', text: '2026-01-01T00:05:00.000Z' },
-  ]);
-
-  const disconnectForm = descendantElements(row).find((element) => element.tagName === 'form');
-  assert.ok(disconnectForm !== undefined, 'each account carries a disconnect form');
-  assert.equal(attributeOf(disconnectForm, 'method')?.toLowerCase(), 'post');
-  assert.equal(attributeOf(disconnectForm, 'action'), '/admin/api/accounts/rec-1/disconnect');
-  const disconnectButton = descendantElements(disconnectForm).find(
-    (element) => element.tagName === 'button',
+  const main = elementsOfTag(html, 'main')[0] as HtmlElement;
+  assert.equal(attributeOf(main, 'data-admin-root'), '/luigi/admin');
+  const mounts = elementsOf(html).filter(
+    (element) => attributeOf(element, 'data-accounts-root') !== undefined,
   );
-  assert.ok(disconnectButton !== undefined);
-  assert.equal(textOf(disconnectButton).trim(), 'Disconnect');
-  assert.match(attributeOf(disconnectButton, 'aria-label') ?? '', /@alice@fake\.example/);
-});
-
-test('the accounts page renders accessible connect forms for paste-token, bot-token and redirect extensions', () => {
-  const extensions: readonly AdminExtensionView[] = [
-    {
-      id: 'fake',
-      displayName: 'Fake Application',
-      credentialFlow: {
-        kind: 'pasteToken',
-        label: 'Paste the access token',
-        hint: 'Find one under Settings > Access tokens.',
-      },
-    },
-    {
-      id: 'bot',
-      displayName: 'Bot Application',
-      credentialFlow: {
-        kind: 'pasteBotToken',
-        label: 'Bot token',
-        hint: 'Make the bot an administrator of your channel.',
-        registrationUrl: 'https://t.me/BotFather',
-      },
-    },
-    {
-      id: 'masto',
-      displayName: 'Redirect Application',
-      credentialFlow: {
-        kind: 'redirect',
-        startUrl: 'https://masto.example/oauth/authorize',
-        scopes: ['read:accounts'],
-      },
-    },
-  ];
-  const html = renderAccountsPage([ACCOUNT], '/luigi/admin', { extensions });
-  assertNavigation(html, 'Accounts', '/luigi/admin');
-
-  const forms = elementsOfTag(html, 'form');
-  for (const form of forms) {
-    assert.equal(attributeOf(form, 'method')?.toLowerCase(), 'post');
-    const action = attributeOf(form, 'action') ?? '';
-    assert.equal(action.startsWith('/luigi/admin/api/'), true, `form action keeps the prefix: ${action}`);
+  assert.equal(mounts.length, 1, 'one client mount is present');
+  const mount = mounts[0] as HtmlElement;
+  assert.equal(textOf(mount), '', 'the server renders no account data into the mount');
+  assert.equal(descendantElements(mount).length, 0, 'the mount starts empty');
+  for (const tag of ['form', 'input', 'button', 'table', 'textarea', 'select']) {
+    assert.equal(elementsOfTag(html, tag).length, 0, `the shell carries no server ${tag}`);
   }
+  assert.equal(html.includes('/api/accounts'), false, 'no legacy form action is rendered');
+  assert.equal(html.includes('@alice@fake.example'), false, 'the shell carries no account identity');
 
-  const connectSection = elementsWithClass(html, 'connect')[0];
-  assert.ok(connectSection !== undefined, 'the connect section is present');
-  assert.match(textOf(connectSection), /Connect an account/);
-  assert.match(textOf(connectSection), /Fake Application/);
-  assert.match(textOf(connectSection), /Bot Application/);
-  assert.match(textOf(connectSection), /Redirect Application/);
-
-  const pasteForm = forms.find(
-    (form) =>
-      attributeOf(form, 'action') === '/luigi/admin/api/accounts' &&
-      descendantElements(form).some(
-        (element) =>
-          element.tagName === 'input' &&
-          attributeOf(element, 'name') === 'extensionId' &&
-          attributeOf(element, 'value') === 'fake',
-      ),
-  );
-  assert.ok(pasteForm !== undefined, 'the paste-token connect form posts to the accounts route');
-  const pasteHidden = descendantElements(pasteForm).find(
-    (element) => element.tagName === 'input' && attributeOf(element, 'name') === 'extensionId',
-  );
-  assert.equal(attributeOf(pasteHidden as HtmlElement, 'type'), 'hidden');
-  const pasteInput = descendantElements(pasteForm).find(
-    (element) => element.tagName === 'input' && attributeOf(element, 'name') === 'credential',
-  );
-  assert.ok(pasteInput !== undefined, 'the paste-token form has a credential field');
-  assert.equal(attributeOf(pasteInput, 'type'), 'password');
-  const pasteLabel = descendantElements(pasteForm).find(
-    (element) => element.tagName === 'label',
-  );
-  assert.ok(pasteLabel !== undefined);
-  assert.equal(attributeOf(pasteLabel, 'for'), attributeOf(pasteInput, 'id'));
-  assert.match(textOf(pasteLabel), /Paste the access token/);
-  assert.match(textOf(pasteForm), /Find one under Settings > Access tokens\./);
-  const pasteButton = descendantElements(pasteForm).find((element) => element.tagName === 'button');
-  assert.ok(pasteButton !== undefined);
-  assert.equal(attributeOf(pasteButton, 'type'), 'submit');
-  assert.equal(textOf(pasteButton).trim(), 'Connect');
-
-  const botForm = forms.find(
-    (form) =>
-      attributeOf(form, 'action') === '/luigi/admin/api/accounts' &&
-      descendantElements(form).some(
-        (element) =>
-          element.tagName === 'input' &&
-          attributeOf(element, 'name') === 'extensionId' &&
-          attributeOf(element, 'value') === 'bot',
-      ),
-  );
-  assert.ok(botForm !== undefined, 'the bot-token connect form posts to the accounts route');
-  assert.match(textOf(botForm), /Bot token/);
-  assert.match(textOf(botForm), /Make the bot an administrator of your channel\./);
-  const registration = descendantElements(botForm).find(
-    (element) => element.tagName === 'a',
-  );
-  assert.ok(registration !== undefined);
-  assert.equal(attributeOf(registration, 'href'), 'https://t.me/BotFather');
-  assert.match(textOf(registration), /t\.me\/BotFather/);
-
-  const redirectForm = forms.find(
-    (form) => attributeOf(form, 'action') === '/luigi/admin/api/connect/redirect',
-  );
-  assert.ok(redirectForm !== undefined, 'the redirect connect form posts to the redirect route');
-  const redirectHidden = descendantElements(redirectForm).find(
-    (element) => element.tagName === 'input' && attributeOf(element, 'name') === 'extensionId',
-  );
-  assert.equal(attributeOf(redirectHidden as HtmlElement, 'value'), 'masto');
-  assert.equal(
-    descendantElements(redirectForm).some(
-      (element) => element.tagName === 'input' && attributeOf(element, 'name') === 'credential',
-    ),
-    false,
-    'a redirect extension asks for no credential in the browser form',
-  );
-});
-
-test('an invalid accounts form keeps its error, marks the submitted extension and escapes extension text', () => {
-  const attack = `"><script>alert("x")</script><img src=x onerror=alert(1)>&'`;
-  const hostile: AdminExtensionView = {
-    id: `ext-${attack}`,
-    displayName: `name-${attack}`,
-    credentialFlow: {
-      kind: 'pasteToken',
-      label: `label-${attack}`,
-      hint: `hint-${attack}`,
-    },
-  };
-  const html = renderAccountsPage([ACCOUNT], '/admin', {
-    extensions: [hostile],
-    error: `error-${attack}`,
-    submittedExtensionId: hostile.id,
-  });
-
-  assert.equal(elementsOfTag(html, 'script').length, 1, 'only the shared script element exists');
-  assert.equal(elementsOfTag(html, 'img').length, 0, 'hostile extension text creates no image element');
-  for (const element of elementsOf(html)) {
-    for (const attribute of element.attrs) {
-      assert.equal(attribute.name.startsWith('on'), false, `no event-handler attribute ${attribute.name}`);
-    }
-  }
-  const error = elementsWithClass(html, 'form-error')[0];
-  assert.ok(error !== undefined, 'the validation error is rendered');
-  assert.equal(attributeOf(error, 'role'), 'alert');
-  assert.ok(textOf(error).includes(`error-${attack}`));
-
-  const connectForm = elementsOfTag(html, 'form').find(
-    (form) => attributeOf(form, 'action') === '/admin/api/accounts',
-  );
-  assert.ok(connectForm !== undefined);
-  const hidden = descendantElements(connectForm).find(
-    (element) => element.tagName === 'input' && attributeOf(element, 'name') === 'extensionId',
-  );
-  assert.ok(hidden !== undefined);
-  assert.equal(attributeOf(hidden, 'value'), hostile.id, 'the submitted extension choice is preserved');
-  const input = descendantElements(connectForm).find(
-    (element) => element.tagName === 'input' && attributeOf(element, 'name') === 'credential',
-  );
-  assert.ok(input !== undefined);
-  assert.equal(attributeOf(input, 'aria-invalid'), 'true');
-  const label = descendantElements(connectForm).find((element) => element.tagName === 'label');
-  assert.ok(label !== undefined);
-  assert.ok(textOf(label).includes(`label-${attack}`));
-  assert.ok(textOf(connectForm).includes(`hint-${attack}`));
-  assert.equal(inlineScriptText(html).includes('alert(1)'), false);
-});
-
-test('the accounts page reports an empty list and every disabled, credential and loss-window state', () => {
-  const empty = renderAccountsPage([], '/admin');
-  const emptyText = visibleBodyTextOf(empty);
-  assert.match(emptyText, /No silo accounts have been connected yet\./);
-  assert.equal(elementsWithClass(empty, 'account').length, 0);
-
-  const disabled = renderAccountsPage(
-    [
-      {
-        ...ACCOUNT,
-        id: 'rec-disabled',
-        connected: false,
-        disabledAt: new Date('2026-01-02T00:00:00.000Z'),
-        disabledReason: 'disconnected from the CLI',
-        credentialError: 'the token was revoked',
-        lossWindows: [
-          {
-            from: new Date('2026-01-03T00:00:00.000Z'),
-            to: new Date('2026-01-04T00:00:00.000Z'),
-            reason: 'the silo was unreachable',
-          },
-        ],
-      },
-    ],
-    '/admin',
-  );
-  const text = visibleBodyTextOf(disabled);
-  assert.match(text, /Disabled/);
-  assert.match(text, /disconnected from the CLI/);
-  assert.match(text, /Needs its credential entered again/);
-  assert.match(text, /the token was revoked/);
-  assert.match(text, /Loss window/);
-  assert.match(text, /the silo was unreachable/);
-  assert.match(text, /2026-01-02T00:00:00\.000Z/);
-  assert.match(text, /2026-01-03T00:00:00\.000Z/);
-  assert.match(text, /2026-01-04T00:00:00\.000Z/);
-  assert.equal(elementsWithClass(disabled, 'state-connected').length, 0);
-
-  const unrecorded = renderAccountsPage(
-    [
-      {
-        id: 'rec-unrecorded',
-        extensionId: 'fake',
-        identity: { accountId: '@alice@fake.example', displayName: '' },
-        createdAt: new Date('2026-01-01T00:00:00.000Z'),
-        connected: false,
-      },
-    ],
-    '/admin',
-  );
-  assert.match(visibleBodyTextOf(unrecorded), /Disabled: no reason was recorded/);
-  assert.match(visibleBodyTextOf(unrecorded), /never/);
-  assert.match(visibleBodyTextOf(unrecorded), /not set yet/);
-});
-
-test('hostile account text and attributes stay escaped in the shared shell', () => {
-  const attack = `"><script>alert("x")</script><img src=x onerror=alert(1)>&'`;
-  const hostile: AdminAccountView = {
-    ...ACCOUNT,
-    id: `id-${attack}`,
-    extensionId: `ext-${attack}`,
-    extensionName: `name-${attack}`,
-    identity: { accountId: `acct-${attack}`, displayName: `display-${attack}` },
-    disabledAt: new Date('2026-01-02T00:00:00.000Z'),
-    disabledReason: `reason-${attack}`,
-    credentialError: `credential-${attack}`,
-    lossWindows: [
-      {
-        from: new Date('2026-01-03T00:00:00.000Z'),
-        to: new Date('2026-01-04T00:00:00.000Z'),
-        reason: `window-${attack}`,
-      },
-    ],
-  };
-  const html = renderAccountsPage([hostile], '/admin');
-
-  assert.equal(elementsOfTag(html, 'script').length, 1, 'only the shared script element exists');
-  assert.equal(elementsOfTag(html, 'img').length, 0, 'hostile markup creates no image element');
-  assert.equal(html.includes('<img'), false);
-  for (const element of elementsOf(html)) {
-    for (const attribute of element.attrs) {
-      assert.equal(attribute.name.startsWith('on'), false, `no event-handler attribute ${attribute.name}`);
-    }
-  }
-  const row = elementsWithClass(html, 'account')[0];
-  assert.ok(row !== undefined);
-  assert.equal(attributeOf(row, 'data-account-id'), hostile.id);
-  const rowText = textOf(row);
-  assert.ok(rowText.includes(hostile.extensionName ?? ''));
-  assert.ok(rowText.includes(hostile.extensionId));
-  assert.ok(rowText.includes(hostile.identity.accountId));
-  assert.ok(rowText.includes(hostile.identity.displayName ?? ''));
-  assert.ok(rowText.includes(hostile.disabledReason ?? ''));
-  assert.ok(rowText.includes(hostile.credentialError ?? ''));
-  assert.ok(rowText.includes(hostile.lossWindows?.[0]?.reason ?? ''));
-  const codeTexts = descendantElements(row)
-    .filter((element) => element.tagName === 'code')
-    .map((element) => textOf(element));
-  assert.ok(codeTexts.includes(hostile.extensionId));
-  assert.ok(codeTexts.includes(hostile.identity.accountId));
-  assert.equal(inlineScriptText(html).includes(attack), false, 'hostile text never reaches the shared script');
+  const scripts = elementsOfTag(html, 'script');
+  const inline = scripts.filter((element) => attributeOf(element, 'src') === undefined);
+  const modules = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
+  assert.equal(inline.length, 1, 'the shared inline script stays rendered');
+  assert.match(textOf(inline[0] as HtmlElement), /Intl\.DateTimeFormat/);
+  assert.equal(modules.length, 1, 'the page names one native ES module entry');
+  assert.equal(attributeOf(modules[0] as HtmlElement, 'type'), 'module');
+  assert.equal(attributeOf(modules[0] as HtmlElement, 'src'), '/luigi/admin/client/accounts.js');
+  assert.equal(elementsOfTag(html, 'img').length, 0);
 });
 
 test('the own-sites page is an Eta shell with navigation and a module entry and carries no data', () => {
@@ -618,7 +311,7 @@ test('the OAuth result page renders through the shared Eta layout and escapes it
   assert.equal(html.includes('<script>alert'), false);
   for (const element of elementsOf(html)) {
     for (const attribute of element.attrs) {
-      assert.equal(attribute.name.startsWith('on'), false, `no event-handler attribute ${attribute.name}`);
+      assert.equal(attribute.name.startsWith('on'), false, `no event handler ${attribute.name}`);
     }
   }
   const heading = elementsOfTag(html, 'h1')[0];
@@ -638,10 +331,9 @@ test('production template caching still renders current admin data from another 
 
   const moduleUrl = (path: string): string => new URL(path, import.meta.url).href;
   const script = [
-    `import { renderAccountsPage } from ${JSON.stringify(moduleUrl('./admin-views.ts'))};`,
-    "const account = (accountId) => ({ id: 'rec-1', extensionId: 'fake', identity: { accountId, displayName: '' }, createdAt: new Date('2026-01-01T00:00:00.000Z'), connected: true });",
-    "const first = renderAccountsPage([account('@first@fake.example')], '/admin');",
-    "const second = renderAccountsPage([account('@second@fake.example')], '/admin');",
+    `import { renderOAuthResultPage } from ${JSON.stringify(moduleUrl('./admin-views.ts'))};`,
+    "const first = renderOAuthResultPage('Title', '@first@fake.example');",
+    "const second = renderOAuthResultPage('Title', '@second@fake.example');",
     'process.stdout.write(JSON.stringify({ first, second, cwd: process.cwd() }));',
   ].join('\n');
 
@@ -654,7 +346,7 @@ test('production template caching still renders current admin data from another 
   ) as { first: string; second: string; cwd: string };
 
   assert.notEqual(output.cwd, process.cwd(), 'the child rendered from a different working directory');
-  assert.equal(titleOf(output.first), 'luigi admin — Accounts');
+  assert.equal(titleOf(output.first), 'luigi admin — Title');
   assert.ok(visibleBodyTextOf(output.first).includes('@first@fake.example'));
   assert.ok(visibleBodyTextOf(output.second).includes('@second@fake.example'));
   assert.equal(visibleBodyTextOf(output.second).includes('@first@fake.example'), false);

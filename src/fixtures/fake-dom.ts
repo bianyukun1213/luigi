@@ -9,6 +9,23 @@
 
 export type FakeNode = FakeElementNode | FakeTextNode;
 
+export class FakeDomEvent {
+  readonly type: string;
+  target: FakeElementNode | null = null;
+  defaultPrevented = false;
+  readonly #preventDefaultHandler: (() => void) | undefined;
+
+  constructor(type: string, preventDefaultHandler?: () => void) {
+    this.type = type;
+    this.#preventDefaultHandler = preventDefaultHandler;
+  }
+
+  preventDefault(): void {
+    this.defaultPrevented = true;
+    this.#preventDefaultHandler?.();
+  }
+}
+
 function matchesSelector(element: FakeElementNode, selector: string): boolean {
   const match = /^([a-z0-9-]+)?(?:\[([a-z0-9-]+)(?:="([^"]*)")?\])?$/i.exec(selector.trim());
   if (match === null) return false;
@@ -37,12 +54,24 @@ export class FakeElementNode {
   readonly tagName: string;
   readonly attributes = new Map<string, string>();
   readonly childNodes: FakeNode[] = [];
+  readonly listeners = new Map<string, Array<(event: FakeDomEvent) => void>>();
   parentNode: FakeElementNode | null = null;
   checked = false;
-  readonly #listeners = new Map<string, Array<(event: FakeDomEvent) => void>>();
 
   constructor(tagName: string) {
     this.tagName = tagName.toLowerCase();
+  }
+
+  get children(): FakeElementNode[] {
+    return this.childNodes.filter((node): node is FakeElementNode => node instanceof FakeElementNode);
+  }
+
+  get className(): string {
+    return this.getAttribute('class') ?? '';
+  }
+
+  set className(value: string) {
+    this.setAttribute('class', value);
   }
 
   get disabled(): boolean {
@@ -77,44 +106,6 @@ export class FakeElementNode {
       return;
     }
     this.setAttribute('value', value);
-  }
-
-  addEventListener(type: string, listener: (event: FakeDomEvent) => void): void {
-    const listeners = this.#listeners.get(type) ?? [];
-    listeners.push(listener);
-    this.#listeners.set(type, listeners);
-  }
-
-  dispatchEvent(
-    event: string | { readonly type: string; preventDefault?: () => void },
-  ): boolean {
-    let defaultPrevented = false;
-    const dispatched: FakeDomEvent = {
-      type: typeof event === 'string' ? event : event.type,
-      target: this,
-      preventDefault() {
-        defaultPrevented = true;
-        if (typeof event !== 'string') event.preventDefault?.();
-      },
-    };
-    for (const listener of this.#listeners.get(dispatched.type) ?? []) listener(dispatched);
-    return !defaultPrevented;
-  }
-
-  click(): void {
-    this.dispatchEvent({ type: 'click' });
-  }
-
-  get children(): FakeElementNode[] {
-    return this.childNodes.filter((node): node is FakeElementNode => node instanceof FakeElementNode);
-  }
-
-  get className(): string {
-    return this.getAttribute('class') ?? '';
-  }
-
-  set className(value: string) {
-    this.setAttribute('class', value);
   }
 
   get textContent(): string {
@@ -162,6 +153,41 @@ export class FakeElementNode {
     this.attributes.delete(name.toLowerCase());
   }
 
+  addEventListener(type: string, listener: (event: FakeDomEvent) => void): void {
+    const listeners = this.listeners.get(type) ?? [];
+    listeners.push(listener);
+    this.listeners.set(type, listeners);
+  }
+
+  removeEventListener(type: string, listener: (event: FakeDomEvent) => void): void {
+    const listeners = this.listeners.get(type);
+    if (listeners === undefined) return;
+    const index = listeners.indexOf(listener);
+    if (index !== -1) listeners.splice(index, 1);
+  }
+
+  dispatchEvent(
+    event: string | FakeDomEvent | { readonly type: string; preventDefault?: () => void },
+  ): boolean {
+    const type = typeof event === 'string' ? event : event.type;
+    const dispatched =
+      event instanceof FakeDomEvent
+        ? event
+        : new FakeDomEvent(
+            type,
+            typeof event === 'string' ? undefined : event.preventDefault?.bind(event),
+          );
+    dispatched.target = this;
+    for (const listener of [...(this.listeners.get(dispatched.type) ?? [])]) {
+      listener(dispatched);
+    }
+    return !dispatched.defaultPrevented;
+  }
+
+  click(): void {
+    this.dispatchEvent({ type: 'click' });
+  }
+
   closest(selector: string): FakeElementNode | null {
     let current: FakeElementNode | null = this;
     while (current !== null) {
@@ -189,13 +215,6 @@ export class FakeElementNode {
     }
     return found;
   }
-
-}
-
-export interface FakeDomEvent {
-  readonly type: string;
-  readonly target: FakeElementNode;
-  preventDefault(): void;
 }
 
 export class FakeDocument {

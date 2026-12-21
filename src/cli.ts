@@ -715,11 +715,11 @@ async function runConnect(
   await requireService(context);
 
   const listed = (await context.client.request('GET', '/api/extensions')) as {
-    extensions: AdminExtension[];
+    items: AdminExtension[];
   };
-  const extension = listed.extensions.find((entry) => entry.id === extensionId);
+  const extension = listed.items.find((entry) => entry.id === extensionId);
   if (extension === undefined) {
-    const available = listed.extensions.map((entry) => entry.id).join(', ');
+    const available = listed.items.map((entry) => entry.id).join(', ');
     throw new Error(
       `no extension registered: ${extensionId}` +
         (available === '' ? '' : ` (available: ${available})`),
@@ -730,15 +730,15 @@ async function runConnect(
   if (flow.kind === 'redirect') {
     const started = (await context.client.request(
       'POST',
-      '/api/connect/redirect',
+      '/api/authorization-flows',
       { extensionId: extension.id },
     )) as {
-      flowId: string;
+      id: string;
       authorizationUrl: string;
     };
     stdout(`Open this URL to authorize ${extension.displayName}:\n`);
     stdout(`${started.authorizationUrl}\n`);
-    const account = await waitForRedirectAccount(context, started.flowId);
+    const account = await waitForRedirectAccount(context, started.id);
     stdout(`connected ${describeAccount(account)}\n`);
     return 0;
   }
@@ -759,11 +759,11 @@ async function runConnect(
     if (credential === '') {
       throw new Error('no credential was entered');
     }
-    const connected = (await context.client.request('POST', '/api/accounts', {
+    const connected = (await context.client.request('POST', '/api/silo-accounts', {
       extensionId: extension.id,
       credential,
-    })) as { account: AdminAccount };
-    stdout(`connected ${describeAccount(connected.account)}\n`);
+    })) as AdminAccount;
+    stdout(`connected ${describeAccount(connected)}\n`);
     return 0;
   }
 
@@ -782,7 +782,7 @@ async function waitForRedirectAccount(
     try {
       update = (await context.client.request(
         'GET',
-        `/api/connect/redirect/${encodeURIComponent(flowId)}`,
+        `/api/authorization-flows/${encodeURIComponent(flowId)}`,
       )) as { status: string; account?: AdminAccount; error?: string };
     } catch (error) {
       if (error instanceof ServiceUnreachableError) {
@@ -841,11 +841,11 @@ async function runDisconnect(
 
   const context = adminContext(configPath, stdout, dependencies);
   await requireService(context);
-  const listed = (await context.client.request('GET', '/api/accounts')) as {
-    accounts: AdminAccount[];
+  const listed = (await context.client.request('GET', '/api/silo-accounts')) as {
+    items: AdminAccount[];
   };
 
-  let matches = listed.accounts;
+  let matches = listed.items;
   if (explicitId !== undefined) {
     matches = matches.filter((account) => account.id === explicitId);
   }
@@ -893,7 +893,7 @@ async function runDisconnect(
   const account = matches[0] as AdminAccount;
   await context.client.request(
     'DELETE',
-    `/api/accounts/${encodeURIComponent(account.id)}`,
+    `/api/silo-accounts/${encodeURIComponent(account.id)}/credential`,
   );
   stdout(`disconnected ${describeAccount(account)}\n`);
   return 0;

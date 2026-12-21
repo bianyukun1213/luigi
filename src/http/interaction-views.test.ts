@@ -25,7 +25,7 @@ import {
   NO_TARGETS_EXPLANATION,
   describeTargetReason,
   interactionPath,
-  renderAccountsPage,
+  renderAccountsShell,
   renderInteractionPage,
   renderInteractionsPage,
 } from './admin-views.ts';
@@ -240,7 +240,7 @@ test('the interactions list and detail use the shared Eta shell with inline styl
     withPage({ targets: [target()] }),
     '/admin',
   );
-  const accounts = renderAccountsPage([], '/admin');
+  const accounts = renderAccountsShell('/admin');
 
   for (const [html, expectedTitle] of [
     [list, 'luigi admin — Interactions'],
@@ -281,9 +281,13 @@ test('the interactions list and detail use the shared Eta shell with inline styl
     assert.match(textOf(scripts[0] as HtmlElement), /Intl\.DateTimeFormat/);
     assert.match(textOf(scripts[0] as HtmlElement), /time\[datetime\]/);
     assert.equal(styleTextOf(html), styleTextOf(accounts), 'one shared stylesheet');
+    const accountsInline = elementsOfTag(accounts, 'script').find(
+      (element) => attributeOf(element, 'src') === undefined,
+    );
+    assert.ok(accountsInline !== undefined);
     assert.equal(
       textOf(scripts[0] as HtmlElement),
-      textOf(elementsOfTag(accounts, 'script')[0] as HtmlElement),
+      textOf(accountsInline),
       'one shared script',
     );
     for (const element of elementsOf(html)) {

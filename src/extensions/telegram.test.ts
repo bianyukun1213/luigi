@@ -3278,19 +3278,17 @@ test('an outage longer than retention records a loss window that survives restar
   const page = await fetch(`${localBaseUrl}/admin`, { headers: { cookie } });
   assert.equal(page.status, 200);
   const html = await page.text();
-  assert.match(html, /class="loss-window"/);
-  assert.match(html, /Loss window/i);
-  assert.ok(html.includes(previousPoll.toISOString()), 'the start of the gap is named');
-  assert.ok(html.includes(lostUntil.toISOString()), 'the retention cutoff is named');
-  assert.ok(html.includes(TELEGRAM_LOSS_REASON));
-  const listed = await fetch(`${localBaseUrl}/admin/api/accounts`, {
+  assert.match(html, /data-accounts-root/);
+  assert.match(html, /\/admin\/client\/accounts\.js/);
+  assert.equal(html.includes(TELEGRAM_LOSS_REASON), false, 'the shell carries no account data');
+  const listed = await fetch(`${localBaseUrl}/admin/api/silo-accounts`, {
     headers: { authorization: 'Bearer telegram-admin-token' },
   });
   assert.equal(listed.status, 200);
   const payload = (await listed.json()) as {
-    accounts: { lossWindows?: { from: string; to: string; reason: string }[] }[];
+    items: { lossWindows?: { from: string; to: string; reason: string }[] }[];
   };
-  assert.deepEqual(payload.accounts[0]?.lossWindows, [
+  assert.deepEqual(payload.items[0]?.lossWindows, [
     {
       from: previousPoll.toISOString(),
       to: lostUntil.toISOString(),

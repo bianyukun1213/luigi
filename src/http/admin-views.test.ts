@@ -193,8 +193,25 @@ test('the landing page is the Accounts tab and carries no interaction, examined,
     elementsOfTag(landing, 'h1').map((element) => textOf(element)),
     ['Silo accounts'],
   );
-  assert.ok(elementsWithClass(landing, 'account').length > 0, 'the silo accounts table is rendered');
-  assert.ok(landing.includes('@alice@fake.example'), 'the account identity is rendered');
+  assert.ok(
+    elementsOf(landing).some((element) => attributeOf(element, 'data-accounts-root') !== undefined),
+    'the data-free Accounts client mount is rendered',
+  );
+  assert.ok(landing.includes('/admin/client/accounts.js'), 'the Accounts client module is named');
+  assert.equal(
+    landing.includes('@alice@fake.example'),
+    false,
+    'the Accounts shell carries no server-rendered account data',
+  );
+  const accountList = await fetch(`${base}/admin/api/silo-accounts`, { headers: { cookie } });
+  assert.equal(accountList.status, 200);
+  const accountItems = (await accountList.json()) as {
+    items: { identity: { accountId: string } }[];
+  };
+  assert.ok(
+    accountItems.items.some((item) => item.identity.accountId === '@alice@fake.example'),
+    'the accounts resource serves the connected identity',
+  );
   assert.equal(landing.includes('data-interaction-id'), false, 'no interaction rows on the landing page');
   assert.equal(
     landing.includes(`/admin/interactions/${interaction.id}`),
@@ -360,7 +377,18 @@ test('the management link sets an HttpOnly SameSite=Strict cookie, redirects tok
   assert.equal(pageWithCookie.status, 200);
   assert.match(pageWithCookie.headers.get('content-type') ?? '', /^text\/html/);
   const html = await pageWithCookie.text();
-  assert.ok(html.includes('@alice@fake.example'), 'the account list is rendered');
+  assert.ok(html.includes('data-accounts-root'), 'the Accounts client mount is rendered');
+  const renderedAccounts = await fetch(`${base}/admin/api/silo-accounts`, {
+    headers: { cookie: cookiePair },
+  });
+  assert.equal(renderedAccounts.status, 200);
+  const renderedAccountItems = (await renderedAccounts.json()) as {
+    items: { identity: { accountId: string } }[];
+  };
+  assert.ok(
+    renderedAccountItems.items.some((item) => item.identity.accountId === '@alice@fake.example'),
+    'the account identity comes from the JSON resource',
+  );
 
   const ownSitesWithCookie = await fetch(`${base}/admin/own-sites`, {
     headers: { cookie: cookiePair },
@@ -439,7 +467,9 @@ test('rendered admin pages contain no token and load only the shared inline scri
           ? '/admin/client/mappings.js'
           : path === '/admin/tasks'
             ? '/admin/client/tasks.js'
-            : undefined;
+            : path === '/admin'
+              ? '/admin/client/accounts.js'
+              : undefined;
     if (expectedModule !== undefined) {
       assert.equal(moduleScripts.length, 1, `${path} loads its native client module`);
       assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'type'), 'module');
@@ -475,21 +505,16 @@ test('rendered admin pages contain no token and load only the shared inline scri
   assert.equal(sharedScripts.size, 1, 'every admin page serves the same shared script');
 
   const accountsHtml = await viewHtml(base, '/admin', cookie);
-  const accountsForms = elementsOfTag(accountsHtml, 'form');
-  assert.ok(accountsForms.length >= 2, 'the accounts page offers connect and disconnect forms');
-  for (const form of accountsForms) {
-    assert.equal(attributeOf(form, 'method')?.toLowerCase(), 'post');
-    const action = attributeOf(form, 'action') ?? '';
-    assert.equal(action.startsWith('/admin/api/'), true, `accounts form action: ${action}`);
-  }
-  assert.equal(
-    accountsForms.some(
-      (form) =>
-        attributeOf(form, 'action') ===
-        `/admin/api/accounts/${encodeURIComponent(w.account.id)}/disconnect`,
+  assert.ok(
+    elementsOf(accountsHtml).some(
+      (element) => attributeOf(element, 'data-accounts-root') !== undefined,
     ),
-    true,
-    'the connected account carries its disconnect form',
+    'the accounts page carries its client mount',
+  );
+  assert.equal(
+    elementsOfTag(accountsHtml, 'form').length,
+    0,
+    'the accounts shell carries no server-rendered forms',
   );
 });
 
@@ -521,20 +546,32 @@ test('the account list shows each account with extension, identity, last success
     credential: w.credentialCipher.encrypt('bob-credential'),
   });
 
-  const html = await viewHtml(base, '/admin', cookie);
-  assert.ok(html.includes('Fake Application'));
-  assert.ok(html.includes('fake'));
-  assert.ok(html.includes('Alice'));
-  assert.ok(html.includes('@alice@fake.example'));
-  assert.ok(html.includes('Bob'));
-  assert.ok(html.includes('@bob@fake.example'));
-  assert.match(html, /Last successful poll/i);
-  assert.match(html, /Last delivery/i);
-  assert.match(html, /Current interval/i);
-  assert.ok(html.includes('2026-01-01T00:00:00.000Z'), 'the last successful poll time');
-  assert.ok(html.includes('2026-01-01T00:05:00.000Z'), 'the last delivery time');
-  assert.ok(html.includes('300000'), 'the current interval in milliseconds');
-  assert.match(html, /5 min/i);
+  const response = await fetch(`${base}/admin/api/silo-accounts`, { headers: { cookie } });
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    items: {
+      extensionId: string;
+      identity: { accountId: string; displayName: string };
+      lastPolledAt?: string;
+      lastDeliveryAt?: string;
+      lastDeliveryState?: string;
+      pollIntervalMs?: number;
+      connected: boolean;
+    }[];
+  };
+  assert.equal(body.items.length, 2, 'every account has its own resource');
+  const alice = body.items.find((item) => item.identity.accountId === '@alice@fake.example');
+  assert.ok(alice !== undefined);
+  assert.equal(alice.extensionId, 'fake');
+  assert.equal(alice.identity.displayName, 'Alice');
+  assert.equal(alice.connected, true);
+  assert.equal(alice.lastPolledAt, '2026-01-01T00:00:00.000Z');
+  assert.equal(alice.lastDeliveryAt, '2026-01-01T00:05:00.000Z');
+  assert.equal(alice.lastDeliveryState, 'sent');
+  assert.equal(alice.pollIntervalMs, 300_000);
+  const bob = body.items.find((item) => item.identity.accountId === '@bob@fake.example');
+  assert.ok(bob !== undefined);
+  assert.equal(bob.identity.displayName, 'Bob');
 });
 
 test('a disconnected account and one that needs its credential entered again are shown with their reasons', async (t) => {
@@ -544,19 +581,42 @@ test('a disconnected account and one that needs its credential entered again are
   assert.ok(before !== undefined);
 
   await w.pipeline.disconnectAccount(w.account.id);
-  let html = await viewHtml(base, '/admin', cookie);
-  assert.match(html, /Disabled/i);
-  assert.match(html, /disconnected from the CLI/i, 'the disabled state carries its reason');
+  const accountsOf = async (): Promise<
+    {
+      id: string;
+      connected: boolean;
+      disabledAt?: string;
+      disabledReason?: string;
+      credentialError?: string;
+    }[]
+  > => {
+    const response = await fetch(`${base}/admin/api/silo-accounts`, { headers: { cookie } });
+    assert.equal(response.status, 200);
+    return ((await response.json()) as {
+      items: {
+        id: string;
+        connected: boolean;
+        disabledAt?: string;
+        disabledReason?: string;
+        credentialError?: string;
+      }[];
+    }).items;
+  };
+  let alice = (await accountsOf()).find((item) => item.id === w.account.id);
+  assert.ok(alice !== undefined);
+  assert.equal(alice.connected, false);
+  assert.match(alice.disabledReason ?? '', /disconnected from the CLI/i, 'the disabled state carries its reason');
+  assert.ok(typeof alice.disabledAt === 'string');
 
   await w.repo.updateSiloAccount({
     ...before,
     credentialError: CREDENTIAL_REENTRY_REASON,
     disabledAt: undefined,
   });
-  html = await viewHtml(base, '/admin', cookie);
-  assert.match(html, /credential entered again/i);
-  assert.ok(html.includes(CREDENTIAL_REENTRY_REASON), 'the credential-re-entry reason is shown');
-  assert.equal(html.includes('state-connected'), false, 'the faulted account is not shown as connected');
+  alice = (await accountsOf()).find((item) => item.id === w.account.id);
+  assert.ok(alice !== undefined);
+  assert.equal(alice.credentialError, CREDENTIAL_REENTRY_REASON, 'the credential-re-entry reason is served');
+  assert.equal(alice.connected, false, 'the faulted account is not reported as connected');
 });
 
 test('a silo that refuses a poll disables the account, and its error is the reason shown on the page', async (t) => {
@@ -597,11 +657,15 @@ test('a silo that refuses a poll disables the account, and its error is the reas
   localBaseUrl = `http://127.0.0.1:${bound.port}`;
   const cookie = await enterAdmin(localBaseUrl);
 
-  const html = await viewHtml(localBaseUrl, '/admin', cookie);
-  assert.match(html, /Disabled/i);
+  const response = await fetch(`${localBaseUrl}/admin/api/silo-accounts`, {
+    headers: { cookie },
+  });
+  assert.equal(response.status, 200);
+  const payload = (await response.json()) as { items: { connected: boolean }[] };
+  assert.equal(payload.items[0]?.connected, false);
   assert.ok(
-    html.includes('token revoked by the silo'),
-    'the error that disabled the account is the reason shown',
+    JSON.stringify(payload.items).includes('token revoked by the silo'),
+    'the error that disabled the account is the reason served',
   );
 });
 
