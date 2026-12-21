@@ -101,7 +101,10 @@ function adminStub(adminRoot = '/admin'): AdminStub {
     async listAuthorViews() {
       return [];
     },
-    async refreshAuthorByReference() {
+    async getAuthorView() {
+      return undefined;
+    },
+    async refreshAuthor() {
       throw new Error('unexpected author refresh in the blocklist route stub');
     },
     async connectAccount() {

@@ -9,7 +9,6 @@ import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import { normalizeBasePath } from '../core/opaque-id.ts';
 import type { RenderedSourcePage } from '../core/pipeline.ts';
-import { AmbiguousAuthorReferenceError } from './admin/errors.ts';
 import { registerAdminRoutes } from './admin/plugin.ts';
 import type { AdminRouteSurface } from './admin/surface.ts';
 
@@ -158,19 +157,6 @@ function sendHandledError(
   reply: FastifyReply,
   logger: Logger,
 ): void {
-  // The one approved domain error with an extra public field (ADR-0034): an
-  // ambiguous author reference keeps its candidate listing entries beside the
-  // standard 409 envelope. Only this exact class carries `candidates`.
-  if (error instanceof AmbiguousAuthorReferenceError) {
-    reply.code(409).send({
-      statusCode: 409,
-      error: STATUS_CODES[409] ?? 'Conflict',
-      message: error.message,
-      candidates: error.candidates,
-    });
-    return;
-  }
-
   const record =
     typeof error === 'object' && error !== null
       ? (error as {

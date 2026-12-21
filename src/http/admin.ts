@@ -1,8 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { errorMessage } from '../core/errors.ts';
-import { AuthorReferenceError } from '../core/author-refresh.ts';
-import type { AuthorRefreshSummary } from '../core/author-refresh.ts';
 import type {
   AddBlocklistEntryOptions,
   BlocklistEntry,
@@ -37,7 +35,7 @@ import type {
   AdminAuthorView,
 } from './admin/authors.ts';
 import { AdminAuthenticator } from './admin/auth.ts';
-import { AdminHttpError, AmbiguousAuthorReferenceError } from './admin/errors.ts';
+import { AdminHttpError } from './admin/errors.ts';
 import type {
   AdminBlocklistPageView,
   AdminAuthorizationFlow,
@@ -379,7 +377,7 @@ export class AdminSurface {
     if (rawFilter !== undefined) {
       extensionId = rawFilter.trim();
       if (extensionId === '') {
-        throw new AdminHttpError(400, 'extension must be a non-empty string');
+        throw new AdminHttpError(400, 'extensionId must be a non-empty string');
       }
     }
     const authors = await this.#repository.listAuthors(
@@ -388,45 +386,23 @@ export class AdminSurface {
     return authors.map(adminAuthorView);
   }
 
+  /** One recorded author by its server-issued resource id, or undefined. */
+  async getAuthorView(authorId: string): Promise<AdminAuthorView | undefined> {
+    const author = await this.#repository.getAuthor(authorId);
+    return author === undefined ? undefined : adminAuthorView(author);
+  }
+
   /**
-   * Refresh one author through the existing refresh service. Both fields are
-   * trimmed here; a blank field is a public 400, an unregistered extension or
-   * unmatched reference a public 404, and an ambiguous reference the approved
-   * 409 with its candidate listing entries.
+   * Refresh one recorded author by its server-issued resource id through the
+   * existing refresh service. An unknown id is a public 404; every recorded
+   * author answers 200 with the refresh result, including an `ok:false`
+   * summary for an unavailable or source-page-less author.
    */
-  async refreshAuthorByReference(
-    extensionId: string,
-    reference: string,
-  ): Promise<AdminAuthorRefreshResponse> {
-    const trimmedExtensionId = extensionId.trim();
-    const trimmedReference = reference.trim();
-    if (trimmedExtensionId === '') {
-      throw new AdminHttpError(400, 'extensionId is required and must be a non-empty string');
+  async refreshAuthor(authorId: string): Promise<AdminAuthorRefreshResponse> {
+    if ((await this.#repository.getAuthor(authorId)) === undefined) {
+      throw new AdminHttpError(404, `no such author: ${authorId}`);
     }
-    if (trimmedReference === '') {
-      throw new AdminHttpError(400, 'author is required and must be a non-empty string');
-    }
-    if (this.#registry.get(trimmedExtensionId) === undefined) {
-      throw new AdminHttpError(404, `no extension registered: ${trimmedExtensionId}`);
-    }
-    let summary: AuthorRefreshSummary;
-    try {
-      summary = await this.#pipeline.authorRefresh.refreshAuthorByReference(
-        trimmedExtensionId,
-        trimmedReference,
-      );
-    } catch (error) {
-      if (error instanceof AuthorReferenceError) {
-        if (error.candidates.length === 0) {
-          throw new AdminHttpError(404, error.message);
-        }
-        throw new AmbiguousAuthorReferenceError(
-          error.message,
-          error.candidates.map(adminAuthorView),
-        );
-      }
-      throw error;
-    }
+    const summary = await this.#pipeline.authorRefresh.refreshAuthor(authorId, 'manual');
     const latest = (await this.#repository.getAuthor(summary.authorId)) ?? summary.author;
     return adminAuthorRefreshResponse(summary, latest);
   }

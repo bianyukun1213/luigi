@@ -374,7 +374,7 @@ test('a paste-token connect posts the account resource, disables its button whil
   assert.match(container.textContent, /@second-token@fake\.example/);
   const freshForm = container.querySelector('form[data-extension-id="fake"]') as FakeElementNode;
   const freshInput = freshForm.querySelector('input[name="credential"]') as FakeElementNode;
-  assert.equal(freshInput.value, undefined, 'a successful connect renders a fresh empty credential field');
+  assert.equal(freshInput.value, '', 'a successful connect renders a fresh empty credential field');
 });
 
 test('a failed connect keeps the credential input, re-enables the button and shows the API message or the session-expired notice', async () => {

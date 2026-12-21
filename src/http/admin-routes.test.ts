@@ -7,10 +7,7 @@ import type { SyndicationMappingRecord } from '../repository/interface.ts';
 import type { TaskDescriptor } from '../scheduling/task-registry.ts';
 import type { AdminAuthorView } from './admin/authors.ts';
 import { AdminAuthenticator, ADMIN_COOKIE_NAME } from './admin/auth.ts';
-import {
-  AdminHttpError,
-  AmbiguousAuthorReferenceError,
-} from './admin/errors.ts';
+import { AdminHttpError } from './admin/errors.ts';
 import type { AdminResendOutcome, AdminRouteSurface } from './admin/surface.ts';
 import type { AdminAccountView } from './admin/accounts.ts';
 import type { AdminExaminedView, AdminInteractionView } from './admin-views.ts';
@@ -163,8 +160,11 @@ function adminStub(
     async listAuthorViews(): Promise<AdminAuthorView[]> {
       return [];
     },
-    async refreshAuthorByReference() {
-      throw new AdminHttpError(404, 'no author matches the stub reference');
+    async getAuthorView() {
+      return undefined;
+    },
+    async refreshAuthor() {
+      throw new AdminHttpError(404, 'no such author: stub-author');
     },
     async connectAccount() {
       throw new Error('unexpected connect in the route-surface stub');
@@ -1099,52 +1099,71 @@ const AUTHOR_VIEW: AdminAuthorView = {
   updatedAt: '2026-01-01T00:00:00.000Z',
 };
 
-test('Luigi-originated 4xx failures keep their public message and only the approved ambiguous error carries candidates', async (t) => {
+test('Luigi-originated 4xx failures keep their public message on author item reads and refreshes', async (t) => {
   const logger = new CollectingLogger();
   const { admin } = adminStub();
-  let failure: Error = Object.assign(
-    new AdminHttpError(404, 'no author matches "nobody" in extension "fake"'),
-    { candidates: [AUTHOR_VIEW], detail: 'not part of the approved envelope' },
-  );
   const app = buildHttpApp({
     pipeline: missingPages,
     logger,
     admin: {
       ...admin,
-      async refreshAuthorByReference() {
-        throw failure;
+      async getAuthorView(authorId: string) {
+        if (authorId === 'missing') throw new AdminHttpError(404, 'no such author: missing');
+        return AUTHOR_VIEW;
+      },
+      async refreshAuthor(authorId: string) {
+        if (authorId === 'missing') throw new AdminHttpError(404, 'no such author: missing');
+        throw new AdminHttpError(400, 'author cannot be refreshed');
       },
     },
   });
   t.after(() => app.close());
-  const refresh = () =>
-    app.inject({
-      method: 'POST',
-      url: '/admin/api/authors/refresh',
-      headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
-      payload: JSON.stringify({ extensionId: 'fake', author: 'nobody' }),
-    });
+  const auth = { authorization: `Bearer ${TOKEN}` };
 
-  const notFound = await refresh();
-  assert.equal(notFound.statusCode, 404);
-  assert.deepEqual(notFound.json(), {
+  const item = await app.inject({
+    method: 'GET',
+    url: '/admin/api/authors/author-1',
+    headers: auth,
+  });
+  assert.equal(item.statusCode, 200);
+  assert.deepEqual(item.json(), AUTHOR_VIEW);
+
+  const missingItem = await app.inject({
+    method: 'GET',
+    url: '/admin/api/authors/missing',
+    headers: auth,
+  });
+  assert.equal(missingItem.statusCode, 404);
+  assert.deepEqual(missingItem.json(), {
     statusCode: 404,
     error: 'Not Found',
-    message: 'no author matches "nobody" in extension "fake"',
+    message: 'no such author: missing',
   });
 
-  failure = new AmbiguousAuthorReferenceError(
-    'author reference "@twin@fake.example" in extension "fake" is ambiguous',
-    [AUTHOR_VIEW],
-  );
-  const ambiguous = await refresh();
-  assert.equal(ambiguous.statusCode, 409);
-  assert.deepEqual(ambiguous.json(), {
-    statusCode: 409,
-    error: 'Conflict',
-    message: 'author reference "@twin@fake.example" in extension "fake" is ambiguous',
-    candidates: [AUTHOR_VIEW],
+  const missingRefresh = await app.inject({
+    method: 'POST',
+    url: '/admin/api/authors/missing/refreshes',
+    headers: auth,
   });
+  assert.equal(missingRefresh.statusCode, 404);
+  assert.deepEqual(missingRefresh.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'no such author: missing',
+  });
+
+  const refusedRefresh = await app.inject({
+    method: 'POST',
+    url: '/admin/api/authors/author-1/refreshes',
+    headers: auth,
+  });
+  assert.equal(refusedRefresh.statusCode, 400);
+  assert.deepEqual(refusedRefresh.json(), {
+    statusCode: 400,
+    error: 'Bad Request',
+    message: 'author cannot be refreshed',
+  });
+
   assert.deepEqual(
     logger.entries.filter((entry) => entry.level === 'error'),
     [],
@@ -1167,7 +1186,10 @@ test('an unexpected author failure returns only the generic 500 envelope and log
       async listAuthorViews() {
         throw failure;
       },
-      async refreshAuthorByReference() {
+      async getAuthorView() {
+        throw failure;
+      },
+      async refreshAuthor() {
         throw failure;
       },
     },
@@ -1181,10 +1203,14 @@ test('an unexpected author failure returns only the generic 500 envelope and log
       headers: { authorization: `Bearer ${TOKEN}` },
     }),
     await app.inject({
+      method: 'GET',
+      url: '/admin/api/authors/author-1',
+      headers: { authorization: `Bearer ${TOKEN}` },
+    }),
+    await app.inject({
       method: 'POST',
-      url: '/admin/api/authors/refresh',
-      headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
-      payload: JSON.stringify({ extensionId: 'fake', author: 'bob-native' }),
+      url: '/admin/api/authors/author-1/refreshes',
+      headers: { authorization: `Bearer ${TOKEN}` },
     }),
   ];
   for (const response of requests) {
@@ -1200,7 +1226,7 @@ test('an unexpected author failure returns only the generic 500 envelope and log
   }
 
   const failures = logger.entries.filter((entry) => entry.message === 'http request failed');
-  assert.equal(failures.length, 2, 'the full failure is logged once per failed request');
+  assert.equal(failures.length, 3, 'the full failure is logged once per failed request');
   for (const entry of failures) {
     assert.equal(entry.level, 'error');
     const logged = String(fields(entry)['error']);

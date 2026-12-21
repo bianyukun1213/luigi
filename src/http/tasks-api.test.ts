@@ -435,13 +435,14 @@ test('the Tasks tab marks itself active between Mappings and Own sites and retur
   const links = taskLinks(html);
   assert.deepEqual(
     links.map((link) => link.label),
-    ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
+    ['Accounts', 'Interactions', 'Authors', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
   );
   assert.deepEqual(
     links.map((link) => link.href),
     [
       '/admin',
       '/admin/interactions',
+      '/admin/authors',
       '/admin/blocklist',
       '/admin/mappings',
       '/admin/tasks',

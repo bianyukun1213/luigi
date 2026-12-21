@@ -253,7 +253,7 @@ test('the interactions list and detail use the shared Eta shell with inline styl
     const tabs = tabNavigation(html);
     assert.deepEqual(
       tabs.map((tab) => tab.label),
-      ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
+      ['Accounts', 'Interactions', 'Authors', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
     );
     assert.deepEqual(
       tabs.filter((tab) => tab.current).map((tab) => tab.label),

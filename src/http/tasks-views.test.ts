@@ -52,13 +52,14 @@ test('the Tasks shell renders the shared navigation with Tasks active, an empty 
   const links = navLinks(html);
   assert.deepEqual(
     links.map((link) => link.label),
-    ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
+    ['Accounts', 'Interactions', 'Authors', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
   );
   assert.deepEqual(
     links.map((link) => link.href),
     [
       '/admin',
       '/admin/interactions',
+      '/admin/authors',
       '/admin/blocklist',
       '/admin/mappings',
       '/admin/tasks',

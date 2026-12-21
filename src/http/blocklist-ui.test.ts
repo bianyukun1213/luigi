@@ -240,7 +240,7 @@ function assertActiveTab(html: string, label: string, href: string): void {
   const links = adminTabLinks(html);
   assert.deepEqual(
     links.map((link) => link.label),
-    ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
+    ['Accounts', 'Interactions', 'Authors', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
   );
   const active = links.filter((link) => link.current);
   assert.equal(active.length, 1, 'exactly one tab is marked current');
