@@ -1,15 +1,8 @@
-import { formatChannelScope } from '../core/blocklist.ts';
 import { isResendableTargetState } from '../core/delivery-policy.ts';
 import { escapeHtml } from '../core/html.ts';
 import type { ExaminedItem } from '../core/pipeline.ts';
 import type { SiloIdentity } from '../extension/interface.ts';
-import {
-  BLOCKLIST_AUTHOR_EXAMPLE,
-  BLOCKLIST_EXTENSION_WIDE_SCOPE_EXAMPLE,
-  BLOCKLIST_SCOPE_EXAMPLE,
-} from '../extensions/blocklist-examples.ts';
 import type {
-  AccountBlocklistEntryRecord,
   InteractionRecord,
   SourcePageRecord,
   TargetRecord,
@@ -26,6 +19,11 @@ export { renderAccountsPage } from './admin/views/accounts.ts';
 export type { AdminAccountView } from './admin/views/accounts.ts';
 export { renderMappingsPage } from './admin/views/mappings.ts';
 export { renderOwnSitesPage } from './admin/views/own-sites.ts';
+export {
+  BLOCKLIST_NOTICE_TEXT,
+  renderBlocklistPage,
+} from './admin/views/blocklist.ts';
+export type { BlocklistNotice, BlocklistViewState } from './admin/views/blocklist.ts';
 
 /**
  * The server-rendered read-only views under the configured admin root (ticket 05).
@@ -204,147 +202,11 @@ function taskRunForm(task: AdminTaskView, adminRoot: string): string {
   );
 }
 
-/** The fixed confirmation codes the add and remove redirects may carry. */
-export type BlocklistNotice = 'added' | 'exists' | 'removed' | 'absent';
-
-/** The fixed English confirmation shown for each {@link BlocklistNotice}. */
-export const BLOCKLIST_NOTICE_TEXT: Readonly<Record<BlocklistNotice, string>> = {
-  added: 'The blocklist entry was added.',
-  exists: 'That blocklist entry already exists; its creation time is unchanged.',
-  removed: 'The blocklist entry was removed.',
-  absent: 'That blocklist entry was not present; nothing was removed.',
-};
-
-/** The one-time state a Blocklist page render carries besides the stored entries. */
-export interface BlocklistViewState {
-  /** The active valid channel scope filter, absent when showing every entry. */
-  readonly filter?: string;
-  readonly notice?: BlocklistNotice;
-  readonly error?: string;
-  /** The submitted add-form values, retained when validation failed. */
-  readonly submittedScope?: string;
-  readonly submittedAuthorIdentity?: string;
-}
-
-/**
- * The Blocklist tab: the stored entries with their canonical scope, canonical
- * author identity, creation time, and a per-row Remove form, plus the scope
- * filter links and the add form. The renderer is pure and embeds no token.
- */
-export function renderBlocklistPage(
-  entries: readonly AccountBlocklistEntryRecord[],
-  scopes: readonly string[],
-  state: BlocklistViewState = {},
-  adminRoot = '/admin',
-): string {
-  const filter = state.filter;
-  const filterLinks =
-    filterLink('All', `${adminRoot}/blocklist`, filter === undefined) +
-    scopes
-      .map((scope) =>
-        filterLink(
-          scope,
-          `${adminRoot}/blocklist?scope=${encodeURIComponent(scope)}`,
-          filter === scope,
-        ),
-      )
-      .join(' ');
-  const activeFilter =
-    filter === undefined
-      ? '<p class="active-filter">Showing all blocklist entries.</p>'
-      : `<p class="active-filter">Showing entries for channel scope <code>${escapeHtml(filter)}</code>.</p>`;
-  const notice =
-    state.notice === undefined
-      ? ''
-      : `<p class="notice notice-${state.notice}" role="status">${escapeHtml(BLOCKLIST_NOTICE_TEXT[state.notice])}</p>`;
-  const error =
-    state.error === undefined
-      ? ''
-      : `<p class="error" role="alert">${escapeHtml(state.error)}</p>`;
-  const rows =
-    entries.length === 0
-      ? filter === undefined
-        ? '<tr class="blocklist-empty"><td colspan="4">The blocklist is empty. Every public interaction is allowed by default.</td></tr>'
-        : '<tr class="blocklist-filtered-empty"><td colspan="4">No blocklist entries match channel scope ' +
-          `<code>${escapeHtml(filter)}</code>. Choose All to see every stored entry.</td></tr>`
-      : entries.map((entry) => renderBlocklistRow(entry, adminRoot)).join('');
-  const hiddenFilter =
-    filter === undefined
-      ? ''
-      : `<input type="hidden" name="filter" value="${escapeHtml(filter)}">`;
-  const suggestions = scopes
-    .map((scope) => `<option value="${escapeHtml(scope)}"></option>`)
-    .join('');
-  return page(
-    'Blocklist',
-    '<h1>Account blocklist</h1>' +
-      '<p class="intro">The account blocklist is empty by default, which gives the default ' +
-      'allow-all: every public interaction is allowed unless its author is listed ' +
-      'for the interaction&#39;s channel scope or in an extension-wide entry for the ' +
-      'interaction&#39;s extension. Matching is exact and case-sensitive against the ' +
-      'canonical author identity. The extension-wide scope ' +
-      `<code>${escapeHtml(BLOCKLIST_EXTENSION_WIDE_SCOPE_EXAMPLE)}</code> ` +
-      '(native channel key <code>*</code>) is accepted only where the extension declares ' +
-      'extension-wide blocklist support; it covers every channel of that extension, while ' +
-      'each per-channel entry stays independent. The connected account&#39;s own author identity is an ordinary ' +
-      'entry: add it or remove it with the same forms to suppress or admit your own new ' +
-      'interactions. Entries apply only to newly observed interactions; existing ' +
-      'interactions, source pages, targets, and deliveries stay untouched. Blocked observations ' +
-      'appear in the examined-without-a-Webmention window on the ' +
-      `<a href="${escapeHtml(`${adminRoot}/interactions`)}">Interactions</a> tab.</p>` +
-      notice +
-      error +
-      '<h2>Filter by channel scope</h2>' +
-      `<nav class="blocklist-filters" aria-label="Blocklist scope filters">${filterLinks}</nav>` +
-      activeFilter +
-      '<table class="blocklist">' +
-      '<thead><tr><th>Channel scope</th><th>Author identity</th><th>Created</th>' +
-      '<th>Remove</th></tr></thead>' +
-      `<tbody>${rows}</tbody></table>` +
-      '<h2>Add an entry</h2>' +
-      '<form class="add-entry" method="post" ' +
-      `action="${escapeHtml(`${adminRoot}/blocklist`)}">` +
-      hiddenFilter +
-      '<p><label for="blocklist-scope">Channel scope</label><br>' +
-      '<input id="blocklist-scope" name="scope" type="text" list="blocklist-scopes" ' +
-      `placeholder="${escapeHtml(BLOCKLIST_SCOPE_EXAMPLE)}" ` +
-      `value="${escapeHtml(state.submittedScope ?? '')}" size="40"></p>` +
-      `<datalist id="blocklist-scopes">${suggestions}</datalist>` +
-      '<p><label for="blocklist-author">Author identity</label><br>' +
-      '<input id="blocklist-author" name="authorIdentity" type="text" ' +
-      `placeholder="${escapeHtml(BLOCKLIST_AUTHOR_EXAMPLE)}" ` +
-      `value="${escapeHtml(state.submittedAuthorIdentity ?? '')}" size="40"></p>` +
-      '<p><button type="submit">Add entry</button></p>' +
-      '</form>',
-    adminRoot,
-    'blocklist',
-  );
-}
-
 function filterLink(label: string, href: string, active: boolean): string {
   return (
     `<a class="filter${active ? ' active' : ''}"` +
     (active ? ' aria-current="page"' : '') +
     ` href="${escapeHtml(href)}">${escapeHtml(label)}</a>`
-  );
-}
-
-function renderBlocklistRow(
-  entry: AccountBlocklistEntryRecord,
-  adminRoot: string,
-): string {
-  const scope = formatChannelScope(entry.scope);
-  return (
-    '<tr class="blocklist-entry">' +
-    `<td class="scope"><code class="blocklist-scope">${escapeHtml(scope)}</code></td>` +
-    `<td class="author"><code class="blocklist-author">${escapeHtml(entry.authorIdentity)}</code></td>` +
-    `<td class="created">${timestamp(entry.createdAt, 'unknown')}</td>` +
-    '<td class="remove">' +
-    `<form class="remove-entry" method="post" action="${escapeHtml(`${adminRoot}/blocklist/remove`)}">` +
-    `<input type="hidden" name="scope" value="${escapeHtml(scope)}">` +
-    `<input type="hidden" name="authorIdentity" value="${escapeHtml(entry.authorIdentity)}">` +
-    '<button type="submit">Remove</button></form></td>' +
-    '</tr>'
   );
 }
 

@@ -1,10 +1,14 @@
+import type { BlocklistEntryInput } from '../../core/blocklist.ts';
 import type { CredentialFlow } from '../../extension/interface.ts';
 import type {
+  AccountBlocklistEntryRecord,
+  AddBlocklistEntryResult,
   DiscoveryStateRecord,
   SyndicationMappingRecord,
 } from '../../repository/interface.ts';
 import type { AdminAuthenticator } from './auth.ts';
 import type { AdminAccountView } from './views/accounts.ts';
+import type { BlocklistViewState } from './views/blocklist.ts';
 
 /**
  * The administration surface the protected Fastify plugin depends on. The
@@ -16,6 +20,14 @@ export interface AdminExtensionView {
   readonly id: string;
   readonly displayName: string;
   readonly credentialFlow: CredentialFlow;
+}
+
+/** One resolved Blocklist page: its rows, filter choices, feedback and HTTP status. */
+export interface AdminBlocklistPageView {
+  readonly status: number;
+  readonly entries: readonly AccountBlocklistEntryRecord[];
+  readonly scopes: readonly string[];
+  readonly state: BlocklistViewState;
 }
 
 export interface AdminRouteSurface {
@@ -30,6 +42,17 @@ export interface AdminRouteSurface {
   listAccountPageViews(): Promise<AdminAccountView[]>;
   /** The registered extensions as the JSON API exposes them. */
   listExtensionViews(): AdminExtensionView[];
+  /** The stored blocklist entries in repository order, optionally for one scope. */
+  listBlocklistEntries(scope?: string): Promise<AccountBlocklistEntryRecord[]>;
+  /** Add one blocklist entry through the shared service and extension policy. */
+  addBlocklistEntry(input: BlocklistEntryInput): Promise<AddBlocklistEntryResult>;
+  /** Remove one blocklist entry; whether a stored row was removed. */
+  removeBlocklistEntry(input: BlocklistEntryInput): Promise<boolean>;
+  /** Resolve a Blocklist page's filtered rows, filter choices, feedback and status. */
+  blocklistPage(
+    state: BlocklistViewState,
+    status?: number,
+  ): Promise<AdminBlocklistPageView>;
   /** Every stored syndication mapping, as the mappings page and list API expose it. */
   listSyndicationMappings(): Promise<SyndicationMappingRecord[]>;
   /** The discovery state, including the time of the last completed run. */
