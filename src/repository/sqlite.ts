@@ -46,6 +46,7 @@ import type {
   SiloAccountRecord,
   SiloPostRecord,
   SourcePageRecord,
+  SourcePageTombstoneCause,
   SourcePageWithTargets,
   SyndicationMappingRecord,
   TargetRecord,
@@ -56,6 +57,7 @@ import {
   compareAccountBlocklistEntries,
   compareAuthors,
   compareRegistrationLedgerEntries,
+  sourcePageTombstoneCause,
 } from './interface.ts';
 import { SCHEMA_VERSION, initializeSchema } from './schema.ts';
 import type { Row } from './sqlite-values.ts';
@@ -850,6 +852,7 @@ export class SqliteRepository implements Repository {
   // -- source pages ----------------------------------------------------------
 
   async createSourcePage(page: NewSourcePage): Promise<SourcePageRecord> {
+    const tombstoneCause = sourcePageTombstoneCause(page);
     return this.#write(() => {
       const id = this.#newId();
       const now = toEpoch(this.#clock.now());
@@ -857,10 +860,18 @@ export class SqliteRepository implements Repository {
         this.#db
           .prepare(
             `INSERT INTO source_pages
-               (id, interaction_id, opaque_id, state, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
+               (id, interaction_id, opaque_id, state, created_at, updated_at, tombstone_cause)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(id, page.interactionId, page.opaqueId, page.state, now, now);
+          .run(
+            id,
+            page.interactionId,
+            page.opaqueId,
+            page.state,
+            now,
+            now,
+            bindText(tombstoneCause),
+          );
       } catch (error) {
         // Two constraints guard this table, and they mean different things: one
         // page per interaction, and one page per opaque identifier.
@@ -883,6 +894,7 @@ export class SqliteRepository implements Repository {
     if (targetUrls.length === 0) {
       throw new Error('a source page requires at least one target');
     }
+    const tombstoneCause = sourcePageTombstoneCause(page);
     return this.#write(() => {
       if (this.#readInteraction(page.interactionId) === undefined) {
         throw new NoSuchRecordError('interaction', page.interactionId);
@@ -893,10 +905,18 @@ export class SqliteRepository implements Repository {
         this.#db
           .prepare(
             `INSERT INTO source_pages
-               (id, interaction_id, opaque_id, state, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
+               (id, interaction_id, opaque_id, state, created_at, updated_at, tombstone_cause)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(pageId, page.interactionId, page.opaqueId, page.state, now, now);
+          .run(
+            pageId,
+            page.interactionId,
+            page.opaqueId,
+            page.state,
+            now,
+            now,
+            bindText(tombstoneCause),
+          );
       } catch (error) {
         // Two constraints guard this table, and they mean different things: one
         // page per interaction, and one page per opaque identifier.
@@ -968,17 +988,19 @@ export class SqliteRepository implements Repository {
   }
 
   async updateSourcePage(page: SourcePageRecord): Promise<void> {
+    const tombstoneCause = sourcePageTombstoneCause(page);
     await this.#write(() => {
       const result = this.#db
         .prepare(
           `UPDATE source_pages SET
-             interaction_id = ?, opaque_id = ?, state = ?, updated_at = ?
+             interaction_id = ?, opaque_id = ?, state = ?, tombstone_cause = ?, updated_at = ?
            WHERE id = ?`,
         )
         .run(
           page.interactionId,
           page.opaqueId,
           page.state,
+          bindText(tombstoneCause),
           toEpoch(this.#clock.now()),
           page.id,
         );
@@ -1699,11 +1721,20 @@ function toAvatarJob(row: Row): AvatarJobRecord {
 }
 
 function toSourcePage(row: Row): SourcePageRecord {
+  const state = oneOfAt(row, 'state', SOURCE_PAGE_STATES);
+  const storedCause = optionalTextAt(row, 'tombstone_cause');
+  const tombstoneCause = sourcePageTombstoneCause({
+    state,
+    ...(storedCause === undefined
+      ? {}
+      : { tombstoneCause: storedCause as SourcePageTombstoneCause }),
+  });
   return {
     id: textAt(row, 'id'),
     interactionId: textAt(row, 'interaction_id'),
     opaqueId: textAt(row, 'opaque_id'),
-    state: oneOfAt(row, 'state', SOURCE_PAGE_STATES),
+    state,
+    ...(tombstoneCause === undefined ? {} : { tombstoneCause }),
     createdAt: instantAt(row, 'created_at'),
     updatedAt: instantAt(row, 'updated_at'),
   };

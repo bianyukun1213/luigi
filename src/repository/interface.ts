@@ -230,12 +230,49 @@ export const SOURCE_PAGE_STATES = ['live', 'tombstone'] as const;
 
 export type SourcePageState = (typeof SOURCE_PAGE_STATES)[number];
 
+/**
+ * The two origins of a tombstone. An automatic tombstone records that the
+ * silo subject was observed deleted; an operator tombstone records the
+ * deliberate one-page administrative action. Live pages carry no cause.
+ */
+export const SOURCE_PAGE_TOMBSTONE_CAUSES = ['silo-deleted', 'operator'] as const;
+
+export type SourcePageTombstoneCause = (typeof SOURCE_PAGE_TOMBSTONE_CAUSES)[number];
+
+/**
+ * Validate the live/tombstone cause pairing and return the cause to store
+ * (undefined for a live page). Both repositories call this before writing so
+ * their rules match the schema's consistency constraint.
+ */
+export function sourcePageTombstoneCause(page: {
+  readonly state: SourcePageState;
+  readonly tombstoneCause?: SourcePageTombstoneCause;
+}): SourcePageTombstoneCause | undefined {
+  if (page.state === 'live') {
+    if (page.tombstoneCause !== undefined) {
+      throw new Error('a live source page has no tombstone cause');
+    }
+    return undefined;
+  }
+  if (
+    page.tombstoneCause === undefined ||
+    !(SOURCE_PAGE_TOMBSTONE_CAUSES as readonly string[]).includes(page.tombstoneCause)
+  ) {
+    throw new Error(
+      `a tombstone source page requires a tombstone cause (${SOURCE_PAGE_TOMBSTONE_CAUSES.join(' or ')})`,
+    );
+  }
+  return page.tombstoneCause;
+}
+
 export interface SourcePageRecord {
   readonly id: string;
   readonly interactionId: string;
   /** The permanent URL segment. Minted once; never derived. */
   readonly opaqueId: string;
   readonly state: SourcePageState;
+  /** Present exactly when the page is a tombstone; read-only once decided. */
+  readonly tombstoneCause?: SourcePageTombstoneCause;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }

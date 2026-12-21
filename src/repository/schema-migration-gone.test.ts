@@ -60,12 +60,12 @@ function rawRows(file: string, table: string): Record<string, unknown>[] {
 
 test('a fresh database is created at the incremented schema version with the gone state column', async (t) => {
   assert.equal(SCHEMA_BASELINE_VERSION, 16);
-  assert.equal(SCHEMA_VERSION, 17);
+  assert.equal(SCHEMA_VERSION, 18);
   const directory = directoryFor(t);
   const repo = new SqliteRepository({ dataDirectory: join(directory, 'fresh') });
   try {
-    assert.equal(repo.schemaVersion, 17);
-    assert.equal(marker(repo.databaseFile), 17);
+    assert.equal(repo.schemaVersion, 18);
+    assert.equal(marker(repo.databaseFile), 18);
     const column = interactionColumns(repo.databaseFile).find((entry) => entry.name === 'gone_at');
     assert.deepEqual(column, { name: 'gone_at', type: 'INTEGER', notnull: 0 });
   } finally {
@@ -151,8 +151,8 @@ test('opening a populated version 16 database applies the forward migration, pre
     newId: countingIds('migrated'),
   });
   try {
-    assert.equal(migrated.schemaVersion, 17);
-    assert.equal(marker(file), 17);
+    assert.equal(migrated.schemaVersion, 18);
+    assert.equal(marker(file), 18);
     assert.ok(interactionColumns(file).some((column) => column.name === 'gone_at'));
 
     // The migration only adds the nullable state column: every old row keeps
@@ -196,7 +196,7 @@ test('opening a populated version 16 database applies the forward migration, pre
     newId: countingIds('reopened'),
   });
   try {
-    assert.equal(reopened.schemaVersion, 17);
+    assert.equal(reopened.schemaVersion, 18);
     const waiting = await reopened.getInteraction(waitingId);
     assert.equal(waiting?.goneAt?.getTime(), clock.now().getTime());
     assert.equal(await reopened.findSourcePageByInteraction(waitingId), undefined);

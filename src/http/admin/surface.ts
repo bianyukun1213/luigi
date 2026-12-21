@@ -4,6 +4,7 @@ import type {
   AccountBlocklistEntryRecord,
   AddBlocklistEntryResult,
   DiscoveryStateRecord,
+  SourcePageRecord,
   SyndicationMappingRecord,
   TargetRecord,
 } from '../../repository/interface.ts';
@@ -71,6 +72,15 @@ export type AdminResendOutcome =
   | { readonly kind: 'not-found' }
   | { readonly kind: 'not-resendable'; readonly message: string };
 
+/** The outcome of an operator tombstone request for one source page resource. */
+export type AdminSourcePageTombstoneOutcome =
+  | { readonly kind: 'not-found' }
+  | {
+      readonly kind: 'tombstoned';
+      readonly page: SourcePageRecord;
+      readonly publicUrl: string;
+    };
+
 export interface AdminRouteSurface {
   readonly adminRoot: string;
   /** The canonical own-site domains from configuration, shown read-only. */
@@ -126,6 +136,11 @@ export interface AdminRouteSurface {
   listExaminedViews(): Promise<AdminExaminedView[]>;
   /** Stage one target through the delivery pipeline and return the attempted target. */
   resendTarget(targetId: string): Promise<AdminResendOutcome>;
+  /**
+   * Operator-tombstone one source page by resource id. An unknown id (or a
+   * targetless/gone interaction, which has no page) is not-found.
+   */
+  tombstoneSourcePage(pageId: string): Promise<AdminSourcePageTombstoneOutcome>;
   /** Every stored syndication mapping, as the mappings page and list API expose it. */
   listSyndicationMappings(): Promise<SyndicationMappingRecord[]>;
   /** The discovery state, including the time of the last completed run. */

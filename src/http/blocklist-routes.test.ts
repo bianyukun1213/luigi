@@ -199,6 +199,9 @@ function adminStub(adminRoot = '/admin'): AdminStub {
     async resendTarget() {
       return { kind: 'not-found' as const };
     },
+    async tombstoneSourcePage() {
+      return { kind: 'not-found' as const };
+    },
   };
   stub.admin = admin;
   return stub;

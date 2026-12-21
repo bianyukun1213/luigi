@@ -317,6 +317,21 @@ the process, and the 10-minute TTL and concurrency limit of 2 are fixed
 internal constants with no configuration setting. A finished refresh updates the
 snapshot and drives edit and deletion notification (see
 [ADR-0032](docs/adr/0032-serve-source-pages-from-snapshots-and-refresh-in-the-background.md)).
+The detail view of an interaction with a live source page offers
+`Tombstone source page`. Its inline confirmation names the public `410`
+response and the number of historical targets that will be re-notified. Confirm
+issues `DELETE <admin root>/api/source-pages/{pageId}`, queues every historical
+target with endpoint rediscovery, triggers normal delivery, and refreshes the
+detail to the tombstone state; a repeated DELETE is an idempotent `200` with no
+further delivery. An operator tombstone records `tombstoneCause: "operator"`
+beside the existing `410` deletion page and author card, and is terminal for
+later poll observations, edits, history imports, refreshes and target
+recalculations: those skip the interaction without changing its snapshot,
+page or target set. Target retries and manual resends keep following the
+ordinary delivery rules, so receivers can still be re-notified while the page
+stays `410`. Automatic tombstones from silo deletion keep their previous
+observable behavior. There is no tombstone CLI command; see
+[operator tombstone](docs/deployment.md#operator-tombstone).
 The Blocklist tab and the shared admin API and CLI manage per-channel
 entries and extension-wide entries such as `telegram:*`, which refuses an
 author's newly observed Telegram comments in every tracked channel. The operator

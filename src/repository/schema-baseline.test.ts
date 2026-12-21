@@ -14,9 +14,9 @@ import { SCHEMA_BASELINE_VERSION, SCHEMA_VERSION } from './schema.ts';
 import { DEFAULT_DATABASE_FILE, SqliteRepository } from './sqlite.ts';
 
 /**
- * Ticket 13 set the version 16 baseline; ticket 23 increments the build to 17
- * with one forward migration from 16 for the persisted gone interaction state.
- * A fresh database is created at 17, a current database reopens unchanged, and
+ * Ticket 13 set the version 16 baseline; ticket 23 added the gone interaction
+ * state and ticket 50 added the tombstone cause. A fresh database is created
+ * at 18, a current database reopens unchanged, and
  * a pre-baseline or future marker is refused without modifying the file.
  */
 
@@ -172,16 +172,16 @@ function insertRow(
   ).run(...names.map((name) => row[name] as SQLInputValue));
 }
 
-test('a fresh database is version 17 with the gone state column and has the final silo_posts, interactions and syndication_mappings shapes', async (t) => {
+test('a fresh database is version 18 with the gone state and tombstone cause columns and has the final silo_posts, interactions and syndication_mappings shapes', async (t) => {
   assert.equal(SCHEMA_BASELINE_VERSION, 16);
-  assert.equal(SCHEMA_VERSION, 17);
+  assert.equal(SCHEMA_VERSION, 18);
 
   const { dataDirectory } = tempDataDirectory(t);
   const repo = new SqliteRepository({ dataDirectory, newId: countingIds('rec') });
   try {
     const file = repo.databaseFile;
-    assert.equal(repo.schemaVersion, 17);
-    assert.equal(schemaMarker(file), 17);
+    assert.equal(repo.schemaVersion, 18);
+    assert.equal(schemaMarker(file), 18);
 
     assert.deepEqual(tableNames(file), [
       'account_blocklist',
@@ -290,6 +290,21 @@ test('a fresh database is version 17 with the gone state column and has the fina
       { name: 'interactions_author', unique: false, columns: ['author_id'] },
       { name: 'interactions_silo_item', unique: true, columns: ['silo_account_id', 'silo_item_id'] },
     ]);
+
+    assert.deepEqual(columns(file, 'source_pages'), [
+      { name: 'id', type: 'TEXT', notnull: 1, pk: 1 },
+      { name: 'interaction_id', type: 'TEXT', notnull: 1, pk: 0 },
+      { name: 'opaque_id', type: 'TEXT', notnull: 1, pk: 0 },
+      { name: 'state', type: 'TEXT', notnull: 1, pk: 0 },
+      { name: 'created_at', type: 'INTEGER', notnull: 1, pk: 0 },
+      { name: 'updated_at', type: 'INTEGER', notnull: 1, pk: 0 },
+      { name: 'tombstone_cause', type: 'TEXT', notnull: 0, pk: 0 },
+    ]);
+    assert.match(
+      schemaObjects(file).find((object) => object.name === 'source_pages')?.sql ?? '',
+      /tombstone_cause\s+IS\s+NOT\s+NULL/i,
+      'the fresh schema carries the live/tombstone cause consistency constraint',
+    );
 
     // syndication_mappings keeps its pair uniqueness on the silo copy column.
     const mappingColumns = columns(file, 'syndication_mappings').map((column) => column.name);
@@ -637,7 +652,7 @@ test('a version 15 database is refused unchanged with the delete-the-data-direct
       error instanceof Error &&
       error.message.includes(dataDirectory) &&
       error.message.includes('found schema version 15') &&
-      error.message.includes('this build uses 17') &&
+      error.message.includes('this build uses 18') &&
       error.message.includes('Delete the data directory and connect silo accounts again.'),
   );
 
@@ -647,7 +662,7 @@ test('a version 15 database is refused unchanged with the delete-the-data-direct
   assert.equal(tableNames(file).includes('silo_posts'), false, 'no silo_posts table was added');
 });
 
-test('a database newer than version 17 is refused unchanged with the delete-the-data-directory instruction', async (t) => {
+test('a database newer than version 18 is refused unchanged with the delete-the-data-directory instruction', async (t) => {
   const { dataDirectory } = tempDataDirectory(t);
   const clock = new FakeClock('2026-01-01T00:00:00.000Z');
   const repo = new SqliteRepository({
@@ -689,7 +704,7 @@ test('a database newer than version 17 is refused unchanged with the delete-the-
       error instanceof Error &&
       error.message.includes(dataDirectory) &&
       error.message.includes(`found schema version ${future}`) &&
-      error.message.includes('this build uses 17') &&
+      error.message.includes('this build uses 18') &&
       error.message.includes('Delete the data directory and connect silo accounts again.'),
   );
 
@@ -698,7 +713,7 @@ test('a database newer than version 17 is refused unchanged with the delete-the-
   assert.deepEqual(rawTableRows(file, tables), rowsBefore, 'the future rows are untouched');
 });
 
-test('reopening a current version 17 database is idempotent and keeps every record', async (t) => {
+test('reopening a current version 18 database is idempotent and keeps every record', async (t) => {
   const { dataDirectory } = tempDataDirectory(t);
   const clock = new FakeClock('2026-01-01T00:00:00.000Z');
   const first = new SqliteRepository({ dataDirectory, clock, newId: countingIds('rec') });
@@ -752,12 +767,12 @@ test('reopening a current version 17 database is idempotent and keeps every reco
   const tables = tableNames(file);
   const rowsBefore = rawTableRows(file, tables);
   const objectsBefore = schemaObjects(file);
-  assert.equal(schemaMarker(file), 17);
+  assert.equal(schemaMarker(file), 18);
 
   const reopened = new SqliteRepository({ dataDirectory, clock, newId: countingIds('again') });
   try {
-    assert.equal(reopened.schemaVersion, 17);
-    assert.equal(schemaMarker(file), 17);
+    assert.equal(reopened.schemaVersion, 18);
+    assert.equal(schemaMarker(file), 18);
     assert.deepEqual(schemaObjects(file), objectsBefore, 'reopening changes no schema object');
     assert.deepEqual(rawTableRows(file, tables), rowsBefore, 'reopening changes no row');
 

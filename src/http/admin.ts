@@ -40,6 +40,7 @@ import type {
   AdminOAuthCallbackOutcome,
   AdminOAuthCallbackQuery,
   AdminResendOutcome,
+  AdminSourcePageTombstoneOutcome,
 } from './admin/surface.ts';
 import type {
   AdminExaminedView,
@@ -522,6 +523,17 @@ export class AdminSurface {
       }
       throw error;
     }
+  }
+
+  /** Operator-tombstone one source page and expose its updated resource. */
+  async tombstoneSourcePage(pageId: string): Promise<AdminSourcePageTombstoneOutcome> {
+    const page = await this.#pipeline.tombstoneSourcePageByOperator(pageId);
+    if (page === undefined) return { kind: 'not-found' };
+    return {
+      kind: 'tombstoned',
+      page,
+      publicUrl: this.#pipeline.sourceUrl(page.opaqueId),
+    };
   }
 
   async #interactionView(

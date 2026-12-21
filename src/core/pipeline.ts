@@ -28,6 +28,7 @@ import type {
   SiloAccountRecord,
   SiloPostRecord,
   SourcePageRecord,
+  SourcePageTombstoneCause,
   SyndicationMappingRecord,
   TargetRecord,
 } from '../repository/interface.ts';
@@ -984,6 +985,29 @@ export class Pipeline implements AuthorAvatarObserver {
     });
   }
 
+  /**
+   * Operator tombstone for one live source page: the same public tombstone
+   * transition as silo deletion, with the cause recorded as `operator` and
+   * the caller's request waiting for the normal pending-delivery pass. A
+   * repeated call on any existing tombstone is an idempotent read that queues
+   * nothing; an unknown page id (including targetless or gone interactions)
+   * answers undefined.
+   */
+  async tombstoneSourcePageByOperator(pageId: string): Promise<SourcePageRecord | undefined> {
+    const outcome = await this.#queueDelivery(async () => {
+      const page = await this.#repo.getSourcePage(pageId);
+      if (page === undefined) return { kind: 'not-found' as const };
+      if (page.state === 'tombstone') return { kind: 'unchanged' as const, page };
+      const became = await this.#tombstoneSourcePage(page, 'operator');
+      const updated = (await this.#repo.getSourcePage(pageId)) ?? page;
+      return became
+        ? { kind: 'tombstoned' as const, page: updated }
+        : { kind: 'unchanged' as const, page: updated };
+    });
+    if (outcome.kind === 'tombstoned') await this.deliverPending();
+    return outcome.kind === 'not-found' ? undefined : outcome.page;
+  }
+
   /** Items the running process examined that produced no Webmention, oldest first. */
   examinedWithoutWebmention(): readonly ExaminedItem[] {
     return this.#examined.map((item) => ({ ...item }));
@@ -1117,7 +1141,7 @@ export class Pipeline implements AuthorAvatarObserver {
         outcome = 'unavailable';
       } else if (availability.kind === 'deleted') {
         outcome = 'deleted';
-        const becameTombstone = await this.#tombstoneSourcePage(page, signal);
+        const becameTombstone = await this.#tombstoneSourcePage(page, 'silo-deleted', signal);
         if (becameTombstone && !signal.aborted) await this.deliverPending();
       } else {
         outcome = 'ok';
@@ -1208,7 +1232,11 @@ export class Pipeline implements AuthorAvatarObserver {
    * again. Returns whether this call performed the transition, so a repeated
    * fetch of an already-tombstoned page notifies nobody.
    */
-  async #tombstoneSourcePage(page: SourcePageRecord, signal?: AbortSignal): Promise<boolean> {
+  async #tombstoneSourcePage(
+    page: SourcePageRecord,
+    cause: SourcePageTombstoneCause,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     throwIfRefreshCancelled(signal);
     const latest = await this.#repo.getSourcePage(page.id);
     throwIfRefreshCancelled(signal);
@@ -1224,11 +1252,14 @@ export class Pipeline implements AuthorAvatarObserver {
       // A cancelled refresh stops before staging the next target. Rows staged
       // before the abort stay durable for the ordinary delivery loop.
       throwIfRefreshCancelled(signal);
-      await this.#stageForRedelivery(target, 'subject deleted');
+      await this.#stageForRedelivery(
+        target,
+        cause === 'operator' ? 'operator tombstone' : 'subject deleted',
+      );
       this.#delivery.markForRediscovery(target.id);
     }
     throwIfRefreshCancelled(signal);
-    await this.#repo.updateSourcePage({ ...latest, state: 'tombstone' });
+    await this.#repo.updateSourcePage({ ...latest, state: 'tombstone', tombstoneCause: cause });
     throwIfRefreshCancelled(signal);
     const interaction = await this.#repo.getInteraction(latest.interactionId);
     throwIfRefreshCancelled(signal);
@@ -1260,8 +1291,12 @@ export class Pipeline implements AuthorAvatarObserver {
       interactionId: latest.interactionId,
       previousState: latest.state,
       state: 'tombstone',
+      tombstoneCause: cause,
       targetCount: targets.length,
-      reason: 'the silo reported the subject deleted',
+      reason:
+        cause === 'operator'
+          ? 'the operator tombstoned the source page'
+          : 'the silo reported the subject deleted',
     });
     return true;
   }
@@ -1540,6 +1575,16 @@ export class Pipeline implements AuthorAvatarObserver {
         ? undefined
         : await this.#repo.findSourcePageByInteraction(existing.id);
     throwIfRefreshCancelled(signal);
+    if (existingPage?.state === 'tombstone' && existingPage.tombstoneCause === 'operator') {
+      // An operator tombstone is terminal for content: no snapshot, page,
+      // target, author profile, avatar or edit-notification write happens.
+      this.#logger.debug('operator-tombstoned interaction skipped', {
+        interactionId: existing?.id ?? null,
+        siloAccountId: account.id,
+        siloItemId,
+      });
+      return { outcome: 'unchanged', targets: [], stagedForRedelivery: false };
+    }
     // A tombstoned page keeps its last snapshot: avatar fan-out and observation
     // never rewrite its card.
     const snapshotFrozen = existingPage?.state === 'tombstone';
@@ -2584,7 +2629,7 @@ export class Pipeline implements AuthorAvatarObserver {
    */
   async #stageForRedelivery(
     target: TargetRecord,
-    cause: 'interaction edited' | 'subject deleted' | 'manual resend',
+    cause: 'interaction edited' | 'subject deleted' | 'operator tombstone' | 'manual resend',
   ): Promise<TargetRecord> {
     const staged = dueForRedelivery(target);
     await this.#repo.updateTarget(staged);

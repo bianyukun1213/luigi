@@ -63,6 +63,7 @@ interface DetailResource {
     readonly interactionId: string;
     readonly opaqueId: string;
     readonly state: string;
+    readonly tombstoneCause: string | null;
     readonly localPath: string;
     readonly publicUrl: string | null;
   } | null;
@@ -440,6 +441,7 @@ test('target-bearing interactions keep their detail, resend action and historica
   assert.ok(detail.sourcePage !== null);
   assert.equal(detail.sourcePage.localPath, '/i/opaque-1');
   assert.equal(detail.sourcePage.state, 'live');
+  assert.equal(detail.sourcePage.tombstoneCause, null);
   assert.equal(detail.sourcePage.publicUrl, 'https://public.example/i/opaque-1');
   assert.equal(detail.targets.length, 1);
   assert.equal(detail.targets[0]?.targetUrl, `${OWN}/post/1`);
@@ -511,6 +513,7 @@ test('target-bearing interactions keep their detail, resend action and historica
   assert.equal(publicPage.status, 410);
   const tombstoned = await repository.getSourcePage(page.id);
   assert.equal(tombstoned?.state, 'tombstone');
+  assert.equal(tombstoned?.tombstoneCause, 'silo-deleted');
   assert.deepEqual(
     (await repository.listTargets(page.id)).map((target) => target.targetUrl),
     [`${OWN}/post/1`],
@@ -531,6 +534,7 @@ test('target-bearing interactions keep their detail, resend action and historica
     started.cookie,
   )) as unknown as DetailResource;
   assert.equal(tombstoneDetail.sourcePage?.state, 'tombstone');
+  assert.equal(tombstoneDetail.sourcePage?.tombstoneCause, 'silo-deleted');
   assert.equal(tombstoneDetail.targets[0]?.targetUrl, `${OWN}/post/1`);
   assert.equal(tombstoneDetail.targets[0]?.state, 'sent');
 });

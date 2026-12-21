@@ -287,7 +287,11 @@ test('recalculating with a link wrapper resolver promotes a targetless wrapper, 
 
   // The tombstoned page is already gone; the gone interaction's subject was
   // deleted before a mapping made it targetable.
-  const storedTombstone = { ...tombstonedPage, state: 'tombstone' as const };
+  const storedTombstone = {
+    ...tombstonedPage,
+    state: 'tombstone' as const,
+    tombstoneCause: 'silo-deleted' as const,
+  };
   await first.repo.updateSourcePage(storedTombstone);
   first.extension.setItems([promoteItem, existingItem, tombstonedItem]);
   await first.pipeline.importSyndicationMappings([

@@ -1433,6 +1433,49 @@ refresh finished` with the opaque id, interaction id, outcome (`ok`, `deleted`,
 `unavailable` or `failed`) and duration; a failure also logs the error. The
 admin views and Tasks page show no refresh state.
 
+### Operator tombstone
+
+`source_pages.tombstone_cause` records why a page is a tombstone: the closed
+values are `silo-deleted` and `operator`, a live page carries no cause, and
+schema version 18 adds the nullable column with a forward migration from
+version 17 that backfills every existing tombstone row as `silo-deleted`.
+The repository records and Admin API `sourcePage` resource expose
+`tombstoneCause` read-only; the public state vocabulary remains `live` and
+`tombstone`.
+
+The Interactions detail page offers `Tombstone source page` only while an
+interaction has a live source page. Clicking it shows an inline confirmation
+naming the public `410` response and the number of historical targets that will
+be re-notified; Confirm issues `DELETE <admin root>/api/source-pages/{pageId}`
+and Cancel leaves everything unchanged. On success the page shows a notice
+with the queued target count and refreshes the detail to the tombstone state;
+a failure shows the API message or the shared session-expired notice and
+re-enables the action. The browser client never updates optimistically.
+`DELETE <admin root>/api/source-pages/{pageId}` answers `200` with the updated
+source page resource (`state: "tombstone"`, `tombstoneCause: "operator"`),
+requeues every historical target with endpoint rediscovery and triggers a
+normal pending-delivery pass. A repeated DELETE of an existing tombstone is an
+idempotent `200` that queues and delivers nothing further. Targetless and gone
+interactions have no source page resource, so the action is absent and a
+direct request answers `404`. There is no tombstone CLI command, bulk/author
+tombstone, restore, or change to `/webmention_off` or ordinary blocklist
+additions, which stay prospective.
+
+Both tombstones use the same public effect: the same permanent URL answers
+`410`, the rendered body and targets are cleared, the existing deletion notice
+and author card stay, and every target the page ever had is re-notified. An
+automatic tombstone (`silo-deleted`) keeps its previous behavior, including
+later fresh observations and edits updating the interaction or staging target
+work. An operator tombstone (`operator`) is terminal for content: every later
+poll observation, silo edit (`edited_message`), history import, refresh
+attempt, target recalculation or other observation-driven write skips that
+interaction without updating its stored snapshot, page, target set or author
+profile, and without staging an edit notification. Target delivery state stays
+mutable: ordinary attempts and retries follow the existing state machine;
+manual resend is offered and accepted for `failed`, `error` and `sent` targets
+and withheld for `skipped` and `unsent` targets; a resend re-notifies the
+receiver while the page stays `410`.
+
 The management link printed by `luigi link` opens the admin web UI on
 the configured listener. Call its management root `<admin root>`: that is
 `/admin` when `publicUrl` has no subdirectory and `/luigi/admin` when
@@ -1472,14 +1515,15 @@ Webmention endpoint, a rejection by the receiver, and temporary unreachability,
 and explains interactions that produced no Webmention. Interactions refused
 before a record is made are shown in a recent, process-local explanation window
 that is kept in memory and cleared on restart. A failed or errored target has a
-`Resend` form that posts to `<admin root>/targets/…/resend`, makes the target
-due immediately, and attempts it without an edit or a wait for its retry time.
-A `sent` target has a separately labelled `Re-send anyway` form posting to the
-same route, for when the receiver accepted the POST but verification failed
-later. `skipped` targets cannot be resent, and the delivery task's Force full
-run still selects only `unsent` and `error` targets.
-Resend authenticates with the same browser cookie; its form action carries no
-token.
+`Resend` button that posts to
+`POST <admin root>/api/targets/{targetId}/resends`, makes the target due
+immediately, and attempts it without an edit or a wait for its retry time. A
+`sent` target has a separately labelled `Re-send anyway` button using the same
+subresource, for when the receiver accepted the POST but verification failed
+later. `skipped` and `unsent` targets cannot be resent, and the delivery task's
+Force full run still selects only `unsent` and `error` targets. Resend uses the
+same browser cookie (or bearer token for scripts) and the client never carries
+the management token in page markup.
 
 ## Syndication mappings
 

@@ -32,12 +32,14 @@ export const GONE_EXPLANATION =
  * @typedef {{ id: string, type: string, authorIdentity: string, siloItemId: string, body: string, excerpt: string, siloPermalink: string | null, publishedAt: string, gone: boolean, goneAt: string | null, account: InteractionAccount | null }} InteractionSummaryFields
  * @typedef {InteractionSummaryFields & { targets: TargetSummary[] }} InteractionSummary
  * @typedef {{ id: string, sourcePageId: string, targetUrl: string, state: string, attempts: number, lastAttemptAt: string | null, nextAttemptAt: string | null, endpoint: string | null, statusCode: number | null, statusUrl: string | null, lastReason: string | null, lastError: string | null, createdAt: string, updatedAt: string, reasonText: string, resendable: boolean, resendLabel: string | null }} TargetResource
- * @typedef {{ id: string, interactionId: string, opaqueId: string, state: string, localPath: string, publicUrl: string | null, createdAt: string, updatedAt: string }} SourcePageResource
+ * @typedef {{ id: string, interactionId: string, opaqueId: string, state: string, tombstoneCause: string | null, localPath: string, publicUrl: string | null, createdAt: string, updatedAt: string }} SourcePageResource
  * @typedef {{ url: string, role: string }} InteractionLink
  * @typedef {InteractionSummaryFields & { links: InteractionLink[], sourcePage: SourcePageResource | null, targets: TargetResource[], createdAt: string, updatedAt: string }} InteractionDetail
  * @typedef {{ siloAccountId: string, siloItemId: string, type: string, authorIdentity: string | null, channelScope: string | null, body: string | null, excerpt: string | null, reason: string, examinedAt: string, account: InteractionAccount | null }} ExaminedResource
  * @typedef {{ search?: string, pathname?: string }} PageLocation
  * @typedef {{ className?: string, attributes?: Record<string, string> }} ElementOptions
+ * @typedef {{ pageId: string, queuedTargets: number, confirmButton: AdminDomElement, cancelButton: AdminDomElement }} TombstoneConfirmation
+ * @typedef {(confirmation: TombstoneConfirmation) => unknown} TombstoneConfirmHandler
  */
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
@@ -208,6 +210,7 @@ function parseSourcePage(value, message) {
     interactionId: stringOr(value['interactionId'], ''),
     opaqueId: stringOr(value['opaqueId'], ''),
     state: value['state'],
+    tombstoneCause: stringOrNull(value['tombstoneCause']),
     localPath: value['localPath'],
     publicUrl: stringOrNull(value['publicUrl']),
     createdAt: stringOr(value['createdAt'], ''),
@@ -709,8 +712,9 @@ function renderTargetRow(document, table, target, onResend) {
  * @param {AdminDomElement} content
  * @param {InteractionDetail} detail
  * @param {(targetId: string, button: AdminDomElement) => unknown} onResend
+ * @param {TombstoneConfirmHandler} [onTombstoneConfirm]
  */
-function renderDetailContent(document, content, detail, onResend) {
+function renderDetailContent(document, content, detail, onResend, onTombstoneConfirm) {
   content.replaceChildren();
 
   const meta = el(document, 'dl', '', { className: 'interaction-meta' });
@@ -782,6 +786,54 @@ function renderDetailContent(document, content, detail, onResend) {
   }
   append(content, sourceLine);
 
+  if (
+    detail.sourcePage !== null &&
+    detail.sourcePage.state === 'live' &&
+    onTombstoneConfirm !== undefined
+  ) {
+    const page = detail.sourcePage;
+    const queuedTargets = detail.targets.length;
+    const actions = el(document, 'div', '', { className: 'tombstone-actions' });
+    const trigger = el(document, 'button', 'Tombstone source page', {
+      attributes: { type: 'submit' },
+    });
+    trigger.addEventListener('click', () => {
+      actions.replaceChildren();
+      const countLabel = `${queuedTargets} historical target${queuedTargets === 1 ? '' : 's'}`;
+      append(
+        actions,
+        el(
+          document,
+          'p',
+          `Tombstoning this source page makes its public URL answer 410 and queues ${countLabel} for redelivery.`,
+          { className: 'tombstone-confirmation' },
+        ),
+      );
+      const confirmButton = el(document, 'button', 'Confirm', {
+        attributes: { type: 'submit' },
+      });
+      const cancelButton = el(document, 'button', 'Cancel', {
+        attributes: { type: 'submit' },
+      });
+      cancelButton.addEventListener('click', () => {
+        actions.replaceChildren(trigger);
+      });
+      confirmButton.addEventListener('click', () =>
+        onTombstoneConfirm({
+          pageId: page.id,
+          queuedTargets,
+          confirmButton,
+          cancelButton,
+        }),
+      );
+      append(actions, confirmButton);
+      append(actions, el(document, 'span', ' '));
+      append(actions, cancelButton);
+    });
+    append(actions, trigger);
+    append(content, actions);
+  }
+
   append(content, el(document, 'h2', 'Targets'));
   const table = el(document, 'table', '', { className: 'targets' });
   const head = el(document, 'thead');
@@ -822,7 +874,7 @@ function renderDetailContent(document, content, detail, onResend) {
  * then re-fetch and re-render the interaction detail. A failed request shows
  * the shared API or session-expired notice and restores the button; the
  * previous detail stays visible until the refreshed detail arrives.
- * @param {{ document: AdminDomDocument, fetch: typeof globalThis.fetch, adminRoot: string, interactionId: string, targetId: string, button: AdminDomElement, notices: AdminDomElement, content: AdminDomElement, onResend?: (targetId: string, button: AdminDomElement) => unknown }} options
+ * @param {{ document: AdminDomDocument, fetch: typeof globalThis.fetch, adminRoot: string, interactionId: string, targetId: string, button: AdminDomElement, notices: AdminDomElement, content: AdminDomElement, onResend?: (targetId: string, button: AdminDomElement) => unknown, onTombstoneConfirm?: TombstoneConfirmHandler }} options
  * @returns {Promise<{ ok: true } | { ok: false, error: unknown }>}
  */
 export async function resendTargetAction(options) {
@@ -841,10 +893,74 @@ export async function resendTargetAction(options) {
       adminResourceUrl(adminRoot, `/api/interactions/${encodeURIComponent(interactionId)}`),
     );
     const detail = parseDetail(payload);
-    renderDetailContent(document, content, detail, options.onResend ?? (() => undefined));
+    renderDetailContent(
+      document,
+      content,
+      detail,
+      options.onResend ?? (() => undefined),
+      options.onTombstoneConfirm,
+    );
     return { ok: true };
   } catch (error) {
     button.removeAttribute('disabled');
+    showNotice(document, notices, noticeForError(error));
+    return { ok: false, error };
+  }
+}
+
+/**
+ * Confirm one operator tombstone: disable the confirmation buttons, DELETE the
+ * source-page resource, re-fetch the interaction detail and only then render
+ * the tombstone state. A failure shows the shared API or session-expired
+ * notice, re-enables the buttons and keeps the previous detail.
+ * @param {{ document: AdminDomDocument, fetch: typeof globalThis.fetch, adminRoot: string, interactionId: string, pageId: string, queuedTargets: number, confirmButton: AdminDomElement, cancelButton: AdminDomElement, notices: AdminDomElement, content: AdminDomElement, onResend?: (targetId: string, button: AdminDomElement) => unknown, onTombstoneConfirm?: TombstoneConfirmHandler }} options
+ * @returns {Promise<{ ok: true, detail: InteractionDetail } | { ok: false, error: unknown }>}
+ */
+export async function tombstoneSourcePageAction(options) {
+  const {
+    document,
+    fetch: fetchImpl,
+    adminRoot,
+    interactionId,
+    pageId,
+    queuedTargets,
+    confirmButton,
+    cancelButton,
+    notices,
+    content,
+    onResend,
+  } = options;
+  confirmButton.setAttribute('disabled', '');
+  cancelButton.setAttribute('disabled', '');
+  showLoading(document, notices, 'Tombstoning source page…');
+  try {
+    await fetchAdminJson(
+      fetchImpl,
+      adminResourceUrl(adminRoot, `/api/source-pages/${encodeURIComponent(pageId)}`),
+      { method: 'DELETE' },
+    );
+    const payload = await fetchAdminJson(
+      fetchImpl,
+      adminResourceUrl(adminRoot, `/api/interactions/${encodeURIComponent(interactionId)}`),
+    );
+    const detail = parseDetail(payload);
+    renderDetailContent(
+      document,
+      content,
+      detail,
+      onResend ?? (() => undefined),
+      options.onTombstoneConfirm,
+    );
+    const countLabel = `${queuedTargets} historical target${queuedTargets === 1 ? '' : 's'}`;
+    showNotice(document, notices, {
+      kind: 'success',
+      title: 'Source page tombstoned',
+      message: `Queued ${countLabel} for redelivery; the source page now answers 410.`,
+    });
+    return { ok: true, detail };
+  } catch (error) {
+    confirmButton.removeAttribute('disabled');
+    cancelButton.removeAttribute('disabled');
     showNotice(document, notices, noticeForError(error));
     return { ok: false, error };
   }
@@ -878,6 +994,23 @@ export async function loadInteractionDetail({
       notices,
       content,
       onResend,
+      onTombstoneConfirm,
+    });
+  /** @type {TombstoneConfirmHandler} */
+  const onTombstoneConfirm = (confirmation) =>
+    tombstoneSourcePageAction({
+      document,
+      fetch: fetchImpl,
+      adminRoot,
+      interactionId,
+      pageId: confirmation.pageId,
+      queuedTargets: confirmation.queuedTargets,
+      confirmButton: confirmation.confirmButton,
+      cancelButton: confirmation.cancelButton,
+      notices,
+      content,
+      onResend,
+      onTombstoneConfirm,
     });
   try {
     const payload = await fetchAdminJson(
@@ -885,7 +1018,7 @@ export async function loadInteractionDetail({
       adminResourceUrl(adminRoot, `/api/interactions/${encodeURIComponent(interactionId)}`),
     );
     const detail = parseDetail(payload);
-    renderDetailContent(document, content, detail, onResend);
+    renderDetailContent(document, content, detail, onResend, onTombstoneConfirm);
     return { ok: true, detail };
   } catch (error) {
     content.replaceChildren();
