@@ -9,6 +9,7 @@ import type { AdminAccountView } from './admin-views.ts';
 import type { AdminExtensionView } from './admin/surface.ts';
 import {
   renderAccountsPage,
+  renderAuthorsShell,
   renderBlocklistPage,
   renderOAuthResultPage,
   renderOwnSitesShell,
@@ -74,13 +75,15 @@ function assertNavigation(html: string, activeLabel: string, root = '/admin'): v
   const { links } = navigation(html);
   assert.deepEqual(
     links.map((link) => link.label),
-    ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
+    ['Accounts', 'Interactions', 'Authors', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
+    'the Authors tab sits after Interactions and before the rest of the shared tabs',
   );
   assert.deepEqual(
     links.map((link) => link.href),
     [
       root,
       `${root}/interactions`,
+      `${root}/authors`,
       `${root}/blocklist`,
       `${root}/mappings`,
       `${root}/tasks`,
@@ -115,6 +118,12 @@ test('the shared shell renders its document, navigation, inline style and inline
   }[] = [
     { html: renderAccountsPage([ACCOUNT], '/luigi/admin'), title: 'Accounts', tab: 'Accounts' },
     { html: renderBlocklistPage([], [], {}, '/luigi/admin'), title: 'Blocklist', tab: 'Blocklist' },
+    {
+      html: renderAuthorsShell('/luigi/admin'),
+      title: 'Authors',
+      tab: 'Authors',
+      module: '/luigi/admin/client/authors.js',
+    },
     {
       html: renderOwnSitesShell('/luigi/admin'),
       title: 'Own sites',
@@ -543,6 +552,46 @@ test('the own-sites page is an Eta shell with navigation and a module entry and 
   assert.equal(elementsOfTag(html, 'img').length, 0);
   for (const tag of ['form', 'input', 'button', 'textarea', 'select']) {
     assert.equal(elementsOfTag(html, tag).length, 0, `the read-only shell carries no ${tag}`);
+  }
+});
+
+test('the authors page is an Eta shell after Interactions with navigation, a module entry and an empty client mount', () => {
+  const html = renderAuthorsShell('/admin');
+  assertNavigation(html, 'Authors');
+
+  const heading = elementsOfTag(html, 'h1');
+  assert.equal(textOf(heading[0] as HtmlElement), 'Authors');
+  const intro = visibleBodyTextOf(html);
+  assert.match(intro, /Recorded/i);
+  assert.match(intro, /refresh/i);
+  const main = elementsOfTag(html, 'main')[0] as HtmlElement;
+  assert.equal(attributeOf(main, 'data-admin-root'), '/admin');
+
+  const mounts = elementsOf(html).filter(
+    (element) => attributeOf(element, 'data-authors-root') !== undefined,
+  );
+  assert.equal(mounts.length, 1, 'one client mount is present');
+  const mount = mounts[0] as HtmlElement;
+  assert.equal(textOf(mount), '', 'the server renders no author data into the mount');
+  assert.equal(descendantElements(mount).length, 0, 'the mount starts empty');
+  assert.equal(elementsWithClass(html, 'author').length, 0, 'no server-rendered author rows');
+
+  const scripts = elementsOfTag(html, 'script');
+  const inline = scripts.filter((element) => attributeOf(element, 'src') === undefined);
+  const modules = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
+  assert.equal(inline.length, 1, 'the shared inline script stays rendered');
+  assert.match(textOf(inline[0] as HtmlElement), /Intl\.DateTimeFormat/);
+  assert.equal(modules.length, 1, 'the page names one native ES module entry');
+  assert.equal(attributeOf(modules[0] as HtmlElement, 'type'), 'module');
+  assert.equal(attributeOf(modules[0] as HtmlElement, 'src'), '/admin/client/authors.js');
+  assert.equal(
+    modules.some((element) => textOf(element).trim() !== ''),
+    false,
+    'the module is loaded by src and carries no inline source',
+  );
+  assert.equal(elementsOfTag(html, 'img').length, 0);
+  for (const tag of ['form', 'input', 'button', 'textarea', 'select', 'table']) {
+    assert.equal(elementsOfTag(html, tag).length, 0, `the shell carries no server-rendered ${tag}`);
   }
 });
 

@@ -38,9 +38,69 @@ export class FakeElementNode {
   readonly attributes = new Map<string, string>();
   readonly childNodes: FakeNode[] = [];
   parentNode: FakeElementNode | null = null;
+  readonly #listeners = new Map<string, Array<(event: { type: string; target: FakeElementNode }) => void>>();
 
   constructor(tagName: string) {
     this.tagName = tagName.toLowerCase();
+  }
+
+  get disabled(): boolean {
+    return this.getAttribute('disabled') !== null;
+  }
+
+  set disabled(value: boolean) {
+    if (value) this.setAttribute('disabled', '');
+    else this.removeAttribute('disabled');
+  }
+
+  get value(): string {
+    if (this.tagName === 'option') {
+      return this.getAttribute('value') ?? this.textContent;
+    }
+    if (this.tagName === 'select') {
+      const options = this.children.filter((child) => child.tagName === 'option');
+      const selected =
+        options.find((option) => option.getAttribute('selected') !== null) ?? options[0];
+      return selected?.value ?? '';
+    }
+    return this.getAttribute('value') ?? '';
+  }
+
+  set value(value: string) {
+    if (this.tagName === 'select') {
+      const options = this.children.filter((child) => child.tagName === 'option');
+      for (const option of options) {
+        if (option.value === value) option.setAttribute('selected', '');
+        else option.removeAttribute('selected');
+      }
+      return;
+    }
+    this.setAttribute('value', value);
+  }
+
+  addEventListener(
+    type: string,
+    listener: (event: { type: string; target: FakeElementNode }) => void,
+  ): void {
+    const listeners = this.#listeners.get(type) ?? [];
+    listeners.push(listener);
+    this.#listeners.set(type, listeners);
+  }
+
+  dispatchEvent(event: string | { readonly type: string }): boolean {
+    const type = typeof event === 'string' ? event : event.type;
+    for (const listener of this.#listeners.get(type) ?? []) {
+      listener({ type, target: this });
+    }
+    return true;
+  }
+
+  click(): void {
+    this.dispatchEvent('click');
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name.toLowerCase());
   }
 
   get children(): FakeElementNode[] {

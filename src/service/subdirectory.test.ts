@@ -174,6 +174,7 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   assert.deepEqual(navOf(accountsHtml), [
     { label: 'Accounts', href: '/luigi/admin', current: true },
     { label: 'Interactions', href: '/luigi/admin/interactions', current: false },
+    { label: 'Authors', href: '/luigi/admin/authors', current: false },
     { label: 'Blocklist', href: '/luigi/admin/blocklist', current: false },
     { label: 'Mappings', href: '/luigi/admin/mappings', current: false },
     { label: 'Tasks', href: '/luigi/admin/tasks', current: false },

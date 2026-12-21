@@ -10,6 +10,7 @@ export type { AdminAccountView } from './admin/views/accounts.ts';
 export type { AccountsPageOptions } from './admin/views/accounts.ts';
 export { renderOAuthResultPage } from './admin/views/oauth-result.ts';
 export { renderMappingsPage } from './admin/views/mappings.ts';
+export { renderAuthorsShell } from './admin/views/authors-shell.ts';
 export { renderOwnSitesShell } from './admin/views/own-sites-shell.ts';
 export {
   BLOCKLIST_NOTICE_TEXT,

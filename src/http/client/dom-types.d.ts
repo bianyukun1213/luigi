@@ -10,10 +10,19 @@ interface AdminDomNode {
   textContent: string;
 }
 
+interface AdminDomEvent {
+  readonly type: string;
+  readonly target: AdminDomElement | null;
+}
+
 interface AdminDomElement extends AdminDomNode {
   className: string;
+  disabled: boolean;
+  value: string;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
+  removeAttribute(name: string): void;
+  addEventListener(type: string, listener: (event: AdminDomEvent) => void): void;
   appendChild(node: AdminDomNode): AdminDomNode;
   replaceChildren(...nodes: AdminDomNode[]): void;
   closest(selector: string): AdminDomElement | null;

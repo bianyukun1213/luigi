@@ -30,11 +30,9 @@ import { SqliteRepository } from '../repository/sqlite.ts';
 import {
   AUTHOR_REFRESH_INTERVAL_MS,
   AUTHOR_REFRESH_RETRY_MAX_MS,
-  AuthorReferenceError,
   authorRefreshRetryDelayMs,
   authorRefreshStatus,
   nextAuthorRefreshAt,
-  resolveAuthorReference,
 } from './author-refresh.ts';
 
 /**
@@ -1000,111 +998,27 @@ test('first observation schedules the first refresh 24 hours later with ±10% ji
   });
 });
 
-test('author references resolve by native id, canonical identity or the stored current handle, and unknown or ambiguous handles never target silently', async () => {
-  const f = await setup({ items: [bobItem('reply-1'), carolItem()] });
-  const { w } = f;
-  await w.pipeline.recordPoll(w.account.id);
-  const bob = await authorOf(w);
-  const carol = await authorOf(w, CAROL_NATIVE);
-  const service = w.pipeline.authorRefresh;
-
-  assert.equal((await service.resolveAuthor('fake', BOB_NATIVE)).id, bob.id);
-  assert.equal((await service.resolveAuthor('fake', BOB_IDENTITY)).id, bob.id);
-  assert.equal((await service.resolveAuthor('fake', '@bob@fake.example')).id, bob.id);
-  assert.equal((await service.resolveAuthor('fake', '  @bob@fake.example  ')).id, bob.id);
-  assert.equal((await service.resolveAuthor('fake', CAROL_NATIVE)).id, carol.id);
-  assert.equal((await service.resolveAuthor('fake', CAROL_IDENTITY)).id, carol.id);
-  assert.equal((await service.resolveAuthor('fake', '@carol@fake.example')).id, carol.id);
-
-  await assert.rejects(
-    () => service.resolveAuthor('fake', 'nobody'),
-    (error: unknown) => {
-      assert.ok(error instanceof AuthorReferenceError);
-      assert.equal(error.candidates.length, 0);
-      assert.match(error.message, /no author matches/);
-      assert.match(error.message, /nobody/);
-      return true;
-    },
-  );
-  await assert.rejects(
-    () => service.resolveAuthor('fake', '  '),
-    (error: unknown) => error instanceof AuthorReferenceError && error.candidates.length === 0,
-  );
-  // Another extension's author is unknown here even though the same string
-  // exists in the store.
-  await assert.rejects(
-    () => service.resolveAuthor('other-extension', '@bob@fake.example'),
-    (error: unknown) => error instanceof AuthorReferenceError && error.candidates.length === 0,
-  );
-
-  // Two current authors sharing a handle: the handle is ambiguous and reports
-  // both candidates; their stable native ids still resolve exactly.
-  const twins = [
-    await w.repo.createAuthor({
-      extensionId: 'fake',
-      authorNativeId: 'twin-a',
-      authorIdentity: 'fake:twin-a',
-      displayName: 'Twin A',
-      handle: '@twin@fake.example',
-    }),
-    await w.repo.createAuthor({
-      extensionId: 'fake',
-      authorNativeId: 'twin-b',
-      authorIdentity: 'fake:twin-b',
-      displayName: 'Twin B',
-      handle: '@twin@fake.example',
-    }),
-  ];
-  await assert.rejects(
-    () => service.resolveAuthor('fake', '@twin@fake.example'),
-    (error: unknown) => {
-      assert.ok(error instanceof AuthorReferenceError);
-      assert.deepEqual(
-        error.candidates.map((candidate) => candidate.id),
-        twins.map((twin) => twin.id),
-      );
-      assert.match(error.message, /ambiguous/);
-      assert.match(error.message, /twin-a/);
-      assert.match(error.message, /twin-b/);
-      return true;
-    },
-  );
-  assert.equal((await service.resolveAuthor('fake', 'twin-b')).id, twins[1]?.id);
-
-  // The pure resolver exposes the same priority: a native id or identity match
-  // wins even when another author's handle is identical.
-  const collided = {
-    ...twins[0]!,
-    id: 'collided',
-    authorNativeId: '@bob@fake.example',
-  };
-  const all = [...(await w.repo.listAuthors({ extensionId: 'fake' })), collided];
-  const nativeWins = resolveAuthorReference(all, '@bob@fake.example');
-  assert.equal(nativeWins.kind, 'found');
-  if (nativeWins.kind === 'found') assert.equal(nativeWins.author.id, 'collided');
-});
-
-test('refreshAuthor throws for an unknown author id, and refreshAuthorByReference runs the manual refresh for the resolved author', async () => {
+test('refreshAuthor requires a recorded author resource id; native ids, identities and handles are not references', async () => {
   const f = await setup({ items: [bobItem('reply-1')] });
   const { w } = f;
   await w.pipeline.recordPoll(w.account.id);
+  const bob = await authorOf(w);
+  const service = w.pipeline.authorRefresh;
+
   await assert.rejects(
-    () => w.pipeline.authorRefresh.refreshAuthor('no-such-author'),
+    () => service.refreshAuthor('no-such-author'),
     /no such author/,
   );
+  for (const reference of [BOB_NATIVE, BOB_IDENTITY, '@bob@fake.example', '  ']) {
+    await assert.rejects(() => service.refreshAuthor(reference), /no such author/, reference);
+  }
+
   f.setLookup(() => ok(RENAMED_PROFILE));
-  const byHandle = await w.pipeline.authorRefresh.refreshAuthorByReference(
-    'fake',
-    '@bob@fake.example',
-  );
-  assert.equal(byHandle.ok, true);
-  assert.equal(byHandle.trigger, 'manual');
-  assert.equal(byHandle.outcome, 'updated');
+  const summary = await service.refreshAuthor(bob.id);
+  assert.equal(summary.ok, true);
+  assert.equal(summary.trigger, 'manual');
+  assert.equal(summary.outcome, 'updated');
   assert.equal((await authorOf(w)).displayName, 'Bobby');
-  await assert.rejects(
-    () => w.pipeline.authorRefresh.refreshAuthorByReference('fake', 'ghost'),
-    (error: unknown) => error instanceof AuthorReferenceError,
-  );
 });
 
 test('a forced tick refreshes a not-due author through the normal path: profile text, snapshots, avatar work and bookkeeping are written, and a forced failure records normal backoff', async () => {

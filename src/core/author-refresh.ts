@@ -245,68 +245,6 @@ export interface AuthorRefreshSummary {
   readonly author: AuthorRecord;
 }
 
-export type AuthorRefreshResolution =
-  | { readonly kind: 'found'; readonly author: AuthorRecord }
-  | { readonly kind: 'unknown' }
-  | { readonly kind: 'ambiguous'; readonly candidates: readonly AuthorRecord[] };
-
-/** Describe one candidate so an ambiguous-handle error can name its choices. */
-export function describeAuthorCandidate(author: AuthorRecord): string {
-  const parts = [`nativeId=${JSON.stringify(author.authorNativeId)}`, `identity=${JSON.stringify(author.authorIdentity)}`];
-  if (author.handle !== undefined) parts.push(`handle=${JSON.stringify(author.handle)}`);
-  if (author.displayName !== undefined) parts.push(`displayName=${JSON.stringify(author.displayName)}`);
-  return parts.join(' ');
-}
-
-/**
- * A reference matches a current author by its native id, its canonical author
- * identity, or its stored current handle, in that order. A handle shared by
- * several authors is ambiguous and reports every candidate.
- */
-export function resolveAuthorReference(
-  authors: readonly AuthorRecord[],
-  reference: string,
-): AuthorRefreshResolution {
-  const wanted = reference.trim();
-  if (wanted === '') return { kind: 'unknown' };
-  const byNativeId = authors.find((author) => author.authorNativeId === wanted);
-  if (byNativeId !== undefined) return { kind: 'found', author: byNativeId };
-  const byIdentity = authors.find((author) => author.authorIdentity === wanted);
-  if (byIdentity !== undefined) return { kind: 'found', author: byIdentity };
-  const byHandle = authors.filter(
-    (author) => author.handle !== undefined && author.handle === wanted,
-  );
-  if (byHandle.length === 1) return { kind: 'found', author: byHandle[0] as AuthorRecord };
-  if (byHandle.length > 1) return { kind: 'ambiguous', candidates: byHandle };
-  return { kind: 'unknown' };
-}
-
-/**
- * Raised when an operator's author reference cannot be resolved to exactly one
- * current author record. `candidates` is empty for unknown references and
- * holds every matching author for an ambiguous handle.
- */
-export class AuthorReferenceError extends Error {
-  readonly extensionId: string;
-  readonly reference: string;
-  readonly candidates: readonly AuthorRecord[];
-
-  constructor(extensionId: string, reference: string, candidates: readonly AuthorRecord[]) {
-    super(
-      candidates.length === 0
-        ? `no author matches ${JSON.stringify(reference)} in extension ${JSON.stringify(extensionId)} ` +
-            '(looked up by author native id, author identity and current stored handle)'
-        : `author reference ${JSON.stringify(reference)} in extension ${JSON.stringify(extensionId)} ` +
-            `is ambiguous: ${candidates.length} authors match; choose one by native id or identity: ` +
-            candidates.map(describeAuthorCandidate).join('; '),
-    );
-    this.name = 'AuthorReferenceError';
-    this.extensionId = extensionId;
-    this.reference = reference;
-    this.candidates = candidates;
-  }
-}
-
 export class AuthorRefreshService {
   readonly #repo: Repository;
   readonly #registry: ExtensionRegistry;
@@ -482,27 +420,6 @@ export class AuthorRefreshService {
       }
     }
     return candidates;
-  }
-
-  /** Resolve one operator reference against the extension's current authors. */
-  async resolveAuthor(extensionId: string, reference: string): Promise<AuthorRecord> {
-    const authors = await this.#repo.listAuthors({ extensionId });
-    const resolution = resolveAuthorReference(authors, reference);
-    if (resolution.kind === 'found') return resolution.author;
-    throw new AuthorReferenceError(
-      extensionId,
-      reference,
-      resolution.kind === 'ambiguous' ? resolution.candidates : [],
-    );
-  }
-
-  /** Resolve an operator reference and refresh that author immediately. */
-  async refreshAuthorByReference(
-    extensionId: string,
-    reference: string,
-  ): Promise<AuthorRefreshSummary> {
-    const author = await this.resolveAuthor(extensionId, reference);
-    return this.refreshAuthor(author.id, 'manual');
   }
 
   /**

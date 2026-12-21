@@ -73,13 +73,14 @@ function assertNavigation(html: string, root: string): void {
   const links = navigation(html);
   assert.deepEqual(
     links.map((link) => link.label),
-    ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
+    ['Accounts', 'Interactions', 'Authors', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
   );
   assert.deepEqual(
     links.map((link) => link.href),
     [
       root,
       `${root}/interactions`,
+      `${root}/authors`,
       `${root}/blocklist`,
       `${root}/mappings`,
       `${root}/tasks`,
