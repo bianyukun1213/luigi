@@ -734,7 +734,7 @@ test('a sent target offers Re-send anyway, skipped targets stay non-resendable, 
   assert.equal(unsupportedBody.error, 'Not Found');
   assert.match(unsupportedBody.message, /^Route GET:/);
 
-  for (const path of ['/admin', '/admin/own-sites', '/admin/interactions']) {
+  for (const path of ['/admin/own-sites', '/admin/interactions']) {
     const html = await getHtml(base, path, cookie);
     for (const tag of ['form', 'button', 'input', 'textarea', 'select']) {
       assert.equal(elementsOfTag(html, tag).length, 0, `${path} carries no ${tag}`);
@@ -748,6 +748,14 @@ test('a sent target offers Re-send anyway, skipped targets stay non-resendable, 
       assert.equal(value.includes(ADMIN_TOKEN), false);
       assert.equal(decodeURIComponent(value).includes(ADMIN_TOKEN), false);
     }
+  }
+  const accountsHtml = await getHtml(base, '/admin', cookie);
+  assert.equal(accountsHtml.includes(ADMIN_TOKEN), false, '/admin');
+  assert.match(accountsHtml, /<form\b/i, '/admin offers the ticket 35 account controls');
+  for (const attribute of detail.matchAll(/\b(?:href|action)\s*=\s*"([^"]*)"/gi)) {
+    const value = attribute[1] ?? '';
+    assert.equal(value.includes(ADMIN_TOKEN), false);
+    assert.equal(decodeURIComponent(value).includes(ADMIN_TOKEN), false);
   }
 });
 

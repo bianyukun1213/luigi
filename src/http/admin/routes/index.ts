@@ -9,6 +9,8 @@ import { registerInteractionsRoutes } from './interactions.ts';
 import { registerMappingsRoutes } from './mappings.ts';
 import { registerOwnSitesRoutes } from './own-sites.ts';
 
+export { registerPublicAdminRoutes } from './oauth.ts';
+
 /**
  * The protected administration route families, in one composition list.
  *

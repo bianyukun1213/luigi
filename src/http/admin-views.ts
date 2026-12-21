@@ -9,6 +9,8 @@ export type { AdminTab, AdminTabKey };
 export { formatInterval };
 export { renderAccountsPage } from './admin/views/accounts.ts';
 export type { AdminAccountView } from './admin/views/accounts.ts';
+export type { AccountsPageOptions } from './admin/views/accounts.ts';
+export { renderOAuthResultPage } from './admin/views/oauth-result.ts';
 export { renderMappingsPage } from './admin/views/mappings.ts';
 export { renderOwnSitesPage } from './admin/views/own-sites.ts';
 export {

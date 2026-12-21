@@ -6,3 +6,7 @@ code{font-size:.9em}
 .tabs{display:flex;gap:.25rem;border-bottom:1px solid #bbb;margin-bottom:1.5rem}
 .tabs a{display:block;padding:.4rem .8rem;text-decoration:none;color:#0645ad;border-bottom:2px solid transparent;margin-bottom:-1px}
 .tabs a.active{font-weight:600;color:#000;border-bottom-color:#000}
+.form-error{color:#a00;font-weight:600}
+.connect-extension{margin-top:1.25rem}
+.connect-form p{margin:.35rem 0}
+.hint{color:#555}

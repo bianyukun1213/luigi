@@ -39,9 +39,14 @@ import { TaskRegistry, taskJson, taskView, taskViews } from '../scheduling/task-
 import { renderTasksPage } from './admin-views.ts';
 import type { AdminAccountView, BlocklistViewState } from './admin-views.ts';
 import { AdminAuthenticator } from './admin/auth.ts';
+import { AdminHttpError } from './admin/errors.ts';
 import type {
   AdminBlocklistPageView,
   AdminExtensionView,
+  AdminOAuthCallbackOutcome,
+  AdminOAuthCallbackQuery,
+  AdminRedirectStart,
+  AdminRedirectStatus,
   AdminResendOutcome,
 } from './admin/surface.ts';
 import { interactionPath } from './admin/views/interactions.ts';
@@ -70,18 +75,6 @@ export type { AdminExtensionView } from './admin/surface.ts';
 
 const ADMIN_CALLBACK_SUFFIX = '/oauth/callback';
 export const ADMIN_CALLBACK_PATH = `/admin${ADMIN_CALLBACK_SUFFIX}`;
-
-/**
- * The Blocklist family already lives on Fastify routes (ticket 40). The
- * temporary legacy bridge declines these canonical paths so an unmatched
- * method or sub-path reaches Fastify's standard 404 instead of legacy
- * dispatch. Ticket 41 removes the bridge and this list together.
- */
-const FASTIFY_BLOCKLIST_PATHS: ReadonlySet<string> = new Set([
-  '/admin/blocklist',
-  '/admin/blocklist/remove',
-  '/admin/api/blocklist',
-]);
 
 /** The refresh state one author entry exposes alongside its current profile. */
 export interface AdminAuthorRefreshView {
@@ -160,30 +153,6 @@ interface RedirectFlow {
   error?: string;
 }
 
-interface RedirectStartResponse {
-  readonly flowId: string;
-  readonly state: string;
-  readonly redirectUri: string;
-  readonly authorizationUrl: string;
-}
-
-interface RedirectStatusResponse {
-  readonly flowId: string;
-  readonly status: RedirectFlowStatus;
-  readonly account?: AdminAccountView;
-  readonly error?: string;
-}
-
-class HttpRequestError extends Error {
-  readonly status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = 'HttpRequestError';
-    this.status = status;
-  }
-}
-
 export class AdminSurface {
   readonly #pipeline: Pipeline;
   readonly #repository: Repository;
@@ -222,13 +191,11 @@ export class AdminSurface {
     const url = requestUrl(request.url);
     const pathname = this.#adminPathname(url.pathname);
     if (pathname === null) return false;
-    if (FASTIFY_BLOCKLIST_PATHS.has(pathname)) return false;
-    if (this.#isFastifyInteractionPath(pathname)) return false;
-
-    if (pathname === ADMIN_CALLBACK_PATH) {
-      await this.#handleCallback(response, url);
-      return true;
-    }
+    // Only a family that still lives behind the temporary raw bridge is
+    // consumed here. A miss in Fastify's router is an ordinary 404 that never
+    // reaches authorization or a handler, including an unknown method on a
+    // route that already moved to Fastify.
+    if (!isLegacyAdminPath(pathname)) return false;
 
     if (!this.#isAuthorized(request, cookies)) {
       if (pathname === '/admin/api' || pathname.startsWith('/admin/api/')) {
@@ -242,8 +209,8 @@ export class AdminSurface {
     try {
       await this.#route(method, pathname, request, response);
     } catch (error) {
-      if (error instanceof HttpRequestError) {
-        sendJson(response, method, error.status, { error: error.message });
+      if (error instanceof AdminHttpError) {
+        sendJson(response, method, error.statusCode, { error: error.message });
         return true;
       }
       this.#logger.error('admin request failed', { error: String(error) });
@@ -329,7 +296,7 @@ export class AdminSurface {
       if (rawFilter !== undefined && rawFilter !== null) {
         extensionId = rawFilter.trim();
         if (extensionId === '') {
-          throw new HttpRequestError(400, 'extension must be a non-empty string');
+          throw new AdminHttpError(400, 'extension must be a non-empty string');
         }
       }
       const authors = await this.#repository.listAuthors(
@@ -351,7 +318,7 @@ export class AdminSurface {
       const extensionId = requireString(body, 'extensionId').trim();
       const reference = requireString(body, 'author').trim();
       if (this.#registry.get(extensionId) === undefined) {
-        throw new HttpRequestError(404, `no extension registered: ${extensionId}`);
+        throw new AdminHttpError(404, `no extension registered: ${extensionId}`);
       }
       let summary: AuthorRefreshSummary;
       try {
@@ -362,7 +329,7 @@ export class AdminSurface {
       } catch (error) {
         if (error instanceof AuthorReferenceError) {
           if (error.candidates.length === 0) {
-            throw new HttpRequestError(404, error.message);
+            throw new AdminHttpError(404, error.message);
           }
           sendJson(response, method, 409, {
             error: error.message,
@@ -374,78 +341,6 @@ export class AdminSurface {
       }
       const latest = (await this.#repository.getAuthor(summary.authorId)) ?? summary.author;
       sendJson(response, method, 200, refreshSummaryJson(summary, latest));
-      return;
-    }
-
-    if (pathname === '/admin/api/accounts') {
-      if (method === 'POST') {
-        const body = await readJsonBody(request);
-        const extensionId = requireString(body, 'extensionId');
-        const credential = requireString(body, 'credential');
-        const extension = this.#registry.get(extensionId);
-        if (extension === undefined) {
-          throw new HttpRequestError(404, `no extension registered: ${extensionId}`);
-        }
-        try {
-          const account = await this.#pipeline.connectAccount({ extensionId, credential });
-          this.#onAccountsChanged?.();
-          sendJson(response, method, 200, { account: await this.#accountView(account) });
-        } catch (error) {
-          throw new HttpRequestError(502, errorMessage(error));
-        }
-        return;
-      }
-      methodNotAllowed(response, method, 'POST');
-      return;
-    }
-
-    if (pathname === '/admin/api/connect/redirect') {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const body = await readJsonBody(request);
-      const extensionId = requireString(body, 'extensionId');
-      const started = this.#startRedirect(extensionId);
-      sendJson(response, method, 200, started);
-      return;
-    }
-
-    const redirectRoute = /^\/admin\/api\/connect\/redirect\/([^/]+)$/.exec(pathname);
-    if (redirectRoute !== null) {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const flowId = decodePathPart(redirectRoute[1]);
-      const flow = this.#flowsById.get(flowId);
-      if (flow === undefined) {
-        throw new HttpRequestError(404, 'no such authorization flow');
-      }
-      const status: RedirectStatusResponse = {
-        flowId: flow.flowId,
-        status: flow.status,
-        account: flow.account,
-        error: flow.error,
-      };
-      sendJson(response, method, 200, status);
-      return;
-    }
-
-    const disconnect = /^\/admin\/api\/accounts\/([^/]+)(\/disconnect)?$/.exec(pathname);
-    if (disconnect !== null) {
-      const isDisconnectAlias = disconnect[2] !== undefined;
-      if (isDisconnectAlias ? method !== 'POST' : method !== 'DELETE') {
-        methodNotAllowed(response, method, isDisconnectAlias ? 'POST' : 'DELETE');
-        return;
-      }
-      const id = decodePathPart(disconnect[1]);
-      const account = await this.#pipeline.disconnectAccount(id);
-      if (account === undefined) {
-        throw new HttpRequestError(404, `no such silo account: ${id}`);
-      }
-      this.#onAccountsChanged?.();
-      sendJson(response, method, 200, { account: await this.#accountView(account) });
       return;
     }
 
@@ -470,13 +365,13 @@ export class AdminSurface {
   ): TaskDescriptor {
     const descriptor = this.#tasks.get(id);
     if (descriptor === undefined) {
-      throw new HttpRequestError(404, `no such scheduled task: ${id}`);
+      throw new AdminHttpError(404, `no such scheduled task: ${id}`);
     }
     if (!descriptor.enabled || descriptor.loop === undefined) {
-      throw new HttpRequestError(409, `scheduled task is disabled: ${id}`);
+      throw new AdminHttpError(409, `scheduled task is disabled: ${id}`);
     }
     if (options.force === true && !descriptor.forceSupported) {
-      throw new HttpRequestError(400, `scheduled task does not support force: ${id}`);
+      throw new AdminHttpError(400, `scheduled task does not support force: ${id}`);
     }
     this.#logger.info('task run requested', {
       taskId: descriptor.id,
@@ -499,14 +394,42 @@ export class AdminSurface {
 
   // -- credential flows ---------------------------------------------------------
 
-  #startRedirect(extensionId: string): RedirectStartResponse {
+  /** Connect one account from a pasted credential and wake account work. */
+  async connectAccount(input: {
+    readonly extensionId: string;
+    readonly credential: string;
+  }): Promise<{ readonly account: AdminAccountView }> {
+    const extension = this.#registry.get(input.extensionId);
+    if (extension === undefined) {
+      throw new AdminHttpError(404, `no extension registered: ${input.extensionId}`);
+    }
+    try {
+      const account = await this.#pipeline.connectAccount(input);
+      this.#onAccountsChanged?.();
+      return { account: await this.#accountView(account) };
+    } catch (error) {
+      throw new AdminHttpError(502, errorMessage(error));
+    }
+  }
+
+  /** Disconnect one account, keeping its record for the history and the page. */
+  async disconnectAccount(id: string): Promise<{ readonly account: AdminAccountView }> {
+    const account = await this.#pipeline.disconnectAccount(id);
+    if (account === undefined) {
+      throw new AdminHttpError(404, `no such silo account: ${id}`);
+    }
+    this.#onAccountsChanged?.();
+    return { account: await this.#accountView(account) };
+  }
+
+  startRedirectFlow(extensionId: string): AdminRedirectStart {
     const extension = this.#registry.get(extensionId);
     if (extension === undefined) {
-      throw new HttpRequestError(404, `no extension registered: ${extensionId}`);
+      throw new AdminHttpError(404, `no extension registered: ${extensionId}`);
     }
     const flow = extension.credentialFlow;
     if (flow.kind !== 'redirect') {
-      throw new HttpRequestError(
+      throw new AdminHttpError(
         400,
         `extension ${extensionId} does not use a redirect credential flow`,
       );
@@ -516,7 +439,7 @@ export class AdminSurface {
     try {
       authorizationUrl = new URL(flow.startUrl);
     } catch {
-      throw new HttpRequestError(500, `extension ${extensionId} declares an invalid startUrl`);
+      throw new AdminHttpError(500, `extension ${extensionId} declares an invalid startUrl`);
     }
     const flowId = randomUUID();
     const state = randomBytes(24).toString('base64url');
@@ -545,14 +468,33 @@ export class AdminSurface {
     };
   }
 
-  async #handleCallback(response: ServerResponse, url: URL): Promise<void> {
-    const state = url.searchParams.get('state');
+  getRedirectFlow(flowId: string): AdminRedirectStatus {
+    const flow = this.#flowsById.get(flowId);
+    if (flow === undefined) {
+      throw new AdminHttpError(404, 'no such authorization flow');
+    }
+    return {
+      flowId: flow.flowId,
+      status: flow.status,
+      ...(flow.account === undefined ? {} : { account: flow.account }),
+      ...(flow.error === undefined ? {} : { error: flow.error }),
+    };
+  }
+
+  async completeOAuthCallback(
+    query: AdminOAuthCallbackQuery,
+  ): Promise<AdminOAuthCallbackOutcome> {
+    const state = query.state;
     let flow: RedirectFlow | undefined;
     if (state !== null) {
       flow = this.#flowsByState.get(state);
       if (flow === undefined) {
-        sendHtml(response, 'GET', 400, callbackPage('Authorization failed', 'unknown authorization state'));
-        return;
+        return {
+          kind: 'result',
+          statusCode: 400,
+          title: 'Authorization failed',
+          detail: 'unknown authorization state',
+        };
       }
     } else {
       // A minimal redirect server may echo only the code. With exactly one
@@ -561,37 +503,42 @@ export class AdminSurface {
       if (pending.length === 1) {
         flow = pending[0];
       } else if (pending.length === 0) {
-        sendText(response, 'GET', 401, 'unauthorized');
-        return;
+        return { kind: 'unauthorized' };
       } else {
-        sendHtml(
-          response,
-          'GET',
-          400,
-          callbackPage('Authorization failed', 'the callback did not carry a state'),
-        );
-        return;
+        return {
+          kind: 'result',
+          statusCode: 400,
+          title: 'Authorization failed',
+          detail: 'the callback did not carry a state',
+        };
       }
     }
     if (flow === undefined) {
-      sendText(response, 'GET', 401, 'unauthorized');
-      return;
+      return { kind: 'unauthorized' };
     }
 
     this.#flowsByState.delete(flow.state);
-    const oauthError = url.searchParams.get('error');
+    const oauthError = query.error;
     if (oauthError !== null && oauthError !== '') {
       flow.status = 'failed';
       flow.error = `authorization failed: ${oauthError}`;
-      sendHtml(response, 'GET', 400, callbackPage('Authorization failed', flow.error));
-      return;
+      return {
+        kind: 'result',
+        statusCode: 400,
+        title: 'Authorization failed',
+        detail: flow.error,
+      };
     }
-    const code = url.searchParams.get('code');
+    const code = query.code;
     if (code === null || code === '') {
       flow.status = 'failed';
       flow.error = 'the authorization callback carried no code';
-      sendHtml(response, 'GET', 400, callbackPage('Authorization failed', flow.error));
-      return;
+      return {
+        kind: 'result',
+        statusCode: 400,
+        title: 'Authorization failed',
+        detail: flow.error,
+      };
     }
 
     try {
@@ -607,15 +554,12 @@ export class AdminSurface {
       flow.status = 'completed';
       flow.account = await this.#accountView(account);
       this.#onAccountsChanged?.();
-      sendHtml(
-        response,
-        'GET',
-        200,
-        callbackPage(
-          'Account connected',
-          `Connected ${account.extensionId} ${account.identity.accountId}. You can return to the terminal.`,
-        ),
-      );
+      return {
+        kind: 'result',
+        statusCode: 200,
+        title: 'Account connected',
+        detail: `Connected ${account.extensionId} ${account.identity.accountId}. You can return to the terminal.`,
+      };
     } catch (error) {
       flow.status = 'failed';
       flow.error = errorMessage(error);
@@ -623,7 +567,12 @@ export class AdminSurface {
         extensionId: flow.extensionId,
         error: flow.error,
       });
-      sendHtml(response, 'GET', 400, callbackPage('Authorization failed', flow.error));
+      return {
+        kind: 'result',
+        statusCode: 400,
+        title: 'Authorization failed',
+        detail: flow.error,
+      };
     }
   }
 
@@ -861,19 +810,6 @@ export class AdminSurface {
     if (!pathname.startsWith(prefix)) return null;
     return `/admin${pathname.slice(this.#adminRoot.length)}`;
   }
-
-  /**
-   * Interaction list, detail and resend belong to Fastify routes. Declining
-   * these paths here lets the raw fallback return false so Fastify's standard
-   * 404 handles misses and unsupported methods.
-   */
-  #isFastifyInteractionPath(pathname: string): boolean {
-    return (
-      pathname === '/admin/interactions' ||
-      pathname.startsWith('/admin/interactions/') ||
-      /^\/admin\/targets\/[^/]+\/resend$/.test(pathname)
-    );
-  }
 }
 
 interface LastDelivery {
@@ -945,7 +881,7 @@ async function readBodyText(request: IncomingMessage): Promise<string> {
     const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer);
     size += buffer.length;
     if (size > 1_000_000) {
-      throw new HttpRequestError(413, 'request body is too large');
+      throw new AdminHttpError(413, 'request body is too large');
     }
     chunks.push(buffer);
   }
@@ -960,14 +896,14 @@ async function readJsonValue(request: IncomingMessage): Promise<unknown> {
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    throw new HttpRequestError(400, 'request body must be JSON');
+    throw new AdminHttpError(400, 'request body must be JSON');
   }
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
   const parsed = await readJsonValue(request);
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new HttpRequestError(400, 'request body must be a JSON object');
+    throw new AdminHttpError(400, 'request body must be a JSON object');
   }
   return parsed as Record<string, unknown>;
 }
@@ -975,7 +911,7 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
 function requireString(body: Record<string, unknown>, name: string): string {
   const value = body[name];
   if (typeof value !== 'string' || value.trim() === '') {
-    throw new HttpRequestError(400, `${name} is required and must be a non-empty string`);
+    throw new AdminHttpError(400, `${name} is required and must be a non-empty string`);
   }
   return value;
 }
@@ -985,7 +921,7 @@ function readForce(body: Record<string, unknown>): boolean {
   const value = body['force'];
   if (value === undefined) return false;
   if (typeof value !== 'boolean') {
-    throw new HttpRequestError(400, 'force must be a boolean');
+    throw new AdminHttpError(400, 'force must be a boolean');
   }
   return value;
 }
@@ -1054,7 +990,7 @@ function decodePathPart(part: string | undefined): string {
   try {
     return decodeURIComponent(part ?? '');
   } catch {
-    throw new HttpRequestError(400, 'malformed path segment');
+    throw new AdminHttpError(400, 'malformed path segment');
   }
 }
 
@@ -1067,22 +1003,26 @@ function methodNotAllowed(
   sendJson(response, method, 405, { error: 'method not allowed' });
 }
 
-function callbackPage(title: string, detail: string): string {
-  const escape = (text: string): string =>
-    text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  return (
-    '<!doctype html><html><head><meta charset="utf-8"><title>' +
-    escape(title) +
-    '</title></head><body><h1>' +
-    escape(title) +
-    '</h1><p>' +
-    escape(detail) +
-    '</p></body></html>'
-  );
+/**
+ * The administration families still served by the temporary raw bridge. A
+ * path outside this list belongs to Fastify (or is an ordinary 404), so it
+ * never reaches the legacy authentication branch.
+ */
+function isLegacyAdminPath(pathname: string): boolean {
+  if (
+    [
+      '/admin/tasks',
+      '/admin/api/tasks',
+      '/admin/api/authors',
+      '/admin/api/authors/refresh',
+    ].includes(pathname)
+  ) {
+    return true;
+  }
+  return [
+    /^\/admin\/tasks\/[^/]+\/run$/,
+    /^\/admin\/api\/tasks\/[^/]+\/run$/,
+  ].some((pattern) => pattern.test(pathname));
 }
 
 function sendText(

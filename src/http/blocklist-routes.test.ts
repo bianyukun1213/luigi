@@ -95,6 +95,21 @@ function adminStub(adminRoot = '/admin'): AdminStub {
     listExtensionViews() {
       return [];
     },
+    async connectAccount() {
+      throw new Error('unexpected connect in the blocklist route stub');
+    },
+    async disconnectAccount() {
+      throw new Error('unexpected disconnect in the blocklist route stub');
+    },
+    startRedirectFlow() {
+      throw new Error('unexpected redirect start in the blocklist route stub');
+    },
+    getRedirectFlow() {
+      throw new Error('unexpected redirect status in the blocklist route stub');
+    },
+    async completeOAuthCallback() {
+      throw new Error('unexpected callback in the blocklist route stub');
+    },
     async listSyndicationMappings() {
       return [];
     },
