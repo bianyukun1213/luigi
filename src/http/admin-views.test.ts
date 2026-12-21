@@ -442,7 +442,7 @@ test('the management link sets an HttpOnly SameSite=Strict cookie, redirects tok
   assert.equal(source.headers.get('set-cookie'), null);
 });
 
-test('rendered admin pages contain no token and load only the shared inline script plus the migrated client modules', async (t) => {
+test('rendered admin pages contain no token and load only the migrated client modules', async (t) => {
   const { base, w } = await adminFixture(t);
   const cookie = await enterAdmin(base);
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
@@ -459,8 +459,6 @@ test('rendered admin pages contain no token and load only the shared inline scri
     '/admin',
     `/admin/interactions/${encodeURIComponent(interaction.id)}`,
   ];
-  const sharedScripts = new Set<string>();
-
   for (const path of pages) {
     const html = await viewHtml(base, path, cookie);
     assert.equal(
@@ -471,11 +469,7 @@ test('rendered admin pages contain no token and load only the shared inline scri
     const scripts = elementsOfTag(html, 'script');
     const inlineScripts = scripts.filter((element) => attributeOf(element, 'src') === undefined);
     const moduleScripts = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
-    assert.equal(inlineScripts.length, 1, `${path} carries the shared inline script`);
-    const script = textOf(inlineScripts[0] as HtmlElement);
-    assert.match(script, /Intl\.DateTimeFormat/, `${path} formats times in the browser`);
-    assert.equal(script.includes(ADMIN_TOKEN), false, `${path} keeps the token out of the script`);
-    sharedScripts.add(script);
+    assert.equal(inlineScripts.length, 0, `${path} carries no inline script`);
     const expectedModule: string | undefined =
       path === '/admin/own-sites'
         ? '/admin/client/own-sites.js'
@@ -522,8 +516,6 @@ test('rendered admin pages contain no token and load only the shared inline scri
       assert.equal(decoded.includes(ADMIN_TOKEN), false, `${path}: ${value}`);
     }
   }
-  assert.equal(sharedScripts.size, 1, 'every admin page serves the same shared script');
-
   const accountsHtml = await viewHtml(base, '/admin', cookie);
   assert.ok(
     elementsOf(accountsHtml).some(

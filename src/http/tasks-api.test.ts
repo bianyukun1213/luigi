@@ -422,7 +422,7 @@ test('the Tasks tab marks itself active between Mappings and Own sites and retur
   assert.equal(elementsOfTag(html, 'html')[0]?.attrs.find((attr) => attr.name === 'lang')?.value, 'en');
   assert.equal(titleOf(html), 'luigi admin — Scheduled tasks');
   const scripts = elementsOfTag(html, 'script');
-  assert.equal(scripts.length, 2, 'the shell carries the shared inline script and one module entry');
+  assert.equal(scripts.length, 1, 'the shell carries one module entry');
   const moduleScript = scripts.find((script) => script.attrs.some((attr) => attr.name === 'src'));
   assert.ok(moduleScript !== undefined, 'the Tasks shell loads its native ES module');
   assert.equal(moduleScript.attrs.find((attr) => attr.name === 'type')?.value, 'module');

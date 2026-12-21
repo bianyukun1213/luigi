@@ -1,11 +1,17 @@
 import {
   adminResourceUrl,
   createTextElement,
+  createTimeElement,
   fetchAdminJson,
+  formatLocalTimestamp,
+  isRecord,
   noticeForError,
+  resolveAdminRoot,
   showLoading,
   showNotice,
 } from './shared.js';
+
+export { formatLocalTimestamp };
 
 /**
  * The Authors Admin page client (ticket 45).
@@ -88,14 +94,6 @@ const TABLE_HEADERS = [
   'Last error',
   'Actions',
 ];
-
-/**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === 'object' && value !== null;
-}
 
 /** @returns {Error} */
 function invalidAuthorsList() {
@@ -282,20 +280,6 @@ export function filterAuthors(authors, extensionId) {
 }
 
 /**
- * Format one ISO instant in the browser locale for the admin views.
- * @param {string} iso
- * @param {string | undefined} [locale]
- * @returns {string}
- */
-export function formatLocalTimestamp(iso, locale) {
-  const instant = new Date(iso);
-  if (Number.isNaN(instant.getTime())) return iso;
-  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }).format(
-    instant,
-  );
-}
-
-/**
  * @param {string | null} iso
  * @param {string | undefined} locale
  * @returns {string}
@@ -312,9 +296,7 @@ function formatTimeOrNever(iso, locale) {
  */
 function appendTime(document, container, iso, locale) {
   container.appendChild(
-    createTextElement(document, 'time', formatLocalTimestamp(iso, locale), {
-      attributes: { datetime: iso, title: iso },
-    }),
+    createTimeElement(document, iso, locale === undefined ? {} : { locale }),
   );
 }
 
@@ -698,13 +680,7 @@ export function mountAuthorsPage(options = {}) {
   if (container === null) {
     return Promise.resolve({ ok: false, error: new Error('the authors mount is missing') });
   }
-  const main = container.closest('[data-admin-root]');
-  const adminRoot =
-    options.adminRoot ??
-    container.getAttribute('data-admin-root') ??
-    main?.getAttribute('data-admin-root') ??
-    documentRef.querySelector('main[data-admin-root]')?.getAttribute('data-admin-root') ??
-    '/admin';
+  const adminRoot = resolveAdminRoot(documentRef, container, options.adminRoot);
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   const location = options.location ?? globals.location ?? { pathname: '', search: '', hash: '' };
   const history = options.history ?? globals.history;

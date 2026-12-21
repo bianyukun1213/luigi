@@ -95,8 +95,7 @@ test('the Blocklist page renders an Eta shell with navigation and an empty clien
   const scripts = elementsOfTag(html, 'script');
   const inline = scripts.filter((element) => attributeOf(element, 'src') === undefined);
   const modules = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
-  assert.equal(inline.length, 1, 'the shared inline script stays rendered');
-  assert.match(textOf(inline[0] as HtmlElement), /Intl\.DateTimeFormat/);
+  assert.equal(inline.length, 0, 'the shell carries no inline script');
   assert.equal(modules.length, 1, 'the page names one native ES module entry');
   assert.equal(attributeOf(modules[0] as HtmlElement, 'type'), 'module');
   assert.equal(attributeOf(modules[0] as HtmlElement, 'src'), '/luigi/admin/client/blocklist.js');

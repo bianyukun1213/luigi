@@ -82,15 +82,7 @@ function assertNavigation(html: string, activeLabel: string, root = '/admin'): v
   }
 }
 
-function inlineScriptText(html: string): string {
-  const scripts = elementsOfTag(html, 'script').filter(
-    (element) => attributeOf(element, 'src') === undefined,
-  );
-  assert.equal(scripts.length, 1, 'the shell carries one shared inline script');
-  return textOf(scripts[0] as HtmlElement);
-}
-
-test('the shared shell renders its document, navigation, inline style and inline script for every admin page', () => {
+test('the shared shell renders its document, navigation and inline style for every admin page', () => {
   const pages: readonly {
     readonly html: string;
     readonly title: string;
@@ -146,9 +138,7 @@ test('the shared shell renders its document, navigation, inline style and inline
 
     const scripts = elementsOfTag(page.html, 'script');
     const inlineScripts = scripts.filter((element) => attributeOf(element, 'src') === undefined);
-    assert.equal(inlineScripts.length, 1, 'the shared script is inline');
-    assert.match(textOf(inlineScripts[0] as HtmlElement), /Intl\.DateTimeFormat/);
-    assert.match(textOf(inlineScripts[0] as HtmlElement), /time\[datetime\]/);
+    assert.equal(inlineScripts.length, 0, 'timestamp formatting lives in the client modules');
     const moduleScripts = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
     if (page.module === undefined) {
       assert.equal(moduleScripts.length, 0, 'unmigrated pages load no client module');
@@ -178,10 +168,6 @@ test('the shared shell renders its document, navigation, inline style and inline
 
   assert.equal(styleTextOf(pages[0]!.html), styleTextOf(pages[1]!.html), 'one shared stylesheet');
   assert.equal(styleTextOf(pages[0]!.html), styleTextOf(pages[2]!.html), 'one shared stylesheet');
-  assert.equal(inlineScriptText(pages[0]!.html), inlineScriptText(pages[1]!.html), 'one shared script');
-  for (const page of pages) {
-    assert.equal(inlineScriptText(pages[0]!.html), inlineScriptText(page.html), 'one shared script');
-  }
 });
 
 test('the Accounts page is an Eta shell with navigation, an empty mount and a native module entry and carries no data', () => {
@@ -213,8 +199,7 @@ test('the Accounts page is an Eta shell with navigation, an empty mount and a na
   const scripts = elementsOfTag(html, 'script');
   const inline = scripts.filter((element) => attributeOf(element, 'src') === undefined);
   const modules = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
-  assert.equal(inline.length, 1, 'the shared inline script stays rendered');
-  assert.match(textOf(inline[0] as HtmlElement), /Intl\.DateTimeFormat/);
+  assert.equal(inline.length, 0, 'the shell carries no inline script');
   assert.equal(modules.length, 1, 'the page names one native ES module entry');
   assert.equal(attributeOf(modules[0] as HtmlElement, 'type'), 'module');
   assert.equal(attributeOf(modules[0] as HtmlElement, 'src'), '/luigi/admin/client/accounts.js');
@@ -244,8 +229,7 @@ test('the own-sites page is an Eta shell with navigation and a module entry and 
   const scripts = elementsOfTag(html, 'script');
   const inline = scripts.filter((element) => attributeOf(element, 'src') === undefined);
   const modules = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
-  assert.equal(inline.length, 1, 'the shared inline script stays rendered');
-  assert.match(textOf(inline[0] as HtmlElement), /Intl\.DateTimeFormat/);
+  assert.equal(inline.length, 0, 'the shell carries no inline script');
   assert.equal(modules.length, 1, 'the page names one native ES module entry');
   assert.equal(attributeOf(modules[0] as HtmlElement, 'type'), 'module');
   assert.equal(attributeOf(modules[0] as HtmlElement, 'src'), '/admin/client/own-sites.js');
@@ -284,8 +268,7 @@ test('the authors page is an Eta shell after Interactions with navigation, a mod
   const scripts = elementsOfTag(html, 'script');
   const inline = scripts.filter((element) => attributeOf(element, 'src') === undefined);
   const modules = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
-  assert.equal(inline.length, 1, 'the shared inline script stays rendered');
-  assert.match(textOf(inline[0] as HtmlElement), /Intl\.DateTimeFormat/);
+  assert.equal(inline.length, 0, 'the shell carries no inline script');
   assert.equal(modules.length, 1, 'the page names one native ES module entry');
   assert.equal(attributeOf(modules[0] as HtmlElement, 'type'), 'module');
   assert.equal(attributeOf(modules[0] as HtmlElement, 'src'), '/admin/client/authors.js');
@@ -304,7 +287,7 @@ test('the OAuth result page renders through the shared Eta layout and escapes it
   const attack = `"><script>alert("result")</script><img src=x onerror=alert(1)>&'`;
   const html = renderOAuthResultPage(`title-${attack}`, `detail-${attack}`);
 
-  assert.equal(elementsOfTag(html, 'script').length, 1, 'only the shared script element exists');
+  assert.equal(elementsOfTag(html, 'script').length, 0, 'the result page carries no script element');
   assert.equal(elementsOfTag(html, 'img').length, 0, 'hostile result text creates no image element');
   assert.equal(html.includes('<script>alert'), false);
   for (const element of elementsOf(html)) {
@@ -320,7 +303,7 @@ test('the OAuth result page renders through the shared Eta layout and escapes it
   assert.ok(detail !== undefined);
   assert.equal(textOf(detail), `detail-${attack}`);
   assert.equal(elementsOfTag(html, 'style').length, 1, 'the shared inline style is rendered');
-  assert.equal(inlineScriptText(html).includes('alert(1)'), false);
+  assert.equal(html.includes('<script'), false);
 });
 
 test('production template caching still renders current admin data from another working directory', (t) => {

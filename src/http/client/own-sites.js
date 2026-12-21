@@ -1,8 +1,10 @@
 import {
   adminResourceUrl,
   fetchAdminJson,
+  isRecord,
   noticeForError,
   renderList,
+  resolveAdminRoot,
   showLoading,
   showNotice,
 } from './shared.js';
@@ -14,14 +16,6 @@ import {
  * fetches the configured domains from the admin JSON API through the
  * same-origin admin cookie and renders the read-only list.
  */
-
-/**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === 'object' && value !== null;
-}
 
 /**
  * Render the read-only own-site list through safe DOM text nodes.
@@ -86,13 +80,7 @@ export function mountOwnSitesPage(options = {}) {
   if (container === null) {
     return Promise.resolve({ ok: false, error: new Error('the own-sites mount is missing') });
   }
-  const main = container.closest('[data-admin-root]');
-  const adminRoot =
-    options.adminRoot ??
-    container.getAttribute('data-admin-root') ??
-    main?.getAttribute('data-admin-root') ??
-    documentRef.querySelector('main[data-admin-root]')?.getAttribute('data-admin-root') ??
-    '/admin';
+  const adminRoot = resolveAdminRoot(documentRef, container, options.adminRoot);
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   return loadOwnSites({ document: documentRef, fetch: fetchImpl, adminRoot, container });
 }

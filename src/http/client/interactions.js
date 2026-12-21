@@ -1,8 +1,12 @@
 import {
   adminResourceUrl,
+  appendChild,
   createTextElement,
+  createTimeElement,
   fetchAdminJson,
+  isRecord,
   noticeForError,
+  resolveAdminRoot,
   showLoading,
   showNotice,
 } from './shared.js';
@@ -43,11 +47,6 @@ export const GONE_EXPLANATION =
  * @typedef {(confirmation: TombstoneConfirmation) => unknown} TombstoneConfirmHandler
  */
 
-/** @param {unknown} value @returns {value is Record<string, unknown>} */
-function isRecord(value) {
-  return typeof value === 'object' && value !== null;
-}
-
 /** @param {unknown} value @returns {string | null} */
 function stringOrNull(value) {
   return typeof value === 'string' ? value : null;
@@ -61,22 +60,6 @@ function stringOr(value, fallback) {
 /** @param {unknown} value @returns {number | null} */
 function numberOrNull(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-/**
- * @param {AdminDomDocument} document
- * @param {string} tagName
- * @param {string} [text]
- * @param {ElementOptions} [options]
- * @returns {AdminDomElement}
- */
-function el(document, tagName, text = '', options = {}) {
-  return createTextElement(document, tagName, text, options);
-}
-
-/** @param {AdminDomElement} parent @param {AdminDomElement} child */
-function append(parent, child) {
-  parent.appendChild(child);
 }
 
 /**
@@ -290,21 +273,10 @@ function parseExamined(payload) {
  * @returns {AdminDomElement}
  */
 function timestampElement(document, iso, fallback) {
-  if (iso === null || iso === '') return el(document, 'span', fallback, { className: 'never' });
-  const instant = new Date(iso);
-  let label = iso;
-  if (!Number.isNaN(instant.getTime())) {
-    try {
-      const carrier = /** @type {{ navigator?: { language?: string } }} */ (globalThis);
-      label = new Intl.DateTimeFormat(carrier.navigator?.language, {
-        dateStyle: 'medium',
-        timeStyle: 'medium',
-      }).format(instant);
-    } catch {
-      label = iso;
-    }
+  if (iso === null || iso === '') {
+    return createTextElement(document, 'span', fallback, { className: 'never' });
   }
-  return el(document, 'time', label, { attributes: { datetime: iso, title: iso } });
+  return createTimeElement(document, iso);
 }
 
 /**
@@ -316,28 +288,28 @@ function timestampElement(document, iso, fallback) {
  */
 function appendAccount(document, parent, account) {
   if (account === null) {
-    append(parent, el(document, 'span', 'unknown account', { className: 'never' }));
+    appendChild(parent, createTextElement(document, 'span', 'unknown account', { className: 'never' }));
     return;
   }
   if (account.extensionName !== null && account.extensionName !== '') {
-    append(parent, el(document, 'span', `${account.extensionName} `));
+    appendChild(parent, createTextElement(document, 'span', `${account.extensionName} `));
   }
   if (account.extensionId !== null && account.extensionId !== '') {
-    append(parent, el(document, 'code', account.extensionId));
+    appendChild(parent, createTextElement(document, 'code', account.extensionId));
   }
   if (
     (account.extensionName !== null && account.extensionName !== '') ||
     (account.extensionId !== null && account.extensionId !== '')
   ) {
     if (account.accountId !== null || account.displayName !== null) {
-      append(parent, el(document, 'br'));
+      appendChild(parent, createTextElement(document, 'br'));
     }
   }
   if (account.displayName !== null && account.displayName !== '') {
-    append(parent, el(document, 'span', `${account.displayName} `));
+    appendChild(parent, createTextElement(document, 'span', `${account.displayName} `));
   }
   if (account.accountId !== null && account.accountId !== '') {
-    append(parent, el(document, 'code', account.accountId));
+    appendChild(parent, createTextElement(document, 'code', account.accountId));
   }
 }
 
@@ -348,7 +320,7 @@ function appendAccount(document, parent, account) {
  * @returns {AdminDomElement}
  */
 function renderScopeNavigation(document, adminRoot, scope) {
-  const nav = el(document, 'nav', '', {
+  const nav = createTextElement(document, 'nav', '', {
     className: 'interaction-scope',
     attributes: { 'aria-label': 'Interaction scope' },
   });
@@ -359,9 +331,9 @@ function renderScopeNavigation(document, adminRoot, scope) {
   ];
   for (const link of links) {
     const current = link.key === scope;
-    append(
+    appendChild(
       nav,
-      el(document, 'a', link.label, {
+      createTextElement(document, 'a', link.label, {
         className: `filter${current ? ' active' : ''}`,
         attributes: {
           href: link.href,
@@ -369,7 +341,7 @@ function renderScopeNavigation(document, adminRoot, scope) {
         },
       }),
     );
-    append(nav, el(document, 'span', ' '));
+    appendChild(nav, createTextElement(document, 'span', ' '));
   }
   return nav;
 }
@@ -380,8 +352,8 @@ function renderScopeNavigation(document, adminRoot, scope) {
  * @returns {AdminDomElement}
  */
 function headerRow(document, labels) {
-  const row = el(document, 'tr');
-  for (const label of labels) append(row, el(document, 'th', label));
+  const row = createTextElement(document, 'tr');
+  for (const label of labels) appendChild(row, createTextElement(document, 'th', label));
   return row;
 }
 
@@ -393,20 +365,20 @@ function headerRow(document, labels) {
  * @returns {AdminDomElement}
  */
 function renderInteractionsTable(document, items, adminRoot, scope) {
-  const table = el(document, 'table', '', { className: 'interactions' });
-  const head = el(document, 'thead');
-  append(
+  const table = createTextElement(document, 'table', '', { className: 'interactions' });
+  const head = createTextElement(document, 'thead');
+  appendChild(
     head,
     headerRow(document, ['Interaction', 'Author', 'Account', 'Targets', 'Outcome']),
   );
-  append(table, head);
-  const body = el(document, 'tbody');
+  appendChild(table, head);
+  const body = createTextElement(document, 'tbody');
   if (items.length === 0) {
-    const row = el(document, 'tr');
-    const cell = el(document, 'td', '', { attributes: { colspan: '5' } });
-    append(
+    const row = createTextElement(document, 'tr');
+    const cell = createTextElement(document, 'td', '', { attributes: { colspan: '5' } });
+    appendChild(
       cell,
-      el(
+      createTextElement(
         document,
         'span',
         scope === 'all'
@@ -415,78 +387,78 @@ function renderInteractionsTable(document, items, adminRoot, scope) {
         { className: 'empty' },
       ),
     );
-    append(row, cell);
-    append(body, row);
+    appendChild(row, cell);
+    appendChild(body, row);
   } else {
     const base = adminResourceUrl(adminRoot, 'interactions');
     for (const item of items) {
-      const row = el(document, 'tr', '', { className: 'interaction' });
+      const row = createTextElement(document, 'tr', '', { className: 'interaction' });
       row.setAttribute('data-interaction-id', item.id);
 
-      const interactionCell = el(document, 'td', '', { className: 'interaction' });
-      const anchor = el(document, 'a', '', {
+      const interactionCell = createTextElement(document, 'td', '', { className: 'interaction' });
+      const anchor = createTextElement(document, 'a', '', {
         attributes: { href: `${base}/${encodeURIComponent(item.id)}` },
       });
-      append(anchor, el(document, 'code', item.type));
-      append(interactionCell, anchor);
-      append(interactionCell, el(document, 'div', item.excerpt, { className: 'body' }));
-      append(
+      appendChild(anchor, createTextElement(document, 'code', item.type));
+      appendChild(interactionCell, anchor);
+      appendChild(interactionCell, createTextElement(document, 'div', item.excerpt, { className: 'body' }));
+      appendChild(
         interactionCell,
-        el(document, 'code', item.siloItemId, { className: 'silo-item-id' }),
+        createTextElement(document, 'code', item.siloItemId, { className: 'silo-item-id' }),
       );
-      append(row, interactionCell);
+      appendChild(row, interactionCell);
 
-      const authorCell = el(document, 'td', '', { className: 'author' });
-      append(authorCell, el(document, 'span', item.authorIdentity, { className: 'author' }));
-      append(row, authorCell);
+      const authorCell = createTextElement(document, 'td', '', { className: 'author' });
+      appendChild(authorCell, createTextElement(document, 'span', item.authorIdentity, { className: 'author' }));
+      appendChild(row, authorCell);
 
-      const accountCell = el(document, 'td', '', { className: 'account' });
+      const accountCell = createTextElement(document, 'td', '', { className: 'account' });
       appendAccount(document, accountCell, item.account);
-      append(row, accountCell);
+      appendChild(row, accountCell);
 
-      const targetsCell = el(document, 'td', '', { className: 'targets' });
+      const targetsCell = createTextElement(document, 'td', '', { className: 'targets' });
       if (item.targets.length === 0) {
-        append(
+        appendChild(
           targetsCell,
-          el(document, 'span', item.gone ? 'gone' : 'no targets', { className: 'never' }),
+          createTextElement(document, 'span', item.gone ? 'gone' : 'no targets', { className: 'never' }),
         );
       } else {
         item.targets.forEach((target, index) => {
-          if (index > 0) append(targetsCell, el(document, 'br'));
-          append(
+          if (index > 0) appendChild(targetsCell, createTextElement(document, 'br'));
+          appendChild(
             targetsCell,
-            el(document, 'span', target.state, { className: 'delivery-state' }),
+            createTextElement(document, 'span', target.state, { className: 'delivery-state' }),
           );
           if (target.lastReason !== null) {
-            append(targetsCell, el(document, 'span', ' '));
-            append(targetsCell, el(document, 'code', target.lastReason, { className: 'reason-code' }));
+            appendChild(targetsCell, createTextElement(document, 'span', ' '));
+            appendChild(targetsCell, createTextElement(document, 'code', target.lastReason, { className: 'reason-code' }));
           }
         });
       }
-      append(row, targetsCell);
+      appendChild(row, targetsCell);
 
-      const outcomeCell = el(document, 'td', '', { className: 'outcome' });
+      const outcomeCell = createTextElement(document, 'td', '', { className: 'outcome' });
       if (item.targets.length === 0) {
-        append(
+        appendChild(
           outcomeCell,
           item.gone
-            ? el(document, 'span', GONE_EXPLANATION, { className: 'gone-state' })
-            : el(document, 'span', NO_TARGETS_EXPLANATION, { className: 'no-webmention' }),
+            ? createTextElement(document, 'span', GONE_EXPLANATION, { className: 'gone-state' })
+            : createTextElement(document, 'span', NO_TARGETS_EXPLANATION, { className: 'no-webmention' }),
         );
       } else {
         const count = item.targets.length;
-        append(
+        appendChild(
           outcomeCell,
-          el(document, 'span', `${count} target${count === 1 ? '' : 's'}`, {
+          createTextElement(document, 'span', `${count} target${count === 1 ? '' : 's'}`, {
             className: 'target-count',
           }),
         );
       }
-      append(row, outcomeCell);
-      append(body, row);
+      appendChild(row, outcomeCell);
+      appendChild(body, row);
     }
   }
-  append(table, body);
+  appendChild(table, body);
   return table;
 }
 
@@ -496,56 +468,56 @@ function renderInteractionsTable(document, items, adminRoot, scope) {
  * @returns {AdminDomElement}
  */
 function renderExaminedTable(document, items) {
-  const table = el(document, 'table', '', { className: 'examined' });
-  const head = el(document, 'thead');
-  append(
+  const table = createTextElement(document, 'table', '', { className: 'examined' });
+  const head = createTextElement(document, 'thead');
+  appendChild(
     head,
     headerRow(document, ['Classification', 'Item', 'Author', 'Reason', 'Account']),
   );
-  append(table, head);
-  const body = el(document, 'tbody');
+  appendChild(table, head);
+  const body = createTextElement(document, 'tbody');
   if (items.length === 0) {
-    const row = el(document, 'tr');
-    const cell = el(document, 'td', '', { attributes: { colspan: '5' } });
-    append(cell, el(document, 'span', 'No examined items were refused or dropped.', { className: 'empty' }));
-    append(row, cell);
-    append(body, row);
+    const row = createTextElement(document, 'tr');
+    const cell = createTextElement(document, 'td', '', { attributes: { colspan: '5' } });
+    appendChild(cell, createTextElement(document, 'span', 'No examined items were refused or dropped.', { className: 'empty' }));
+    appendChild(row, cell);
+    appendChild(body, row);
   } else {
     for (const item of items) {
-      const row = el(document, 'tr', '', { className: 'examined-item' });
+      const row = createTextElement(document, 'tr', '', { className: 'examined-item' });
       row.setAttribute('data-silo-item-id', item.siloItemId);
 
-      const kindCell = el(document, 'td', '', { className: 'kind' });
-      append(kindCell, el(document, 'code', item.type));
-      append(row, kindCell);
+      const kindCell = createTextElement(document, 'td', '', { className: 'kind' });
+      appendChild(kindCell, createTextElement(document, 'code', item.type));
+      appendChild(row, kindCell);
 
-      const itemCell = el(document, 'td', '', { className: 'item' });
-      append(itemCell, el(document, 'code', item.siloItemId));
+      const itemCell = createTextElement(document, 'td', '', { className: 'item' });
+      appendChild(itemCell, createTextElement(document, 'code', item.siloItemId));
       if (item.excerpt !== null && item.excerpt !== '') {
-        append(itemCell, el(document, 'div', item.excerpt, { className: 'body' }));
+        appendChild(itemCell, createTextElement(document, 'div', item.excerpt, { className: 'body' }));
       }
-      append(row, itemCell);
+      appendChild(row, itemCell);
 
-      const authorCell = el(document, 'td', '', { className: 'author' });
+      const authorCell = createTextElement(document, 'td', '', { className: 'author' });
       if (item.authorIdentity === null || item.authorIdentity === '') {
-        append(authorCell, el(document, 'span', 'unknown', { className: 'never' }));
+        appendChild(authorCell, createTextElement(document, 'span', 'unknown', { className: 'never' }));
       } else {
-        append(authorCell, el(document, 'span', item.authorIdentity));
+        appendChild(authorCell, createTextElement(document, 'span', item.authorIdentity));
       }
-      append(row, authorCell);
+      appendChild(row, authorCell);
 
-      const reasonCell = el(document, 'td', '', { className: 'reason' });
-      append(reasonCell, el(document, 'span', item.reason));
-      append(row, reasonCell);
+      const reasonCell = createTextElement(document, 'td', '', { className: 'reason' });
+      appendChild(reasonCell, createTextElement(document, 'span', item.reason));
+      appendChild(row, reasonCell);
 
-      const accountCell = el(document, 'td', '', { className: 'account' });
+      const accountCell = createTextElement(document, 'td', '', { className: 'account' });
       appendAccount(document, accountCell, item.account);
-      append(row, accountCell);
+      appendChild(row, accountCell);
 
-      append(body, row);
+      appendChild(body, row);
     }
   }
-  append(table, body);
+  appendChild(table, body);
   return table;
 }
 
@@ -566,18 +538,18 @@ function renderInteractionsContent(
   scope,
 ) {
   content.replaceChildren();
-  append(content, renderInteractionsTable(document, interactions, adminRoot, scope));
-  append(content, el(document, 'h2', 'Examined without a Webmention'));
-  append(
+  appendChild(content, renderInteractionsTable(document, interactions, adminRoot, scope));
+  appendChild(content, createTextElement(document, 'h2', 'Examined without a Webmention'));
+  appendChild(
     content,
-    el(
+    createTextElement(
       document,
       'p',
       'A recent, process-local window of interactions luigi examined that produced no Webmention. They have no stored interaction record; this window keeps the latest 200 explanations in memory and is cleared on restart.',
       { className: 'intro' },
     ),
   );
-  append(content, renderExaminedTable(document, examined));
+  appendChild(content, renderExaminedTable(document, examined));
 }
 
 /**
@@ -610,7 +582,7 @@ export async function loadInteractionsPage({
 }) {
   const scope = scopeFromLocation(location);
   const nav = renderScopeNavigation(document, adminRoot, scope);
-  const content = el(document, 'div', '', { className: 'interactions-content' });
+  const content = createTextElement(document, 'div', '', { className: 'interactions-content' });
   container.replaceChildren(nav, content);
   showLoading(document, content, 'Loading interactions…');
   try {
@@ -642,69 +614,69 @@ export async function loadInteractionsPage({
  * @param {(targetId: string, button: AdminDomElement) => unknown} onResend
  */
 function renderTargetRow(document, table, target, onResend) {
-  const row = el(document, 'tr', '', { className: 'target' });
+  const row = createTextElement(document, 'tr', '', { className: 'target' });
   row.setAttribute('data-target-id', target.id);
 
-  const urlCell = el(document, 'td', '', { className: 'target-url' });
-  append(urlCell, el(document, 'code', target.targetUrl));
-  append(row, urlCell);
+  const urlCell = createTextElement(document, 'td', '', { className: 'target-url' });
+  appendChild(urlCell, createTextElement(document, 'code', target.targetUrl));
+  appendChild(row, urlCell);
 
-  const stateCell = el(document, 'td', '', { className: 'state' });
-  append(stateCell, el(document, 'span', target.state, { className: 'delivery-state' }));
-  append(row, stateCell);
+  const stateCell = createTextElement(document, 'td', '', { className: 'state' });
+  appendChild(stateCell, createTextElement(document, 'span', target.state, { className: 'delivery-state' }));
+  appendChild(row, stateCell);
 
-  append(row, el(document, 'td', String(target.attempts), { className: 'attempts' }));
+  appendChild(row, createTextElement(document, 'td', String(target.attempts), { className: 'attempts' }));
 
-  const reasonCell = el(document, 'td', '', { className: 'reason' });
+  const reasonCell = createTextElement(document, 'td', '', { className: 'reason' });
   if (target.lastReason === null) {
-    append(reasonCell, el(document, 'span', 'none', { className: 'never' }));
+    appendChild(reasonCell, createTextElement(document, 'span', 'none', { className: 'never' }));
   } else {
-    append(reasonCell, el(document, 'code', target.lastReason, { className: 'reason-code' }));
+    appendChild(reasonCell, createTextElement(document, 'code', target.lastReason, { className: 'reason-code' }));
   }
-  append(reasonCell, el(document, 'p', target.reasonText, { className: 'reason-text' }));
+  appendChild(reasonCell, createTextElement(document, 'p', target.reasonText, { className: 'reason-text' }));
   if (target.lastError !== null) {
-    append(reasonCell, el(document, 'p', target.lastError, { className: 'last-error' }));
+    appendChild(reasonCell, createTextElement(document, 'p', target.lastError, { className: 'last-error' }));
   }
-  append(row, reasonCell);
+  appendChild(row, reasonCell);
 
-  const statusCell = el(document, 'td', '', { className: 'status-code' });
+  const statusCell = createTextElement(document, 'td', '', { className: 'status-code' });
   if (target.statusCode === null) {
-    append(statusCell, el(document, 'span', 'none', { className: 'never' }));
+    appendChild(statusCell, createTextElement(document, 'span', 'none', { className: 'never' }));
   } else {
-    append(statusCell, el(document, 'span', String(target.statusCode)));
+    appendChild(statusCell, createTextElement(document, 'span', String(target.statusCode)));
   }
-  append(row, statusCell);
+  appendChild(row, statusCell);
 
-  const endpointCell = el(document, 'td', '', { className: 'endpoint' });
+  const endpointCell = createTextElement(document, 'td', '', { className: 'endpoint' });
   if (target.endpoint === null) {
-    append(endpointCell, el(document, 'span', 'none', { className: 'never' }));
+    appendChild(endpointCell, createTextElement(document, 'span', 'none', { className: 'never' }));
   } else {
-    append(endpointCell, el(document, 'code', target.endpoint));
+    appendChild(endpointCell, createTextElement(document, 'code', target.endpoint));
   }
-  append(row, endpointCell);
+  appendChild(row, endpointCell);
 
-  const lastAttemptCell = el(document, 'td', '', { className: 'last-attempt' });
-  append(lastAttemptCell, timestampElement(document, target.lastAttemptAt, 'never'));
-  append(row, lastAttemptCell);
+  const lastAttemptCell = createTextElement(document, 'td', '', { className: 'last-attempt' });
+  appendChild(lastAttemptCell, timestampElement(document, target.lastAttemptAt, 'never'));
+  appendChild(row, lastAttemptCell);
 
-  const nextAttemptCell = el(document, 'td', '', { className: 'next-attempt' });
-  append(nextAttemptCell, timestampElement(document, target.nextAttemptAt, 'none'));
-  append(row, nextAttemptCell);
+  const nextAttemptCell = createTextElement(document, 'td', '', { className: 'next-attempt' });
+  appendChild(nextAttemptCell, timestampElement(document, target.nextAttemptAt, 'none'));
+  appendChild(row, nextAttemptCell);
 
-  const resendCell = el(document, 'td', '', { className: 'resend' });
+  const resendCell = createTextElement(document, 'td', '', { className: 'resend' });
   if (!target.resendable) {
-    append(resendCell, el(document, 'span', 'not resendable', { className: 'never' }));
+    appendChild(resendCell, createTextElement(document, 'span', 'not resendable', { className: 'never' }));
   } else {
     const label =
       target.resendLabel ??
       (target.state === 'sent' ? 'Re-send anyway' : 'Resend');
-    const button = el(document, 'button', label, { attributes: { type: 'submit' } });
+    const button = createTextElement(document, 'button', label, { attributes: { type: 'submit' } });
     button.addEventListener('click', () => onResend(target.id, button));
-    append(resendCell, button);
+    appendChild(resendCell, button);
   }
-  append(row, resendCell);
+  appendChild(row, resendCell);
 
-  append(table, row);
+  appendChild(table, row);
 }
 
 /**
@@ -718,74 +690,74 @@ function renderTargetRow(document, table, target, onResend) {
 function renderDetailContent(document, content, detail, onResend, onTombstoneConfirm) {
   content.replaceChildren();
 
-  const meta = el(document, 'dl', '', { className: 'interaction-meta' });
+  const meta = createTextElement(document, 'dl', '', { className: 'interaction-meta' });
   /**
    * @param {string} term
    * @param {AdminDomElement} value
    */
   const metaRow = (term, value) => {
-    append(meta, el(document, 'dt', term));
-    const cell = el(document, 'dd');
-    append(cell, value);
-    append(meta, cell);
+    appendChild(meta, createTextElement(document, 'dt', term));
+    const cell = createTextElement(document, 'dd');
+    appendChild(cell, value);
+    appendChild(meta, cell);
   };
-  metaRow('Type', el(document, 'code', detail.type));
-  metaRow('Author', el(document, 'span', detail.authorIdentity));
-  const accountValue = el(document, 'span');
+  metaRow('Type', createTextElement(document, 'code', detail.type));
+  metaRow('Author', createTextElement(document, 'span', detail.authorIdentity));
+  const accountValue = createTextElement(document, 'span');
   appendAccount(document, accountValue, detail.account);
   metaRow('Account', accountValue);
-  metaRow('Silo item', el(document, 'code', detail.siloItemId));
+  metaRow('Silo item', createTextElement(document, 'code', detail.siloItemId));
   metaRow('Published', timestampElement(document, detail.publishedAt, 'unknown'));
   if (detail.siloPermalink !== null) {
-    metaRow('Silo permalink', el(document, 'code', detail.siloPermalink));
+    metaRow('Silo permalink', createTextElement(document, 'code', detail.siloPermalink));
   }
-  metaRow('Body', el(document, 'span', detail.body, { className: 'body' }));
+  metaRow('Body', createTextElement(document, 'span', detail.body, { className: 'body' }));
 
-  const linksValue = el(document, 'span');
+  const linksValue = createTextElement(document, 'span');
   if (detail.links.length === 0) {
-    append(
+    appendChild(
       linksValue,
-      el(document, 'p', 'No links were reported on the silo.', { className: 'links none' }),
+      createTextElement(document, 'p', 'No links were reported on the silo.', { className: 'links none' }),
     );
   } else {
-    const list = el(document, 'ul', '', { className: 'links' });
+    const list = createTextElement(document, 'ul', '', { className: 'links' });
     for (const link of detail.links) {
-      const item = el(document, 'li');
-      append(item, el(document, 'code', link.url));
-      append(item, el(document, 'span', ' '));
-      append(item, el(document, 'span', `(${link.role})`, { className: 'link-role' }));
-      append(list, item);
+      const item = createTextElement(document, 'li');
+      appendChild(item, createTextElement(document, 'code', link.url));
+      appendChild(item, createTextElement(document, 'span', ' '));
+      appendChild(item, createTextElement(document, 'span', `(${link.role})`, { className: 'link-role' }));
+      appendChild(list, item);
     }
-    append(linksValue, list);
+    appendChild(linksValue, list);
   }
   metaRow('Links', linksValue);
-  append(content, meta);
+  appendChild(content, meta);
 
-  const sourceLine = el(document, 'p', '', { className: 'source-page' });
+  const sourceLine = createTextElement(document, 'p', '', { className: 'source-page' });
   if (detail.sourcePage === null) {
-    append(sourceLine, el(document, 'span', 'No source page has been minted for this item.'));
+    appendChild(sourceLine, createTextElement(document, 'span', 'No source page has been minted for this item.'));
     if (detail.gone) {
-      append(sourceLine, el(document, 'span', ' '));
-      append(
+      appendChild(sourceLine, createTextElement(document, 'span', ' '));
+      appendChild(
         sourceLine,
-        el(document, 'span', GONE_EXPLANATION, { className: 'interaction-state gone' }),
+        createTextElement(document, 'span', GONE_EXPLANATION, { className: 'interaction-state gone' }),
       );
     }
   } else {
     const page = detail.sourcePage;
-    append(sourceLine, el(document, 'span', 'Source page: '));
-    append(
+    appendChild(sourceLine, createTextElement(document, 'span', 'Source page: '));
+    appendChild(
       sourceLine,
-      el(document, 'a', page.localPath, { attributes: { href: page.localPath } }),
+      createTextElement(document, 'a', page.localPath, { attributes: { href: page.localPath } }),
     );
-    append(sourceLine, el(document, 'span', ' '));
-    append(sourceLine, el(document, 'span', `(${page.state})`, { className: 'source-state' }));
+    appendChild(sourceLine, createTextElement(document, 'span', ' '));
+    appendChild(sourceLine, createTextElement(document, 'span', `(${page.state})`, { className: 'source-state' }));
     if (page.publicUrl !== null) {
-      append(sourceLine, el(document, 'span', ' — public URL '));
-      append(sourceLine, el(document, 'code', page.publicUrl));
+      appendChild(sourceLine, createTextElement(document, 'span', ' — public URL '));
+      appendChild(sourceLine, createTextElement(document, 'code', page.publicUrl));
     }
   }
-  append(content, sourceLine);
+  appendChild(content, sourceLine);
 
   if (
     detail.sourcePage !== null &&
@@ -794,26 +766,26 @@ function renderDetailContent(document, content, detail, onResend, onTombstoneCon
   ) {
     const page = detail.sourcePage;
     const queuedTargets = detail.targets.length;
-    const actions = el(document, 'div', '', { className: 'tombstone-actions' });
-    const trigger = el(document, 'button', 'Tombstone source page', {
+    const actions = createTextElement(document, 'div', '', { className: 'tombstone-actions' });
+    const trigger = createTextElement(document, 'button', 'Tombstone source page', {
       attributes: { type: 'submit' },
     });
     trigger.addEventListener('click', () => {
       actions.replaceChildren();
       const countLabel = `${queuedTargets} historical target${queuedTargets === 1 ? '' : 's'}`;
-      append(
+      appendChild(
         actions,
-        el(
+        createTextElement(
           document,
           'p',
           `Tombstoning this source page makes its public URL answer 410 and queues ${countLabel} for redelivery.`,
           { className: 'tombstone-confirmation' },
         ),
       );
-      const confirmButton = el(document, 'button', 'Confirm', {
+      const confirmButton = createTextElement(document, 'button', 'Confirm', {
         attributes: { type: 'submit' },
       });
-      const cancelButton = el(document, 'button', 'Cancel', {
+      const cancelButton = createTextElement(document, 'button', 'Cancel', {
         attributes: { type: 'submit' },
       });
       cancelButton.addEventListener('click', () => {
@@ -827,18 +799,18 @@ function renderDetailContent(document, content, detail, onResend, onTombstoneCon
           cancelButton,
         }),
       );
-      append(actions, confirmButton);
-      append(actions, el(document, 'span', ' '));
-      append(actions, cancelButton);
+      appendChild(actions, confirmButton);
+      appendChild(actions, createTextElement(document, 'span', ' '));
+      appendChild(actions, cancelButton);
     });
-    append(actions, trigger);
-    append(content, actions);
+    appendChild(actions, trigger);
+    appendChild(content, actions);
   }
 
-  append(content, el(document, 'h2', 'Targets'));
-  const table = el(document, 'table', '', { className: 'targets' });
-  const head = el(document, 'thead');
-  append(
+  appendChild(content, createTextElement(document, 'h2', 'Targets'));
+  const table = createTextElement(document, 'table', '', { className: 'targets' });
+  const head = createTextElement(document, 'thead');
+  appendChild(
     head,
     headerRow(document, [
       'Target',
@@ -852,22 +824,22 @@ function renderDetailContent(document, content, detail, onResend, onTombstoneCon
       'Resend',
     ]),
   );
-  append(table, head);
-  const body = el(document, 'tbody');
+  appendChild(table, head);
+  const body = createTextElement(document, 'tbody');
   if (detail.targets.length === 0) {
-    const row = el(document, 'tr', '', { className: 'no-targets' });
-    const cell = el(document, 'td', '', { attributes: { colspan: '9' } });
-    append(
+    const row = createTextElement(document, 'tr', '', { className: 'no-targets' });
+    const cell = createTextElement(document, 'td', '', { attributes: { colspan: '9' } });
+    appendChild(
       cell,
-      el(document, 'span', detail.gone ? GONE_EXPLANATION : NO_TARGETS_EXPLANATION),
+      createTextElement(document, 'span', detail.gone ? GONE_EXPLANATION : NO_TARGETS_EXPLANATION),
     );
-    append(row, cell);
-    append(body, row);
+    appendChild(row, cell);
+    appendChild(body, row);
   } else {
     for (const target of detail.targets) renderTargetRow(document, body, target, onResend);
   }
-  append(table, body);
-  append(content, table);
+  appendChild(table, body);
+  appendChild(content, table);
 }
 
 /**
@@ -979,8 +951,8 @@ export async function loadInteractionDetail({
   container,
   interactionId,
 }) {
-  const notices = el(document, 'div', '', { className: 'interaction-notices' });
-  const content = el(document, 'div', '', { className: 'interaction-content' });
+  const notices = createTextElement(document, 'div', '', { className: 'interaction-notices' });
+  const content = createTextElement(document, 'div', '', { className: 'interaction-content' });
   container.replaceChildren(notices, content);
   showLoading(document, content, 'Loading interaction…');
   /** @param {string} targetId @param {AdminDomElement} button */
@@ -1067,13 +1039,7 @@ export function mountInteractionsPage(options = {}) {
   if (container === null || container === undefined) {
     return Promise.resolve({ ok: false, error: new Error('the interactions mount is missing') });
   }
-  const main = container.closest('[data-admin-root]');
-  const adminRoot =
-    options.adminRoot ??
-    container.getAttribute('data-admin-root') ??
-    main?.getAttribute('data-admin-root') ??
-    documentRef.querySelector('main[data-admin-root]')?.getAttribute('data-admin-root') ??
-    '/admin';
+  const adminRoot = resolveAdminRoot(documentRef, container, options.adminRoot);
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   const location =
     options.location ??
@@ -1111,13 +1077,7 @@ export function mountInteractionDetailPage(options = {}) {
       error: new Error('the interaction detail mount is missing'),
     });
   }
-  const main = container.closest('[data-admin-root]');
-  const adminRoot =
-    options.adminRoot ??
-    container.getAttribute('data-admin-root') ??
-    main?.getAttribute('data-admin-root') ??
-    documentRef.querySelector('main[data-admin-root]')?.getAttribute('data-admin-root') ??
-    '/admin';
+  const adminRoot = resolveAdminRoot(documentRef, container, options.adminRoot);
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   const location =
     options.location ??
@@ -1182,13 +1142,7 @@ export async function mountInteractionsListPage(options = {}) {
       historyImport: { ok: false, error: new Error('the interactions mount is missing') },
     };
   }
-  const main = container.closest('[data-admin-root]');
-  const adminRoot =
-    options.adminRoot ??
-    container.getAttribute('data-admin-root') ??
-    main?.getAttribute('data-admin-root') ??
-    documentRef.querySelector('main[data-admin-root]')?.getAttribute('data-admin-root') ??
-    '/admin';
+  const adminRoot = resolveAdminRoot(documentRef, container, options.adminRoot);
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   const location =
     options.location ??

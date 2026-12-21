@@ -742,7 +742,7 @@ for (const basePath of [undefined, '/luigi'] as const) {
       assert.ok(detailElement !== undefined, 'the result detail is present');
       assert.equal(textOf(detailElement), detail);
       assert.equal(elementsOfTag(html, 'style').length, 1, 'the shared inline style is rendered');
-      assert.equal(elementsOfTag(html, 'script').length, 1, 'the shared inline script is rendered');
+      assert.equal(elementsOfTag(html, 'script').length, 0, 'the result page carries no script');
       assert.equal(elementsOfTag(html, 'link').length, 0, 'the result page loads no external assets');
     };
 
@@ -869,7 +869,7 @@ for (const basePath of [undefined, '/luigi'] as const) {
     assert.equal(hostileHtml.includes('<img'), false, 'hostile detail creates no image element');
     assert.equal(hostileHtml.includes('<script>alert'), false, 'hostile detail creates no script');
     assert.equal(elementsOfTag(hostileHtml, 'img').length, 0);
-    assert.equal(elementsOfTag(hostileHtml, 'script').length, 1, 'only the shared script exists');
+    assert.equal(elementsOfTag(hostileHtml, 'script').length, 0, 'the result page carries no script');
     for (const element of elementsOf(hostileHtml)) {
       for (const attribute of element.attrs) {
         assert.equal(attribute.name.startsWith('on'), false, `no event handler ${attribute.name}`);

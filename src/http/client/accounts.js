@@ -1,10 +1,14 @@
 import {
   adminResourceUrl,
   createTextElement,
+  createTimeElement,
   fetchAdminJson,
+  isRecord,
   noticeForError,
+  resolveAdminRoot,
   showLoading,
   showNotice,
+  showSuccessNotice,
 } from './shared.js';
 
 /**
@@ -64,14 +68,6 @@ const ACCOUNTS_LIST_ERROR = 'the service returned an invalid silo-accounts list'
 const EXTENSIONS_LIST_ERROR = 'the service returned an invalid extensions list';
 const ACCOUNT_RESOURCE_ERROR = 'the service returned an invalid silo-account resource';
 const FLOW_RESOURCE_ERROR = 'the service returned an invalid authorization flow';
-
-/**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === 'object' && value !== null;
-}
 
 /**
  * @param {Record<string, unknown>} record
@@ -286,34 +282,6 @@ export function formatAccountInterval(ms) {
     }
   }
   return `${human} (${ms} ms)`;
-}
-
-/**
- * @param {AdminDomDocument} document
- * @param {string} iso
- * @returns {AdminDomElement}
- */
-function createTimeElement(document, iso) {
-  return createTextElement(document, 'time', iso, {
-    attributes: { datetime: iso, title: iso },
-  });
-}
-
-/**
- * @param {AdminDomDocument} document
- * @param {AdminDomElement} container
- * @param {string} title
- * @param {string} message
- */
-function showSuccessNotice(document, container, title, message) {
-  const box = document.createElement('div');
-  box.className = 'notice notice-success';
-  box.setAttribute('role', 'status');
-  box.appendChild(createTextElement(document, 'strong', title, { className: 'notice-title' }));
-  box.appendChild(
-    createTextElement(document, 'p', message, { className: 'notice-message' }),
-  );
-  container.replaceChildren(box);
 }
 
 /**
@@ -788,13 +756,7 @@ export function mountAccountsPage(options = {}) {
   if (container === null) {
     return Promise.resolve({ ok: false, error: new Error('the accounts mount is missing') });
   }
-  const main = container.closest('[data-admin-root]');
-  const adminRoot =
-    options.adminRoot ??
-    container.getAttribute('data-admin-root') ??
-    main?.getAttribute('data-admin-root') ??
-    documentRef.querySelector('main[data-admin-root]')?.getAttribute('data-admin-root') ??
-    '/admin';
+  const adminRoot = resolveAdminRoot(documentRef, container, options.adminRoot);
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   const navigate = options.navigate ?? ((url) => {
     const browserLocation = /** @type {{ location?: { href: string } }} */ (globalThis).location;

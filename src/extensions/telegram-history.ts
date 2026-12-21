@@ -14,7 +14,11 @@
  * bundle.
  */
 
-import { inspectAvatarImage, siloItemId } from '../extension/interface.ts';
+import {
+  decideObservationAdmission,
+  inspectAvatarImage,
+  siloItemId,
+} from '../extension/interface.ts';
 import type { Fetched, NormalizedItem, SiloIdentity, SiloItemId } from '../extension/interface.ts';
 import { telegramClassify, telegramNormalize } from './telegram.ts';
 import type {
@@ -485,17 +489,22 @@ export async function previewTelegramHistoryImport(
       continue;
     }
     directComments += 1;
-    if (await context.interactionExists(fetched.itemId)) {
+    const normalized = telegramNormalize(fetched.item, PREVIEW_IDENTITY);
+    const admission = await decideObservationAdmission({
+      existing: () => context.interactionExists(fetched.itemId),
+      normalized,
+      isPublic: (item) => item.isPublic,
+      isBlocked: (item) =>
+        context.isBlocked({
+          channelKey: item.channelKey,
+          authorIdentity: item.authorIdentity,
+        }),
+    });
+    if (admission.kind === 'existing') {
       skippedExisting += 1;
       continue;
     }
-    const normalized = telegramNormalize(fetched.item, PREVIEW_IDENTITY);
-    if (
-      await context.isBlocked({
-        channelKey: normalized.channelKey,
-        authorIdentity: normalized.authorIdentity,
-      })
-    ) {
+    if (admission.kind === 'refused') {
       blocked += 1;
       continue;
     }

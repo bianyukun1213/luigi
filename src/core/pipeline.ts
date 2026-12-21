@@ -16,7 +16,7 @@ import type {
   RedirectAuthorization,
   SiloExtension,
 } from '../extension/interface.ts';
-import { siloItemId } from '../extension/interface.ts';
+import { decideObservationAdmission, siloItemId } from '../extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from '../extension/registry.ts';
 import type {
   AuthorRecord,
@@ -1431,35 +1431,47 @@ export class Pipeline implements AuthorAvatarObserver {
 
     const normalized = extension.normalize(fetchedItem.item, account.identity);
 
-    let refusal = visibilityRefusal(normalized);
+    // Shared with the history import preview so visibility, existing-record
+    // and blocklist admission cannot drift. Already-recorded interactions keep
+    // updating, refetching and delivering normally; the blocklist only gates a
+    // new observation that would create a record. Refresh never blocklist-gates
+    // and never re-reads an existing interaction here.
     let blocklistScope: ChannelScope | undefined;
-    if (refusal === null && !refresh) {
-      // Already-recorded interactions keep updating, refetching and delivering
-      // normally; the blocklist only gates a new observation that would create
-      // a record. A non-public refusal keeps its previous reason and payload,
-      // with no channel scope. Import already found no existing interaction
-      // before classification.
-      const existing =
-        mode === 'import'
-          ? undefined
-          : await this.#repo.findInteractionBySiloItem(account.id, fetchedItem.itemId);
-      if (existing === undefined) {
+    const admission = await decideObservationAdmission({
+      existing: async () => {
+        if (refresh || mode === 'import') return false;
+        return (
+          (await this.#repo.findInteractionBySiloItem(account.id, fetchedItem.itemId)) !==
+          undefined
+        );
+      },
+      normalized,
+      isPublic: (item) => visibilityRefusal(item) === null,
+      isBlocked: async (item) => {
+        if (refresh) return false;
         const channelScope = resolveChannelScope(
           account.extensionId,
           account.identity.accountId,
-          normalized.channelKey,
+          item.channelKey,
         );
         if (
           await this.blocklist.isBlocked({
             scope: channelScope,
-            authorIdentity: normalized.authorIdentity,
+            authorIdentity: item.authorIdentity,
           })
         ) {
-          refusal = BLOCKLIST_REFUSAL_REASON;
           blocklistScope = channelScope;
+          return true;
         }
-      }
-    }
+        return false;
+      },
+    });
+    const refusal =
+      admission.kind === 'refused'
+        ? admission.reason === 'blocklist'
+          ? BLOCKLIST_REFUSAL_REASON
+          : visibilityRefusal(normalized)
+        : null;
     if (refusal !== null) {
       if (refresh) return { kind: 'refresh-skipped' };
       const refusedAt = now;

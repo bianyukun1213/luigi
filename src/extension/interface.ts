@@ -38,6 +38,16 @@ export type {
  */
 export { walkHtmlElements } from '../core/html-walk.ts';
 
+/**
+ * The shared admission cascade for one normalized item, reused by the core
+ * pipeline and the history import preview.
+ */
+export { decideObservationAdmission } from './observation-decision.ts';
+export type {
+  ObservationAdmission,
+  ObservationAdmissionInput,
+} from './observation-decision.ts';
+
 // ---------------------------------------------------------------------------
 // Identifiers
 // ---------------------------------------------------------------------------

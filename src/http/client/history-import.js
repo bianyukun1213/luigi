@@ -1,10 +1,15 @@
 import {
   AdminApiError,
   adminResourceUrl,
+  appendChild,
   createTextElement,
+  createTimeElement,
   fetchAdminJson,
   fetchAdminRawWithStatus,
+  formatLocalTimestamp,
+  isRecord,
   noticeForError,
+  resolveAdminRoot,
   showLoading,
   showNotice,
 } from './shared.js';
@@ -141,30 +146,9 @@ export function historyImportSuccessMessage(summary) {
   );
 }
 
-/** @param {unknown} value @returns {value is Record<string, unknown>} */
-function isRecord(value) {
-  return typeof value === 'object' && value !== null;
-}
-
 /** @param {unknown} value @param {string} fallback @returns {string} */
 function stringOr(value, fallback) {
   return typeof value === 'string' ? value : fallback;
-}
-
-/**
- * @param {AdminDomDocument} document
- * @param {string} tagName
- * @param {string} [text]
- * @param {ElementOptions} [options]
- * @returns {AdminDomElement}
- */
-function el(document, tagName, text = '', options = {}) {
-  return createTextElement(document, tagName, text, options);
-}
-
-/** @param {AdminDomElement} parent @param {AdminDomElement} child */
-function append(parent, child) {
-  parent.appendChild(child);
 }
 
 /**
@@ -352,16 +336,16 @@ function accountOptionLabel(account) {
  * @returns {AdminDomElement}
  */
 function renderAccountLabel(document, account, fallbackAccountId) {
-  const holder = el(document, 'span', '', { className: 'history-import-account-label' });
+  const holder = createTextElement(document, 'span', '', { className: 'history-import-account-label' });
   if (account === undefined) {
-    append(holder, el(document, 'code', fallbackAccountId));
+    appendChild(holder, createTextElement(document, 'code', fallbackAccountId));
     return holder;
   }
   const { displayName, accountId } = account.identity;
-  if (displayName !== '') append(holder, el(document, 'span', displayName));
-  if (displayName !== '' && accountId !== '') append(holder, el(document, 'span', ' '));
-  if (accountId !== '') append(holder, el(document, 'code', accountId));
-  if (displayName === '' && accountId === '') append(holder, el(document, 'code', account.id));
+  if (displayName !== '') appendChild(holder, createTextElement(document, 'span', displayName));
+  if (displayName !== '' && accountId !== '') appendChild(holder, createTextElement(document, 'span', ' '));
+  if (accountId !== '') appendChild(holder, createTextElement(document, 'code', accountId));
+  if (displayName === '' && accountId === '') appendChild(holder, createTextElement(document, 'code', account.id));
   return holder;
 }
 
@@ -375,42 +359,34 @@ function renderAccountLabel(document, account, fallbackAccountId) {
  * @returns {AdminDomElement}
  */
 function timeElement(document, iso, fallback) {
-  if (iso === '') return el(document, 'span', fallback, { className: 'never' });
-  const instant = new Date(iso);
-  let label = iso;
-  if (!Number.isNaN(instant.getTime())) {
-    try {
-      const carrier = /** @type {{ navigator?: { language?: string } }} */ (globalThis);
-      label = new Intl.DateTimeFormat(carrier.navigator?.language, {
-        dateStyle: 'medium',
-        timeStyle: 'medium',
-      }).format(instant);
-    } catch {
-      label = iso;
-    }
+  if (iso === '') {
+    return createTextElement(document, 'span', fallback, { className: 'never' });
   }
-  return el(document, 'time', label, { attributes: { datetime: iso, title: iso } });
+  return createTimeElement(document, iso);
 }
 
 /**
- * Render one Unix-seconds instant as the raw number followed by its UTC ISO
- * form, so the operator can compare the reported range truthfully.
+ * Render one Unix-seconds instant as the raw number followed by its localized
+ * form, with the exact instant kept in `datetime` and `title`.
+ * @param {AdminDomDocument} document
  * @param {number} seconds
- * @returns {string}
+ * @returns {string | AdminDomElement}
  */
-function formatEpoch(seconds) {
+function epochElement(document, seconds) {
   const instant = new Date(seconds * 1000);
   if (Number.isNaN(instant.getTime())) return String(seconds);
-  try {
-    return `${seconds} (${instant.toISOString()})`;
-  } catch {
-    return String(seconds);
-  }
+  const iso = instant.toISOString();
+  return createTextElement(
+    document,
+    'time',
+    `${seconds} (${formatLocalTimestamp(iso)})`,
+    { attributes: { datetime: iso, title: iso } },
+  );
 }
 
-/** @param {number | null} value @returns {string} */
-function timeBound(value) {
-  return value === null ? 'any' : formatEpoch(value);
+/** @param {AdminDomDocument} document @param {number | null} value @returns {string | AdminDomElement} */
+function timeBound(document, value) {
+  return value === null ? 'any' : epochElement(document, value);
 }
 
 /** @param {number | null} value @returns {string} */
@@ -423,23 +399,27 @@ function coveredId(value) {
   return value === null ? 'none' : String(value);
 }
 
-/** @param {number | null} value @returns {string} */
-function coveredTime(value) {
-  return value === null ? 'none' : formatEpoch(value);
+/** @param {AdminDomDocument} document @param {number | null} value @returns {string | AdminDomElement} */
+function coveredTime(document, value) {
+  return value === null ? 'none' : epochElement(document, value);
 }
 
 /**
  * Build one definition list from ordered term/value text pairs.
  * @param {AdminDomDocument} document
  * @param {string} className
- * @param {ReadonlyArray<[string, string]>} entries
+ * @param {ReadonlyArray<[string, string | AdminDomElement]>} entries
  * @returns {AdminDomElement}
  */
 function definitionList(document, className, entries) {
-  const list = el(document, 'dl', '', { className });
+  const list = createTextElement(document, 'dl', '', { className });
   for (const [term, value] of entries) {
-    append(list, el(document, 'dt', term));
-    append(list, el(document, 'dd', value));
+    appendChild(list, createTextElement(document, 'dt', term));
+    if (typeof value === 'string') {
+      appendChild(list, createTextElement(document, 'dd', value));
+    } else {
+      appendChild(appendChild(list, createTextElement(document, 'dd')), value);
+    }
   }
   return list;
 }
@@ -453,20 +433,20 @@ function definitionList(document, className, entries) {
  */
 function renderPreview(document, container, preview, account) {
   container.replaceChildren();
-  append(container, el(document, 'h3', 'Preview summary'));
-  const meta = el(document, 'p', '', { className: 'history-import-preview-meta' });
-  append(meta, el(document, 'span', 'Preview '));
-  append(meta, el(document, 'code', preview.id));
-  append(meta, el(document, 'span', ' for '));
-  append(meta, renderAccountLabel(document, account, preview.accountId));
-  append(meta, el(document, 'span', ', expires '));
-  append(meta, timeElement(document, preview.expiresAt, 'unknown'));
-  append(meta, el(document, 'span', '.'));
-  append(container, meta);
+  appendChild(container, createTextElement(document, 'h3', 'Preview summary'));
+  const meta = createTextElement(document, 'p', '', { className: 'history-import-preview-meta' });
+  appendChild(meta, createTextElement(document, 'span', 'Preview '));
+  appendChild(meta, createTextElement(document, 'code', preview.id));
+  appendChild(meta, createTextElement(document, 'span', ' for '));
+  appendChild(meta, renderAccountLabel(document, account, preview.accountId));
+  appendChild(meta, createTextElement(document, 'span', ', expires '));
+  appendChild(meta, timeElement(document, preview.expiresAt, 'unknown'));
+  appendChild(meta, createTextElement(document, 'span', '.'));
+  appendChild(container, meta);
 
   const summary = preview.summary;
-  append(container, el(document, 'h4', 'Bundle contents'));
-  append(
+  appendChild(container, createTextElement(document, 'h4', 'Bundle contents'));
+  appendChild(
     container,
     definitionList(document, 'history-import-summary', [
       ['Messages', String(summary.messages)],
@@ -484,33 +464,33 @@ function renderPreview(document, container, preview, account) {
   );
 
   const requested = summary.rangeCoverage.requested;
-  append(container, el(document, 'h4', 'Requested range'));
-  append(
+  appendChild(container, createTextElement(document, 'h4', 'Requested range'));
+  appendChild(
     container,
     definitionList(document, 'history-import-range', [
-      ['Since', timeBound(requested.since)],
-      ['Until', timeBound(requested.until)],
+      ['Since', timeBound(document, requested.since)],
+      ['Until', timeBound(document, requested.until)],
       ['Min post id', idBound(requested.minPostId)],
       ['Max post id', idBound(requested.maxPostId)],
     ]),
   );
 
   const coverage = summary.rangeCoverage.coverage;
-  append(container, el(document, 'h4', 'Actual coverage'));
-  append(
+  appendChild(container, createTextElement(document, 'h4', 'Actual coverage'));
+  appendChild(
     container,
     definitionList(document, 'history-import-coverage', [
       ['Complete', coverage.complete ? 'yes' : 'no'],
       ['Oldest post id', coveredId(coverage.oldestPostId)],
       ['Newest post id', coveredId(coverage.newestPostId)],
-      ['Oldest post at', coveredTime(coverage.oldestPostAt)],
-      ['Newest post at', coveredTime(coverage.newestPostAt)],
+      ['Oldest post at', coveredTime(document, coverage.oldestPostAt)],
+      ['Newest post at', coveredTime(document, coverage.newestPostAt)],
     ]),
   );
 
   const avatars = summary.avatarAvailability;
-  append(container, el(document, 'h4', 'Avatar availability'));
-  append(
+  appendChild(container, createTextElement(document, 'h4', 'Avatar availability'));
+  appendChild(
     container,
     definitionList(document, 'history-import-avatars', [
       ['Available', String(avatars.available)],
@@ -542,13 +522,7 @@ export async function mountHistoryImport(options) {
   if (mount === null || mount === undefined) {
     return { ok: false, error: new Error('the history import mount is missing') };
   }
-  const main = mount.closest('[data-admin-root]');
-  const adminRoot =
-    options.adminRoot ??
-    mount.getAttribute('data-admin-root') ??
-    main?.getAttribute('data-admin-root') ??
-    document.querySelector('main[data-admin-root]')?.getAttribute('data-admin-root') ??
-    '/admin';
+  const adminRoot = resolveAdminRoot(document, mount, options.adminRoot);
   const collection = mount.getAttribute('data-import-collection') ?? '';
   const extensionId = mount.getAttribute('data-import-extension-id') ?? '';
   const label = mount.getAttribute('data-import-label') ?? '';
@@ -561,19 +535,19 @@ export async function mountHistoryImport(options) {
 
   mount.replaceChildren();
   mount.className = 'history-import';
-  const heading = el(document, 'h2', historyImportHeading(label), {
+  const heading = createTextElement(document, 'h2', historyImportHeading(label), {
     className: 'history-import-heading',
   });
-  const intro = el(
+  const intro = createTextElement(
     document,
     'p',
     `Choose a connected ${label} account and a local .zip history bundle, then preview it before confirming. ` +
       'Importing binds the bundle to that account and leaves existing interactions untouched.',
     { className: 'intro' },
   );
-  const notices = el(document, 'div', '', { className: 'history-import-notices' });
-  const status = el(document, 'div', '', { className: 'history-import-status' });
-  const body = el(document, 'div', '', { className: 'history-import-body' });
+  const notices = createTextElement(document, 'div', '', { className: 'history-import-notices' });
+  const status = createTextElement(document, 'div', '', { className: 'history-import-status' });
+  const body = createTextElement(document, 'div', '', { className: 'history-import-body' });
   mount.replaceChildren(heading, intro, notices, status, body);
   showLoading(document, body, `Loading connected ${label} accounts…`);
 
@@ -595,7 +569,7 @@ export async function mountHistoryImport(options) {
 
   if (accounts.length === 0) {
     body.replaceChildren(
-      el(document, 'p', emptyHistoryImportMessage(label, command), {
+      createTextElement(document, 'p', emptyHistoryImportMessage(label, command), {
         className: 'history-import-empty',
       }),
     );
@@ -605,36 +579,36 @@ export async function mountHistoryImport(options) {
   const firstAccount = accounts[0];
   let selectedAccountId = accounts.length === 1 && firstAccount !== undefined ? firstAccount.id : '';
 
-  const form = el(document, 'div', '', { className: 'history-import-controls' });
-  const accountField = el(document, 'p', '', { className: 'history-import-field' });
-  append(
+  const form = createTextElement(document, 'div', '', { className: 'history-import-controls' });
+  const accountField = createTextElement(document, 'p', '', { className: 'history-import-field' });
+  appendChild(
     accountField,
-    el(document, 'label', `Connected ${label} account `, {
+    createTextElement(document, 'label', `Connected ${label} account `, {
       attributes: { for: 'history-import-account' },
     }),
   );
-  const select = el(document, 'select', '', {
+  const select = createTextElement(document, 'select', '', {
     className: 'history-import-account',
     attributes: { id: 'history-import-account', name: 'accountId' },
   });
   if (accounts.length > 1) {
-    const placeholder = el(document, 'option', 'Select an account…');
+    const placeholder = createTextElement(document, 'option', 'Select an account…');
     placeholder.setAttribute('value', '');
-    append(select, placeholder);
+    appendChild(select, placeholder);
   }
   for (const account of accounts) {
-    const option = el(document, 'option', accountOptionLabel(account));
+    const option = createTextElement(document, 'option', accountOptionLabel(account));
     option.setAttribute('value', account.id);
-    append(select, option);
+    appendChild(select, option);
   }
   select.value = selectedAccountId;
-  append(accountField, select);
-  append(form, accountField);
+  appendChild(accountField, select);
+  appendChild(form, accountField);
 
-  const fileField = el(document, 'p', '', { className: 'history-import-field' });
-  append(
+  const fileField = createTextElement(document, 'p', '', { className: 'history-import-field' });
+  appendChild(
     fileField,
-    el(document, 'label', 'History bundle (.zip) ', {
+    createTextElement(document, 'label', 'History bundle (.zip) ', {
       attributes: { for: 'history-import-file' },
     }),
   );
@@ -645,19 +619,19 @@ export async function mountHistoryImport(options) {
   fileInput.setAttribute('id', 'history-import-file');
   fileInput.className = 'history-import-file';
   fileInput.value = '';
-  append(fileField, fileInput);
-  append(fileField, el(document, 'span', ' '));
-  const fileName = el(document, 'span', '', { className: 'history-import-file-name' });
-  append(fileField, fileName);
-  append(form, fileField);
+  appendChild(fileField, fileInput);
+  appendChild(fileField, createTextElement(document, 'span', ' '));
+  const fileName = createTextElement(document, 'span', '', { className: 'history-import-file-name' });
+  appendChild(fileField, fileName);
+  appendChild(form, fileField);
 
-  const previewButton = el(document, 'button', 'Preview', {
+  const previewButton = createTextElement(document, 'button', 'Preview', {
     className: 'history-import-preview-button',
     attributes: { type: 'button' },
   });
-  append(form, previewButton);
-  const previewContainer = el(document, 'div', '', { className: 'history-import-preview' });
-  const actions = el(document, 'div', '', { className: 'history-import-actions' });
+  appendChild(form, previewButton);
+  const previewContainer = createTextElement(document, 'div', '', { className: 'history-import-preview' });
+  const actions = createTextElement(document, 'div', '', { className: 'history-import-actions' });
   body.replaceChildren(form, previewContainer, actions);
 
   /** @type {AdminDomFile | null} */
@@ -742,11 +716,11 @@ export async function mountHistoryImport(options) {
 
   const renderActions = () => {
     if (confirmButton !== null) return;
-    const confirm = el(document, 'button', 'Confirm import', {
+    const confirm = createTextElement(document, 'button', 'Confirm import', {
       className: 'history-import-confirm',
       attributes: { type: 'button' },
     });
-    const cancel = el(document, 'button', 'Cancel', {
+    const cancel = createTextElement(document, 'button', 'Cancel', {
       className: 'history-import-cancel',
       attributes: { type: 'button' },
     });
@@ -754,8 +728,8 @@ export async function mountHistoryImport(options) {
     cancel.addEventListener('click', () => cancelAction());
     confirmButton = confirm;
     cancelButton = cancel;
-    append(actions, confirm);
-    append(actions, cancel);
+    appendChild(actions, confirm);
+    appendChild(actions, cancel);
   };
 
   const previewAction = async () => {

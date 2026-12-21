@@ -2,10 +2,14 @@ import {
   adminResourceUrl,
   clearElement,
   createTextElement,
+  createTimeElement,
   fetchAdminJson,
+  isRecord,
   noticeForError,
+  resolveAdminRoot,
   showLoading,
   showNotice,
+  showSuccessNotice,
 } from './shared.js';
 
 /**
@@ -55,14 +59,6 @@ export const TASKS_POLL_MS = 2000;
  * @property {(handle: unknown) => void} [cancel]
  * @property {number} [pollIntervalMs]
  */
-
-/**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === 'object' && value !== null;
-}
 
 /**
  * @param {unknown} value
@@ -300,7 +296,7 @@ function timestampCell(document, className, iso, fallbackText) {
   if (iso === null) {
     cell.appendChild(createTextElement(document, 'span', fallbackText, { className: 'never' }));
   } else {
-    cell.appendChild(createTextElement(document, 'time', iso, { attributes: { datetime: iso } }));
+    cell.appendChild(createTimeElement(document, iso));
   }
   return cell;
 }
@@ -403,21 +399,6 @@ export async function runTask({ fetch: fetchImpl, adminRoot, taskId, force = fal
 }
 
 /**
- * Render a positive run notice through the DOM text APIs.
- * @param {AdminDomDocument} document
- * @param {AdminDomElement} container
- * @param {string} message
- */
-function showSuccessNotice(document, container, message) {
-  const box = document.createElement('div');
-  box.className = 'notice notice-success';
-  box.setAttribute('role', 'status');
-  box.appendChild(createTextElement(document, 'strong', 'Run requested', { className: 'notice-title' }));
-  box.appendChild(createTextElement(document, 'p', message, { className: 'notice-message' }));
-  container.replaceChildren(box);
-}
-
-/**
  * Resolve the shell's mount attributes, load the task collection and keep it
  * fresh while work is active. Tests can inject `schedule` and `cancel` so no
  * real timers are started.
@@ -438,13 +419,7 @@ export async function mountTasksPage(options = {}) {
   }
   const doc = documentRef;
   const container = resolvedContainer;
-  const main = container.closest('[data-admin-root]');
-  const adminRoot =
-    options.adminRoot ??
-    container.getAttribute('data-admin-root') ??
-    main?.getAttribute('data-admin-root') ??
-    doc.querySelector('main[data-admin-root]')?.getAttribute('data-admin-root') ??
-    '/admin';
+  const adminRoot = resolveAdminRoot(doc, container, options.adminRoot);
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   const pollMs = options.pollIntervalMs ?? TASKS_POLL_MS;
   const schedule = options.schedule ?? ((callback, milliseconds) => setTimeout(callback, milliseconds));
@@ -493,7 +468,7 @@ export async function mountTasksPage(options = {}) {
     const refreshed = await refresh();
     if (!refreshed.ok) return false;
     if (noticeRoot !== undefined) {
-      showSuccessNotice(doc, noticeRoot, `Run requested for ${task.label}.`);
+      showSuccessNotice(doc, noticeRoot, 'Run requested', `Run requested for ${task.label}.`);
     }
     return true;
   }

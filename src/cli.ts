@@ -21,9 +21,9 @@ import { parseMappingImportText } from './core/syndication-mappings.ts';
 import {
   HISTORY_IMPORT_COLLECTION,
   HISTORY_IMPORT_COMMAND,
-  HISTORY_IMPORT_EXTENSION_ID,
   HISTORY_IMPORT_LABEL,
 } from './extensions/history-import-names.ts';
+import { selectHistoryImportAccount as selectSharedHistoryImportAccount } from './extensions/history-import-account-selection.ts';
 import type { ServeLogger } from './service/serve-logger.ts';
 import { createServeLogger } from './service/serve-logger.ts';
 import type { ConfiguredServiceOptions } from './service/service.ts';
@@ -938,34 +938,11 @@ function selectHistoryImportAccount(
   accounts: readonly AdminAccount[],
   explicitAccount: string | undefined,
 ): AdminAccount {
-  if (explicitAccount !== undefined) {
-    const account = accounts.find((candidate) => candidate.id === explicitAccount);
-    if (account === undefined) throw new Error(`no such silo account: ${explicitAccount}`);
-    if (account.extensionId !== HISTORY_IMPORT_EXTENSION_ID) {
-      throw new Error(
-        `silo account ${explicitAccount} is not a ${HISTORY_IMPORT_LABEL} account`,
-      );
-    }
-    if (!account.connected) {
-      throw new Error(`silo account ${explicitAccount} is not connected`);
-    }
-    return account;
-  }
-  const connected = accounts.filter(
-    (account) => account.extensionId === HISTORY_IMPORT_EXTENSION_ID && account.connected,
-  );
-  if (connected.length === 0) {
-    throw new Error(
-      `no connected ${HISTORY_IMPORT_LABEL} account; connect one with \`luigi connect ${HISTORY_IMPORT_COMMAND}\``,
-    );
-  }
-  if (connected.length > 1) {
-    throw new Error(
-      `multiple connected ${HISTORY_IMPORT_LABEL} accounts; choose one with --account: ` +
-        connected.map((account) => account.id).join(', '),
-    );
-  }
-  return connected[0] as AdminAccount;
+  const result = selectSharedHistoryImportAccount(accounts, explicitAccount, {
+    explicitOptionName: '--account',
+  });
+  if (!result.ok) throw new Error(result.message);
+  return result.account;
 }
 
 function printHistoryImportPreview(

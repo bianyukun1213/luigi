@@ -57,32 +57,38 @@ export function adminResourceUrl(adminRoot, path) {
  * @param {unknown} value
  * @returns {value is Record<string, unknown>}
  */
-function isRecord(value) {
+export function isRecord(value) {
   return typeof value === 'object' && value !== null;
 }
 
 /**
- * Fetch and decode one Admin JSON API resource. Browser authentication is the
- * existing same-origin cookie; this helper never reads or attaches a token.
+ * Resolve the configured admin root from the mount, its nearest ancestor or
+ * the document's main element, falling back to the default root.
+ * @param {AdminDomDocument} document
+ * @param {AdminDomElement} container
+ * @param {string} [explicit]
+ * @returns {string}
+ */
+export function resolveAdminRoot(document, container, explicit) {
+  if (explicit !== undefined) return explicit;
+  const main = container.closest('[data-admin-root]');
+  return (
+    container.getAttribute('data-admin-root') ??
+    main?.getAttribute('data-admin-root') ??
+    document.querySelector('main[data-admin-root]')?.getAttribute('data-admin-root') ??
+    '/admin'
+  );
+}
+
+/**
+ * Send one prepared admin request and decode its JSON response. Both JSON and
+ * raw upload helpers share this transport, cookie and error treatment.
  * @param {typeof globalThis.fetch} fetchImpl
  * @param {string} url
- * @param {AdminRequestOptions} [options]
+ * @param {RequestInit} init
  * @returns {Promise<{ status: number, payload: unknown }>}
  */
-export async function fetchAdminJsonWithStatus(fetchImpl, url, options = {}) {
-  /** @type {Record<string, string>} */
-  const headers = { accept: 'application/json', ...(options.headers ?? {}) };
-  /** @type {RequestInit} */
-  const init = {
-    method: options.method ?? 'GET',
-    credentials: 'same-origin',
-    headers,
-  };
-  if (options.body !== undefined) {
-    headers['content-type'] = 'application/json';
-    init.body = JSON.stringify(options.body);
-  }
-
+async function sendAdminRequest(fetchImpl, url, init) {
   let response;
   try {
     response = await fetchImpl(url, init);
@@ -107,6 +113,30 @@ export async function fetchAdminJsonWithStatus(fetchImpl, url, options = {}) {
     throw new AdminApiError(response.status, message, payload);
   }
   return { status: response.status, payload };
+}
+
+/**
+ * Fetch and decode one Admin JSON API resource. Browser authentication is the
+ * existing same-origin cookie; this helper never reads or attaches a token.
+ * @param {typeof globalThis.fetch} fetchImpl
+ * @param {string} url
+ * @param {AdminRequestOptions} [options]
+ * @returns {Promise<{ status: number, payload: unknown }>}
+ */
+export async function fetchAdminJsonWithStatus(fetchImpl, url, options = {}) {
+  /** @type {Record<string, string>} */
+  const headers = { accept: 'application/json', ...(options.headers ?? {}) };
+  /** @type {RequestInit} */
+  const init = {
+    method: options.method ?? 'GET',
+    credentials: 'same-origin',
+    headers,
+  };
+  if (options.body !== undefined) {
+    headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(options.body);
+  }
+  return sendAdminRequest(fetchImpl, url, init);
 }
 
 /**
@@ -148,31 +178,7 @@ export async function fetchAdminRawWithStatus(fetchImpl, url, options) {
     headers,
   };
   if (options.body !== undefined) init.body = options.body;
-
-  let response;
-  try {
-    response = await fetchImpl(url, init);
-  } catch (error) {
-    throw new AdminApiError(0, error instanceof Error ? error.message : String(error));
-  }
-
-  const text = await response.text();
-  /** @type {unknown} */
-  let payload;
-  try {
-    payload = text === '' ? undefined : JSON.parse(text);
-  } catch {
-    payload = undefined;
-  }
-
-  if (!response.ok) {
-    const message =
-      isRecord(payload) && typeof payload['message'] === 'string'
-        ? payload['message']
-        : `HTTP ${response.status}`;
-    throw new AdminApiError(response.status, message, payload);
-  }
-  return { status: response.status, payload };
+  return sendAdminRequest(fetchImpl, url, init);
 }
 
 /**
@@ -201,6 +207,55 @@ export function createTextElement(document, tagName, text = '', options = {}) {
  */
 export function clearElement(element) {
   element.replaceChildren();
+}
+
+/**
+ * Append one child element and return it.
+ * @template {AdminDomElement} T
+ * @param {AdminDomElement} parent
+ * @param {T} child
+ * @returns {T}
+ */
+export function appendChild(parent, child) {
+  parent.appendChild(child);
+  return child;
+}
+
+/**
+ * Format one ISO instant in the active browser locale and timezone. An
+ * unparseable value keeps its raw text so operators still see the value.
+ * @param {string} iso
+ * @param {string} [locale]
+ * @returns {string}
+ */
+export function formatLocalTimestamp(iso, locale) {
+  const instant = new Date(iso);
+  if (Number.isNaN(instant.getTime())) return iso;
+  try {
+    const carrier = /** @type {{ navigator?: { language?: string } }} */ (globalThis);
+    const resolvedLocale = locale ?? carrier.navigator?.language;
+    return new Intl.DateTimeFormat(resolvedLocale, {
+      dateStyle: 'medium',
+      timeStyle: 'medium',
+    }).format(instant);
+  } catch {
+    return iso;
+  }
+}
+
+/**
+ * Create a `<time datetime title>` element with a localized label and the
+ * exact server instant kept in both attributes for truthful inspection.
+ * @param {AdminDomDocument} document
+ * @param {string} iso
+ * @param {{ className?: string, locale?: string }} [options]
+ * @returns {AdminDomElement}
+ */
+export function createTimeElement(document, iso, options = {}) {
+  return createTextElement(document, 'time', formatLocalTimestamp(iso, options.locale), {
+    ...(options.className === undefined ? {} : { className: options.className }),
+    attributes: { datetime: iso, title: iso },
+  });
 }
 
 /**
@@ -250,6 +305,22 @@ export function showNotice(document, container, notice) {
   box.appendChild(
     createTextElement(document, 'p', notice.message, { className: 'notice-message' }),
   );
+  container.replaceChildren(box);
+}
+
+/**
+ * Render a positive status notice with a title and message, never as markup.
+ * @param {AdminDomDocument} document
+ * @param {AdminDomElement} container
+ * @param {string} title
+ * @param {string} message
+ */
+export function showSuccessNotice(document, container, title, message) {
+  const box = document.createElement('div');
+  box.className = 'notice notice-success';
+  box.setAttribute('role', 'status');
+  box.appendChild(createTextElement(document, 'strong', title, { className: 'notice-title' }));
+  box.appendChild(createTextElement(document, 'p', message, { className: 'notice-message' }));
   container.replaceChildren(box);
 }
 

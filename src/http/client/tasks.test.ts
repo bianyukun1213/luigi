@@ -20,6 +20,12 @@ import {
  */
 
 const HOSTILE = '<img src=x onerror=alert(1)>';
+const NAVIGATOR = (globalThis as { navigator?: { language?: string } }).navigator;
+const TIME_FORMAT = new Intl.DateTimeFormat(NAVIGATOR?.language, {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+});
+const localTime = (iso: string): string => TIME_FORMAT.format(new Date(iso));
 
 function task(overrides: Partial<TaskJson> & Pick<TaskJson, 'id' | 'label'>): TaskJson {
   return {
@@ -196,18 +202,26 @@ test('renderTasks shows every task field, state, placeholder and safe literal te
   const pollNextCheck = cellOf(poll, 'next-check');
   assert.equal(pollNextCheck.querySelector('time'), null);
   assert.match(pollNextCheck.textContent, /not scheduled/);
-  assert.equal(
-    cellOf(poll, 'next-due').querySelector('time')?.getAttribute('datetime'),
-    nextDue,
-  );
-  assert.equal(cellOf(poll, 'next-due').querySelector('time')?.textContent, nextDue);
+  const nextDueTime = cellOf(poll, 'next-due').querySelector('time');
+  assert.equal(nextDueTime?.getAttribute('datetime'), nextDue);
+  assert.equal(nextDueTime?.getAttribute('title'), nextDue);
+  assert.equal(nextDueTime?.textContent, localTime(nextDue));
   assert.equal(
     cellOf(poll, 'last-started').querySelector('time')?.getAttribute('datetime'),
     started,
   );
+  assert.equal(cellOf(poll, 'last-started').querySelector('time')?.getAttribute('title'), started);
+  assert.equal(
+    cellOf(poll, 'last-started').querySelector('time')?.textContent,
+    localTime(started),
+  );
   assert.equal(
     cellOf(poll, 'last-finished').querySelector('time')?.getAttribute('datetime'),
     finished,
+  );
+  assert.equal(
+    cellOf(poll, 'last-finished').querySelector('time')?.textContent,
+    localTime(finished),
   );
   assert.equal(cellOf(poll, 'last-summary').textContent, '2 polled, 1 quiet');
   assert.equal(cellOf(poll, 'last-error').textContent, 'the store is busy');

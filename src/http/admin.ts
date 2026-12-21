@@ -13,21 +13,6 @@ import { adminRootPath } from '../core/opaque-id.ts';
 import type { Pipeline } from '../core/pipeline.ts';
 import { TargetNotResendableError } from '../core/pipeline.ts';
 import { parseMappingImportDocument } from '../core/syndication-mappings.ts';
-import {
-  HISTORY_IMPORT_COMMAND,
-  HISTORY_IMPORT_EXTENSION_ID,
-  HISTORY_IMPORT_LABEL,
-} from '../extensions/history-import-names.ts';
-import {
-  HistoryImportBundleError,
-  historyImportObservations,
-  parseHistoryImportBundle,
-  previewHistoryImport,
-} from '../extensions/history-import-runtime.ts';
-import type {
-  HistoryImportPreview,
-  ParsedHistoryImport,
-} from '../extensions/history-import-runtime.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
   AddBlocklistEntryResult,
@@ -49,9 +34,11 @@ import type {
 } from './admin/authors.ts';
 import { AdminAuthenticator } from './admin/auth.ts';
 import { AdminHttpError } from './admin/errors.ts';
-import { historyImportPlanContext } from './admin/history-imports.ts';
+import {
+  HistoryImportPreviews,
+  isAccountConnected,
+} from './admin/history-import-previews.ts';
 import type {
-  AdminHistoryImportCommitSummary,
   AdminHistoryImportCommittedResource,
   AdminHistoryImportCreateInput,
   AdminHistoryImportPreviewResource,
@@ -124,21 +111,6 @@ export interface AdminSurfaceOptions {
   readonly now?: () => Date;
 }
 
-/** How long one history import preview stays usable in process memory. */
-const HISTORY_IMPORT_TTL_MS = 10 * 60 * 1000;
-
-interface HistoryImportEntry {
-  readonly id: string;
-  readonly accountId: string;
-  readonly expiresAt: Date;
-  readonly previewSummary: HistoryImportPreview;
-  status: 'previewed' | 'committed';
-  commitSummary?: AdminHistoryImportCommitSummary;
-  /** Parsed snapshot and avatar bytes stay only until the one successful commit. */
-  snapshot?: ParsedHistoryImport;
-  committing: boolean;
-}
-
 type RedirectFlowStatus = 'pending' | 'completed' | 'failed';
 
 interface RedirectFlow {
@@ -162,8 +134,7 @@ export class AdminSurface {
   readonly #logger: Logger;
   readonly #onAccountsChanged: (() => void) | undefined;
   readonly #tasks: TaskRegistry;
-  readonly #now: () => Date;
-  readonly #historyImports = new Map<string, HistoryImportEntry>();
+  readonly #historyImports: HistoryImportPreviews;
   readonly #flowsById = new Map<string, RedirectFlow>();
   readonly #flowsByState = new Map<string, RedirectFlow>();
   /** Luigi's administration credential policy shared by every protected route. */
@@ -180,7 +151,13 @@ export class AdminSurface {
     this.#logger = options.logger ?? silentLogger;
     this.#onAccountsChanged = options.onAccountsChanged;
     this.#tasks = options.tasks ?? new TaskRegistry();
-    this.#now = options.now ?? (() => new Date());
+    this.#historyImports = new HistoryImportPreviews({
+      pipeline: this.#pipeline,
+      repository: this.#repository,
+      registry: this.#registry,
+      ownSites: this.#ownSites,
+      now: options.now ?? (() => new Date()),
+    });
   }
 
   /** The shared registered-extension rule for every blocklist add edge. */
@@ -524,47 +501,12 @@ export class AdminSurface {
   async createHistoryImport(
     input: AdminHistoryImportCreateInput,
   ): Promise<AdminHistoryImportPreviewResource> {
-    const now = this.#now();
-    this.#purgeExpiredHistoryImports(now);
-    const account = await this.#selectHistoryImportAccount(input.accountId);
-    let parsed: ParsedHistoryImport;
-    try {
-      parsed = parseHistoryImportBundle(input.zipBytes);
-    } catch (error) {
-      if (error instanceof HistoryImportBundleError) {
-        throw new AdminHttpError(error.statusCode, error.message);
-      }
-      throw error;
-    }
-    const summary = await previewHistoryImport(
-      parsed,
-      await historyImportPlanContext({
-        repository: this.#repository,
-        registry: this.#registry,
-        blocklist: this.#pipeline.blocklist,
-        account,
-        ownSites: this.#ownSites,
-      }),
-    );
-    const entry: HistoryImportEntry = {
-      id: randomUUID(),
-      accountId: account.id,
-      expiresAt: new Date(now.getTime() + HISTORY_IMPORT_TTL_MS),
-      previewSummary: summary,
-      status: 'previewed',
-      snapshot: parsed,
-      committing: false,
-    };
-    this.#historyImports.set(entry.id, entry);
-    return historyImportPreviewResource(entry);
+    return await this.#historyImports.create(input);
   }
 
   /** Read one still-live preview or committed history import resource. */
   getHistoryImport(importId: string): AdminHistoryImportResource {
-    const entry = this.#requireHistoryImport(importId, this.#now());
-    return entry.status === 'committed'
-      ? historyImportCommittedResource(entry)
-      : historyImportPreviewResource(entry);
+    return this.#historyImports.get(importId);
   }
 
   /**
@@ -573,134 +515,7 @@ export class AdminSurface {
    * bundle's observations with today's interactions, blocklist and targets.
    */
   async commitHistoryImport(importId: string): Promise<AdminHistoryImportCommittedResource> {
-    const entry = this.#requireHistoryImport(importId, this.#now());
-    if (entry.status === 'committed') {
-      throw new AdminHttpError(
-        409,
-        `${HISTORY_IMPORT_COMMAND} import ${importId} was already committed`,
-      );
-    }
-    if (entry.committing) {
-      throw new AdminHttpError(
-        409,
-        `${HISTORY_IMPORT_COMMAND} import ${importId} is already being committed`,
-      );
-    }
-    const snapshot = entry.snapshot;
-    if (snapshot === undefined) {
-      throw new AdminHttpError(
-        409,
-        `${HISTORY_IMPORT_COMMAND} import ${importId} was already committed`,
-      );
-    }
-    // Claim the one shot before the first await so concurrent commits conflict
-    // instead of both importing the same snapshot.
-    entry.committing = true;
-    try {
-      const account = await this.#repository.getSiloAccount(entry.accountId);
-      if (account === undefined) {
-        throw new AdminHttpError(
-          409,
-          `silo account ${entry.accountId} for ${HISTORY_IMPORT_COMMAND} import ${importId} no longer exists`,
-        );
-      }
-      if (account.extensionId !== HISTORY_IMPORT_EXTENSION_ID) {
-        throw new AdminHttpError(
-          409,
-          `silo account ${entry.accountId} for ${HISTORY_IMPORT_COMMAND} import ${importId} is not a ${HISTORY_IMPORT_LABEL} account`,
-        );
-      }
-      if (!isAccountConnected(account)) {
-        throw new AdminHttpError(
-          409,
-          `silo account ${entry.accountId} for ${HISTORY_IMPORT_COMMAND} import ${importId} is not connected`,
-        );
-      }
-      const result = await this.#pipeline.importObservedItems(
-        entry.accountId,
-        historyImportObservations(snapshot),
-      );
-      const summary: AdminHistoryImportCommitSummary = {
-        created: result.created,
-        skippedExisting: result.skippedExisting,
-        blocked: result.suppressed,
-        ignored: result.dropped,
-        sourcePagesCreated: result.sourcePagesMinted.length,
-        targetsQueued: result.targetsCreated.length,
-      };
-      entry.status = 'committed';
-      entry.commitSummary = summary;
-      entry.snapshot = undefined;
-      return historyImportCommittedResource(entry);
-    } finally {
-      entry.committing = false;
-    }
-  }
-
-  #purgeExpiredHistoryImports(now: Date): void {
-    for (const [id, entry] of this.#historyImports) {
-      if (entry.expiresAt.getTime() <= now.getTime()) {
-        this.#historyImports.delete(id);
-      }
-    }
-  }
-
-  #requireHistoryImport(importId: string, now: Date): HistoryImportEntry {
-    const entry = this.#historyImports.get(importId);
-    if (entry === undefined) {
-      throw new AdminHttpError(404, `no such ${HISTORY_IMPORT_COMMAND} import: ${importId}`);
-    }
-    if (entry.expiresAt.getTime() <= now.getTime()) {
-      this.#historyImports.delete(importId);
-      throw new AdminHttpError(
-        404,
-        `${HISTORY_IMPORT_COMMAND} import ${importId} expired; upload the bundle again to preview it`,
-      );
-    }
-    return entry;
-  }
-
-  async #selectHistoryImportAccount(
-    accountId: string | undefined,
-  ): Promise<SiloAccountRecord> {
-    const accounts = await this.#repository.listSiloAccounts();
-    if (accountId !== undefined) {
-      if (accountId.trim() === '') {
-        throw new AdminHttpError(400, 'accountId must be a non-empty string');
-      }
-      const account = accounts.find((candidate) => candidate.id === accountId);
-      if (account === undefined) {
-        throw new AdminHttpError(404, `no such silo account: ${accountId}`);
-      }
-      if (account.extensionId !== HISTORY_IMPORT_EXTENSION_ID) {
-        throw new AdminHttpError(
-          400,
-          `silo account ${accountId} is not a ${HISTORY_IMPORT_LABEL} account`,
-        );
-      }
-      if (!isAccountConnected(account)) {
-        throw new AdminHttpError(400, `silo account ${accountId} is not connected`);
-      }
-      return account;
-    }
-    const connected = accounts.filter(
-      (candidate) =>
-        candidate.extensionId === HISTORY_IMPORT_EXTENSION_ID && isAccountConnected(candidate),
-    );
-    if (connected.length === 0) {
-      throw new AdminHttpError(
-        400,
-        `no connected ${HISTORY_IMPORT_LABEL} account; connect one with \`luigi connect ${HISTORY_IMPORT_COMMAND}\``,
-      );
-    }
-    if (connected.length > 1) {
-      throw new AdminHttpError(
-        400,
-        `multiple connected ${HISTORY_IMPORT_LABEL} accounts; choose one with the accountId query parameter: ` +
-          connected.map((candidate) => candidate.id).join(', '),
-      );
-    }
-    return connected[0] as SiloAccountRecord;
+    return await this.#historyImports.commit(importId);
   }
 
   async #accountViews(): Promise<AdminAccountView[]> {
@@ -806,41 +621,6 @@ export class AdminSurface {
     });
   }
 
-}
-
-function isAccountConnected(account: SiloAccountRecord): boolean {
-  return (
-    account.credential !== '' &&
-    account.disabledAt === undefined &&
-    account.credentialError === undefined
-  );
-}
-
-function historyImportPreviewResource(
-  entry: HistoryImportEntry,
-): AdminHistoryImportPreviewResource {
-  return {
-    id: entry.id,
-    accountId: entry.accountId,
-    status: 'previewed',
-    expiresAt: entry.expiresAt.toISOString(),
-    summary: entry.previewSummary,
-  };
-}
-
-function historyImportCommittedResource(
-  entry: HistoryImportEntry,
-): AdminHistoryImportCommittedResource {
-  const summary = entry.commitSummary;
-  if (summary === undefined) {
-    throw new Error(`${HISTORY_IMPORT_COMMAND} import ${entry.id} is not committed`);
-  }
-  return {
-    id: entry.id,
-    accountId: entry.accountId,
-    status: 'committed',
-    summary,
-  };
 }
 
 function flowResource(flow: RedirectFlow): AdminAuthorizationFlow {

@@ -75,14 +75,6 @@ function assertNavigation(html: string, root: string): void {
   }
 }
 
-function inlineScriptText(html: string): string {
-  const scripts = elementsOfTag(html, 'script').filter(
-    (element) => attributeOf(element, 'src') === undefined,
-  );
-  assert.equal(scripts.length, 1, 'the shell carries one shared inline script');
-  return textOf(scripts[0] as HtmlElement);
-}
-
 test('the mappings page renders through the shared admin shell with the Mappings tab current under root and prefixed roots', () => {
   const rootPage = renderMappingsShell('/admin');
   const prefixedPage = renderMappingsShell('/luigi/admin');
@@ -106,8 +98,7 @@ test('the mappings page renders through the shared admin shell with the Mappings
     const scripts = elementsOfTag(html, 'script');
     const inline = scripts.filter((element) => attributeOf(element, 'src') === undefined);
     const modules = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
-    assert.equal(inline.length, 1, 'the page carries one shared inline script');
-    assert.match(textOf(inline[0] as HtmlElement), /Intl\.DateTimeFormat/);
+    assert.equal(inline.length, 0, 'the page carries no inline script');
     assert.equal(modules.length, 1, 'the page names one native ES module entry');
     assert.equal(attributeOf(modules[0] as HtmlElement, 'type'), 'module');
     assert.equal(attributeOf(modules[0] as HtmlElement, 'src'), `${root}/client/mappings.js`);
@@ -149,7 +140,6 @@ test('the mappings page renders through the shared admin shell with the Mappings
 
   const ownSites = renderOwnSitesShell('/admin');
   assert.equal(styleTextOf(rootPage), styleTextOf(ownSites), 'one shared stylesheet');
-  assert.equal(inlineScriptText(rootPage), inlineScriptText(ownSites), 'one shared script');
 });
 
 test('hostile text is never part of the static mappings shell', () => {

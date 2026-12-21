@@ -12,6 +12,13 @@ import { loadAccountsPage, mountAccountsPage } from './accounts.js';
  * success, error and session-expired feedback without storing any token.
  */
 
+const NAVIGATOR = (globalThis as { navigator?: { language?: string } }).navigator;
+const TIME_FORMAT = new Intl.DateTimeFormat(NAVIGATOR?.language, {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+});
+const localTime = (iso: string): string => TIME_FORMAT.format(new Date(iso));
+
 interface RecordedRequest {
   readonly url: string;
   readonly init: RequestInit | undefined;
@@ -223,11 +230,20 @@ test('the accounts module shows loading, fetches accounts and extensions, and re
   assert.deepEqual(
     times.map((element) => ({
       datetime: element.getAttribute('datetime'),
+      title: element.getAttribute('title'),
       text: element.textContent,
     })),
     [
-      { datetime: '2026-01-01T00:00:00.000Z', text: '2026-01-01T00:00:00.000Z' },
-      { datetime: '2026-01-01T00:05:00.000Z', text: '2026-01-01T00:05:00.000Z' },
+      {
+        datetime: '2026-01-01T00:00:00.000Z',
+        title: '2026-01-01T00:00:00.000Z',
+        text: localTime('2026-01-01T00:00:00.000Z'),
+      },
+      {
+        datetime: '2026-01-01T00:05:00.000Z',
+        title: '2026-01-01T00:05:00.000Z',
+        text: localTime('2026-01-01T00:05:00.000Z'),
+      },
     ],
   );
   assert.equal(byClass(first, 'state-connected').length, 1);
@@ -247,8 +263,13 @@ test('the accounts module shows loading, fetches accounts and extensions, and re
   assert.match(second.textContent, /Needs its credential entered again/);
   assert.match(second.textContent, /the token was revoked/);
   assert.match(second.textContent, /Loss window/);
-  assert.match(second.textContent, /2026-01-03T00:00:00\.000Z/);
-  assert.match(second.textContent, /2026-01-04T00:00:00\.000Z/);
+  assert.ok(second.textContent.includes(localTime('2026-01-03T00:00:00.000Z')));
+  assert.ok(second.textContent.includes(localTime('2026-01-04T00:00:00.000Z')));
+  assert.equal(
+    second.textContent.includes('2026-01-03T00:00:00.000Z'),
+    false,
+    'loss-window times show the localized label',
+  );
   assert.match(second.textContent, /the silo was unreachable/);
   assert.match(second.textContent, /never/);
   assert.match(second.textContent, /not set yet/);

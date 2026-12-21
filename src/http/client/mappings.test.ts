@@ -16,6 +16,12 @@ import { createMappingsPage, mountMappingsPage } from './mappings.js';
 const DISCOVERY = '2026-02-03T04:05:06.000Z';
 const UPDATED = '2026-01-02T00:00:00.000Z';
 const HOSTILE = '<img src=x onerror=alert(1)>';
+const NAVIGATOR = (globalThis as { navigator?: { language?: string } }).navigator;
+const TIME_FORMAT = new Intl.DateTimeFormat(NAVIGATOR?.language, {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+});
+const localTime = (iso: string): string => TIME_FORMAT.format(new Date(iso));
 
 interface RecordedRequest {
   readonly url: string;
@@ -150,14 +156,15 @@ test('the mappings module shows loading, fetches the admin collection and render
 
   const summary = container.querySelector('[data-mappings-summary]');
   assert.ok(summary !== null, 'the summary is present');
-  assert.match(
+  assert.equal(
     summary.textContent,
-    /Mappings: 2 total, 1 active\. Last discovery run: 2026-02-03T04:05:06\.000Z\./,
+    `Mappings: 2 total, 1 active. Last discovery run: ${localTime(DISCOVERY)}.`,
   );
   const summaryTime = summary.querySelector('time');
   assert.ok(summaryTime !== null, 'the last discovery time is a time element');
   assert.equal(summaryTime.getAttribute('datetime'), DISCOVERY);
-  assert.equal(summaryTime.textContent, DISCOVERY);
+  assert.equal(summaryTime.getAttribute('title'), DISCOVERY);
+  assert.equal(summaryTime.textContent, localTime(DISCOVERY));
 
   const rows = container.querySelectorAll('[data-mapping-id]');
   assert.equal(rows.length, 2);
@@ -173,7 +180,8 @@ test('the mappings module shows loading, fetches the admin collection and render
   const activeTime = active.querySelector('time');
   assert.ok(activeTime !== null);
   assert.equal(activeTime.getAttribute('datetime'), UPDATED);
-  assert.equal(activeTime.textContent, UPDATED);
+  assert.equal(activeTime.getAttribute('title'), UPDATED);
+  assert.equal(activeTime.textContent, localTime(UPDATED));
 
   const inactive = rows[1] as FakeElementNode;
   assert.equal(inactive.getAttribute('data-active'), 'false');

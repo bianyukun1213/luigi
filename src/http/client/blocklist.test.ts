@@ -17,6 +17,13 @@ import {
  * 401 to the session-expired recovery notice.
  */
 
+const NAVIGATOR = (globalThis as { navigator?: { language?: string } }).navigator;
+const TIME_FORMAT = new Intl.DateTimeFormat(NAVIGATOR?.language, {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+});
+const localTime = (iso: string): string => TIME_FORMAT.format(new Date(iso));
+
 interface Entry {
   readonly scope: string;
   readonly extensionId: string;
@@ -258,12 +265,28 @@ test('the Blocklist module shows loading, lists entries with creation times, fil
   assert.deepEqual(
     rows.map((row) => {
       const time = byTag(row, 'time')[0];
-      return time?.getAttribute('datetime');
+      return {
+        datetime: time?.getAttribute('datetime'),
+        title: time?.getAttribute('title'),
+        text: time?.textContent,
+      };
     }),
     [
-      '2026-01-01T00:00:00.000Z',
-      '2026-01-01T00:01:00.000Z',
-      '2026-01-01T00:02:00.000Z',
+      {
+        datetime: '2026-01-01T00:00:00.000Z',
+        title: '2026-01-01T00:00:00.000Z',
+        text: localTime('2026-01-01T00:00:00.000Z'),
+      },
+      {
+        datetime: '2026-01-01T00:01:00.000Z',
+        title: '2026-01-01T00:01:00.000Z',
+        text: localTime('2026-01-01T00:01:00.000Z'),
+      },
+      {
+        datetime: '2026-01-01T00:02:00.000Z',
+        title: '2026-01-01T00:02:00.000Z',
+        text: localTime('2026-01-01T00:02:00.000Z'),
+      },
     ],
   );
   assert.equal(byClass(container, 'blocklist-empty').length, 0);
@@ -434,7 +457,9 @@ test('adding creates 201 with a notice, clears the form, re-fetches and supports
   assert.equal(noticeText(container), BLOCKLIST_NOTICE_TEXT.exists);
   assert.equal(byClass(container, 'blocklist-entry').length, 2);
   assert.equal(
-    byClass(container, 'blocklist-entry').some((row) => row.textContent.includes('2026-01-02T00:00:01.000Z')),
+    byClass(container, 'blocklist-entry').some((row) =>
+      row.textContent.includes(localTime('2026-01-02T00:00:01.000Z')),
+    ),
     true,
     'the original creation time is preserved',
   );

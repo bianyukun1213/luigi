@@ -2,9 +2,12 @@ import {
   AdminApiError,
   adminResourceUrl,
   createTextElement,
+  createTimeElement,
   fetchAdminJson,
   fetchAdminJsonWithStatus,
+  isRecord,
   noticeForError,
+  resolveAdminRoot,
   showLoading,
   showNotice,
 } from './shared.js';
@@ -48,14 +51,6 @@ const DEFAULT_EXAMPLES = {
 /**
  * @typedef {{ kind: 'error' | 'session-expired' | 'success', title: string, message: string } | BlocklistNoticeCode} BlocklistFeedback
  */
-
-/**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === 'object' && value !== null;
-}
 
 /**
  * @param {Record<string, unknown>} record
@@ -285,9 +280,7 @@ export function renderBlocklistView(document, container, state, onAdd, onRemove)
       cellWithCode(document, 'author', 'blocklist-author', entry.authorIdentity),
     );
     const created = element(document, 'td', { className: 'created' });
-    const time = createTextElement(document, 'time', entry.createdAt);
-    time.setAttribute('datetime', entry.createdAt);
-    created.appendChild(time);
+    created.appendChild(createTimeElement(document, entry.createdAt));
     row.appendChild(created);
 
     const removeCell = element(document, 'td', { className: 'remove' });
@@ -602,13 +595,7 @@ export function mountBlocklistPage(options = {}) {
   if (container === null) {
     return Promise.resolve({ ok: false, error: new Error('the blocklist mount is missing') });
   }
-  const main = container.closest('[data-admin-root]');
-  const adminRoot =
-    options.adminRoot ??
-    container.getAttribute('data-admin-root') ??
-    main?.getAttribute('data-admin-root') ??
-    documentRef.querySelector('main[data-admin-root]')?.getAttribute('data-admin-root') ??
-    '/admin';
+  const adminRoot = resolveAdminRoot(documentRef, container, options.adminRoot);
   const examples =
     options.examples ?? {
       scope: container.getAttribute('data-scope-example') ?? DEFAULT_EXAMPLES.scope,

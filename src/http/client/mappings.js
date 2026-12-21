@@ -1,8 +1,11 @@
 import {
   adminResourceUrl,
   createTextElement,
+  createTimeElement,
   fetchAdminJson,
+  isRecord,
   noticeForError,
+  resolveAdminRoot,
   showLoading,
   showNotice,
 } from './shared.js';
@@ -62,18 +65,10 @@ const IMPORT_PLACEHOLDER =
 
 /**
  * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/**
- * @param {unknown} value
  * @returns {MappingView | undefined}
  */
 function parseMapping(value) {
-  if (!isRecord(value)) return undefined;
+  if (!isRecord(value) || Array.isArray(value)) return undefined;
   const id = value['id'];
   const siloCopyUrl = value['siloCopyUrl'];
   const ownSiteUrl = value['ownSiteUrl'];
@@ -102,7 +97,7 @@ function parseMapping(value) {
  * @returns {MappingCollection | undefined}
  */
 function parseCollection(payload) {
-  if (!isRecord(payload)) return undefined;
+  if (!isRecord(payload) || Array.isArray(payload)) return undefined;
   const rawItems = payload['items'];
   const activeCount = payload['activeCount'];
   const lastDiscoveryAt = payload['lastDiscoveryAt'];
@@ -128,7 +123,7 @@ function parseCollection(payload) {
  * @returns {{ imported: number, items: MappingView[] } | undefined}
  */
 function parseImportResult(payload) {
-  if (!isRecord(payload)) return undefined;
+  if (!isRecord(payload) || Array.isArray(payload)) return undefined;
   const imported = payload['imported'];
   const rawItems = payload['items'];
   if (
@@ -189,9 +184,8 @@ export function renderMappings(document, container, collection) {
     summary.appendChild(createTextElement(document, 'span', 'never', { className: 'never' }));
   } else {
     summary.appendChild(
-      createTextElement(document, 'time', collection.lastDiscoveryAt, {
+      createTimeElement(document, collection.lastDiscoveryAt, {
         className: 'last-discovery',
-        attributes: { datetime: collection.lastDiscoveryAt },
       }),
     );
   }
@@ -251,11 +245,7 @@ export function renderMappings(document, container, collection) {
       );
       const updatedCell = document.createElement('td');
       updatedCell.className = 'updated';
-      updatedCell.appendChild(
-        createTextElement(document, 'time', item.updatedAt, {
-          attributes: { datetime: item.updatedAt },
-        }),
-      );
+      updatedCell.appendChild(createTimeElement(document, item.updatedAt));
       row.appendChild(updatedCell);
       tbody.appendChild(row);
     }
@@ -453,13 +443,7 @@ export function mountMappingsPage(options = {}) {
   if (container === null) {
     return Promise.resolve({ ok: false, error: new Error('the mappings mount is missing') });
   }
-  const main = container.closest('[data-admin-root]');
-  const adminRoot =
-    options.adminRoot ??
-    container.getAttribute('data-admin-root') ??
-    main?.getAttribute('data-admin-root') ??
-    documentRef.querySelector('main[data-admin-root]')?.getAttribute('data-admin-root') ??
-    '/admin';
+  const adminRoot = resolveAdminRoot(documentRef, container, options.adminRoot);
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   const page = createMappingsPage({ document: documentRef, fetch: fetchImpl, adminRoot, container });
   return page.load();

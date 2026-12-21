@@ -19,6 +19,12 @@ import {
 const PUBLISHED = '2026-02-03T04:05:06.000Z';
 const LAST_ATTEMPT = '2026-02-03T04:10:00.000Z';
 const NEXT_ATTEMPT = '2026-02-03T04:20:00.000Z';
+const NAVIGATOR = (globalThis as { navigator?: { language?: string } }).navigator;
+const TIME_FORMAT = new Intl.DateTimeFormat(NAVIGATOR?.language, {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+});
+const localTime = (iso: string): string => TIME_FORMAT.format(new Date(iso));
 
 const ACCOUNT = {
   extensionId: 'fake',
@@ -744,6 +750,7 @@ test('the interaction detail client shows loading, fetches by the URL id and ren
   assert.ok(publishedTime !== undefined);
   assert.equal(publishedTime.getAttribute('datetime'), PUBLISHED);
   assert.equal(publishedTime.getAttribute('title'), PUBLISHED);
+  assert.equal(publishedTime.textContent, localTime(PUBLISHED));
 
   const sourceLine = oneByClass(container, 'source-page', 'source page line');
   const sourceText = sourceLine.textContent.replace(/\s+/g, ' ').trim();
@@ -789,6 +796,7 @@ test('the interaction detail client shows loading, fetches by the URL id and ren
   assert.equal(cellText(failedRow, 'endpoint'), 'https://own.example/webmention');
   assert.equal(byTag(failedRow, 'time')[0]?.getAttribute('datetime'), LAST_ATTEMPT);
   assert.equal(byTag(failedRow, 'time')[0]?.getAttribute('title'), LAST_ATTEMPT);
+  assert.equal(byTag(failedRow, 'time')[0]?.textContent, localTime(LAST_ATTEMPT));
   assert.match(cellText(failedRow, 'reason'), /client-error/);
   assert.match(cellText(failedRow, 'reason'), /the destination rejected it \(client error\)\./);
   assert.match(cellText(failedRow, 'reason'), /the endpoint answered 404/);
@@ -802,6 +810,8 @@ test('the interaction detail client shows loading, fetches by the URL id and ren
   assert.equal(cellText(errorRow, 'status-code'), '503');
   assert.equal(byTag(errorRow, 'time')[0]?.getAttribute('datetime'), LAST_ATTEMPT);
   assert.equal(byTag(errorRow, 'time')[1]?.getAttribute('datetime'), NEXT_ATTEMPT);
+  assert.equal(byTag(errorRow, 'time')[0]?.textContent, localTime(LAST_ATTEMPT));
+  assert.equal(byTag(errorRow, 'time')[1]?.textContent, localTime(NEXT_ATTEMPT));
   assert.match(cellText(errorRow, 'reason'), /temporarily unreachable \(server error\)\./);
   assert.equal(byTag(errorRow, 'button')[0]?.textContent.trim(), 'Resend');
 

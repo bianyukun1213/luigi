@@ -25,6 +25,12 @@ const LABEL = 'Bundle App';
 const COLLECTION = 'fake-imports';
 const COMMAND = 'bundle-app';
 const ADMIN_ROOT = '/luigi/admin';
+const NAVIGATOR = (globalThis as { navigator?: { language?: string } }).navigator;
+const TIME_FORMAT = new Intl.DateTimeFormat(NAVIGATOR?.language, {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+});
+const localTime = (iso: string): string => TIME_FORMAT.format(new Date(iso));
 
 interface RecordedRequest {
   readonly url: string;
@@ -552,21 +558,32 @@ test('Preview uploads the raw zip with the same-origin cookie and renders the fu
   });
 
   const range = definitions(fixture.container, 'history-import-range');
-  assert.ok(range['Since']?.includes('1700000000'));
-  assert.ok(range['Since']?.includes(new Date(1_700_000_000 * 1000).toISOString()));
-  assert.ok(range['Until']?.includes('1700086400'));
-  assert.ok(range['Until']?.includes(new Date(1_700_086_400 * 1000).toISOString()));
+  const sinceIso = new Date(1_700_000_000 * 1000).toISOString();
+  const untilIso = new Date(1_700_086_400 * 1000).toISOString();
+  assert.equal(range['Since'], `1700000000 (${localTime(sinceIso)})`);
+  assert.equal(range['Until'], `1700086400 (${localTime(untilIso)})`);
   assert.equal(range['Min post id'], '12');
   assert.equal(range['Max post id'], '34');
+  const rangeTimes = byTag(
+    oneByClass(fixture.container, 'history-import-range', 'requested range definitions'),
+    'time',
+  );
+  const sinceTime = rangeTimes.find((element) => element.getAttribute('datetime') === sinceIso);
+  assert.ok(sinceTime !== undefined, 'the requested start is a truthful time element');
+  assert.equal(sinceTime.getAttribute('title'), sinceIso);
 
   const coverage = definitions(fixture.container, 'history-import-coverage');
   assert.equal(coverage['Complete'], 'yes');
   assert.equal(coverage['Oldest post id'], '13');
   assert.equal(coverage['Newest post id'], '33');
-  assert.ok(coverage['Oldest post at']?.includes('1700001234'));
-  assert.ok(coverage['Oldest post at']?.includes(new Date(1_700_001_234 * 1000).toISOString()));
-  assert.ok(coverage['Newest post at']?.includes('1700080000'));
-  assert.ok(coverage['Newest post at']?.includes(new Date(1_700_080_000 * 1000).toISOString()));
+  assert.equal(
+    coverage['Oldest post at'],
+    `1700001234 (${localTime(new Date(1_700_001_234 * 1000).toISOString())})`,
+  );
+  assert.equal(
+    coverage['Newest post at'],
+    `1700080000 (${localTime(new Date(1_700_080_000 * 1000).toISOString())})`,
+  );
 
   assert.deepEqual(definitions(fixture.container, 'history-import-avatars'), {
     Available: '3',
@@ -583,6 +600,8 @@ test('Preview uploads the raw zip with the same-origin cookie and renders the fu
     (element) => element.getAttribute('datetime') === '2026-01-01T00:10:00.000Z',
   );
   assert.ok(expires !== undefined, 'the preview expiry is rendered as a time element');
+  assert.equal(expires.getAttribute('title'), '2026-01-01T00:10:00.000Z');
+  assert.equal(expires.textContent, localTime('2026-01-01T00:10:00.000Z'));
 
   const confirm = oneByClass(fixture.container, 'history-import-confirm', 'confirm button');
   const cancel = oneByClass(fixture.container, 'history-import-cancel', 'cancel button');
