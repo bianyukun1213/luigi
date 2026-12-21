@@ -43,7 +43,7 @@ export interface AdminAuthorView {
   readonly updatedAt: string;
 }
 
-/** The response body of `POST /api/authors/refresh`, one refresh's summary. */
+/** The response body of `POST /api/authors/{authorId}/refreshes`, one refresh's summary. */
 export interface AdminAuthorRefreshResponse {
   readonly ok: boolean;
   readonly outcome: AuthorRefreshOutcome;
@@ -59,10 +59,9 @@ export interface AdminAuthorRefreshResponse {
   readonly author: AdminAuthorView;
 }
 
-/** The Authors JSON listing response body. */
+/** The Authors JSON collection response body. */
 export interface AdminAuthorListView {
-  readonly count: number;
-  readonly authors: AdminAuthorView[];
+  readonly items: AdminAuthorView[];
 }
 
 export function adminAuthorView(author: AuthorRecord): AdminAuthorView {

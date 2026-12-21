@@ -75,13 +75,12 @@ test('a targetless poll stores the interaction with no page, public URL or deliv
   const authors = await fetch(`${started.base}/admin/api/authors`, { headers: authHeaders() });
   assert.equal(authors.status, 200);
   const listed = (await authors.json()) as {
-    count: number;
-    authors: { extensionId: string; authorNativeId: string; authorIdentity: string }[];
+    items: { extensionId: string; authorNativeId: string; authorIdentity: string }[];
   };
-  assert.equal(listed.count, 1);
-  assert.equal(listed.authors[0]?.extensionId, 'fake');
-  assert.equal(listed.authors[0]?.authorNativeId, BOB_NATIVE);
-  assert.equal(listed.authors[0]?.authorIdentity, BOB_IDENTITY);
+  assert.equal(listed.items.length, 1);
+  assert.equal(listed.items[0]?.extensionId, 'fake');
+  assert.equal(listed.items[0]?.authorNativeId, BOB_NATIVE);
+  assert.equal(listed.items[0]?.authorIdentity, BOB_IDENTITY);
 
   extension.setItems([
     mention(

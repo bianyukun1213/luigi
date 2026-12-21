@@ -1,0 +1,4 @@
+<% layout('layout') %>
+<h1>Authors</h1>
+<p class="intro">Recorded silo authors and their current profile and refresh state. Refresh one author to ask their silo for the latest profile; scripts can use the same admin JSON API resources.</p>
+<div id="authors-root" data-authors-root></div>

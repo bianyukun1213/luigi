@@ -131,7 +131,7 @@ function assertTabHeader(html: string, activeLabel: string, root = '/admin'): vo
   const links = tabLinks(html);
   assert.deepEqual(
     links.map((link) => link.label),
-    ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
+    ['Accounts', 'Interactions', 'Authors', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
     'the tabs render in the agreed order',
   );
   assert.deepEqual(
@@ -139,6 +139,7 @@ function assertTabHeader(html: string, activeLabel: string, root = '/admin'): vo
     [
       root,
       `${root}/interactions`,
+      `${root}/authors`,
       `${root}/blocklist`,
       `${root}/mappings`,
       `${root}/tasks`,
@@ -152,7 +153,7 @@ function assertTabHeader(html: string, activeLabel: string, root = '/admin'): vo
   }
 }
 
-test('the shared tab header renders Accounts, Interactions, Blocklist, Mappings, Tasks, Own sites in order with Accounts active on the landing page', async (t) => {
+test('the shared tab header renders Accounts, Interactions, Authors, Blocklist, Mappings, Tasks, Own sites in order with Accounts active on the landing page', async (t) => {
   const { base } = await adminFixture(t);
   const cookie = await enterAdmin(base);
 
@@ -333,6 +334,7 @@ test('each view marks its own tab active and an interaction detail keeps Interac
   assertTabHeader(await viewHtml(base, '/admin/mappings', cookie), 'Mappings');
   assertTabHeader(await viewHtml(base, '/admin/tasks', cookie), 'Tasks');
   assertTabHeader(await viewHtml(base, '/admin/own-sites', cookie), 'Own sites');
+  assertTabHeader(await viewHtml(base, '/admin/authors', cookie), 'Authors');
 });
 
 test('the management link sets an HttpOnly SameSite=Strict cookie, redirects token-free, and the cookie alone opens the views', async (t) => {
@@ -368,6 +370,7 @@ test('the management link sets an HttpOnly SameSite=Strict cookie, redirects tok
   const guarded = [
     '/admin',
     '/admin/interactions',
+    '/admin/authors',
     '/admin/mappings',
     '/admin/tasks',
     '/admin/own-sites',

@@ -91,18 +91,18 @@ export interface AdminRouteSurface {
   listExtensionViews(): AdminExtensionView[];
   /**
    * The recorded authors as the JSON API exposes them. `rawFilter` is the
-   * first submitted `extension` or alias `extensionId` value, untrimmed; the
-   * application trims it and rejects a blank filter with a public 400.
+   * first submitted `extensionId` value, untrimmed; the application trims it
+   * and rejects a blank filter with a public 400.
    */
   listAuthorViews(rawFilter?: string): Promise<AdminAuthorView[]>;
+  /** One recorded author by its server-issued resource id, or undefined. */
+  getAuthorView(authorId: string): Promise<AdminAuthorView | undefined>;
   /**
-   * Refresh one author by extension and untrimmed reference. The application
-   * trims both fields and maps domain failures to the standard HTTP errors.
+   * Refresh one recorded author by its server-issued resource id. An unknown
+   * id is a public 404; every recorded author — including unavailable and
+   * source-page-less authors — answers 200 with the refresh result.
    */
-  refreshAuthorByReference(
-    extensionId: string,
-    reference: string,
-  ): Promise<AdminAuthorRefreshResponse>;
+  refreshAuthor(authorId: string): Promise<AdminAuthorRefreshResponse>;
   /** Connect one account and wake the account work. */
   connectAccount(input: {
     readonly extensionId: string;

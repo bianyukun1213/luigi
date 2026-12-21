@@ -11,6 +11,7 @@
 export type AdminTabKey =
   | 'accounts'
   | 'interactions'
+  | 'authors'
   | 'blocklist'
   | 'mappings'
   | 'tasks'
@@ -28,6 +29,7 @@ export interface AdminTab {
 export const ADMIN_TABS: readonly AdminTab[] = [
   { key: 'accounts', label: 'Accounts', path: '' },
   { key: 'interactions', label: 'Interactions', path: 'interactions' },
+  { key: 'authors', label: 'Authors', path: 'authors' },
   { key: 'blocklist', label: 'Blocklist', path: 'blocklist' },
   { key: 'mappings', label: 'Mappings', path: 'mappings' },
   { key: 'tasks', label: 'Tasks', path: 'tasks' },

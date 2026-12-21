@@ -20,9 +20,10 @@ async function waitFor(
 }
 
 /**
- * Ticket 02's authors listing on the existing authenticated local admin API:
- * current profile values only, optional extension filter, and a record that
- * survives all of its source pages becoming tombstones.
+ * Ticket 45: the Authors JSON resources on the authenticated local admin API:
+ * the collection is `{items}`, one author is addressed by its server-issued
+ * resource id, the `extensionId` filter is the only filter and the old
+ * `extension` alias is gone.
  */
 
 function startedService(t: TestContext) {
@@ -59,15 +60,60 @@ interface AuthorJson {
   readonly updatedAt: string;
 }
 
+interface AuthorListJson {
+  readonly items: AuthorJson[];
+}
+
 async function listAuthors(
   base: string,
   query = '',
-): Promise<{ status: number; body: { count: number; authors: AuthorJson[] } }> {
+): Promise<{ status: number; body: AuthorListJson; raw: Record<string, unknown> }> {
   const response = await fetch(`${base}/admin/api/authors${query}`, { headers: authHeaders() });
-  return { status: response.status, body: (await response.json()) as { count: number; authors: AuthorJson[] } };
+  const raw = (await response.json()) as Record<string, unknown>;
+  return { status: response.status, body: raw as unknown as AuthorListJson, raw };
 }
 
-test('the authors API is guarded by the existing admin authentication', async (t) => {
+test('the Authors page is a protected Eta shell with navigation and its native ES module client', async (t) => {
+  const { base } = await startedService(t);
+
+  const unauthenticated = await fetch(`${base}/admin/authors`);
+  assert.equal(unauthenticated.status, 401);
+
+  const page = await fetch(`${base}/admin/authors`, { headers: authHeaders() });
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-type') ?? '', /text\/html/);
+  const html = await page.text();
+  assert.match(html, /<h1>Authors<\/h1>/);
+  assert.match(html, /data-authors-root/);
+  assert.match(
+    html,
+    /<script type="module" src="\/admin\/client\/authors\.js"><\/script>/,
+  );
+  assert.match(html, /aria-current="page" href="\/admin\/authors">Authors<\/a>/);
+  assert.equal(html.includes('/admin/api/authors'), false, 'the shell bakes in no author data');
+  for (const tag of ['form', 'button', 'table', 'input', 'select']) {
+    assert.equal(html.includes(`<${tag}`), false, `the shell carries no server-rendered ${tag}`);
+  }
+
+  // The shared navigation on every page links to the new Authors tab.
+  const home = await fetch(`${base}/admin`, { headers: authHeaders() });
+  assert.equal(home.status, 200);
+  const homeHtml = await home.text();
+  assert.ok(homeHtml.includes('href="/admin/authors">Authors</a>'));
+
+  const moduleResponse = await fetch(`${base}/admin/client/authors.js`, {
+    headers: authHeaders(),
+  });
+  assert.equal(moduleResponse.status, 200);
+  assert.match(moduleResponse.headers.get('content-type') ?? '', /text\/javascript/);
+  const source = await moduleResponse.text();
+  assert.match(source, /from '\.\/shared\.js'/);
+  assert.match(source, /\/api\/authors/);
+  assert.match(source, /\/refreshes/);
+  assert.equal((await fetch(`${base}/admin/client/authors.js`)).status, 401);
+});
+
+test('the authors API is guarded by the existing admin authentication and serves the collection shape', async (t) => {
   const { base, cookie } = await startedService(t);
 
   const unauthenticated = await fetch(`${base}/admin/api/authors`);
@@ -94,7 +140,7 @@ test('the authors API is guarded by the existing admin authentication', async (t
   assert.equal(entry.status, 302);
   const withCookie = await fetch(`${base}/admin/api/authors`, { headers: { cookie } });
   assert.equal(withCookie.status, 200);
-  assert.deepEqual(await withCookie.json(), { count: 0, authors: [] });
+  assert.deepEqual(await withCookie.json(), { items: [] });
 
   const wrongMethod = await fetch(`${base}/admin/api/authors`, {
     method: 'POST',
@@ -130,7 +176,7 @@ test('the authors API is guarded by the existing admin authentication', async (t
   assert.equal(await head.text(), '');
 });
 
-test('the authors API lists current profiles, filters by extension and survives all pages being tombstoned', async (t) => {
+test('the authors API lists current profiles, filters only by extensionId and survives all pages being tombstoned', async (t) => {
   const { service, fake, chat, base } = await startedService(t);
   const fakeAccount = await service.pipeline.connectAccount({
     extensionId: 'fake',
@@ -178,14 +224,15 @@ test('the authors API lists current profiles, filters by extension and survives 
 
   const all = await listAuthors(base);
   assert.equal(all.status, 200);
-  assert.equal(all.body.count, 3);
+  assert.deepEqual(Object.keys(all.raw), ['items'], 'the collection is {items} with no legacy metadata');
+  assert.equal(all.body.items.length, 3);
   assert.deepEqual(
-    all.body.authors.map((author) => `${author.extensionId} ${author.authorNativeId}`),
+    all.body.items.map((author) => `${author.extensionId} ${author.authorNativeId}`),
     ['chat 501', 'fake bob-native', 'fake carol-native'],
     'deterministic extension id then native id order',
   );
 
-  const [chatAuthor, bob, carol] = all.body.authors;
+  const [chatAuthor, bob, carol] = all.body.items;
   assert.ok(chatAuthor !== undefined && bob !== undefined && carol !== undefined);
   const storedBob = await service.repository.findAuthorByNativeId('fake', 'bob-native');
   const storedCarol = await service.repository.findAuthorByNativeId('fake', 'carol-native');
@@ -252,75 +299,96 @@ test('the authors API lists current profiles, filters by extension and survives 
   assert.equal(chatAuthor.authorIdentity, 'chat:501');
   assert.equal(chatAuthor.displayName, 'Dana');
 
-  const fakeOnly = await listAuthors(base, '?extension=fake');
+  // One author resource is read directly by its server-issued resource id.
+  const itemResponse = await fetch(
+    `${base}/admin/api/authors/${encodeURIComponent(bob.id)}`,
+    { headers: authHeaders() },
+  );
+  assert.equal(itemResponse.status, 200);
+  assert.deepEqual(await itemResponse.json(), bob);
+
+  const itemUnauthenticated = await fetch(
+    `${base}/admin/api/authors/${encodeURIComponent(bob.id)}`,
+  );
+  assert.equal(itemUnauthenticated.status, 401);
+  assert.deepEqual(await itemUnauthenticated.json(), {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
+
+  for (const unknownId of ['no-such-author', 'bob-native', encodeURIComponent('fake:bob')]) {
+    const missing = await fetch(`${base}/admin/api/authors/${unknownId}`, {
+      headers: authHeaders(),
+    });
+    assert.equal(missing.status, 404, unknownId);
+    assert.deepEqual(await missing.json(), {
+      statusCode: 404,
+      error: 'Not Found',
+      message: `no such author: ${decodeURIComponent(unknownId)}`,
+    });
+  }
+
+  const fakeOnly = await listAuthors(base, '?extensionId=fake');
   assert.equal(fakeOnly.status, 200);
-  assert.equal(fakeOnly.body.count, 2);
+  assert.deepEqual(Object.keys(fakeOnly.raw), ['items']);
+  assert.equal(fakeOnly.body.items.length, 2);
   assert.deepEqual(
-    fakeOnly.body.authors.map((author) => author.authorNativeId),
+    fakeOnly.body.items.map((author) => author.authorNativeId),
     ['bob-native', 'carol-native'],
   );
-  const chatOnly = await listAuthors(base, '?extension=chat');
+  const chatOnly = await listAuthors(base, '?extensionId=chat');
   assert.equal(chatOnly.status, 200);
   assert.deepEqual(
-    chatOnly.body.authors.map((author) => author.authorIdentity),
+    chatOnly.body.items.map((author) => author.authorIdentity),
     ['chat:501'],
   );
-  const none = await listAuthors(base, '?extension=missing');
-  assert.deepEqual(none.body, { count: 0, authors: [] });
+  const none = await listAuthors(base, '?extensionId=missing');
+  assert.deepEqual(none.body, { items: [] });
 
-  // The extensionId alias stays equivalent, both names trim surrounding
-  // whitespace and the first submitted value wins.
-  const aliasFilter = await listAuthors(base, '?extensionId=chat');
-  assert.equal(aliasFilter.status, 200);
-  assert.equal(aliasFilter.body.count, 1);
+  // The old `extension` query alias is gone: it no longer filters (and is not
+  // rejected as a validation error either).
+  const oldAliasIgnored = await listAuthors(base, '?extension=chat');
+  assert.equal(oldAliasIgnored.status, 200);
+  assert.equal(oldAliasIgnored.body.items.length, 3);
+  const oldAliasWithNew = await listAuthors(base, '?extension=chat&extensionId=fake');
+  assert.equal(oldAliasWithNew.status, 200);
   assert.deepEqual(
-    aliasFilter.body.authors.map((author) => author.authorIdentity),
-    ['chat:501'],
+    oldAliasWithNew.body.items.map((author) => author.extensionId),
+    ['fake', 'fake'],
   );
-  const trimmedExtension = await listAuthors(base, '?extension=%20fake%20');
+  const blankOldAlias = await listAuthors(base, '?extension=');
+  assert.equal(blankOldAlias.status, 200);
+  assert.equal(blankOldAlias.body.items.length, 3);
+
+  // The extensionId filter trims surrounding whitespace and the first
+  // submitted value wins.
+  const trimmedExtension = await listAuthors(base, '?extensionId=%20fake%20');
   assert.equal(trimmedExtension.status, 200);
-  assert.equal(trimmedExtension.body.count, 2);
+  assert.equal(trimmedExtension.body.items.length, 2);
   assert.deepEqual(
-    trimmedExtension.body.authors.map((author) => author.extensionId),
+    trimmedExtension.body.items.map((author) => author.extensionId),
     ['fake', 'fake'],
   );
-  const trimmedAlias = await listAuthors(base, '?extensionId=%20chat%20');
-  assert.equal(trimmedAlias.status, 200);
-  assert.deepEqual(
-    trimmedAlias.body.authors.map((author) => author.authorIdentity),
-    ['chat:501'],
-  );
-  const extensionWins = await listAuthors(base, '?extension=chat&extensionId=fake');
-  assert.equal(extensionWins.status, 200);
-  assert.deepEqual(
-    extensionWins.body.authors.map((author) => author.authorIdentity),
-    ['chat:501'],
-  );
-  const repeated = await listAuthors(base, '?extension=fake&extension=chat');
+  const repeated = await listAuthors(base, '?extensionId=fake&extensionId=chat');
   assert.equal(repeated.status, 200);
-  assert.equal(repeated.body.count, 2);
+  assert.equal(repeated.body.items.length, 2);
   assert.deepEqual(
-    repeated.body.authors.map((author) => author.extensionId),
+    repeated.body.items.map((author) => author.extensionId),
     ['fake', 'fake'],
   );
-  for (const query of [
-    '?extension=',
-    '?extension=%20%20',
-    '?extensionId=',
-    '?extensionId=%20',
-    '?extension=&extensionId=fake',
-  ]) {
+  for (const query of ['?extensionId=', '?extensionId=%20', '?extensionId=%20%20']) {
     const blank = await fetch(`${base}/admin/api/authors${query}`, { headers: authHeaders() });
     assert.equal(blank.status, 400, query);
     assert.deepEqual(await blank.json(), {
       statusCode: 400,
       error: 'Bad Request',
-      message: 'extension must be a non-empty string',
+      message: 'extensionId must be a non-empty string',
     });
   }
 
-  // A later observation replaces the current profile values; the listing
-  // exposes only those current values, never the old name or handle.
+  // A later observation replaces the current profile values; both the listing
+  // and the item expose only those current values, never the old name/handle.
   fake.setItems([
     item({
       id: 'reply-1',
@@ -344,8 +412,8 @@ test('the authors API lists current profiles, filters by extension and survives 
     }),
   ]);
   await service.pipeline.recordPoll(fakeAccount.id);
-  const afterRename = await listAuthors(base, '?extension=fake');
-  const renamedBob = afterRename.body.authors[0];
+  const afterRename = await listAuthors(base, '?extensionId=fake');
+  const renamedBob = afterRename.body.items[0];
   assert.ok(renamedBob !== undefined);
   assert.equal(renamedBob.displayName, 'Bobby');
   assert.equal(renamedBob.handle, '@bobby@fake.example');
@@ -355,6 +423,13 @@ test('the authors API lists current profiles, filters by extension and survives 
   assert.equal(renamedJson.includes('Bob B.'), false);
   assert.equal(renamedJson.includes('@bob@fake.example'), false);
   assert.equal('aliases' in renamedBob, false);
+
+  const renamedItem = await fetch(
+    `${base}/admin/api/authors/${encodeURIComponent(renamedBob.id)}`,
+    { headers: authHeaders() },
+  );
+  assert.equal(renamedItem.status, 200);
+  assert.deepEqual(await renamedItem.json(), renamedBob);
 
   // Tombstone every source page of every author: the records are retained.
   fake.setItems([]);
@@ -375,18 +450,15 @@ test('the authors API lists current profiles, filters by extension and survives 
   }
   const afterTombstones = await listAuthors(base);
   assert.equal(afterTombstones.status, 200);
-  assert.equal(afterTombstones.body.count, 3);
+  assert.equal(afterTombstones.body.items.length, 3);
   assert.deepEqual(
-    afterTombstones.body.authors.map((author) => author.authorIdentity),
+    afterTombstones.body.items.map((author) => author.authorIdentity),
     ['chat:501', 'fake:bob', 'fake:carol'],
   );
-
-  // No new web admin view exists on any existing page.
-  for (const path of ['/admin', '/admin/interactions', '/admin/mappings', '/admin/own-sites']) {
-    const response = await fetch(`${base}${path}`, { headers: authHeaders() });
-    assert.equal(response.status, 200, path);
-    const html = await response.text();
-    assert.equal(html.includes('api/authors'), false, path);
-    assert.equal(html.includes('/admin/authors'), false, path);
-  }
+  const retainedItem = await fetch(
+    `${base}/admin/api/authors/${encodeURIComponent(bob.id)}`,
+    { headers: authHeaders() },
+  );
+  assert.equal(retainedItem.status, 200);
+  assert.equal(((await retainedItem.json()) as AuthorJson).authorIdentity, 'fake:bob');
 });
