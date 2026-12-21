@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 
 import { registerAccountsRoutes } from './accounts.ts';
+import { registerBlocklistRoutes } from './blocklist.ts';
 import type { AdminRouteContext } from './context.ts';
 import { registerExtensionsRoutes } from './extensions.ts';
 import { registerHealthRoutes } from './health.ts';
@@ -24,5 +25,6 @@ export function registerProtectedAdminRoutes(
   registerOwnSitesRoutes(plugin, context);
   registerHealthRoutes(plugin, context);
   registerExtensionsRoutes(plugin, context);
+  registerBlocklistRoutes(plugin, context);
   registerMappingsRoutes(plugin, context);
 }

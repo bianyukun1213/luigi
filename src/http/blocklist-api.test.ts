@@ -262,17 +262,23 @@ test('the admin blocklist API manages extension-wide entries for a supporting ex
     const scope = `${extensionId}:*`;
     const rejectedAdd = await post(base, { scope, authorIdentity: 'user:1' });
     assert.equal(rejectedAdd.status, 400, `add ${scope}`);
-    assert.match(String(rejectedAdd.body.error), /extension-wide/i);
-    assert.ok(String(rejectedAdd.body.error).includes(scope), `error names ${scope}`);
+    assert.equal(rejectedAdd.body.statusCode, 400);
+    assert.equal(rejectedAdd.body.error, 'Bad Request');
+    assert.match(String(rejectedAdd.body.message), /extension-wide/i);
+    assert.ok(String(rejectedAdd.body.message).includes(scope), `error names ${scope}`);
     const rejectedFilter = await list(
       base,
       `?${new URLSearchParams({ scope }).toString()}`,
     );
     assert.equal(rejectedFilter.status, 400, `filter ${scope}`);
-    assert.match(String(rejectedFilter.body.error), /extension-wide/i);
+    assert.equal(rejectedFilter.body.statusCode, 400);
+    assert.equal(rejectedFilter.body.error, 'Bad Request');
+    assert.match(String(rejectedFilter.body.message), /extension-wide/i);
     const rejectedRemove = await remove(base, scope, 'user:1');
     assert.equal(rejectedRemove.status, 400, `remove ${scope}`);
-    assert.match(String(rejectedRemove.body.error), /extension-wide/i);
+    assert.equal(rejectedRemove.body.statusCode, 400);
+    assert.equal(rejectedRemove.body.error, 'Bad Request');
+    assert.match(String(rejectedRemove.body.message), /extension-wide/i);
   }
   assert.equal((await list(base)).body.count, countBeforeRejections);
   assert.equal(
@@ -294,20 +300,32 @@ test('the blocklist API is guarded by the existing admin authentication', async 
 
   const unauthenticatedList = await fetch(`${base}/admin/api/blocklist`);
   assert.equal(unauthenticatedList.status, 401);
-  assert.deepEqual(await unauthenticatedList.json(), { error: 'unauthorized' });
+  assert.deepEqual(await unauthenticatedList.json(), {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
   const unauthenticatedAdd = await fetch(`${base}/admin/api/blocklist`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: valid,
   });
   assert.equal(unauthenticatedAdd.status, 401);
-  assert.deepEqual(await unauthenticatedAdd.json(), { error: 'unauthorized' });
+  assert.deepEqual(await unauthenticatedAdd.json(), {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
   const unauthenticatedRemove = await fetch(
     `${base}/admin/api/blocklist?${new URLSearchParams({ scope: 'chat:channel:-1001111', authorIdentity: 'chat:520334623' }).toString()}`,
     { method: 'DELETE' },
   );
   assert.equal(unauthenticatedRemove.status, 401);
-  assert.deepEqual(await unauthenticatedRemove.json(), { error: 'unauthorized' });
+  assert.deepEqual(await unauthenticatedRemove.json(), {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
 
   const wrongToken = await fetch(`${base}/admin/api/blocklist`, {
     headers: { authorization: 'Bearer not-the-token' },
@@ -338,11 +356,17 @@ test('invalid blocklist input is rejected with a 400 naming the problem and stor
 
   const malformedJson = await post(base, '{ nope');
   assert.equal(malformedJson.status, 400);
-  assert.match(malformedJson.body.error, /JSON/i);
+  assert.equal(malformedJson.body.statusCode, 400);
+  assert.equal(malformedJson.body.error, 'Bad Request');
+  assert.match(String(malformedJson.body.message), /JSON/i);
 
   const notAnObject = await post(base, '[1,2,3]');
   assert.equal(notAnObject.status, 400);
-  assert.match(notAnObject.body.error, /JSON object/i);
+  assert.equal(notAnObject.body.statusCode, 400);
+  assert.equal(notAnObject.body.code, 'FST_ERR_VALIDATION');
+  assert.equal(notAnObject.body.error, 'Bad Request');
+  assert.match(String(notAnObject.body.message), /object/i);
+  assert.ok(Array.isArray(notAnObject.body.validation) && notAnObject.body.validation.length > 0);
 
   const cases: { payload: unknown; pattern: RegExp }[] = [
     { payload: { authorIdentity: 'chat:520334623' }, pattern: /scope/ },
@@ -367,8 +391,10 @@ test('invalid blocklist input is rejected with a 400 naming the problem and stor
   for (const { payload, pattern } of cases) {
     const response = await post(base, payload);
     assert.equal(response.status, 400, JSON.stringify(payload));
+    assert.equal(response.body.statusCode, 400, JSON.stringify(payload));
+    assert.equal(response.body.error, 'Bad Request', JSON.stringify(payload));
     assert.match(
-      String(response.body.error),
+      String(response.body.message),
       pattern,
       `error names the problem for ${JSON.stringify(payload)}`,
     );
@@ -379,15 +405,29 @@ test('invalid blocklist input is rejected with a 400 naming the problem and stor
     headers: authHeaders(),
   });
   assert.equal(badFilter.status, 400);
-  assert.match(String(((await badFilter.json()) as { error: string }).error), /scope/);
+  const badFilterBody = (await badFilter.json()) as {
+    statusCode: number;
+    error: string;
+    message: string;
+  };
+  assert.equal(badFilterBody.statusCode, 400);
+  assert.equal(badFilterBody.error, 'Bad Request');
+  assert.match(String(badFilterBody.message), /scope/);
 
   const missingDeleteFields = await fetch(`${base}/admin/api/blocklist`, {
     method: 'DELETE',
     headers: authHeaders(),
   });
   assert.equal(missingDeleteFields.status, 400);
+  const missingDeleteBody = (await missingDeleteFields.json()) as {
+    statusCode: number;
+    error: string;
+    message: string;
+  };
+  assert.equal(missingDeleteBody.statusCode, 400);
+  assert.equal(missingDeleteBody.error, 'Bad Request');
   assert.match(
-    String(((await missingDeleteFields.json()) as { error: string }).error),
+    String(missingDeleteBody.message),
     /scope|authorIdentity/,
   );
   const blankDeleteAuthor = await fetch(
@@ -395,20 +435,35 @@ test('invalid blocklist input is rejected with a 400 naming the problem and stor
     { method: 'DELETE', headers: authHeaders() },
   );
   assert.equal(blankDeleteAuthor.status, 400);
-  assert.match(String(((await blankDeleteAuthor.json()) as { error: string }).error), /authorIdentity/);
+  const blankDeleteBody = (await blankDeleteAuthor.json()) as {
+    statusCode: number;
+    error: string;
+    message: string;
+  };
+  assert.equal(blankDeleteBody.statusCode, 400);
+  assert.equal(blankDeleteBody.error, 'Bad Request');
+  assert.match(String(blankDeleteBody.message), /authorIdentity/);
 
-  // Unsupported methods keep the existing 405 JSON behaviour.
+  // Unsupported methods are Fastify route misses: standard 404 JSON, no Allow.
   for (const method of ['PUT', 'PATCH']) {
     const response = await fetch(`${base}/admin/api/blocklist`, {
       method,
       headers: authHeaders(),
     });
-    assert.equal(response.status, 405, method);
-    assert.deepEqual(await response.json(), { error: 'method not allowed' });
-    assert.match(response.headers.get('allow') ?? '', /GET/);
-    assert.match(response.headers.get('allow') ?? '', /POST/);
-    assert.match(response.headers.get('allow') ?? '', /DELETE/);
+    assert.equal(response.status, 404, method);
+    assert.equal(response.headers.get('allow'), null, `${method} has no Allow header`);
+    const miss = (await response.json()) as {
+      statusCode: number;
+      error: string;
+      message: string;
+    };
+    assert.equal(miss.statusCode, 404);
+    assert.equal(miss.error, 'Not Found');
+    assert.match(miss.message, /not found/i);
   }
+  const unauthenticatedPut = await fetch(`${base}/admin/api/blocklist`, { method: 'PUT' });
+  assert.equal(unauthenticatedPut.status, 404, 'an unsupported method is a route miss before auth');
+  assert.equal(unauthenticatedPut.headers.get('allow'), null);
 
   assert.equal(
     (await service.repository.listBlocklistEntries()).length,
@@ -553,4 +608,116 @@ test('a block written through the API suppresses the very next poll without rest
   assert.equal(afterRestart.suppressed, 1);
   assert.equal(afterRestart.created, 0);
   assert.equal(second.transport.requests.length, 0);
+});
+
+test('the running blocklist API keeps the first repeated query value, strict JSON string types and ignored extra fields', async (t) => {
+  const { service, base } = await runningBlocklistService(t).start();
+  await post(base, { scope: 'chat:channel:-1001111', authorIdentity: 'chat:520334623' });
+  await post(base, { scope: 'chat:channel:-1002222', authorIdentity: 'chat:520334623' });
+
+  const repeatedFilter = new URLSearchParams();
+  repeatedFilter.append('scope', 'chat:channel:-1001111');
+  repeatedFilter.append('scope', 'chat:channel:-1002222');
+  const filtered = await fetch(`${base}/admin/api/blocklist?${repeatedFilter.toString()}`, {
+    headers: authHeaders(),
+  });
+  assert.equal(filtered.status, 200);
+  assert.deepEqual(await filtered.json(), {
+    count: 1,
+    entries: [
+      {
+        scope: 'chat:channel:-1001111',
+        extensionId: 'chat',
+        channelKey: 'channel:-1001111',
+        authorIdentity: 'chat:520334623',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const repeatedDelete = new URLSearchParams();
+  repeatedDelete.append('scope', 'chat:channel:-1001111');
+  repeatedDelete.append('scope', 'chat:channel:-1002222');
+  repeatedDelete.append('authorIdentity', 'chat:520334623');
+  repeatedDelete.append('authorIdentity', 'chat:ignored');
+  const removed = await fetch(`${base}/admin/api/blocklist?${repeatedDelete.toString()}`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  assert.equal(removed.status, 200);
+  assert.deepEqual(await removed.json(), { removed: true });
+  assert.deepEqual(
+    (await list(base)).body.entries.map((entry: EntryJson) => entry.scope),
+    ['chat:channel:-1002222'],
+    'only the first repeated scope and identity were removed',
+  );
+
+  const rawAdd = async (payload: unknown): Promise<{ status: number; body: any }> => {
+    const response = await fetch(`${base}/admin/api/blocklist`, {
+      method: 'POST',
+      headers: authHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+
+  for (const payload of [
+    { scope: 42, authorIdentity: 'chat:x' },
+    { scope: 'chat:channel:-1003333', authorIdentity: true },
+    { scope: null, authorIdentity: 'chat:x' },
+    { scope: ['chat:channel:-1003333'], authorIdentity: 'chat:x' },
+    { authorIdentity: 'chat:x' },
+    { scope: 'chat:channel:-1003333' },
+    { scope: 'chat:channel:-1003333', authorIdentity: 7 },
+  ]) {
+    const rejected = await rawAdd(payload);
+    assert.equal(rejected.status, 400, JSON.stringify(payload));
+    assert.equal(rejected.body.statusCode, 400);
+    assert.equal(rejected.body.code, 'FST_ERR_VALIDATION');
+    assert.equal(rejected.body.error, 'Bad Request');
+    assert.ok(Array.isArray(rejected.body.validation) && rejected.body.validation.length > 0);
+  }
+  assert.equal(
+    (await service.repository.listBlocklistEntries()).length,
+    1,
+    'no coerced or malformed payload stored an entry',
+  );
+
+  const withExtra = await rawAdd({
+    scope: 'chat:channel:-1003333',
+    authorIdentity: 'chat:520334624',
+    ignored: { nested: true },
+  });
+  assert.equal(withExtra.status, 200);
+  assert.deepEqual(withExtra.body, {
+    entry: {
+      scope: 'chat:channel:-1003333',
+      extensionId: 'chat',
+      channelKey: 'channel:-1003333',
+      authorIdentity: 'chat:520334624',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    },
+  });
+
+  // Blank strings pass JSON schema types and are rejected by Luigi's application validation.
+  const blankAuthor = await rawAdd({
+    scope: 'chat:channel:-1003333',
+    authorIdentity: '   ',
+  });
+  assert.equal(blankAuthor.status, 400);
+  assert.deepEqual(blankAuthor.body, {
+    statusCode: 400,
+    error: 'Bad Request',
+    message: 'authorIdentity is required and must be a non-empty string',
+  });
+  const unknownExtension = await rawAdd({
+    scope: 'unknown:channel:-1003333',
+    authorIdentity: 'chat:520334624',
+  });
+  assert.equal(unknownExtension.status, 400);
+  assert.deepEqual(unknownExtension.body, {
+    statusCode: 400,
+    error: 'Bad Request',
+    message: 'no extension registered: unknown',
+  });
 });

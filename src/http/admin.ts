@@ -9,7 +9,11 @@ import type {
   AuthorRefreshSummary,
   AuthorRefreshTrigger,
 } from '../core/author-refresh.ts';
-import type { AddBlocklistEntryOptions, BlocklistEntry } from '../core/blocklist.ts';
+import type {
+  AddBlocklistEntryOptions,
+  BlocklistEntry,
+  BlocklistEntryInput,
+} from '../core/blocklist.ts';
 import { BlocklistValidationError, formatChannelScope } from '../core/blocklist.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
@@ -19,6 +23,7 @@ import { TargetNotResendableError } from '../core/pipeline.ts';
 import { parseMappingImportDocument } from '../core/syndication-mappings.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
+  AddBlocklistEntryResult,
   AuthorRecord,
   DeliveryState,
   DiscoveryStateRecord,
@@ -32,7 +37,6 @@ import type { TaskDescriptor } from '../scheduling/task-registry.ts';
 import { TaskRegistry, taskJson, taskView, taskViews } from '../scheduling/task-registry.ts';
 import {
   interactionPath,
-  renderBlocklistPage,
   renderInteractionPage,
   renderInteractionsPage,
   renderTasksPage,
@@ -41,13 +45,13 @@ import type {
   AdminAccountView,
   AdminExaminedView,
   AdminInteractionView,
-  BlocklistNotice,
   BlocklistViewState,
   InteractionScope,
 } from './admin-views.ts';
 import { AdminAuthenticator } from './admin/auth.ts';
 import { AdminHttpError } from './admin/errors.ts';
 import type {
+  AdminBlocklistPageView,
   AdminExtensionView,
   AdminOAuthCallbackOutcome,
   AdminOAuthCallbackQuery,
@@ -278,68 +282,6 @@ export class AdminSurface {
       return;
     }
 
-    if (pathname === '/admin/blocklist') {
-      if (method === 'GET' || method === 'HEAD') {
-        const rawScope = url.searchParams.has('scope')
-          ? (url.searchParams.get('scope') ?? '')
-          : undefined;
-        const notice = blocklistNotice(url.searchParams.get('notice'));
-        await this.#sendBlocklistPage(response, method, 200, {
-          ...(rawScope === undefined ? {} : { filter: rawScope }),
-          ...(notice === undefined ? {} : { notice }),
-        });
-        return;
-      }
-      if (method === 'POST') {
-        const form = await readFormBody(request);
-        const scope = form.get('scope') ?? '';
-        const authorIdentity = form.get('authorIdentity') ?? '';
-        const filter = form.get('filter');
-        try {
-          const result = await this.#pipeline.blocklist.addWithResult(
-            { scope, authorIdentity },
-            this.#blocklistAddOptions(),
-          );
-          sendRedirect303(
-            response,
-            `${this.#adminRoot}/blocklist?notice=${result.created ? 'added' : 'exists'}`,
-          );
-        } catch (error) {
-          if (!(error instanceof BlocklistValidationError)) throw error;
-          await this.#sendBlocklistPage(response, method, 400, {
-            error: error.message,
-            submittedScope: scope,
-            submittedAuthorIdentity: authorIdentity,
-            ...(filter === null ? {} : { filter }),
-          });
-        }
-        return;
-      }
-      methodNotAllowed(response, method, 'GET, HEAD, POST');
-      return;
-    }
-
-    if (pathname === '/admin/blocklist/remove') {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const form = await readFormBody(request);
-      const scope = form.get('scope') ?? '';
-      const authorIdentity = form.get('authorIdentity') ?? '';
-      try {
-        const removed = await this.#pipeline.blocklist.remove({ scope, authorIdentity });
-        sendRedirect303(
-          response,
-          `${this.#adminRoot}/blocklist?notice=${removed ? 'removed' : 'absent'}`,
-        );
-      } catch (error) {
-        if (!(error instanceof BlocklistValidationError)) throw error;
-        await this.#sendBlocklistPage(response, method, 400, { error: error.message });
-      }
-      return;
-    }
-
     const interactionRoute = /^\/admin\/interactions\/([^/]+)$/.exec(pathname);
     if (interactionRoute !== null) {
       if (method !== 'GET' && method !== 'HEAD') {
@@ -388,41 +330,6 @@ export class AdminSurface {
           : interactionPath(interaction.id, this.#adminRoot);
       response.writeHead(303, { location, 'content-length': '0' });
       response.end();
-      return;
-    }
-
-    if (pathname === '/admin/api/blocklist') {
-      if (method === 'GET' || method === 'HEAD') {
-        const scope = url.searchParams.has('scope')
-          ? (url.searchParams.get('scope') ?? '')
-          : undefined;
-        const entries = await mapBlocklistValidation(() => this.#pipeline.blocklist.list(scope));
-        sendJson(response, method, 200, {
-          count: entries.length,
-          entries: entries.map(blocklistEntryJson),
-        });
-        return;
-      }
-      if (method === 'POST') {
-        const body = await readJsonBody(request);
-        const scope = requireString(body, 'scope');
-        const authorIdentity = requireString(body, 'authorIdentity');
-        const entry = await mapBlocklistValidation(() =>
-          this.#pipeline.blocklist.add({ scope, authorIdentity }, this.#blocklistAddOptions()),
-        );
-        sendJson(response, method, 200, { entry: blocklistEntryJson(entry) });
-        return;
-      }
-      if (method === 'DELETE') {
-        const scope = requireQueryString(url, 'scope');
-        const authorIdentity = requireQueryString(url, 'authorIdentity');
-        const removed = await mapBlocklistValidation(() =>
-          this.#pipeline.blocklist.remove({ scope, authorIdentity }),
-        );
-        sendJson(response, method, 200, { removed });
-        return;
-      }
-      methodNotAllowed(response, method, 'GET, HEAD, POST, DELETE');
       return;
     }
 
@@ -549,57 +456,7 @@ export class AdminSurface {
     return descriptor;
   }
 
-  // -- blocklist tab -------------------------------------------------------------
-
-  /**
-   * Render the Blocklist tab, optionally filtered. A malformed filter is a
-   * page error: the GET path answers 400 with the core validation message and
-   * the full unfiltered list. An add that failed validation keeps its
-   * submitted values and the active filter it was posted from.
-   */
-  async #sendBlocklistPage(
-    response: ServerResponse,
-    method: string,
-    status: number,
-    state: BlocklistViewState,
-  ): Promise<void> {
-    const allEntries = await this.#pipeline.blocklist.list();
-    const scopes = [...new Set(allEntries.map((entry) => formatChannelScope(entry.scope)))];
-    let entries = allEntries;
-    let filter = state.filter;
-    let error = state.error;
-    let finalStatus = status;
-    if (state.filter !== undefined) {
-      try {
-        entries = await this.#pipeline.blocklist.list(state.filter);
-      } catch (failure) {
-        if (!(failure instanceof BlocklistValidationError)) throw failure;
-        entries = allEntries;
-        filter = undefined;
-        if (error === undefined) {
-          finalStatus = 400;
-          error = failure.message;
-        }
-      }
-    }
-    const viewState: BlocklistViewState = {
-      ...(filter === undefined ? {} : { filter }),
-      ...(state.notice === undefined ? {} : { notice: state.notice }),
-      ...(error === undefined ? {} : { error }),
-      ...(state.submittedScope === undefined ? {} : { submittedScope: state.submittedScope }),
-      ...(state.submittedAuthorIdentity === undefined
-        ? {}
-        : { submittedAuthorIdentity: state.submittedAuthorIdentity }),
-    };
-    sendHtml(
-      response,
-      method,
-      finalStatus,
-      renderBlocklistPage(entries, scopes, viewState, this.#adminRoot),
-    );
-  }
-
-  /** The shared registered-extension rule for both the JSON API and the form. */
+  /** The shared registered-extension rule for every blocklist add edge. */
   #blocklistAddOptions(): AddBlocklistEntryOptions {
     return {
       validateScope: (parsed) => {
@@ -835,6 +692,63 @@ export class AdminSurface {
     });
   }
 
+  /** The stored blocklist entries in repository order, optionally for one channel scope. */
+  async listBlocklistEntries(scope?: string): Promise<BlocklistEntry[]> {
+    return await this.#pipeline.blocklist.list(scope);
+  }
+
+  /** Add one entry through the shared blocklist service and registered-extension rule. */
+  async addBlocklistEntry(input: BlocklistEntryInput): Promise<AddBlocklistEntryResult> {
+    return await this.#pipeline.blocklist.addWithResult(input, this.#blocklistAddOptions());
+  }
+
+  /** Remove one entry through the shared blocklist service; whether a row was removed. */
+  async removeBlocklistEntry(input: BlocklistEntryInput): Promise<boolean> {
+    return await this.#pipeline.blocklist.remove(input);
+  }
+
+  /**
+   * Resolve one Blocklist page render. The page lists every stored entry and
+   * distinct stored scope as filter choices; a valid scope filter narrows the
+   * rows, while an invalid filter is a page error with status 400 and the full
+   * unfiltered list. An add that failed validation keeps its submitted values
+   * and the active filter it was posted from.
+   */
+  async blocklistPage(
+    state: BlocklistViewState,
+    status = 200,
+  ): Promise<AdminBlocklistPageView> {
+    const allEntries = await this.#pipeline.blocklist.list();
+    const scopes = [...new Set(allEntries.map((entry) => formatChannelScope(entry.scope)))];
+    let entries = allEntries;
+    let filter = state.filter;
+    let error = state.error;
+    let finalStatus = status;
+    if (state.filter !== undefined) {
+      try {
+        entries = await this.#pipeline.blocklist.list(state.filter);
+      } catch (failure) {
+        if (!(failure instanceof BlocklistValidationError)) throw failure;
+        entries = allEntries;
+        filter = undefined;
+        if (error === undefined) {
+          finalStatus = 400;
+          error = failure.message;
+        }
+      }
+    }
+    const viewState: BlocklistViewState = {
+      ...(filter === undefined ? {} : { filter }),
+      ...(state.notice === undefined ? {} : { notice: state.notice }),
+      ...(error === undefined ? {} : { error }),
+      ...(state.submittedScope === undefined ? {} : { submittedScope: state.submittedScope }),
+      ...(state.submittedAuthorIdentity === undefined
+        ? {}
+        : { submittedAuthorIdentity: state.submittedAuthorIdentity }),
+    };
+    return { status: finalStatus, entries, scopes, state: viewState };
+  }
+
   /** Every stored syndication mapping, as the mappings page and list API expose it. */
   async listSyndicationMappings(): Promise<SyndicationMappingRecord[]> {
     return this.#repository.listSyndicationMappings();
@@ -1065,55 +979,6 @@ async function readFormBody(request: IncomingMessage): Promise<URLSearchParams> 
   return new URLSearchParams(await readBodyText(request));
 }
 
-/** Map a redirect's notice query value to one of the fixed confirmation codes. */
-function blocklistNotice(value: string | null): BlocklistNotice | undefined {
-  switch (value) {
-    case 'added':
-    case 'exists':
-    case 'removed':
-    case 'absent':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function requireQueryString(url: URL, name: string): string {
-  const value = url.searchParams.get(name);
-  if (value === null || value.trim() === '') {
-    throw new AdminHttpError(400, `${name} is required and must be a non-empty string`);
-  }
-  return value;
-}
-
-/** Map the core blocklist's invalid-input error to the admin API's 400 response. */
-async function mapBlocklistValidation<T>(operation: () => Promise<T>): Promise<T> {
-  try {
-    return await operation();
-  } catch (error) {
-    if (error instanceof BlocklistValidationError) {
-      throw new AdminHttpError(400, error.message);
-    }
-    throw error;
-  }
-}
-
-function blocklistEntryJson(entry: BlocklistEntry): {
-  scope: string;
-  extensionId: string;
-  channelKey: string;
-  authorIdentity: string;
-  createdAt: string;
-} {
-  return {
-    scope: formatChannelScope(entry.scope),
-    extensionId: entry.scope.extensionId,
-    channelKey: entry.scope.channelKey,
-    authorIdentity: entry.authorIdentity,
-    createdAt: entry.createdAt.toISOString(),
-  };
-}
-
 function authorJson(author: AuthorRecord): AdminAuthorView {
   return {
     id: author.id,
@@ -1185,13 +1050,7 @@ function isLegacyAdminPath(pathname: string): boolean {
   if (
     [
       '/admin/interactions',
-      '/admin/mappings',
       '/admin/tasks',
-      '/admin/blocklist',
-      '/admin/blocklist/remove',
-      '/admin/api/mappings/import',
-      '/admin/api/blocklist',
-      '/admin/api/mappings',
       '/admin/api/tasks',
       '/admin/api/authors',
       '/admin/api/authors/refresh',

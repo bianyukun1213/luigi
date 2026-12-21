@@ -181,6 +181,18 @@ test('one temporary raw fallback hands administration requests to the old handle
     async completeOAuthCallback() {
       throw new Error('unexpected callback in the route-surface stub');
     },
+    async listBlocklistEntries() {
+      return [];
+    },
+    async addBlocklistEntry() {
+      throw new Error('the legacy fallback test never reaches the blocklist add operation');
+    },
+    async removeBlocklistEntry() {
+      return false;
+    },
+    async blocklistPage() {
+      return { status: 200, entries: [], scopes: [], state: {} };
+    },
     async listSyndicationMappings() {
       return [];
     },
@@ -224,12 +236,12 @@ test('one temporary raw fallback hands administration requests to the old handle
 
   const form = await app.inject({
     method: 'POST',
-    url: '/admin/blocklist',
+    url: '/admin/tasks/poll/run',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     payload: 'scope=global&authorIdentity=%40bob',
   });
   assert.equal(form.statusCode, 200);
-  assert.equal(form.body, 'POST /admin/blocklist scope=global&authorIdentity=%40bob');
+  assert.equal(form.body, 'POST /admin/tasks/poll/run scope=global&authorIdentity=%40bob');
 
   const malformedAdminPath = await app.inject({ method: 'GET', url: '/admin/%E0%A4%A' });
   assert.equal(malformedAdminPath.statusCode, 400, 'a malformed URL is a framework error for other paths');

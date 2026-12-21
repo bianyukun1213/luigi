@@ -104,6 +104,18 @@ function adminStub(adminRoot = ADMIN_ROOT): AdminStub {
     async completeOAuthCallback() {
       throw new Error('unexpected callback in the route-surface stub');
     },
+    async listBlocklistEntries() {
+      return [];
+    },
+    async addBlocklistEntry() {
+      throw new Error('the legacy fallback test never reaches the blocklist add operation');
+    },
+    async removeBlocklistEntry() {
+      return false;
+    },
+    async blocklistPage() {
+      return { status: 200, entries: [], scopes: [], state: {} };
+    },
     async listSyndicationMappings(): Promise<SyndicationMappingRecord[]> {
       return [storedMapping];
     },
@@ -261,7 +273,7 @@ test('registered administration routes run through Fastify while unmatched legac
 
   const legacy = await app.inject({
     method: 'POST',
-    url: '/admin/blocklist',
+    url: '/admin/tasks/poll/run',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     payload: 'scope=global&authorIdentity=%40bob',
   });
