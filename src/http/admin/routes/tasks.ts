@@ -1,18 +1,18 @@
 import type { FastifyInstance } from 'fastify';
 
 import { taskJson, taskView } from '../../../scheduling/task-registry.ts';
-import { renderTasksPage } from '../views/tasks.ts';
+import { AdminHttpError } from '../errors.ts';
+import { renderTasksShell } from '../views/tasks-shell.ts';
 import type { AdminRouteContext } from './context.ts';
-import { firstRequestValue } from './request-values.ts';
 
 /**
- * The scheduled-tasks family (ticket 39): the Tasks page, the JSON task list,
- * the browser `Run now` form and the JSON trigger API.
+ * The scheduled-tasks family (ticket 48): the Tasks Eta shell, the RESTful
+ * task collection and item resources and the runs subresource.
  *
- * The JSON trigger keeps its strict schema: `force` is an optional real
- * boolean, extra fields are ignored, an empty object is an ordinary run and an
- * absent body (no content type) is validated as an empty object too. The form
- * route keeps the HTML checkbox semantics over the first submitted value.
+ * The run body keeps its strict schema: `force` is an optional real boolean,
+ * extra fields are ignored, an empty object is an ordinary run and an absent
+ * body (no content type) is validated as an empty object too. The old HTML
+ * form route and the old `/run` RPC shape are removed without aliases.
  */
 export function registerTasksRoutes(
   plugin: FastifyInstance,
@@ -21,19 +21,28 @@ export function registerTasksRoutes(
   const { admin, adminRoot } = context;
 
   plugin.get('/tasks', async (_request, reply) => {
-    const tasks = await admin.listTaskViews();
-    return reply.type('text/html; charset=utf-8').send(renderTasksPage(tasks, adminRoot));
+    return reply.type('text/html; charset=utf-8').send(renderTasksShell(adminRoot));
   });
 
-  plugin.get('/api/tasks', async () => ({
-    tasks: (await admin.listTaskViews()).map(taskJson),
-  }));
+  plugin.get('/api/tasks', async () => {
+    const tasks = await admin.listTaskViews();
+    return { items: tasks.map(taskJson) };
+  });
+
+  plugin.get<{ Params: { taskId: string } }>('/api/tasks/:taskId', async (request) => {
+    const id = request.params.taskId;
+    const view = (await admin.listTaskViews()).find((task) => task.id === id);
+    if (view === undefined) {
+      throw new AdminHttpError(404, `no such scheduled task: ${id}`);
+    }
+    return taskJson(view);
+  });
 
   plugin.post<{
-    Params: { id: string };
+    Params: { taskId: string };
     Body: { force?: boolean };
   }>(
-    '/api/tasks/:id/run',
+    '/api/tasks/:taskId/runs',
     {
       schema: {
         body: {
@@ -49,29 +58,10 @@ export function registerTasksRoutes(
       },
     },
     async (request, reply) => {
-      const descriptor = admin.triggerTask(request.params.id, {
+      const descriptor = admin.triggerTask(request.params.taskId, {
         force: request.body.force === true,
       });
       return reply.code(202).send({ task: taskJson(await taskView(descriptor)) });
     },
   );
-
-  plugin.post<{
-    Params: { id: string };
-    Body: Record<string, unknown> | undefined;
-  }>('/tasks/:id/run', async (request, reply) => {
-    const force = formForce(firstRequestValue(request.body, 'force'));
-    admin.triggerTask(request.params.id, { force });
-    return reply.redirect(`${adminRoot}/tasks`, 303);
-  });
-}
-
-/**
- * Read a submitted checkbox: absence is ordinary, and the usual "not checked"
- * spellings stay ordinary too. Any checked value (`on`, `true`, `1`, …) forces.
- */
-function formForce(value: string | undefined): boolean {
-  if (value === undefined) return false;
-  const normalized = value.trim().toLowerCase();
-  return !['', 'false', '0', 'off', 'no'].includes(normalized);
 }

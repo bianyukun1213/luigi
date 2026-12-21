@@ -537,6 +537,55 @@ test('a missing observation by an existing author reuses that author and its ord
   assert.equal((await w.repo.findInteractionBySiloItem(w.account.id, 'history-1'))?.authorId, author.id);
 });
 
+test('a missing observation with a partial profile merges additively into the stored author and its live pages', async () => {
+  const transport = new ScriptedTransport();
+  const w = await walkthrough({ transport });
+  const existing = item({
+    id: 'live-profile-1',
+    classified: 'in-reply-to',
+    nativeId: 'partial-profile-author',
+    author: '@partial@fake.example',
+    body: 'Seen live.',
+    links: [link(`${OWN}/post/1`)],
+    profile: {
+      displayName: 'Old Display',
+      handle: '@old_handle',
+      profileUrl: 'https://old.example',
+    },
+  });
+  w.extension.setItems([existing]);
+  await w.pipeline.recordPoll(w.account.id);
+  const author = await w.repo.findAuthorByNativeId('fake', 'partial-profile-author');
+  assert.ok(author !== undefined);
+  const liveInteraction = await w.repo.findInteractionBySiloItem(w.account.id, 'live-profile-1');
+  assert.ok(liveInteraction !== undefined);
+
+  const missing = item({
+    id: 'history-profile-1',
+    classified: 'like-of',
+    nativeId: 'partial-profile-author',
+    author: '@partial@fake.example',
+    body: 'Found in history.',
+    links: [link(`${OWN}/post/2`)],
+    profile: { displayName: 'Imported Display' },
+  });
+  const result = await w.pipeline.importObservedItems(w.account.id, observed([missing]));
+  assert.equal(result.created, 1);
+
+  const updatedAuthor = await w.repo.getAuthor(author.id);
+  assert.equal(updatedAuthor?.displayName, 'Imported Display', 'the supplied value updates the author');
+  assert.equal(updatedAuthor?.handle, '@old_handle', 'the absent handle keeps its stored value');
+  assert.equal(updatedAuthor?.profileUrl, 'https://old.example', 'the absent profile URL keeps its stored value');
+  const updatedLive = await w.repo.getInteraction(liveInteraction.id);
+  assert.equal(updatedLive?.authorDisplayName, 'Imported Display');
+  assert.equal(updatedLive?.authorHandle, '@old_handle');
+  assert.equal(updatedLive?.authorProfileUrl, 'https://old.example');
+  const imported = await w.repo.findInteractionBySiloItem(w.account.id, 'history-profile-1');
+  assert.equal(imported?.authorDisplayName, 'Imported Display');
+  assert.equal(imported?.authorHandle, '@old_handle');
+  assert.equal(imported?.authorProfileUrl, 'https://old.example');
+});
+
 test('a delivery failure on an imported target stays an ordinary failed attempt and a repeat import does not resend it', async () => {
   const transport = new ScriptedTransport(() => failedOutcome(404));
   const w = await walkthrough({ transport });

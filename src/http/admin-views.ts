@@ -28,12 +28,7 @@ export type {
   AdminInteractionView,
   InteractionScope,
 } from './admin/views/interactions.ts';
-export {
-  renderTasksPage,
-  taskRunPath,
-  TASKS_REFRESH_SECONDS,
-} from './admin/views/tasks.ts';
-export type { AdminTaskView } from './admin/views/tasks.ts';
+export { renderTasksShell } from './admin/views/tasks-shell.ts';
 
 /**
  * Public compatibility facade for the server-rendered administration views

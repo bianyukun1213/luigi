@@ -13,13 +13,16 @@ export class FakeDomEvent {
   readonly type: string;
   target: FakeElementNode | null = null;
   defaultPrevented = false;
+  readonly #preventDefaultHandler: (() => void) | undefined;
 
-  constructor(type: string) {
+  constructor(type: string, preventDefaultHandler?: () => void) {
     this.type = type;
+    this.#preventDefaultHandler = preventDefaultHandler;
   }
 
   preventDefault(): void {
     this.defaultPrevented = true;
+    this.#preventDefaultHandler?.();
   }
 }
 
@@ -54,6 +57,8 @@ export class FakeElementNode {
   readonly listeners = new Map<string, Array<(event: FakeDomEvent) => void>>();
   parentNode: FakeElementNode | null = null;
   value: string | undefined;
+  disabled = false;
+  checked = false;
 
   constructor(tagName: string) {
     this.tagName = tagName.toLowerCase();
@@ -129,14 +134,6 @@ export class FakeElementNode {
     if (index !== -1) listeners.splice(index, 1);
   }
 
-  dispatchEvent(event: FakeDomEvent): boolean {
-    event.target = this;
-    for (const listener of [...(this.listeners.get(event.type) ?? [])]) {
-      listener(event);
-    }
-    return !event.defaultPrevented;
-  }
-
   closest(selector: string): FakeElementNode | null {
     let current: FakeElementNode | null = this;
     while (current !== null) {
@@ -163,6 +160,20 @@ export class FakeElementNode {
       }
     }
     return found;
+  }
+
+  dispatchEvent(
+    event: FakeDomEvent | { readonly type: string; preventDefault?: () => void },
+  ): boolean {
+    const dispatched =
+      event instanceof FakeDomEvent
+        ? event
+        : new FakeDomEvent(event.type, event.preventDefault?.bind(event));
+    dispatched.target = this;
+    for (const listener of [...(this.listeners.get(dispatched.type) ?? [])]) {
+      listener(dispatched);
+    }
+    return !dispatched.defaultPrevented;
   }
 }
 

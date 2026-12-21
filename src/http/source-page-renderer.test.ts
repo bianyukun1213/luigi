@@ -200,6 +200,8 @@ test('raw template output is allowlisted to trusted Luigi-owned fragments', () =
   assert.equal(templateFiles.includes('admin/accounts.eta'), false, 'the old data template is removed');
   assert.ok(templateFiles.includes('admin/own-sites-shell.eta'));
   assert.equal(templateFiles.includes('admin/own-sites.eta'), false, 'the old data template is removed');
+  assert.ok(templateFiles.includes('admin/tasks-shell.eta'));
+  assert.equal(templateFiles.includes('admin/tasks.eta'), false, 'the old tasks data template is removed');
   assert.ok(templateFiles.includes('admin/partials/timestamp.eta'));
 
   const allowedRawFragments = new Set(["include('source-page-style')"]);

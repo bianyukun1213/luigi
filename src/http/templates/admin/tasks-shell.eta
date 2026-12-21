@@ -1,0 +1,4 @@
+<% layout('layout') %>
+<h1>Scheduled tasks</h1>
+<p class="intro">The background passes <code>luigi</code> runs in this process. Runtime state — whether a pass is running or queued, when it last started and finished, its last result and error, and the next check — is kept in memory and clears when the service restarts. A next due time comes from persisted work. This page remembers no task data and polls the task resource while any task is running or queued.</p>
+<div id="tasks-root" data-tasks-root></div>

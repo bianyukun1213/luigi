@@ -11,6 +11,25 @@ import { telegramExtension } from './telegram.ts';
 import type { TelegramExtensionOptions } from './telegram.ts';
 import { parseTelegramCommandMessages } from './command-messages.ts';
 
+export {
+  TelegramHistoryBundleError,
+  parseTelegramHistoryBundle,
+  previewTelegramHistoryImport,
+  telegramHistoryAuthorIdentity,
+  telegramHistoryAuthorNativeId,
+  telegramHistoryDialogId,
+  telegramHistoryObservations,
+} from './telegram-history.ts';
+export type {
+  ParsedTelegramHistoryBundle,
+  TelegramHistoryAvatarAvailability,
+  TelegramHistoryAvatarFile,
+  TelegramHistoryBundleIssue,
+  TelegramHistoryImportPreview,
+  TelegramHistoryPlanContext,
+  TelegramHistoryRangeCoverage,
+} from './telegram-history.ts';
+
 /**
  * The extensions a shipped `luigi serve` process knows.
  *
