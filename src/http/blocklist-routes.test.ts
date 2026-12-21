@@ -18,16 +18,17 @@ import {
 } from '../fixtures/html-dom.ts';
 import { CollectingLogger } from '../fixtures/test-doubles.ts';
 import { AdminAuthenticator } from './admin/auth.ts';
+import type { AdminRouteSurface } from './admin/surface.ts';
 import type { BlocklistViewState } from './admin/views/blocklist.ts';
-import type { AdminAppSurface, SourcePageRenderer } from './app.ts';
+import type { SourcePageRenderer } from './app.ts';
 import { buildHttpApp } from './app.ts';
 
 /**
- * Ticket 40: the Blocklist routes registered on the protected Fastify plugin.
- * These focused `inject()` checks pin route-level behavior a running service
- * cannot easily reach: first-value normalization of repeated form and query
- * fields, strict JSON schema types with ignored extra fields, standard error
- * envelopes and the safe logged generic 500.
+ * The Blocklist routes registered on the protected Fastify plugin. These
+ * focused `inject()` checks pin route-level behavior a running service cannot
+ * easily reach: first-value normalization of repeated form and query fields,
+ * strict JSON schema types with ignored extra fields, standard error envelopes
+ * and the safe logged generic 500.
  */
 
 const TOKEN = 'management-secret';
@@ -43,24 +44,23 @@ interface StubCalls {
   readonly add: BlocklistEntryInput[];
   readonly remove: BlocklistEntryInput[];
   readonly pages: { readonly state: BlocklistViewState; readonly status: number | undefined }[];
-  readonly legacy: string[];
 }
 
 interface AdminStub {
-  admin: AdminAppSurface;
+  admin: AdminRouteSurface;
   readonly calls: StubCalls;
   readonly entries: AccountBlocklistEntryRecord[];
   failWith: Error | undefined;
 }
 
 function adminStub(adminRoot = '/admin'): AdminStub {
-  const calls: StubCalls = { list: [], add: [], remove: [], pages: [], legacy: [] };
+  const calls: StubCalls = { list: [], add: [], remove: [], pages: [] };
   const entries: AccountBlocklistEntryRecord[] = [];
   const stub: AdminStub = {
     calls,
     entries,
     failWith: undefined,
-    admin: undefined as unknown as AdminAppSurface,
+    admin: undefined as unknown as AdminRouteSurface,
   };
 
   const validate = (input: BlocklistEntryInput): void => {
@@ -82,7 +82,7 @@ function adminStub(adminRoot = '/admin'): AdminStub {
     }
   };
 
-  const admin: AdminAppSurface = {
+  const admin: AdminRouteSurface = {
     adminRoot,
     ownSites: [],
     auth: new AdminAuthenticator(TOKEN, adminRoot),
@@ -201,10 +201,6 @@ function adminStub(adminRoot = '/admin'): AdminStub {
     async resendTarget() {
       return { kind: 'not-found' as const };
     },
-    async handle(request) {
-      calls.legacy.push(`${request.method ?? ''} ${request.url ?? ''}`);
-      return false;
-    },
   };
   stub.admin = admin;
   return stub;
@@ -281,7 +277,6 @@ test('the Blocklist page, forms and JSON routes are protected Fastify routes und
   }
   const head = await app.inject({ method: 'HEAD', url: '/admin/blocklist' });
   assert.equal(head.statusCode, 401);
-  assert.equal(stub.calls.legacy.length, 0, 'no blocklist request reaches the temporary legacy bridge');
 
   const page = await app.inject({ method: 'GET', url: '/admin/blocklist', headers: bearer() });
   assert.equal(page.statusCode, 200);

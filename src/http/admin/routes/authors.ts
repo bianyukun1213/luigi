@@ -4,7 +4,7 @@ import type { AdminRouteContext } from './context.ts';
 
 /**
  * The Authors JSON family (ticket 37): list recorded authors with the existing
- * extension / legacy extensionId filter fallback, and trigger one manual
+ * `extension` filter or its `extensionId` alias, and trigger one manual
  * author refresh. Request shape validation lives in the JSON schema; trimming,
  * reference interpretation, extension lookup and domain validation stay in
  * the application.
@@ -51,8 +51,8 @@ export function registerAuthorsRoutes(
 }
 
 /**
- * Fastify may represent a repeated query key as an array. The old listing read
- * one value: `extension` when present, otherwise the legacy `extensionId`, with
+ * Fastify may represent a repeated query key as an array. The listing reads
+ * one value: `extension` when present, otherwise the `extensionId` alias, with
  * the first submitted value winning. Absence stays `undefined`; a present empty
  * value stays `''` so the application can reject it as blank.
  */

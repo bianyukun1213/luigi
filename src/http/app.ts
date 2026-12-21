@@ -9,7 +9,6 @@ import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import { normalizeBasePath } from '../core/opaque-id.ts';
 import type { RenderedSourcePage } from '../core/pipeline.ts';
-import type { AdminSurface } from './admin.ts';
 import { AmbiguousAuthorReferenceError } from './admin/errors.ts';
 import { registerAdminRoutes } from './admin/plugin.ts';
 import type { AdminRouteSurface } from './admin/surface.ts';
@@ -18,27 +17,19 @@ import type { AdminRouteSurface } from './admin/surface.ts';
  * The one Fastify application behind the listener (ADR-0034).
  *
  * It owns the shared Cookie and URL-encoded form plugins, the strict Ajv
- * policy, the native body limit, the central error policy and the public
- * source-page routes. Ticket #33 keeps one temporary raw fallback to the old
- * administration surface; later tickets register the administration routes on
- * this same application and remove that bridge.
+ * policy, the native body limit, the central error policy, the public
+ * source-page routes and the administration route plugins.
  */
 
 export interface SourcePageRenderer {
   renderSourcePage(opaqueId: string): Promise<RenderedSourcePage | undefined>;
 }
 
-/** The temporary raw bridge to the legacy administration surface. */
-export type AdminRequestHandler = Pick<AdminSurface, 'handle'>;
-
-/** The administration surface the Fastify routes and the legacy bridge share. */
-export type AdminAppSurface = AdminRouteSurface & AdminRequestHandler;
-
 export interface HttpAppOptions {
   readonly pipeline: SourcePageRenderer;
   readonly logger?: Logger;
-  /** The administration surface: migrated Fastify routes plus the temporary raw bridge. */
-  readonly admin?: AdminAppSurface;
+  /** The administration surface registered on this application. */
+  readonly admin?: AdminRouteSurface;
   /**
    * A public subdirectory such as `/luigi`. Source pages are served at both
    * `<basePath>/i/<opaqueId>` and the internal `/i/<opaqueId>`.
@@ -139,30 +130,11 @@ export function buildHttpApp(options: HttpAppOptions): FastifyInstance {
   }
 
   if (admin !== undefined) {
-    // Ticket #34: the migrated administration families are registered
-    // Fastify routes and run normally through the protected plugin (with
-    // Luigi's token check in onRequest). The temporary raw bridge is now one
-    // explicit not-found fallback: only a request no registered route matched
-    // reaches the legacy handler, through preParsing so it still sees the raw
-    // stream before Fastify parses a body.
+    // The route plugins register the public OAuth callback and every protected
+    // administration family under the configured admin root. Authentication is
+    // an onRequest hook on the protected plugin, so unmatched paths never
+    // reach a handler and stay Fastify's standard 404.
     registerAdminRoutes(app, admin);
-    app.setNotFoundHandler(
-      // Fastify runs every lifecycle hook on the 404 context, including
-      // preParsing; its type declarations list only the validation and
-      // handler hooks on setNotFoundHandler.
-      {
-        preParsing: async (request: FastifyRequest, reply: FastifyReply) => {
-          if (await admin.handle(request.raw, reply.raw, request.cookies)) {
-            reply.hijack();
-          }
-        },
-      } as unknown as {
-        preHandler: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
-      },
-      (request, reply) => {
-        reply.code(404).send(notFoundBody(request.method, request.url));
-      },
-    );
   }
 
   return app;

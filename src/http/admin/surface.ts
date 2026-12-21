@@ -20,8 +20,8 @@ import type {
 
 /**
  * The administration surface the protected Fastify plugin depends on. The
- * concrete `AdminSurface` implements it; later family tickets extend it with
- * the operations their route modules need instead of editing the bridge.
+ * concrete `AdminSurface` implements it; each route family reads the
+ * operations it needs from this contract.
  */
 
 export interface AdminExtensionView {
@@ -91,7 +91,7 @@ export interface AdminRouteSurface {
   listExtensionViews(): AdminExtensionView[];
   /**
    * The recorded authors as the JSON API exposes them. `rawFilter` is the
-   * first submitted `extension` or legacy `extensionId` value, untrimmed; the
+   * first submitted `extension` or alias `extensionId` value, untrimmed; the
    * application trims it and rejects a blank filter with a public 400.
    */
   listAuthorViews(rawFilter?: string): Promise<AdminAuthorView[]>;

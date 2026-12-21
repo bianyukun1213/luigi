@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { CollectingLogger, fields } from '../fixtures/test-doubles.ts';
 import { MappingImportError } from '../core/syndication-mappings.ts';
@@ -19,10 +18,9 @@ import { buildHttpApp } from './app.ts';
 import type { SourcePageRenderer } from './app.ts';
 
 /**
- * Ticket 34: the protected Fastify administration plugin owns login, the
- * accounts and own-sites pages and the read-only JSON routes. The temporary
- * raw legacy bridge is a not-found fallback: it sees only requests no
- * registered Fastify route matched.
+ * The protected Fastify administration plugin owns login, the pages and the
+ * JSON routes, with Luigi's credential check in onRequest and Fastify's native
+ * routing for misses.
  */
 
 const TOKEN = 'management-secret';
@@ -58,13 +56,6 @@ const storedMapping: SyndicationMappingRecord = {
 };
 
 const discoveryRunAt = new Date('2026-01-03T04:05:06.000Z');
-
-interface LegacyCall {
-  readonly method: string;
-  readonly url: string;
-  readonly contentType: string | undefined;
-  readonly body: string;
-}
 
 const interactionRecord: AdminInteractionView['interaction'] = {
   id: 'interaction-1',
@@ -131,10 +122,7 @@ const examinedView: AdminExaminedView = {
 };
 
 interface AdminStub {
-  readonly admin: AdminRouteSurface & {
-    handle(request: IncomingMessage, response: ServerResponse): Promise<boolean>;
-  };
-  readonly legacyCalls: LegacyCall[];
+  readonly admin: AdminRouteSurface;
   readonly interactionScopes: string[];
   readonly interactionIds: string[];
   readonly resendIds: string[];
@@ -145,7 +133,6 @@ function adminStub(
   adminRoot = ADMIN_ROOT,
   resendOutcomes: Readonly<Record<string, AdminResendOutcome>> = {},
 ): AdminStub {
-  const legacyCalls: LegacyCall[] = [];
   const interactionScopes: string[] = [];
   const interactionIds: string[] = [];
   const resendIds: string[] = [];
@@ -195,7 +182,7 @@ function adminStub(
       return [];
     },
     async addBlocklistEntry() {
-      throw new Error('the legacy fallback test never reaches the blocklist add operation');
+      throw new Error('unexpected blocklist add in the route-surface stub');
     },
     async removeBlocklistEntry() {
       return false;
@@ -264,62 +251,16 @@ function adminStub(
     triggerTask(): never {
       throw Object.assign(new Error('no such scheduled task'), { statusCode: 404 });
     },
-    async handle(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
-      const url = request.url ?? '';
-      if (
-        !(
-          url === adminRoot ||
-          url.startsWith(`${adminRoot}/`) ||
-          url.startsWith(`${adminRoot}?`)
-        )
-      ) {
-        return false;
-      }
-      const pathname = url.split('?', 1)[0] ?? '';
-      if (
-        pathname === `${adminRoot}/interactions` ||
-        pathname.startsWith(`${adminRoot}/interactions/`) ||
-        new RegExp(`^${adminRoot}/targets/[^/]+/resend$`).test(pathname)
-      ) {
-        // The real surface declines interaction-family paths so Fastify's
-        // standard 404 answers misses and unsupported methods.
-        return false;
-      }
-      if (
-        pathname === `${adminRoot}/tasks` ||
-        pathname.startsWith(`${adminRoot}/tasks/`) ||
-        pathname === `${adminRoot}/api/tasks` ||
-        pathname.startsWith(`${adminRoot}/api/tasks/`)
-      ) {
-        // Ticket 39 migrated the last family. The real surface declines task
-        // paths as well, so an unsupported method is a plain Fastify 404.
-        return false;
-      }
-      if (url === `${adminRoot}/declined`) return false;
-      let body = '';
-      for await (const chunk of request) {
-        body += typeof chunk === 'string' ? chunk : (chunk as Buffer).toString('utf8');
-      }
-      legacyCalls.push({
-        method: request.method ?? '',
-        url,
-        contentType: request.headers['content-type'],
-        body,
-      });
-      response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
-      response.end('legacy');
-      return true;
-    },
   };
-  return { admin, legacyCalls, interactionScopes, interactionIds, resendIds, importCalls };
+  return { admin, interactionScopes, interactionIds, resendIds, importCalls };
 }
 
 function cookiePair(setCookie: string | undefined): string {
   return (setCookie ?? '').split(';')[0] ?? '';
 }
 
-test('registered administration routes run through Fastify while unmatched legacy requests stay raw on the fallback', async (t) => {
-  const { admin, legacyCalls } = adminStub();
+test('registered administration routes run through the protected Fastify plugin', async (t) => {
+  const { admin } = adminStub();
   const app = buildHttpApp({ pipeline: missingPages, admin, logger: undefined });
   t.after(() => app.close());
 
@@ -340,8 +281,6 @@ test('registered administration routes run through Fastify while unmatched legac
     });
     assert.equal((await app.inject({ url: path, method: 'HEAD' })).statusCode, 401);
   }
-  assert.equal(legacyCalls.length, 0, 'no registered route is offered to the legacy bridge');
-
   const accounts = await app.inject({
     method: 'GET',
     url: '/admin',
@@ -402,52 +341,10 @@ test('registered administration routes run through Fastify while unmatched legac
     accountList.json(),
     JSON.parse(JSON.stringify({ accounts: [account] })) as unknown,
   );
-  assert.equal(legacyCalls.length, 0);
-
-  // The test double still stands in for an installed raw fallback. No real
-  // protected family uses it now; an arbitrary unmatched path exercises the
-  // plumbing, and the registered task paths below stay on Fastify.
-  const legacy = await app.inject({
-    method: 'POST',
-    url: '/admin/api/anything',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    payload: 'scope=global&authorIdentity=%40bob',
-  });
-  assert.equal(legacy.statusCode, 200);
-  assert.equal(legacy.body, 'legacy');
-  assert.equal(legacyCalls.length, 1);
-  assert.equal(legacyCalls[0]?.contentType, 'application/x-www-form-urlencoded');
-  assert.equal(legacyCalls[0]?.body, 'scope=global&authorIdentity=%40bob');
-
-  const malformedLegacyJson = await app.inject({
-    method: 'POST',
-    url: '/admin/api/anything-else',
-    headers: { 'content-type': 'application/json' },
-    payload: '{not json',
-  });
-  assert.equal(malformedLegacyJson.statusCode, 200);
-  assert.equal(legacyCalls.length, 2);
-  assert.equal(legacyCalls[1]?.body, '{not json');
-
-  const declined = await app.inject({ method: 'GET', url: '/admin/declined' });
-  assert.equal(declined.statusCode, 404);
-  assert.deepEqual(declined.json(), {
-    statusCode: 404,
-    error: 'Not Found',
-    message: 'Route GET:/admin/declined not found',
-  });
-  const miss = await app.inject({ method: 'GET', url: '/not-admin/nope' });
-  assert.equal(miss.statusCode, 404);
-  assert.deepEqual(miss.json(), {
-    statusCode: 404,
-    error: 'Not Found',
-    message: 'Route GET:/not-admin/nope not found',
-  });
-  assert.equal(legacyCalls.length, 2, 'declined and non-administration misses are not consumed');
 });
 
 test('the management link sets Luigi cookie attributes and redirects token-free from the admin root', async (t) => {
-  const { admin, legacyCalls } = adminStub();
+  const { admin } = adminStub();
   const app = buildHttpApp({ pipeline: missingPages, admin });
   t.after(() => app.close());
 
@@ -520,11 +417,10 @@ test('the management link sets Luigi cookie attributes and redirects token-free 
   assert.equal(headEntry.headers.location, '/admin');
   assert.equal(headEntry.body, '');
 
-  assert.equal(legacyCalls.length, 0);
 });
 
 test('the mappings page, mapping list and mapping import run through protected Fastify routes', async (t) => {
-  const { admin, legacyCalls, importCalls } = adminStub();
+  const { admin, importCalls } = adminStub();
   const app = buildHttpApp({ pipeline: missingPages, admin });
   t.after(() => app.close());
   const authorization = { authorization: `Bearer ${TOKEN}` };
@@ -675,11 +571,10 @@ test('the mappings page, mapping list and mapping import run through protected F
   });
   assert.equal(importCalls.length, 2, 'the domain parser rejection came from the surface import');
 
-  assert.equal(legacyCalls.length, 0, 'no mapping request is offered to the legacy bridge');
 });
 
 test('a prefixed administration root keeps its paths on the Fastify routes and cookie scope', async (t) => {
-  const { admin, legacyCalls } = adminStub('/luigi/admin');
+  const { admin } = adminStub('/luigi/admin');
   const app = buildHttpApp({ pipeline: missingPages, admin, basePath: '/luigi/' });
   t.after(() => app.close());
 
@@ -775,11 +670,10 @@ test('a prefixed administration root keeps its paths on the Fastify routes and c
     headers: { cookie },
   });
   assert.equal(unprefixedMappingList.statusCode, 404);
-  assert.equal(legacyCalls.length, 0);
 });
 
-test('the interactions list, detail and resend are Fastify routes and never reach the legacy bridge', async (t) => {
-  const { admin, legacyCalls, interactionScopes, interactionIds, resendIds } = adminStub(
+test('the interactions list, detail and resend are protected Fastify routes with standard errors', async (t) => {
+  const { admin, interactionScopes, interactionIds, resendIds } = adminStub(
     ADMIN_ROOT,
     {
       'skipped-target': {
@@ -806,7 +700,6 @@ test('the interactions list, detail and resend are Fastify routes and never reac
   assert.deepEqual(interactionScopes, []);
   assert.deepEqual(interactionIds, []);
   assert.deepEqual(resendIds, []);
-  assert.equal(legacyCalls.length, 0);
 
   const list = await app.inject({ method: 'GET', url: '/admin/interactions', headers: auth });
   assert.equal(list.statusCode, 200);
@@ -816,7 +709,6 @@ test('the interactions list, detail and resend are Fastify routes and never reac
   assert.match(list.body, /data-silo-item-id="examined-1"/);
   assert.match(list.body, /aria-label="Interaction scope"/);
   assert.deepEqual(interactionScopes, ['default']);
-  assert.equal(legacyCalls.length, 0);
 
   await app.inject({ method: 'GET', url: '/admin/interactions?scope=all', headers: auth });
   assert.equal(interactionScopes.at(-1), 'all');
@@ -847,7 +739,6 @@ test('the interactions list, detail and resend are Fastify routes and never reac
   assert.match(detail.body, /data-target-id="target-1"/);
   assert.match(detail.body, /action="\/admin\/targets\/target-1\/resend"/);
   assert.deepEqual(interactionIds, [interactionRecord.id]);
-  assert.equal(legacyCalls.length, 0);
 
   const missingInteraction = await app.inject({
     method: 'GET',
@@ -860,7 +751,6 @@ test('the interactions list, detail and resend are Fastify routes and never reac
     error: 'Not Found',
     message: 'no such interaction: missing-interaction',
   });
-  assert.equal(legacyCalls.length, 0, 'the legacy bridge does not swallow interaction misses');
 
   const resent = await app.inject({
     method: 'POST',
@@ -908,11 +798,10 @@ test('the interactions list, detail and resend are Fastify routes and never reac
     message: 'Route GET:/admin/targets/target-1/resend not found',
   });
   assert.deepEqual(resendIds, ['target-1', 'skipped-target', 'missing-target']);
-  assert.equal(legacyCalls.length, 0, 'every interaction and resend request stays in Fastify');
 });
 
 test('prefixed interaction pages and resend actions keep the configured administration root', async (t) => {
-  const { admin, legacyCalls, interactionScopes } = adminStub('/luigi/admin');
+  const { admin, interactionScopes } = adminStub('/luigi/admin');
   const app = buildHttpApp({ pipeline: missingPages, admin, basePath: '/luigi/' });
   t.after(() => app.close());
   const auth = { authorization: `Bearer ${TOKEN}` };
@@ -946,7 +835,6 @@ test('prefixed interaction pages and resend actions keep the configured administ
     headers: auth,
   });
   assert.equal(unprefixed.statusCode, 404);
-  assert.equal(legacyCalls.length, 0);
 });
 
 const AUTHOR_VIEW: AdminAuthorView = {
@@ -1232,4 +1120,81 @@ test('the task routes enforce strict JSON force, first-value form force and surf
     error: 'Conflict',
     message: 'scheduled task is disabled: poll',
   });
+});
+
+test('unmatched administration paths answer the standard 404 without credentials and protected routes authenticate before parsing', async (t) => {
+  const { admin } = adminStub();
+  const app = buildHttpApp({ pipeline: missingPages, admin });
+  t.after(() => app.close());
+
+  for (const url of ['/admin/declined', '/admin/api/anything', '/admin/api/unknown/deeper']) {
+    for (const headers of [{}, { authorization: `Bearer ${TOKEN}` }]) {
+      const miss = await app.inject({ method: 'GET', url, headers });
+      assert.equal(miss.statusCode, 404, `${url} has no registered route`);
+      assert.equal(miss.headers['allow'], undefined, `${url}: no Allow header`);
+      assert.deepEqual(miss.json(), {
+        statusCode: 404,
+        error: 'Not Found',
+        message: `Route GET:${url} not found`,
+      });
+    }
+    const unsupported = await app.inject({ method: 'POST', url });
+    assert.equal(unsupported.statusCode, 404, `POST ${url} is an unsupported method`);
+    assert.equal(unsupported.headers['allow'], undefined);
+  }
+
+  // The framework still reports a malformed URL as its standard 400 envelope.
+  const malformedUrl = await app.inject({ method: 'GET', url: '/admin/%E0%A4%A' });
+  assert.equal(malformedUrl.statusCode, 400);
+  const malformedBody = malformedUrl.json() as {
+    statusCode: number;
+    code: string;
+    error: string;
+    message: string;
+  };
+  assert.equal(malformedBody.statusCode, 400);
+  assert.equal(malformedBody.code, 'FST_ERR_BAD_URL');
+  assert.equal(malformedBody.error, 'Bad Request');
+  assert.equal(typeof malformedBody.message, 'string');
+
+  // Registered protected routes authenticate in onRequest, ahead of every
+  // parser, validator or size limit. Malformed, empty, unsupported-media-type
+  // and oversized bodies all get the ordinary 401 without credentials.
+  const anonymousRequests: readonly { url: string; headers: Record<string, string>; payload: string }[] = [
+    {
+      url: '/admin/api/mappings/import',
+      headers: { 'content-type': 'application/json' },
+      payload: '{not json',
+    },
+    {
+      url: '/admin/api/mappings/import',
+      headers: { 'content-type': 'application/json' },
+      payload: '',
+    },
+    {
+      url: '/admin/api/mappings/import',
+      headers: { 'content-type': 'application/xml' },
+      payload: '<mappings/>',
+    },
+    {
+      url: '/admin/api/mappings/import',
+      headers: { 'content-type': 'application/json' },
+      payload: JSON.stringify({ mappings: [], padding: 'x'.repeat(1_048_576) }),
+    },
+    {
+      url: '/admin/blocklist',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      payload: `scope=${'x'.repeat(1_048_576)}`,
+    },
+  ];
+  for (const request of anonymousRequests) {
+    const anonymous = await app.inject({ method: 'POST', ...request });
+    assert.equal(anonymous.statusCode, 401, `${request.url} authenticates before parsing`);
+    assert.equal(anonymous.headers['content-type'], 'application/json; charset=utf-8');
+    assert.deepEqual(anonymous.json(), {
+      statusCode: 401,
+      error: 'Unauthorized',
+      message: 'unauthorized',
+    });
+  }
 });

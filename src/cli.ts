@@ -419,21 +419,12 @@ class AdminClient {
       payload = undefined;
     }
     if (!response.ok) {
-      // Fastify and the migrated JSON routes use the standard envelope's
-      // `message`. Unmigrated legacy routes still answer `{error: message}`
-      // through the temporary bridge until their family ticket moves them.
-      const standardMessage =
+      // Fastify's standard error envelope carries the public explanation in
+      // `message`; any other failure body falls back to the HTTP status.
+      const message =
         isRecord(payload) && typeof payload['message'] === 'string'
           ? payload['message']
-          : undefined;
-      const legacyMessage =
-        isRecord(payload) && typeof payload['error'] === 'string'
-          ? payload['error']
-          : undefined;
-      const message =
-        standardMessage ??
-        legacyMessage ??
-        (text.trim() !== '' ? text.trim() : `HTTP ${response.status}`);
+          : `HTTP ${response.status}`;
       throw new AdminHttpError(response.status, message);
     }
     return payload;

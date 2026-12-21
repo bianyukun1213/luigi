@@ -7,9 +7,8 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
  *
  * Fastify's Cookie plugin parses and serializes the browser cookie; Luigi
  * keeps the cookie name, its attributes, bearer acceptance and the constant
- * time token comparison. The same authenticator guards the protected Fastify
- * routes and, until the last administration family migrates, the temporary raw
- * legacy bridge.
+ * time token comparison. The same authenticator guards every protected
+ * administration route.
  */
 
 export const ADMIN_COOKIE_NAME = 'luigi_admin';
@@ -33,7 +32,7 @@ export function matchesAdminToken(expected: string, candidate: string): boolean 
   return provided.length === configured.length && timingSafeEqual(provided, configured);
 }
 
-/** Read a bearer header or a raw token header, matching the legacy acceptance. */
+/** Read a bearer header or a raw token header. */
 export function matchesAdminAuthorization(expected: string, header: string): boolean {
   const trimmed = header.trim();
   const bearer = /^Bearer\s+(.+)$/i.exec(trimmed);

@@ -16,9 +16,9 @@ export { registerPublicAdminRoutes } from './oauth.ts';
 /**
  * The protected administration route families, in one composition list.
  *
- * Tickets 35-40 add their own family module under this directory and one call
- * here; they do not change the authentication hook, the prefix registration or
- * the temporary raw fallback in `../plugin.ts` and `../../app.ts`.
+ * Each family owns one module under this directory and one registration call
+ * here; the authentication hook and prefix registration stay in
+ * `../plugin.ts`.
  */
 export function registerProtectedAdminRoutes(
   plugin: FastifyInstance,

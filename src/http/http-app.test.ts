@@ -2,15 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { CollectingLogger } from '../fixtures/test-doubles.ts';
-import { AdminAuthenticator } from './admin/auth.ts';
-import type { AdminAppSurface } from './app.ts';
 import { buildHttpApp } from './app.ts';
 import type { SourcePageRenderer } from './http-server.ts';
 
 /**
  * Focused Fastify configuration checks through `inject()`: the shared plugins,
- * the strict Ajv policy, the native body limit and the temporary raw
- * administration fallback. Real listener behavior lives in the HTTP tests.
+ * the strict Ajv policy and the native body limit. Real listener behavior
+ * lives in the HTTP tests.
  */
 
 const missingPages: SourcePageRenderer = {
@@ -148,149 +146,4 @@ test('the native 1,048,576-byte body limit applies to JSON and URL-encoded form 
     assert.equal(body.code, 'FST_ERR_CTP_BODY_TOO_LARGE');
     assert.equal(body.error, 'Payload Too Large');
   }
-});
-
-test('one temporary raw fallback hands unmatched administration requests to the old handler before Fastify parses them', async (t) => {
-  const logger = new CollectingLogger();
-  const seen: { method: string; url: string; contentType: string | undefined; body: string }[] = [];
-  const admin: AdminAppSurface = {
-    adminRoot: '/admin',
-    ownSites: [],
-    auth: new AdminAuthenticator('unused-token', '/admin'),
-    async listAccountViews() {
-      return [];
-    },
-    async listAccountPageViews() {
-      return [];
-    },
-    listExtensionViews() {
-      return [];
-    },
-    async listAuthorViews() {
-      return [];
-    },
-    async refreshAuthorByReference() {
-      throw new Error('the legacy fallback test does not refresh authors');
-    },
-    async connectAccount() {
-      throw new Error('unexpected connect in the route-surface stub');
-    },
-    async disconnectAccount() {
-      throw new Error('unexpected disconnect in the route-surface stub');
-    },
-    startRedirectFlow() {
-      throw new Error('unexpected redirect start in the route-surface stub');
-    },
-    getRedirectFlow() {
-      throw new Error('unexpected redirect status in the route-surface stub');
-    },
-    async completeOAuthCallback() {
-      throw new Error('unexpected callback in the route-surface stub');
-    },
-    async listBlocklistEntries() {
-      return [];
-    },
-    async addBlocklistEntry() {
-      throw new Error('the legacy fallback test never reaches the blocklist add operation');
-    },
-    async removeBlocklistEntry() {
-      return false;
-    },
-    async blocklistPage() {
-      return { status: 200, entries: [], scopes: [], state: {} };
-    },
-    async listInteractionViews() {
-      return [];
-    },
-    async getInteractionView() {
-      return undefined;
-    },
-    async listExaminedViews() {
-      return [];
-    },
-    async resendTarget() {
-      return { kind: 'not-found' as const };
-    },
-    async listSyndicationMappings() {
-      return [];
-    },
-    async getDiscoveryState() {
-      return {};
-    },
-    async importSyndicationMappings() {
-      return [];
-    },
-    async listTaskViews() {
-      return [];
-    },
-    triggerTask(): never {
-      throw Object.assign(new Error('no such scheduled task'), { statusCode: 404 });
-    },
-    async handle(request, response) {
-      const url = request.url ?? '';
-      if (!(url === '/admin' || url.startsWith('/admin/') || url.startsWith('/admin?'))) return false;
-      if (url === '/admin/declined') return false;
-      let body = '';
-      for await (const chunk of request) {
-        body += typeof chunk === 'string' ? chunk : (chunk as Buffer).toString('utf8');
-      }
-      seen.push({
-        method: request.method ?? '',
-        url,
-        contentType: request.headers['content-type'],
-        body,
-      });
-      response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
-      response.end(`${request.method} ${url} ${body}`);
-      return true;
-    },
-  };
-  const app = buildHttpApp({ pipeline: missingPages, logger, admin });
-  t.after(() => app.close());
-
-  const malformedJson = await app.inject({
-    method: 'POST',
-    url: '/admin/api/anything',
-    headers: { 'content-type': 'application/json' },
-    payload: '{not json',
-  });
-  assert.equal(malformedJson.statusCode, 200);
-  assert.equal(malformedJson.body, 'POST /admin/api/anything {not json');
-  assert.equal(seen.at(-1)?.contentType, 'application/json');
-
-  const form = await app.inject({
-    method: 'POST',
-    url: '/admin/api/unmatched-form',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    payload: 'scope=global&authorIdentity=%40bob',
-  });
-  assert.equal(form.statusCode, 200);
-  assert.equal(form.body, 'POST /admin/api/unmatched-form scope=global&authorIdentity=%40bob');
-
-  const malformedAdminPath = await app.inject({ method: 'GET', url: '/admin/%E0%A4%A' });
-  assert.equal(malformedAdminPath.statusCode, 400, 'a malformed URL is a framework error for other paths');
-  const malformedBody = malformedAdminPath.json() as {
-    statusCode: number;
-    code: string;
-    error: string;
-  };
-  assert.equal(malformedBody.statusCode, 400);
-  assert.equal(malformedBody.code, 'FST_ERR_BAD_URL');
-  assert.equal(malformedBody.error, 'Bad Request');
-  assert.equal(seen.length, 2);
-
-  const declined = await app.inject({ method: 'GET', url: '/admin/declined' });
-  assert.equal(declined.statusCode, 404);
-  assert.deepEqual(Object.keys(declined.json() as object).sort(), ['error', 'message', 'statusCode']);
-  assert.equal(seen.length, 2);
-
-  const miss = await app.inject({ method: 'GET', url: '/not-admin/nope' });
-  assert.equal(miss.statusCode, 404);
-  assert.equal((miss.json() as { error: string }).error, 'Not Found');
-  assert.equal(seen.length, 2, 'non-administration misses stay with Fastify');
-  assert.equal(
-    logger.entries.some((entry) => entry.level === 'error'),
-    false,
-    'a 404 is not an unexpected server error',
-  );
 });

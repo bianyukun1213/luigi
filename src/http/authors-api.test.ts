@@ -109,8 +109,8 @@ test('the authors API is guarded by the existing admin authentication', async (t
     message: 'Route POST:/admin/api/authors not found',
   });
 
-  // An unsupported method is a Fastify route miss: authentication guards the
-  // registered GET route, never a legacy dispatch of the same path.
+  // An unsupported method is a Fastify route miss: authentication guards only
+  // the registered GET route at this path.
   const anonymousWrongMethod = await fetch(`${base}/admin/api/authors`, { method: 'POST' });
   assert.equal(anonymousWrongMethod.status, 404);
   assert.deepEqual(await anonymousWrongMethod.json(), {
@@ -268,13 +268,13 @@ test('the authors API lists current profiles, filters by extension and survives 
   const none = await listAuthors(base, '?extension=missing');
   assert.deepEqual(none.body, { count: 0, authors: [] });
 
-  // The legacy filter name stays equivalent, both names trim surrounding
+  // The extensionId alias stays equivalent, both names trim surrounding
   // whitespace and the first submitted value wins.
-  const legacyFilter = await listAuthors(base, '?extensionId=chat');
-  assert.equal(legacyFilter.status, 200);
-  assert.equal(legacyFilter.body.count, 1);
+  const aliasFilter = await listAuthors(base, '?extensionId=chat');
+  assert.equal(aliasFilter.status, 200);
+  assert.equal(aliasFilter.body.count, 1);
   assert.deepEqual(
-    legacyFilter.body.authors.map((author) => author.authorIdentity),
+    aliasFilter.body.authors.map((author) => author.authorIdentity),
     ['chat:501'],
   );
   const trimmedExtension = await listAuthors(base, '?extension=%20fake%20');
@@ -284,10 +284,10 @@ test('the authors API lists current profiles, filters by extension and survives 
     trimmedExtension.body.authors.map((author) => author.extensionId),
     ['fake', 'fake'],
   );
-  const trimmedLegacy = await listAuthors(base, '?extensionId=%20chat%20');
-  assert.equal(trimmedLegacy.status, 200);
+  const trimmedAlias = await listAuthors(base, '?extensionId=%20chat%20');
+  assert.equal(trimmedAlias.status, 200);
   assert.deepEqual(
-    trimmedLegacy.body.authors.map((author) => author.authorIdentity),
+    trimmedAlias.body.authors.map((author) => author.authorIdentity),
     ['chat:501'],
   );
   const extensionWins = await listAuthors(base, '?extension=chat&extensionId=fake');

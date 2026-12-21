@@ -7,8 +7,8 @@ import type { AdminRouteContext } from './context.ts';
 
 /**
  * The Interactions family: the interaction list, one interaction's detail and
- * the resend form POST. The routes replace the legacy interaction branches;
- * domain data and resend staging stay on the administration surface.
+ * the resend form POST. Domain data and resend staging stay on the
+ * administration surface.
  */
 export function registerInteractionsRoutes(
   plugin: FastifyInstance,

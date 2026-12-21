@@ -1,5 +1,4 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { errorMessage } from '../core/errors.ts';
 import { AuthorReferenceError } from '../core/author-refresh.ts';
@@ -121,7 +120,7 @@ export class AdminSurface {
   readonly #tasks: TaskRegistry;
   readonly #flowsById = new Map<string, RedirectFlow>();
   readonly #flowsByState = new Map<string, RedirectFlow>();
-  /** Luigi's administration credential policy, shared by routes and the legacy bridge. */
+  /** Luigi's administration credential policy shared by every protected route. */
   readonly auth: AdminAuthenticator;
 
   constructor(options: AdminSurfaceOptions) {
@@ -135,20 +134,6 @@ export class AdminSurface {
     this.#logger = options.logger ?? silentLogger;
     this.#onAccountsChanged = options.onAccountsChanged;
     this.#tasks = options.tasks ?? new TaskRegistry();
-  }
-
-  /** Handle an unmatched admin request. Returns true when the request was consumed. */
-  async handle(
-    _request: IncomingMessage,
-    _response: ServerResponse,
-    _cookies: Readonly<Record<string, string | undefined>>,
-  ): Promise<boolean> {
-    // Ticket 39 moved the last raw-bridge family (scheduled tasks) to Fastify.
-    // Nothing is consumed here now: every administration path, including an
-    // unsupported method or sub-path, belongs to Fastify and its standard 404.
-    // The not-found fallback that calls this method stays until the cleanup
-    // ticket removes the temporary bridge.
-    return false;
   }
 
   /** The shared registered-extension rule for every blocklist add edge. */
