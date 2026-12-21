@@ -1,0 +1,667 @@
+{
+  "fixture": "complete-public-channel",
+  "counts": {
+    "channelPosts": 2,
+    "threads": 2,
+    "threadMessages": 14,
+    "automaticForwardRoots": 2,
+    "directComments": 10,
+    "nestedReplies": 2,
+    "ignoredMessages": 4,
+    "authors": 8,
+    "avatarStates": {
+      "available": 5,
+      "none": 2,
+      "unavailable": 1
+    },
+    "avatarFiles": 4
+  },
+  "observations": [
+    {
+      "source": "channel-post",
+      "postId": 401,
+      "classification": "silo-post",
+      "siloItemId": "channel-post:-1002000000001:401",
+      "normalized": {
+        "authorIdentity": "telegram:channel:-1002000000001",
+        "channelKey": "channel:-1002000000001",
+        "body": "📣 Synthetic release notes: read the notes at https://example.test/notes/401 and the follow-up guide.",
+        "siloPermalink": "https://t.me/synthetic_channel/401",
+        "publishedAt": 1797900000,
+        "links": [
+          {
+            "url": "https://example.test/notes/401",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/launch?from=post",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    },
+    {
+      "source": "thread-message",
+      "postId": 401,
+      "messageId": 70,
+      "senderRef": "channel:2000000001",
+      "authorIdentity": "telegram:channel:-1002000000001",
+      "classification": null,
+      "ignoredReason": "automatic-forward-root"
+    },
+    {
+      "source": "thread-message",
+      "postId": 401,
+      "messageId": 71,
+      "senderRef": "user:510000001",
+      "authorIdentity": "telegram:510000001",
+      "classification": "in-reply-to",
+      "siloItemId": "comment:-1002000000002:71",
+      "normalized": {
+        "authorIdentity": "telegram:510000001",
+        "authorNativeId": "510000001",
+        "authorProfile": {
+          "displayName": "Ada Synthetic",
+          "handle": "@ada_synthetic",
+          "profileUrl": "https://t.me/ada_synthetic",
+          "avatar": {
+            "state": "available",
+            "mediaType": "image/png",
+            "sha256": "c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436",
+            "size": 14,
+            "path": "avatars/c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436.png"
+          }
+        },
+        "channelKey": "channel:-1002000000001",
+        "body": "Excellent summary! Details: https://example.test/ada/comment-71 and the follow-up guide.",
+        "siloPermalink": "https://t.me/synthetic_discussion/71",
+        "publishedAt": 1797900100,
+        "links": [
+          {
+            "url": "https://t.me/synthetic_channel/401",
+            "role": "reply-to"
+          },
+          {
+            "url": "https://example.test/notes/401",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/launch?from=post",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/ada/comment-71",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/details/71",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    },
+    {
+      "source": "thread-message",
+      "postId": 401,
+      "messageId": 72,
+      "senderRef": "channel:2000000001",
+      "authorIdentity": "telegram:channel:-1002000000001",
+      "classification": "in-reply-to",
+      "siloItemId": "comment:-1002000000002:72",
+      "normalized": {
+        "authorIdentity": "telegram:channel:-1002000000001",
+        "authorProfile": {
+          "displayName": "Synthetic Channel",
+          "handle": "@synthetic_channel",
+          "profileUrl": "https://t.me/synthetic_channel",
+          "avatar": {
+            "state": "available",
+            "mediaType": "image/jpeg",
+            "sha256": "f78b536b15391d293d4aeca04ee8fd60f42de101dd48d63806def45d80976b5a",
+            "size": 8,
+            "path": "avatars/f78b536b15391d293d4aeca04ee8fd60f42de101dd48d63806def45d80976b5a.jpg"
+          }
+        },
+        "channelKey": "channel:-1002000000001",
+        "body": "Channel follow-up note: https://example.test/channel-note/72",
+        "siloPermalink": "https://t.me/synthetic_discussion/72",
+        "publishedAt": 1797900200,
+        "links": [
+          {
+            "url": "https://t.me/synthetic_channel/401",
+            "role": "reply-to"
+          },
+          {
+            "url": "https://example.test/notes/401",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/launch?from=post",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/channel-note/72",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    },
+    {
+      "source": "thread-message",
+      "postId": 401,
+      "messageId": 73,
+      "senderRef": "user:510000003",
+      "authorIdentity": "telegram:510000003",
+      "classification": "in-reply-to",
+      "siloItemId": "comment:-1002000000002:73",
+      "normalized": {
+        "authorIdentity": "telegram:510000003",
+        "authorNativeId": "510000003",
+        "authorProfile": {
+          "displayName": "Cy Synthetic"
+        },
+        "channelKey": "channel:-1002000000001",
+        "body": "",
+        "siloPermalink": "https://t.me/synthetic_discussion/73",
+        "publishedAt": 1797900300,
+        "links": [
+          {
+            "url": "https://t.me/synthetic_channel/401",
+            "role": "reply-to"
+          },
+          {
+            "url": "https://example.test/notes/401",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/launch?from=post",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    },
+    {
+      "source": "thread-message",
+      "postId": 401,
+      "messageId": 74,
+      "senderRef": "chat:supergroup:2000000002",
+      "authorIdentity": "telegram:chat:-1002000000002",
+      "classification": "in-reply-to",
+      "siloItemId": "comment:-1002000000002:74",
+      "normalized": {
+        "authorIdentity": "telegram:chat:-1002000000002",
+        "authorProfile": {
+          "displayName": "Synthetic Discussion",
+          "handle": "@synthetic_discussion",
+          "profileUrl": "https://t.me/synthetic_discussion",
+          "avatar": {
+            "state": "available",
+            "mediaType": "image/gif",
+            "sha256": "9a6228ebadc0708f559d86f574185de44b59dd6f9e56fd64af83a8df074e2809",
+            "size": 8,
+            "path": "avatars/9a6228ebadc0708f559d86f574185de44b59dd6f9e56fd64af83a8df074e2809.gif"
+          }
+        },
+        "channelKey": "channel:-1002000000001",
+        "body": "Caption from the discussion chat: https://example.test/caption/74",
+        "siloPermalink": "https://t.me/synthetic_discussion/74",
+        "publishedAt": 1797900400,
+        "links": [
+          {
+            "url": "https://t.me/synthetic_channel/401",
+            "role": "reply-to"
+          },
+          {
+            "url": "https://example.test/notes/401",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/launch?from=post",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/caption/74",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    },
+    {
+      "source": "thread-message",
+      "postId": 401,
+      "messageId": 75,
+      "senderRef": "user:510000002",
+      "authorIdentity": "telegram:510000002",
+      "classification": null,
+      "ignoredReason": "nested-reply"
+    },
+    {
+      "source": "thread-message",
+      "postId": 401,
+      "messageId": 76,
+      "senderRef": "user:510000004",
+      "authorIdentity": "telegram:510000004",
+      "classification": "in-reply-to",
+      "siloItemId": "comment:-1002000000002:76",
+      "normalized": {
+        "authorIdentity": "telegram:510000004",
+        "authorNativeId": "510000004",
+        "authorProfile": {
+          "displayName": "Dana Synthetic",
+          "handle": "@dana_synthetic",
+          "profileUrl": "https://t.me/dana_synthetic"
+        },
+        "channelKey": "channel:-1002000000001",
+        "body": "Thanks from Dana.",
+        "siloPermalink": "https://t.me/synthetic_discussion/76",
+        "publishedAt": 1797900600,
+        "links": [
+          {
+            "url": "https://t.me/synthetic_channel/401",
+            "role": "reply-to"
+          },
+          {
+            "url": "https://example.test/notes/401",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/launch?from=post",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    },
+    {
+      "source": "thread-message",
+      "postId": 401,
+      "messageId": 77,
+      "senderRef": "user:510000005",
+      "authorIdentity": "telegram:510000005",
+      "classification": "in-reply-to",
+      "siloItemId": "comment:-1002000000002:77",
+      "normalized": {
+        "authorIdentity": "telegram:510000005",
+        "authorNativeId": "510000005",
+        "authorProfile": {
+          "displayName": "Synthetic Notify Bot",
+          "handle": "@synthetic_notify_bot",
+          "profileUrl": "https://t.me/synthetic_notify_bot",
+          "avatar": {
+            "state": "available",
+            "mediaType": "image/webp",
+            "sha256": "4e07c4ee3edef6f0efd11f8382384a9b924ad71ca12c39ce8c9fa5a9bbccdab2",
+            "size": 17,
+            "path": "avatars/4e07c4ee3edef6f0efd11f8382384a9b924ad71ca12c39ce8c9fa5a9bbccdab2.webp"
+          }
+        },
+        "channelKey": "channel:-1002000000001",
+        "body": "Automated reply: https://example.test/bot/77",
+        "siloPermalink": "https://t.me/synthetic_discussion/77",
+        "publishedAt": 1797900700,
+        "links": [
+          {
+            "url": "https://t.me/synthetic_channel/401",
+            "role": "reply-to"
+          },
+          {
+            "url": "https://example.test/notes/401",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/launch?from=post",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/bot/77",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    },
+    {
+      "source": "thread-message",
+      "postId": 401,
+      "messageId": 78,
+      "senderRef": "user:510000002",
+      "authorIdentity": "telegram:510000002",
+      "classification": "in-reply-to",
+      "siloItemId": "comment:-1002000000002:78",
+      "normalized": {
+        "authorIdentity": "telegram:510000002",
+        "authorNativeId": "510000002",
+        "authorProfile": {
+          "displayName": "Ben Synthetic",
+          "handle": "@ben_synthetic",
+          "profileUrl": "https://t.me/ben_synthetic",
+          "avatar": {
+            "state": "available",
+            "mediaType": "image/png",
+            "sha256": "c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436",
+            "size": 14,
+            "path": "avatars/c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436.png"
+          }
+        },
+        "channelKey": "channel:-1002000000001",
+        "body": "Second direct comment from Ben, with a link to https://example.test/ben/78.",
+        "siloPermalink": "https://t.me/synthetic_discussion/78",
+        "publishedAt": 1797900800,
+        "links": [
+          {
+            "url": "https://t.me/synthetic_channel/401",
+            "role": "reply-to"
+          },
+          {
+            "url": "https://example.test/notes/401",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/launch?from=post",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/ben/78",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    },
+    {
+      "source": "thread-message",
+      "postId": 401,
+      "messageId": 79,
+      "senderRef": "chat:basic:2000000003",
+      "authorIdentity": "telegram:chat:-2000000003",
+      "classification": "in-reply-to",
+      "siloItemId": "comment:-1002000000002:79",
+      "normalized": {
+        "authorIdentity": "telegram:chat:-2000000003",
+        "authorProfile": {
+          "displayName": "Synthetic Basic Group"
+        },
+        "channelKey": "channel:-1002000000001",
+        "body": "Comment from the basic group peer.",
+        "siloPermalink": "https://t.me/synthetic_discussion/79",
+        "publishedAt": 1797900900,
+        "links": [
+          {
+            "url": "https://t.me/synthetic_channel/401",
+            "role": "reply-to"
+          },
+          {
+            "url": "https://example.test/notes/401",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/launch?from=post",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    },
+    {
+      "source": "channel-post",
+      "postId": 402,
+      "classification": "silo-post",
+      "siloItemId": "channel-post:-1002000000001:402",
+      "normalized": {
+        "authorIdentity": "telegram:channel:-1002000000001",
+        "channelKey": "channel:-1002000000001",
+        "body": "Second synthetic post with a link https://example.test/post-402 and a short note.",
+        "siloPermalink": "https://t.me/synthetic_channel/402",
+        "publishedAt": 1797901000,
+        "links": [
+          {
+            "url": "https://example.test/post-402",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    },
+    {
+      "source": "thread-message",
+      "postId": 402,
+      "messageId": 80,
+      "senderRef": "channel:2000000001",
+      "authorIdentity": "telegram:channel:-1002000000001",
+      "classification": null,
+      "ignoredReason": "automatic-forward-root"
+    },
+    {
+      "source": "thread-message",
+      "postId": 402,
+      "messageId": 81,
+      "senderRef": "user:510000001",
+      "authorIdentity": "telegram:510000001",
+      "classification": "in-reply-to",
+      "siloItemId": "comment:-1002000000002:81",
+      "normalized": {
+        "authorIdentity": "telegram:510000001",
+        "authorNativeId": "510000001",
+        "authorProfile": {
+          "displayName": "Ada Synthetic",
+          "handle": "@ada_synthetic",
+          "profileUrl": "https://t.me/ada_synthetic",
+          "avatar": {
+            "state": "available",
+            "mediaType": "image/png",
+            "sha256": "c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436",
+            "size": 14,
+            "path": "avatars/c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436.png"
+          }
+        },
+        "channelKey": "channel:-1002000000001",
+        "body": "Question about the second post: https://example.test/question/81",
+        "siloPermalink": "https://t.me/synthetic_discussion/81",
+        "publishedAt": 1797901100,
+        "links": [
+          {
+            "url": "https://t.me/synthetic_channel/402",
+            "role": "reply-to"
+          },
+          {
+            "url": "https://example.test/post-402",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/question/81",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    },
+    {
+      "source": "thread-message",
+      "postId": 402,
+      "messageId": 82,
+      "senderRef": "user:510000004",
+      "authorIdentity": "telegram:510000004",
+      "classification": null,
+      "ignoredReason": "nested-reply"
+    },
+    {
+      "source": "thread-message",
+      "postId": 402,
+      "messageId": 83,
+      "senderRef": "user:510000002",
+      "authorIdentity": "telegram:510000002",
+      "classification": "in-reply-to",
+      "siloItemId": "comment:-1002000000002:83",
+      "normalized": {
+        "authorIdentity": "telegram:510000002",
+        "authorNativeId": "510000002",
+        "authorProfile": {
+          "displayName": "Ben Synthetic",
+          "handle": "@ben_synthetic",
+          "profileUrl": "https://t.me/ben_synthetic",
+          "avatar": {
+            "state": "available",
+            "mediaType": "image/png",
+            "sha256": "c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436",
+            "size": 14,
+            "path": "avatars/c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436.png"
+          }
+        },
+        "channelKey": "channel:-1002000000001",
+        "body": "🎉 Read the follow-up guide",
+        "siloPermalink": "https://t.me/synthetic_discussion/83",
+        "publishedAt": 1797901300,
+        "links": [
+          {
+            "url": "https://t.me/synthetic_channel/402",
+            "role": "reply-to"
+          },
+          {
+            "url": "https://example.test/post-402",
+            "role": "in-body"
+          },
+          {
+            "url": "https://example.test/guide/83",
+            "role": "in-body"
+          }
+        ],
+        "isPublic": true
+      }
+    }
+  ],
+  "authors": [
+    {
+      "typedId": "channel:2000000001",
+      "authorIdentity": "telegram:channel:-1002000000001",
+      "authorNativeId": null,
+      "profile": {
+        "displayName": "Synthetic Channel",
+        "handle": "@synthetic_channel",
+        "profileUrl": "https://t.me/synthetic_channel"
+      },
+      "avatar": {
+        "state": "available",
+        "action": "set-from-bundle",
+        "mediaType": "image/jpeg",
+        "sha256": "f78b536b15391d293d4aeca04ee8fd60f42de101dd48d63806def45d80976b5a",
+        "size": 8,
+        "path": "avatars/f78b536b15391d293d4aeca04ee8fd60f42de101dd48d63806def45d80976b5a.jpg"
+      }
+    },
+    {
+      "typedId": "chat:basic:2000000003",
+      "authorIdentity": "telegram:chat:-2000000003",
+      "authorNativeId": null,
+      "profile": {
+        "displayName": "Synthetic Basic Group"
+      },
+      "avatar": {
+        "state": "none",
+        "action": "preserve-existing"
+      }
+    },
+    {
+      "typedId": "chat:supergroup:2000000002",
+      "authorIdentity": "telegram:chat:-1002000000002",
+      "authorNativeId": null,
+      "profile": {
+        "displayName": "Synthetic Discussion",
+        "handle": "@synthetic_discussion",
+        "profileUrl": "https://t.me/synthetic_discussion"
+      },
+      "avatar": {
+        "state": "available",
+        "action": "set-from-bundle",
+        "mediaType": "image/gif",
+        "sha256": "9a6228ebadc0708f559d86f574185de44b59dd6f9e56fd64af83a8df074e2809",
+        "size": 8,
+        "path": "avatars/9a6228ebadc0708f559d86f574185de44b59dd6f9e56fd64af83a8df074e2809.gif"
+      }
+    },
+    {
+      "typedId": "user:510000001",
+      "authorIdentity": "telegram:510000001",
+      "authorNativeId": "510000001",
+      "profile": {
+        "displayName": "Ada Synthetic",
+        "handle": "@ada_synthetic",
+        "profileUrl": "https://t.me/ada_synthetic"
+      },
+      "avatar": {
+        "state": "available",
+        "action": "set-from-bundle",
+        "mediaType": "image/png",
+        "sha256": "c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436",
+        "size": 14,
+        "path": "avatars/c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436.png"
+      }
+    },
+    {
+      "typedId": "user:510000002",
+      "authorIdentity": "telegram:510000002",
+      "authorNativeId": "510000002",
+      "profile": {
+        "displayName": "Ben Synthetic",
+        "handle": "@ben_synthetic",
+        "profileUrl": "https://t.me/ben_synthetic"
+      },
+      "avatar": {
+        "state": "available",
+        "action": "set-from-bundle",
+        "mediaType": "image/png",
+        "sha256": "c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436",
+        "size": 14,
+        "path": "avatars/c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436.png"
+      }
+    },
+    {
+      "typedId": "user:510000003",
+      "authorIdentity": "telegram:510000003",
+      "authorNativeId": "510000003",
+      "profile": {
+        "displayName": "Cy Synthetic"
+      },
+      "avatar": {
+        "state": "none",
+        "action": "preserve-existing"
+      }
+    },
+    {
+      "typedId": "user:510000004",
+      "authorIdentity": "telegram:510000004",
+      "authorNativeId": "510000004",
+      "profile": {
+        "displayName": "Dana Synthetic",
+        "handle": "@dana_synthetic",
+        "profileUrl": "https://t.me/dana_synthetic"
+      },
+      "avatar": {
+        "state": "unavailable",
+        "action": "preserve-existing"
+      }
+    },
+    {
+      "typedId": "user:510000005",
+      "authorIdentity": "telegram:510000005",
+      "authorNativeId": "510000005",
+      "profile": {
+        "displayName": "Synthetic Notify Bot",
+        "handle": "@synthetic_notify_bot",
+        "profileUrl": "https://t.me/synthetic_notify_bot"
+      },
+      "avatar": {
+        "state": "available",
+        "action": "set-from-bundle",
+        "mediaType": "image/webp",
+        "sha256": "4e07c4ee3edef6f0efd11f8382384a9b924ad71ca12c39ce8c9fa5a9bbccdab2",
+        "size": 17,
+        "path": "avatars/4e07c4ee3edef6f0efd11f8382384a9b924ad71ca12c39ce8c9fa5a9bbccdab2.webp"
+      }
+    }
+  ]
+}
