@@ -85,12 +85,25 @@ func runCommand(
 	args ...string,
 ) commandResult {
 	t.Helper()
+	return runCommandInRoot(t, srv, env, prompt, t.TempDir(), args...)
+}
+
+func runCommandInRoot(
+	t *testing.T,
+	srv *telegramtest.Server,
+	env map[string]string,
+	prompt *fakePrompter,
+	sessionRoot string,
+	args ...string,
+) commandResult {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
 	opts := telegram.Options{}
 	if srv != nil {
 		opts = srv.TelegramOptions()
 	}
 	app := NewApp(&stdout, &stderr, func(name string) string { return env[name] }, prompt, opts)
+	app.SessionRoot = sessionRoot
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	code := app.Run(ctx, args)
@@ -125,9 +138,6 @@ func commandSecrets(extra ...string) []string {
 func TestHelpListsCommandsWithoutExposingEnvironmentSecrets(t *testing.T) {
 	env := baseEnv(map[string]string{
 		exporter.EnvSessionPassphrase: fakeSessionPassphrase,
-		exporter.EnvTwoFactorPassword: fakeTwoFactor,
-		exporter.EnvPhone:             telegramtest.DefaultPhone,
-		exporter.EnvLoginCode:         telegramtest.DefaultCode,
 	})
 	tests := []struct {
 		name     string
@@ -205,10 +215,10 @@ func TestPhoneLoginWithTwoFactorUsesPromptsAndWritesNoSessionFile(t *testing.T) 
 	assertNoSecrets(t, result.stdout+result.stderr, commandSecrets()...)
 }
 
-func TestQRLoginDisplaysTerminalCodeAndUsesTwoFactorEnvironment(t *testing.T) {
+func TestQRLoginDisplaysTerminalCodeAndPromptsForTwoFactor(t *testing.T) {
 	srv := telegramtest.NewServer(t, telegramtest.Options{Password: fakeTwoFactor})
-	env := baseEnv(map[string]string{exporter.EnvTwoFactorPassword: fakeTwoFactor})
-	prompt := &fakePrompter{interactive: false}
+	env := baseEnv(nil)
+	prompt := &fakePrompter{interactive: true, answers: []string{fakeTwoFactor}}
 
 	result := runCommand(t, srv, env, prompt, "login", "--method", "qr")
 	if result.code != 0 {
@@ -229,8 +239,8 @@ func TestQRLoginDisplaysTerminalCodeAndUsesTwoFactorEnvironment(t *testing.T) {
 		(!strings.Contains(result.stdout, "█") && !strings.Contains(result.stdout, "▀") && !strings.Contains(result.stdout, "▄")) {
 		t.Fatal("QR login did not render the code to the terminal")
 	}
-	if prompt.promptCount() != 0 {
-		t.Fatalf("QR login prompted %d times even though 2FA was in the environment", prompt.promptCount())
+	if prompt.promptCount() != 1 {
+		t.Fatalf("QR login prompted %d times, want one two-factor prompt", prompt.promptCount())
 	}
 	if !srv.Authorized() || srv.Count("auth.checkPassword") != 1 {
 		t.Fatalf("QR login did not complete two-factor authentication: authorized=%v checkPassword=%d",
@@ -243,7 +253,8 @@ func TestQRLoginDisplaysTerminalCodeAndUsesTwoFactorEnvironment(t *testing.T) {
 func TestNamedSessionPromptRoundTripReopenAndWrongPassphrase(t *testing.T) {
 	srv := telegramtest.NewServer(t, telegramtest.Options{})
 	env := baseEnv(nil)
-	sessionPath := filepath.Join(t.TempDir(), "private", "exporter.session")
+	sessionRoot := t.TempDir()
+	sessionPath := filepath.Join(sessionRoot, "private", "exporter.session")
 
 	firstPrompt := &fakePrompter{
 		interactive: true,
@@ -254,7 +265,7 @@ func TestNamedSessionPromptRoundTripReopenAndWrongPassphrase(t *testing.T) {
 			telegramtest.DefaultCode,
 		},
 	}
-	first := runCommand(t, srv, env, firstPrompt, "login", "--method", "phone", "--session", sessionPath)
+	first := runCommandInRoot(t, srv, env, firstPrompt, sessionRoot, "login", "--method", "phone", "--session", sessionPath)
 	if first.code != 0 {
 		t.Fatalf("first login exit code = %d, want 0; stderr: %s", first.code, first.stderr)
 	}
@@ -282,7 +293,7 @@ func TestNamedSessionPromptRoundTripReopenAndWrongPassphrase(t *testing.T) {
 	}
 
 	reopenPrompt := &fakePrompter{interactive: true, answers: []string{fakeSessionPassphrase}}
-	reopen := runCommand(t, srv, env, reopenPrompt, "login", "--method", "phone", "--session", sessionPath)
+	reopen := runCommandInRoot(t, srv, env, reopenPrompt, sessionRoot, "login", "--method", "phone", "--session", sessionPath)
 	if reopen.code != 0 {
 		t.Fatalf("reopen exit code = %d, want 0; stderr: %s", reopen.code, reopen.stderr)
 	}
@@ -303,7 +314,7 @@ func TestNamedSessionPromptRoundTripReopenAndWrongPassphrase(t *testing.T) {
 		t.Fatalf("read session before wrong passphrase: %v", err)
 	}
 	wrongPrompt := &fakePrompter{interactive: true, answers: []string{fakeWrongPassphrase}}
-	wrong := runCommand(t, srv, env, wrongPrompt, "login", "--method", "phone", "--session", sessionPath)
+	wrong := runCommandInRoot(t, srv, env, wrongPrompt, sessionRoot, "login", "--method", "phone", "--session", sessionPath)
 	if wrong.code != 1 {
 		t.Fatalf("wrong-passphrase exit code = %d, want 1", wrong.code)
 	}
@@ -326,7 +337,7 @@ func TestNamedSessionPromptRoundTripReopenAndWrongPassphrase(t *testing.T) {
 	}
 
 	lastPrompt := &fakePrompter{interactive: true, answers: []string{fakeSessionPassphrase}}
-	last := runCommand(t, srv, env, lastPrompt, "login", "--method", "phone", "--session", sessionPath)
+	last := runCommandInRoot(t, srv, env, lastPrompt, sessionRoot, "login", "--method", "phone", "--session", sessionPath)
 	if last.code != 0 || !strings.Contains(last.stdout, "Reopened") {
 		t.Fatalf("correct passphrase no longer opens session: code=%d stdout=%s stderr=%s",
 			last.code, last.stdout, last.stderr)
@@ -335,7 +346,8 @@ func TestNamedSessionPromptRoundTripReopenAndWrongPassphrase(t *testing.T) {
 
 func TestPassphraseConfirmationMismatchDoesNotCreateSession(t *testing.T) {
 	srv := telegramtest.NewServer(t, telegramtest.Options{})
-	sessionPath := filepath.Join(t.TempDir(), "state", "exporter.session")
+	sessionRoot := t.TempDir()
+	sessionPath := filepath.Join(sessionRoot, "state", "exporter.session")
 	prompt := &fakePrompter{
 		interactive: true,
 		answers: []string{
@@ -345,7 +357,7 @@ func TestPassphraseConfirmationMismatchDoesNotCreateSession(t *testing.T) {
 			telegramtest.DefaultCode,
 		},
 	}
-	result := runCommand(t, srv, baseEnv(nil), prompt, "login", "--method", "phone", "--session", sessionPath)
+	result := runCommandInRoot(t, srv, baseEnv(nil), prompt, sessionRoot, "login", "--method", "phone", "--session", sessionPath)
 	if result.code != 1 {
 		t.Fatalf("exit code = %d, want 1", result.code)
 	}
@@ -409,22 +421,40 @@ func TestSessionPathMustBeOutsideRepositoryAndLuigiData(t *testing.T) {
 	}
 }
 
+func TestSessionPathMustBeInsideExporterPrivateDirectory(t *testing.T) {
+	srv := telegramtest.NewServer(t, telegramtest.Options{})
+	sessionPath := filepath.Join(t.TempDir(), "exporter.session")
+	result := runCommand(t, srv, baseEnv(nil), &fakePrompter{interactive: true},
+		"login", "--method", "phone", "--session", sessionPath)
+	if result.code != 1 {
+		t.Fatalf("exit code = %d, want 1", result.code)
+	}
+	if !strings.Contains(result.stderr, "private session directory") {
+		t.Fatalf("unexpected path-policy error: %s", result.stderr)
+	}
+	if srv.Count("auth.sendCode") != 0 {
+		t.Fatal("a path outside the exporter session directory reached Telegram")
+	}
+	assertNoSecrets(t, result.stdout+result.stderr, commandSecrets()...)
+}
+
 func TestLogoutCommandRevokesRemoteLoginAndRemovesFile(t *testing.T) {
 	srv := telegramtest.NewServer(t, telegramtest.Options{})
 	env := baseEnv(map[string]string{exporter.EnvSessionPassphrase: fakeSessionPassphrase})
-	sessionPath := filepath.Join(t.TempDir(), "state", "exporter.session")
+	sessionRoot := t.TempDir()
+	sessionPath := filepath.Join(sessionRoot, "state", "exporter.session")
 	loginPrompt := &fakePrompter{
 		interactive: true,
 		answers:     []string{telegramtest.DefaultPhone, telegramtest.DefaultCode},
 	}
-	login := runCommand(t, srv, env, loginPrompt, "login", "--method", "phone", "--session", sessionPath)
+	login := runCommandInRoot(t, srv, env, loginPrompt, sessionRoot, "login", "--method", "phone", "--session", sessionPath)
 	if login.code != 0 {
 		t.Fatalf("login exit code = %d, want 0; stderr: %s", login.code, login.stderr)
 	}
 	assertNoSecrets(t, login.stdout+login.stderr, commandSecrets()...)
 
 	logoutPrompt := &fakePrompter{interactive: false}
-	logout := runCommand(t, srv, env, logoutPrompt, "logout", "--session", sessionPath)
+	logout := runCommandInRoot(t, srv, env, logoutPrompt, sessionRoot, "logout", "--session", sessionPath)
 	if logout.code != 0 {
 		t.Fatalf("logout exit code = %d, want 0; stderr: %s", logout.code, logout.stderr)
 	}
@@ -446,17 +476,18 @@ func TestLogoutCommandRevokesRemoteLoginAndRemovesFile(t *testing.T) {
 func TestLogoutRemoteFailureWarnsAndRemovesLocalState(t *testing.T) {
 	srv := telegramtest.NewServer(t, telegramtest.Options{})
 	env := baseEnv(map[string]string{exporter.EnvSessionPassphrase: fakeSessionPassphrase})
-	sessionPath := filepath.Join(t.TempDir(), "exporter.session")
+	sessionRoot := t.TempDir()
+	sessionPath := filepath.Join(sessionRoot, "exporter.session")
 	loginPrompt := &fakePrompter{
 		interactive: true,
 		answers:     []string{telegramtest.DefaultPhone, telegramtest.DefaultCode},
 	}
-	if login := runCommand(t, srv, env, loginPrompt, "login", "--method", "phone", "--session", sessionPath); login.code != 0 {
+	if login := runCommandInRoot(t, srv, env, loginPrompt, sessionRoot, "login", "--method", "phone", "--session", sessionPath); login.code != 0 {
 		t.Fatalf("login exit code = %d, want 0; stderr: %s", login.code, login.stderr)
 	}
 	srv.SetLogoutError(tgerr.New(500, "INTERNAL"))
 
-	logout := runCommand(t, srv, env, &fakePrompter{interactive: false}, "logout", "--session", sessionPath)
+	logout := runCommandInRoot(t, srv, env, &fakePrompter{interactive: false}, sessionRoot, "logout", "--session", sessionPath)
 	if logout.code != 1 {
 		t.Fatalf("logout exit code = %d, want 1", logout.code)
 	}
@@ -476,12 +507,13 @@ func TestLogoutRemoteFailureWarnsAndRemovesLocalState(t *testing.T) {
 func TestLogoutWrongPassphraseLeavesRemoteAndLocalStateUntouched(t *testing.T) {
 	srv := telegramtest.NewServer(t, telegramtest.Options{})
 	env := baseEnv(map[string]string{exporter.EnvSessionPassphrase: fakeSessionPassphrase})
-	sessionPath := filepath.Join(t.TempDir(), "exporter.session")
+	sessionRoot := t.TempDir()
+	sessionPath := filepath.Join(sessionRoot, "exporter.session")
 	loginPrompt := &fakePrompter{
 		interactive: true,
 		answers:     []string{telegramtest.DefaultPhone, telegramtest.DefaultCode},
 	}
-	if login := runCommand(t, srv, env, loginPrompt, "login", "--method", "phone", "--session", sessionPath); login.code != 0 {
+	if login := runCommandInRoot(t, srv, env, loginPrompt, sessionRoot, "login", "--method", "phone", "--session", sessionPath); login.code != 0 {
 		t.Fatalf("login exit code = %d, want 0; stderr: %s", login.code, login.stderr)
 	}
 	before, err := os.ReadFile(sessionPath)
@@ -489,7 +521,7 @@ func TestLogoutWrongPassphraseLeavesRemoteAndLocalStateUntouched(t *testing.T) {
 		t.Fatalf("read saved session: %v", err)
 	}
 	wrongEnv := baseEnv(map[string]string{exporter.EnvSessionPassphrase: fakeWrongPassphrase})
-	logout := runCommand(t, srv, wrongEnv, &fakePrompter{interactive: false}, "logout", "--session", sessionPath)
+	logout := runCommandInRoot(t, srv, wrongEnv, &fakePrompter{interactive: false}, sessionRoot, "logout", "--session", sessionPath)
 	if logout.code != 1 {
 		t.Fatalf("logout exit code = %d, want 1", logout.code)
 	}
@@ -509,9 +541,10 @@ func TestLogoutWrongPassphraseLeavesRemoteAndLocalStateUntouched(t *testing.T) {
 }
 
 func TestLogoutRequiresExistingNamedSession(t *testing.T) {
-	sessionPath := filepath.Join(t.TempDir(), "missing.session")
-	result := runCommand(t, nil, baseEnv(map[string]string{exporter.EnvSessionPassphrase: fakeSessionPassphrase}),
-		&fakePrompter{interactive: false}, "logout", "--session", sessionPath)
+	sessionRoot := t.TempDir()
+	sessionPath := filepath.Join(sessionRoot, "missing.session")
+	result := runCommandInRoot(t, nil, baseEnv(map[string]string{exporter.EnvSessionPassphrase: fakeSessionPassphrase}), &fakePrompter{interactive: false}, sessionRoot,
+		"logout", "--session", sessionPath)
 	if result.code != 1 {
 		t.Fatalf("exit code = %d, want 1", result.code)
 	}
@@ -591,12 +624,13 @@ func TestMissingOrInvalidApplicationCredentialsFailClearly(t *testing.T) {
 func TestPassphraseEnvironmentIsUsedWithoutPrompting(t *testing.T) {
 	srv := telegramtest.NewServer(t, telegramtest.Options{})
 	env := baseEnv(map[string]string{exporter.EnvSessionPassphrase: fakeSessionPassphrase})
-	sessionPath := filepath.Join(t.TempDir(), "exporter.session")
+	sessionRoot := t.TempDir()
+	sessionPath := filepath.Join(sessionRoot, "exporter.session")
 	prompt := &fakePrompter{
 		interactive: true,
 		answers:     []string{telegramtest.DefaultPhone, telegramtest.DefaultCode},
 	}
-	result := runCommand(t, srv, env, prompt, "login", "--method", "phone", "--session", sessionPath)
+	result := runCommandInRoot(t, srv, env, prompt, sessionRoot, "login", "--method", "phone", "--session", sessionPath)
 	if result.code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr: %s", result.code, result.stderr)
 	}
@@ -661,9 +695,6 @@ func TestNeverReadsGotdCLIStateOrSessionEnvironment(t *testing.T) {
 func TestRedactorRemovesAllCredentialKinds(t *testing.T) {
 	env := baseEnv(map[string]string{
 		exporter.EnvSessionPassphrase: fakeSessionPassphrase,
-		exporter.EnvTwoFactorPassword: fakeTwoFactor,
-		exporter.EnvPhone:             telegramtest.DefaultPhone,
-		exporter.EnvLoginCode:         telegramtest.DefaultCode,
 	})
 	var stdout, stderr bytes.Buffer
 	app := NewApp(&stdout, &stderr, func(name string) string { return env[name] }, &fakePrompter{}, telegram.Options{})
@@ -672,7 +703,14 @@ func TestRedactorRemovesAllCredentialKinds(t *testing.T) {
 		t.Fatalf("help exit code = %d", code)
 	}
 	const promptedSecret = "a-fake-extra"
-	app.redactor.add(promptedSecret)
+	for _, secret := range []string{
+		fakeTwoFactor,
+		telegramtest.DefaultPhone,
+		telegramtest.DefaultCode,
+		promptedSecret,
+	} {
+		app.redactor.add(secret)
+	}
 	known := []string{
 		strconv.Itoa(telegramtest.DefaultAPIID),
 		telegramtest.DefaultAPIHash,

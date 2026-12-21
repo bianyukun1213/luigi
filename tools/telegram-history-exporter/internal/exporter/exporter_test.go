@@ -84,7 +84,7 @@ func TestPhoneLoginWithOptionalTwoFactor(t *testing.T) {
 		t.Fatalf("unexpected login result: %+v", result)
 	}
 	if !srv.Authorized() {
-		t.Fatal("Telegram account is not authorized after login")
+		t.Fatal("Telegram exporter account is not authorized after login")
 	}
 	if got := srv.Count("auth.sendCode"); got != 1 {
 		t.Fatalf("auth.sendCode calls = %d, want 1", got)
@@ -160,7 +160,7 @@ func TestQRLoginWithOptionalTwoFactor(t *testing.T) {
 		t.Fatalf("unexpected login result: %+v", result)
 	}
 	if !srv.Authorized() {
-		t.Fatal("Telegram account is not authorized after QR login")
+		t.Fatal("Telegram exporter account is not authorized after QR login")
 	}
 	if got := srv.Count("auth.exportLoginToken"); got < 2 {
 		t.Fatalf("auth.exportLoginToken calls = %d, want token export and accepted import", got)
@@ -286,7 +286,7 @@ func TestNamedSessionReopensAndLogoutRevokesAndRemovesIt(t *testing.T) {
 		t.Fatalf("unexpected logout result: %+v", logoutResult)
 	}
 	if srv.Authorized() {
-		t.Fatal("Telegram account is still authorized after logout")
+		t.Fatal("Telegram exporter account is still authorized after logout")
 	}
 	if got := srv.Count("auth.logOut"); got != 1 {
 		t.Fatalf("auth.logOut calls = %d, want 1", got)

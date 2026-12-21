@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
@@ -36,6 +34,7 @@ type App struct {
 	Getenv        func(string) string
 	Prompt        SecretPrompter
 	ClientOptions telegram.Options
+	SessionRoot   string
 
 	redactor *redactor
 }
@@ -71,7 +70,6 @@ Environment:
   TELEGRAM_API_ID              Telegram application id (required)
   TELEGRAM_API_HASH            Telegram application hash (required)
   TELEGRAM_SESSION_PASSPHRASE  Passphrase for --session (otherwise prompted)
-  TELEGRAM_2FA_PASSWORD        Optional two-factor password (otherwise prompted)
 
 Run "telegram-history-exporter login --help" or
 "telegram-history-exporter logout --help" for command options.
@@ -81,17 +79,16 @@ const loginUsage = `Usage: telegram-history-exporter login [--method qr|phone] [
 
   --method qr|phone  Authorization method (default: qr)
   --session PATH     Create or reopen an encrypted named session. The path
-                     must be outside the repository and the luigi data
-                     directory. Without --session the authorization stays in
-                     memory only.
+                     must be inside the exporter's private session directory
+                     under the OS user cache directory. Without --session
+                     the authorization stays in memory only.
 
 Phone login prompts for the phone number and login code; QR login displays a
 code to scan in Telegram. Two-factor prompts appear only when Telegram asks.
-For non-interactive use, TELEGRAM_PHONE, TELEGRAM_LOGIN_CODE and
-TELEGRAM_2FA_PASSWORD can supply these values from the environment.
 
-Credentials and passphrases are accepted only from prompts or environment
-variables, never command arguments.
+Application credentials and the session passphrase come from environment
+variables; phone, code and two-factor inputs come from a no-echo prompt. No
+credential is accepted as a command argument.
 `
 
 const logoutUsage = `Usage: telegram-history-exporter logout --session PATH
@@ -133,9 +130,6 @@ func (a *App) Run(ctx context.Context, args []string) int {
 }
 
 func (a *App) runLogin(ctx context.Context, args []string) int {
-	if rejected := a.rejectCredentialFlags(args); rejected {
-		return 2
-	}
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	methodFlag := fs.String("method", string(exporter.MethodQR), "qr or phone")
@@ -145,7 +139,7 @@ func (a *App) runLogin(ctx context.Context, args []string) int {
 			fmt.Fprint(a.Stdout, loginUsage)
 			return 0
 		}
-		a.errorf("invalid login options: %v", err)
+		a.printOptionError("login", err)
 		fmt.Fprint(a.Stderr, loginUsage)
 		return 2
 	}
@@ -173,7 +167,12 @@ func (a *App) runLogin(ctx context.Context, args []string) int {
 		sessionPath string
 	)
 	if *sessionFlag != "" {
-		resolved, err := securestore.ResolveSessionPath(*sessionFlag)
+		root, err := a.exporterSessionRoot()
+		if err != nil {
+			a.printError(err)
+			return 1
+		}
+		resolved, err := securestore.ResolveSessionPath(*sessionFlag, root)
 		if err != nil {
 			a.printError(err)
 			return 1
@@ -233,9 +232,6 @@ func (a *App) runLogin(ctx context.Context, args []string) int {
 }
 
 func (a *App) runLogout(ctx context.Context, args []string) int {
-	if rejected := a.rejectCredentialFlags(args); rejected {
-		return 2
-	}
 	fs := flag.NewFlagSet("logout", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	sessionFlag := fs.String("session", "", "encrypted session path")
@@ -244,7 +240,7 @@ func (a *App) runLogout(ctx context.Context, args []string) int {
 			fmt.Fprint(a.Stdout, logoutUsage)
 			return 0
 		}
-		a.errorf("invalid logout options: %v", err)
+		a.printOptionError("logout", err)
 		fmt.Fprint(a.Stderr, logoutUsage)
 		return 2
 	}
@@ -265,7 +261,12 @@ func (a *App) runLogout(ctx context.Context, args []string) int {
 		a.printError(err)
 		return 1
 	}
-	sessionPath, err := securestore.ResolveSessionPath(*sessionFlag)
+	root, err := a.exporterSessionRoot()
+	if err != nil {
+		a.printError(err)
+		return 1
+	}
+	sessionPath, err := securestore.ResolveSessionPath(*sessionFlag, root)
 	if err != nil {
 		a.printError(err)
 		return 1
@@ -348,6 +349,13 @@ func (a *App) applicationCredentials() (int, string, error) {
 	return apiID, apiHash, nil
 }
 
+func (a *App) exporterSessionRoot() (string, error) {
+	if a.SessionRoot != "" {
+		return a.SessionRoot, nil
+	}
+	return securestore.DefaultSessionRoot()
+}
+
 func (a *App) sessionPassphrase(confirm bool) (string, error) {
 	if value := a.Getenv(exporter.EnvSessionPassphrase); value != "" {
 		a.redactor.add(value)
@@ -382,11 +390,7 @@ type cliCredentials struct {
 }
 
 func (c *cliCredentials) Phone(context.Context) (string, error) {
-	if value := strings.TrimSpace(c.app.Getenv(exporter.EnvPhone)); value != "" {
-		c.app.redactor.add(value)
-		return value, nil
-	}
-	value, err := c.app.readCredential(exporter.EnvPhone, "Phone number (input hidden): ")
+	value, err := c.app.readCredential("phone number", "Phone number (input hidden): ")
 	if err != nil {
 		return "", err
 	}
@@ -397,11 +401,7 @@ func (c *cliCredentials) Phone(context.Context) (string, error) {
 }
 
 func (c *cliCredentials) Code(context.Context, *tg.AuthSentCode) (string, error) {
-	if value := strings.TrimSpace(c.app.Getenv(exporter.EnvLoginCode)); value != "" {
-		c.app.redactor.add(value)
-		return value, nil
-	}
-	value, err := c.app.readCredential(exporter.EnvLoginCode, "Login code: ")
+	value, err := c.app.readCredential("login code", "Login code: ")
 	if err != nil {
 		return "", err
 	}
@@ -412,11 +412,7 @@ func (c *cliCredentials) Code(context.Context, *tg.AuthSentCode) (string, error)
 }
 
 func (c *cliCredentials) Password(context.Context) (string, error) {
-	if value := c.app.Getenv(exporter.EnvTwoFactorPassword); value != "" {
-		c.app.redactor.add(value)
-		return value, nil
-	}
-	value, err := c.app.readCredential(exporter.EnvTwoFactorPassword, "Two-factor password: ")
+	value, err := c.app.readCredential("two-factor password", "Two-factor password: ")
 	if err != nil {
 		return "", err
 	}
@@ -426,36 +422,24 @@ func (c *cliCredentials) Password(context.Context) (string, error) {
 	return value, nil
 }
 
-func (a *App) readCredential(envName, prompt string) (string, error) {
+func (a *App) readCredential(description, prompt string) (string, error) {
 	if a.Prompt == nil || !a.Prompt.Interactive() {
-		return "", fmt.Errorf("%s is not set and no interactive terminal is available", envName)
+		return "", fmt.Errorf("no interactive terminal is available to read the %s", description)
 	}
 	value, err := a.Prompt.ReadSecret(prompt)
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", strings.ToLower(strings.ReplaceAll(envName, "_", " ")), err)
+		return "", fmt.Errorf("read %s: %w", description, err)
 	}
 	a.redactor.add(value)
 	return value, nil
 }
 
-func (a *App) rejectCredentialFlags(args []string) bool {
-	for _, arg := range args {
-		if !strings.HasPrefix(arg, "-") {
-			continue
-		}
-		name := strings.TrimLeft(arg, "-")
-		if index := strings.IndexByte(name, '='); index >= 0 {
-			name = name[:index]
-		}
-		name = strings.ToLower(name)
-		if strings.Contains(name, "pass") || strings.Contains(name, "hash") ||
-			strings.Contains(name, "phone") || strings.Contains(name, "code") ||
-			strings.Contains(name, "password") || name == "api-id" || name == "token" {
-			a.errorf("credentials and passphrases are accepted only from prompts or environment variables, never command arguments")
-			return true
-		}
+func (a *App) printOptionError(command string, err error) {
+	if strings.Contains(err.Error(), "flag provided but not defined") {
+		a.errorf("unknown option for %s; credentials and passphrases are accepted only from prompts or environment variables, never command arguments", command)
+		return
 	}
-	return false
+	a.errorf("invalid %s options: %v", command, err)
 }
 
 func (a *App) printSessionOpenError(err error) bool {
@@ -504,9 +488,6 @@ func (a *App) seedRedactor() {
 		exporter.EnvAPIID,
 		exporter.EnvAPIHash,
 		exporter.EnvSessionPassphrase,
-		exporter.EnvTwoFactorPassword,
-		exporter.EnvPhone,
-		exporter.EnvLoginCode,
 	} {
 		value := a.Getenv(name)
 		if value == "" {
@@ -531,42 +512,4 @@ func formatUser(user *tg.User) string {
 		return fmt.Sprintf("%s (@%s)", name, user.Username)
 	}
 	return name
-}
-
-type redactor struct {
-	mu      sync.Mutex
-	secrets []string
-}
-
-func (r *redactor) reset() {
-	r.mu.Lock()
-	r.secrets = nil
-	r.mu.Unlock()
-}
-
-func (r *redactor) add(secret string) {
-	if secret == "" {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, existing := range r.secrets {
-		if existing == secret {
-			return
-		}
-	}
-	r.secrets = append(r.secrets, secret)
-	sort.SliceStable(r.secrets, func(i, j int) bool {
-		return len(r.secrets[i]) > len(r.secrets[j])
-	})
-}
-
-func (r *redactor) clean(value string) string {
-	r.mu.Lock()
-	secrets := append([]string(nil), r.secrets...)
-	r.mu.Unlock()
-	for _, secret := range secrets {
-		value = strings.ReplaceAll(value, secret, "[redacted]")
-	}
-	return value
 }

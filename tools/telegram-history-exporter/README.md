@@ -27,7 +27,9 @@ server in `internal/telegramtest`. They cover QR login, phone/code login,
 optional two-factor authentication, encrypted session reopen, wrong-passphrase
 refusal, logout revocation and failure handling, in-memory reuse, output
 redaction, credential-flag rejection, and isolation from `gotd/cli` state.
-They use only synthetic accounts and credentials.
+An end-to-end test builds the CLI with a test-only transport hook and runs that
+binary for QR login, reopen, and logout against the loopback server. All tests
+use only synthetic accounts and credentials.
 
 ## Commands
 
@@ -43,9 +45,9 @@ password only if the account asks for one. All of those inputs are read with
 terminal echo disabled.
 
 Without `--session`, authorization stays in gotd's in-memory storage for the
-duration of the process. The CLI demonstrates and discards that login on exit.
-Later exporter operations in the same Go process reuse it, including the same
-client when using the `exporter.Login` callback:
+duration of that `exporter.Login` call. The CLI demonstrates and discards that
+login on exit. Later exporter operations reuse the same client and authorization
+inside the callback:
 
 ```go
 result, err := exporter.Login(ctx, req, func(ctx context.Context, active *exporter.Authorized) error {
@@ -53,6 +55,10 @@ result, err := exporter.Login(ctx, req, func(ctx context.Context, active *export
     return nil
 })
 ```
+
+Separate `exporter.Login` calls can reuse in-memory authorization by passing
+the same caller-held `*session.StorageMemory` in `LoginRequest.SessionStorage`.
+Passing a nil storage starts a fresh memory-only login for that call.
 
 With `--session`, login creates or reopens an encrypted named session. A
 second `login --session` with the correct passphrase reports that the session
@@ -75,27 +81,25 @@ operation failed, and 2 means invalid command-line usage.
 | `TELEGRAM_API_ID` | Telegram application id, from the operator's own application credentials. Required. |
 | `TELEGRAM_API_HASH` | Telegram application hash. Required. |
 | `TELEGRAM_SESSION_PASSPHRASE` | Passphrase for `--session`. When unset or empty, the CLI uses a no-echo prompt. |
-| `TELEGRAM_2FA_PASSWORD` | Optional two-factor password. When unset or empty, the CLI prompts only if Telegram requests it. |
-| `TELEGRAM_PHONE` | Optional phone number for non-interactive phone login; otherwise prompted. |
-| `TELEGRAM_LOGIN_CODE` | Optional phone login code for non-interactive login; otherwise prompted. |
 
 Application credentials are never embedded in the binary or defaults. The
-exporter reads only the variables above. Phone numbers, login codes, two-factor
-passwords, and session passphrases are accepted from prompts or environment
-variables; any attempt to pass them as command-line flags is rejected without
-echoing the value. Session passphrases are never read from command arguments,
-configuration files, or `gotd/cli` state.
+exporter reads only the three variables above. Phone numbers, login codes, and
+two-factor passwords come only from a no-echo terminal prompt. The session
+passphrase comes from its environment variable or a no-echo prompt. No
+credential flag exists; unrecognized flags are rejected without echoing their
+value. Session passphrases are never read from command arguments, configuration
+files, or `gotd/cli` state.
 
-For a non-interactive phone login, set the API credentials, phone, code, and
-(when needed) two-factor password in the environment before starting the
-command. Never put secret values in a command line, checked-in file, or shell
-history. Application credentials belong to the exporter's own Telegram
-application, separate from luigi's bot token.
+Phone/code login and any requested two-factor step need an interactive
+terminal. QR login needs no interactive input unless Telegram requests
+two-factor authentication. Application credentials belong to the exporter's
+own Telegram application, separate from luigi's bot token.
 
 ## Session storage and safety
 
-A named session is written only at the path passed to `--session`. It is
-stored as a versioned JSON envelope containing:
+A named session is written only at the path passed to `--session`, after that
+path passes the private-directory policy below. It is stored as a versioned
+JSON envelope containing:
 
 - a random 16-byte salt;
 - Argon2id parameters (64 MiB, 3 passes, 2 lanes) and a derived 32-byte key;
@@ -117,13 +121,17 @@ two-factor passwords. Upstream gotd logging is disabled; only the CLI's small
 set of redacted status messages reaches the terminal. The QR flow deliberately
 shows the short-lived login token as a QR image, never as text or in logs.
 
-Before use, a session path is resolved through symlinks and rejected if it is
-inside any Git worktree (including this repository) or inside any directory
-with a `luigi.db` file (a luigi data directory). This check uses only
-filesystem metadata and never reads `luigi.config.json` or any luigi
-configuration. Store named sessions under a private operator location such as
-`%LOCALAPPDATA%\telegram-history-exporter\`; do not place them in the
-repository or a luigi data directory.
+Before use, a session path is resolved through symlinks. It must stay inside
+the exporter's private session directory under the OS user cache directory:
+`%LOCALAPPDATA%\telegram-history-exporter\sessions` on Windows,
+`$XDG_CACHE_HOME/telegram-history-exporter/sessions` (or
+`~/.cache/telegram-history-exporter/sessions`) on Linux, and
+`~/Library/Caches/telegram-history-exporter/sessions` on macOS. Paths into any
+Git worktree (including this repository) and any directory with a `luigi.db`
+file are rejected as well. Anchoring sessions to the exporter-owned directory
+means an empty or not-yet-created luigi data directory cannot be targeted by
+accident. This policy uses only filesystem metadata and never reads
+`luigi.config.json` or any luigi configuration.
 
 The exporter has no dependency on `gotd/cli`. It never inspects
 `gotd/cli` configuration, `SESSION_FILE`, `SESSION_DIR`, `~/.td`, or any other

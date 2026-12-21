@@ -26,7 +26,7 @@ const (
 	DefaultCode    = "24680"
 )
 
-// Options configures the synthetic Telegram account.
+// Options configures the synthetic Telegram exporter account.
 type Options struct {
 	APIID   int
 	APIHash string

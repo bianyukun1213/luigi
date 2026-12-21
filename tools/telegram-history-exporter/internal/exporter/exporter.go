@@ -20,9 +20,6 @@ const (
 	EnvAPIID             = "TELEGRAM_API_ID"
 	EnvAPIHash           = "TELEGRAM_API_HASH"
 	EnvSessionPassphrase = "TELEGRAM_SESSION_PASSPHRASE"
-	EnvTwoFactorPassword = "TELEGRAM_2FA_PASSWORD"
-	EnvPhone             = "TELEGRAM_PHONE"
-	EnvLoginCode         = "TELEGRAM_LOGIN_CODE"
 )
 
 // Method is an interactive Telegram authorization flow.
@@ -68,9 +65,9 @@ type LoginResult struct {
 	Reused bool
 }
 
-// Login authenticates or reopens the exporter account and keeps the client
-// running for the duration of after, if supplied.
-func Login(ctx context.Context, req LoginRequest, after func(context.Context, *Authorized) error) (LoginResult, error) {
+// Login authenticates or reopens the Telegram exporter account and keeps the
+// client running for the duration of use, if supplied.
+func Login(ctx context.Context, req LoginRequest, use func(context.Context, *Authorized) error) (LoginResult, error) {
 	if req.APIID <= 0 || strings.TrimSpace(req.APIHash) == "" {
 		return LoginResult{}, errors.New("application credentials are not configured")
 	}
@@ -110,7 +107,7 @@ func Login(ctx context.Context, req LoginRequest, after func(context.Context, *A
 			if user == nil {
 				user, err = client.Self(ctx)
 				if err != nil {
-					return fmt.Errorf("read Telegram account: %w", err)
+					return fmt.Errorf("read Telegram exporter account: %w", err)
 				}
 			}
 			if err := validateUser(user); err != nil {
@@ -128,8 +125,8 @@ func Login(ctx context.Context, req LoginRequest, after func(context.Context, *A
 			result = LoginResult{User: user}
 		}
 
-		if after != nil {
-			if err := after(ctx, &Authorized{Client: client, User: result.User, Reused: result.Reused}); err != nil {
+		if use != nil {
+			if err := use(ctx, &Authorized{Client: client, User: result.User, Reused: result.Reused}); err != nil {
 				return err
 			}
 		}
@@ -155,7 +152,7 @@ func authorize(
 		}
 		user, err := client.Self(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("read Telegram account after phone login: %w", err)
+			return nil, fmt.Errorf("read Telegram exporter account after phone login: %w", err)
 		}
 		return user, nil
 	case MethodQR:
@@ -172,7 +169,7 @@ func authorize(
 		}
 		user, err := client.Self(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("read Telegram account after QR login: %w", err)
+			return nil, fmt.Errorf("read Telegram exporter account after QR login: %w", err)
 		}
 		return user, nil
 	default:
@@ -182,10 +179,10 @@ func authorize(
 
 func validateUser(user *tg.User) error {
 	if user == nil || user.ID == 0 {
-		return errors.New("Telegram returned no authorized account")
+		return errors.New("Telegram returned no authorized Telegram exporter account")
 	}
 	if user.Bot {
-		return errors.New("the exporter requires a Telegram user account; bot accounts are not supported")
+		return errors.New("the exporter requires a Telegram exporter account that is not a bot")
 	}
 	return nil
 }
@@ -207,11 +204,11 @@ func (a phoneAuthenticator) Password(ctx context.Context) (string, error) {
 }
 
 func (a phoneAuthenticator) AcceptTermsOfService(context.Context, tg.HelpTermsOfService) error {
-	return errors.New("account registration is not supported; sign in with an existing Telegram account")
+	return errors.New("account registration is not supported; sign in with an existing Telegram exporter account")
 }
 
 func (a phoneAuthenticator) SignUp(context.Context) (auth.UserInfo, error) {
-	return auth.UserInfo{}, errors.New("account registration is not supported; sign in with an existing Telegram account")
+	return auth.UserInfo{}, errors.New("account registration is not supported; sign in with an existing Telegram exporter account")
 }
 
 // LogoutRequest configures revocation of a previously authorized session.

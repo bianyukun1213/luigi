@@ -5,14 +5,28 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
+// DefaultSessionRoot returns the exporter's private session directory under
+// the operator's OS user cache directory.
+func DefaultSessionRoot() (string, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve exporter session directory: %w", err)
+	}
+	return filepath.Join(dir, "telegram-history-exporter", "sessions"), nil
+}
+
 // ResolveSessionPath validates and resolves a named session path. Session
-// files must stay outside Git worktrees (including the luigi repository) and
-// outside luigi data directories, which contain luigi.db.
-func ResolveSessionPath(raw string) (string, error) {
+// files must stay inside allowedRoot, outside Git worktrees (including the
+// luigi repository), and outside directories containing a luigi database.
+func ResolveSessionPath(raw, allowedRoot string) (string, error) {
 	if raw == "" {
 		return "", errors.New("session path is empty")
+	}
+	if allowedRoot == "" {
+		return "", errors.New("exporter session directory is empty")
 	}
 	abs, err := filepath.Abs(raw)
 	if err != nil {
@@ -39,6 +53,19 @@ func ResolveSessionPath(raw string) (string, error) {
 		if parent == dir {
 			break
 		}
+	}
+	root, err := filepath.Abs(allowedRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve exporter session directory: %w", err)
+	}
+	root, err = resolveExistingPrefix(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve exporter session directory: %w", err)
+	}
+	relative, err := filepath.Rel(root, resolved)
+	if err != nil || relative == "." || relative == ".." ||
+		strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
+		return "", fmt.Errorf("session path must be inside the exporter's private session directory %s", root)
 	}
 	return resolved, nil
 }
