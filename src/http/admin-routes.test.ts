@@ -2,7 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+import { CollectingLogger, fields } from '../fixtures/test-doubles.ts';
+import type { AdminAuthorView } from './admin/authors.ts';
 import { AdminAuthenticator, ADMIN_COOKIE_NAME } from './admin/auth.ts';
+import {
+  AdminRequestError,
+  AmbiguousAuthorReferenceError,
+} from './admin/errors.ts';
 import type { AdminRouteSurface } from './admin/surface.ts';
 import type { AdminAccountView } from './admin/views/accounts.ts';
 import { buildHttpApp } from './app.ts';
@@ -71,6 +77,12 @@ function adminStub(adminRoot = ADMIN_ROOT): AdminStub {
           credentialFlow: { kind: 'pasteToken' as const, label: 'Token', hint: 'Paste a token.' },
         },
       ];
+    },
+    async listAuthorViews(): Promise<AdminAuthorView[]> {
+      return [];
+    },
+    async refreshAuthorByReference() {
+      throw new AdminRequestError(404, 'no author matches the stub reference');
     },
     async handle(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
       const url = request.url ?? '';
@@ -364,4 +376,137 @@ test('a prefixed administration root keeps its paths on the Fastify routes and c
   });
   assert.equal(unprefixedOwnSites.statusCode, 404);
   assert.equal(legacyCalls.length, 0);
+});
+
+const AUTHOR_VIEW: AdminAuthorView = {
+  id: 'author-1',
+  extensionId: 'fake',
+  authorNativeId: 'twin-a',
+  authorIdentity: 'fake:twin-a',
+  displayName: 'Twin A',
+  handle: '@twin@fake.example',
+  profileUrl: 'https://fake.example/@twin-a',
+  avatarUrl: null,
+  avatarVersion: 0,
+  refresh: {
+    state: 'scheduled',
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    nextDueAt: '2026-01-02T00:00:00.000Z',
+    consecutiveFailures: 0,
+    lastError: null,
+    unavailableAt: null,
+  },
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
+test('Luigi-originated 4xx failures keep their public message and only the approved ambiguous error carries candidates', async (t) => {
+  const logger = new CollectingLogger();
+  const { admin } = adminStub();
+  let failure: Error = Object.assign(
+    new AdminRequestError(404, 'no author matches "nobody" in extension "fake"'),
+    { candidates: [AUTHOR_VIEW], detail: 'not part of the approved envelope' },
+  );
+  const app = buildHttpApp({
+    pipeline: missingPages,
+    logger,
+    admin: {
+      ...admin,
+      async refreshAuthorByReference() {
+        throw failure;
+      },
+    },
+  });
+  t.after(() => app.close());
+  const refresh = () =>
+    app.inject({
+      method: 'POST',
+      url: '/admin/api/authors/refresh',
+      headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      payload: JSON.stringify({ extensionId: 'fake', author: 'nobody' }),
+    });
+
+  const notFound = await refresh();
+  assert.equal(notFound.statusCode, 404);
+  assert.deepEqual(notFound.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'no author matches "nobody" in extension "fake"',
+  });
+
+  failure = new AmbiguousAuthorReferenceError(
+    'author reference "@twin@fake.example" in extension "fake" is ambiguous',
+    [AUTHOR_VIEW],
+  );
+  const ambiguous = await refresh();
+  assert.equal(ambiguous.statusCode, 409);
+  assert.deepEqual(ambiguous.json(), {
+    statusCode: 409,
+    error: 'Conflict',
+    message: 'author reference "@twin@fake.example" in extension "fake" is ambiguous',
+    candidates: [AUTHOR_VIEW],
+  });
+  assert.deepEqual(
+    logger.entries.filter((entry) => entry.level === 'error'),
+    [],
+    'intentional 4xx failures are not logged as unexpected server errors',
+  );
+});
+
+test('an unexpected author failure returns only the generic 500 envelope and logs the full error once per request', async (t) => {
+  const logger = new CollectingLogger();
+  const secret = 'silo credential leaked in an exception';
+  const { admin } = adminStub();
+  const failure = Object.assign(new Error(secret), {
+    candidates: [{ id: 'leaked-candidate', detail: secret }],
+  });
+  const app = buildHttpApp({
+    pipeline: missingPages,
+    logger,
+    admin: {
+      ...admin,
+      async listAuthorViews() {
+        throw failure;
+      },
+      async refreshAuthorByReference() {
+        throw failure;
+      },
+    },
+  });
+  t.after(() => app.close());
+
+  const requests = [
+    await app.inject({
+      method: 'GET',
+      url: '/admin/api/authors',
+      headers: { authorization: `Bearer ${TOKEN}` },
+    }),
+    await app.inject({
+      method: 'POST',
+      url: '/admin/api/authors/refresh',
+      headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      payload: JSON.stringify({ extensionId: 'fake', author: 'bob-native' }),
+    }),
+  ];
+  for (const response of requests) {
+    assert.equal(response.statusCode, 500);
+    const body = response.json() as Record<string, unknown>;
+    assert.deepEqual(body, {
+      statusCode: 500,
+      error: 'Internal Server Error',
+      message: 'internal server error',
+    });
+    assert.equal(JSON.stringify(body).includes(secret), false);
+    assert.equal(JSON.stringify(body).includes('leaked-candidate'), false);
+  }
+
+  const failures = logger.entries.filter((entry) => entry.message === 'http request failed');
+  assert.equal(failures.length, 2, 'the full failure is logged once per failed request');
+  for (const entry of failures) {
+    assert.equal(entry.level, 'error');
+    const logged = String(fields(entry)['error']);
+    assert.ok(logged.includes(secret), 'the log holds the actual error detail');
+    assert.ok(logged.includes('Error'), 'the log holds the error type');
+  }
 });

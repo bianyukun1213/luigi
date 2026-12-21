@@ -2,13 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { errorMessage } from '../core/errors.ts';
-import { AuthorReferenceError, authorRefreshStatus } from '../core/author-refresh.ts';
-import type {
-  AuthorAvatarObservation,
-  AuthorRefreshOutcome,
-  AuthorRefreshSummary,
-  AuthorRefreshTrigger,
-} from '../core/author-refresh.ts';
+import { AuthorReferenceError } from '../core/author-refresh.ts';
+import type { AuthorRefreshSummary } from '../core/author-refresh.ts';
 import type { AddBlocklistEntryOptions, BlocklistEntry } from '../core/blocklist.ts';
 import { BlocklistValidationError, formatChannelScope } from '../core/blocklist.ts';
 import type { Logger } from '../core/logger.ts';
@@ -22,7 +17,6 @@ import {
 } from '../core/syndication-mappings.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
-  AuthorRecord,
   DeliveryState,
   InteractionRecord,
   Repository,
@@ -48,10 +42,21 @@ import type {
   BlocklistViewState,
   InteractionScope,
 } from './admin-views.ts';
+import { adminAuthorRefreshResponse, adminAuthorView } from './admin/authors.ts';
+import type {
+  AdminAuthorRefreshResponse,
+  AdminAuthorView,
+} from './admin/authors.ts';
 import { AdminAuthenticator } from './admin/auth.ts';
+import { AdminRequestError, AmbiguousAuthorReferenceError } from './admin/errors.ts';
 import type { AdminExtensionView } from './admin/surface.ts';
 
 export type { AdminAccountView } from './admin-views.ts';
+export type {
+  AdminAuthorRefreshResponse,
+  AdminAuthorRefreshView,
+  AdminAuthorView,
+} from './admin/authors.ts';
 export { ADMIN_COOKIE_NAME } from './admin/auth.ts';
 export type { AdminExtensionView } from './admin/surface.ts';
 
@@ -70,53 +75,6 @@ export type { AdminExtensionView } from './admin/surface.ts';
 
 const ADMIN_CALLBACK_SUFFIX = '/oauth/callback';
 export const ADMIN_CALLBACK_PATH = `/admin${ADMIN_CALLBACK_SUFFIX}`;
-
-/** The refresh state one author entry exposes alongside its current profile. */
-export interface AdminAuthorRefreshView {
-  readonly state: 'never' | 'scheduled' | 'retrying' | 'unavailable';
-  readonly lastAttemptAt: string | null;
-  readonly lastSuccessAt: string | null;
-  readonly nextDueAt: string | null;
-  readonly consecutiveFailures: number;
-  readonly lastError: string | null;
-  readonly unavailableAt: string | null;
-}
-
-/**
- * One author in the admin JSON listing: only the current stored profile
- * values (including the uploaded avatar URL and version), the stable ids, the
- * record timestamps and the refresh state. No alias history exists.
- */
-export interface AdminAuthorView {
-  readonly id: string;
-  readonly extensionId: string;
-  readonly authorNativeId: string;
-  readonly authorIdentity: string;
-  readonly displayName: string | null;
-  readonly handle: string | null;
-  readonly profileUrl: string | null;
-  readonly avatarUrl: string | null;
-  readonly avatarVersion: number;
-  readonly refresh: AdminAuthorRefreshView;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-}
-
-/** The response body of `POST /api/authors/refresh`, one refresh's summary. */
-export interface AdminAuthorRefreshResponse {
-  readonly ok: boolean;
-  readonly outcome: AuthorRefreshOutcome;
-  readonly trigger: AuthorRefreshTrigger;
-  readonly extensionId: string;
-  readonly authorId: string;
-  readonly authorNativeId: string;
-  readonly authorIdentity: string;
-  readonly updatedPages: number;
-  readonly profileChanged: boolean;
-  readonly avatar: AuthorAvatarObservation;
-  readonly reason: string | null;
-  readonly author: AdminAuthorView;
-}
 
 export interface AdminSurfaceOptions {
   readonly pipeline: Pipeline;
@@ -210,6 +168,13 @@ export class AdminSurface {
     const url = requestUrl(request.url);
     const pathname = this.#adminPathname(url.pathname);
     if (pathname === null) return false;
+
+    // The migrated Fastify JSON routes own these paths. An unsupported method
+    // is a Fastify route miss (the standard 404), so the legacy bridge never
+    // dispatches an authors request.
+    if (pathname === '/admin/api/authors' || pathname === '/admin/api/authors/refresh') {
+      return false;
+    }
 
     if (pathname === ADMIN_CALLBACK_PATH) {
       await this.#handleCallback(response, url);
@@ -519,68 +484,6 @@ export class AdminSurface {
       const id = decodePathPart(taskRunApiRoute[1]);
       const descriptor = this.#triggerTask(id, { force });
       sendJson(response, method, 202, { task: taskJson(await taskView(descriptor)) });
-      return;
-    }
-
-    if (pathname === '/admin/api/authors') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const rawFilter = url.searchParams.has('extension')
-        ? url.searchParams.get('extension')
-        : url.searchParams.has('extensionId')
-          ? url.searchParams.get('extensionId')
-          : undefined;
-      let extensionId: string | undefined;
-      if (rawFilter !== undefined && rawFilter !== null) {
-        extensionId = rawFilter.trim();
-        if (extensionId === '') {
-          throw new HttpRequestError(400, 'extension must be a non-empty string');
-        }
-      }
-      const authors = await this.#repository.listAuthors(
-        extensionId === undefined ? {} : { extensionId },
-      );
-      sendJson(response, method, 200, {
-        count: authors.length,
-        authors: authors.map(authorJson),
-      });
-      return;
-    }
-
-    if (pathname === '/admin/api/authors/refresh') {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const body = await readJsonBody(request);
-      const extensionId = requireString(body, 'extensionId').trim();
-      const reference = requireString(body, 'author').trim();
-      if (this.#registry.get(extensionId) === undefined) {
-        throw new HttpRequestError(404, `no extension registered: ${extensionId}`);
-      }
-      let summary: AuthorRefreshSummary;
-      try {
-        summary = await this.#pipeline.authorRefresh.refreshAuthorByReference(
-          extensionId,
-          reference,
-        );
-      } catch (error) {
-        if (error instanceof AuthorReferenceError) {
-          if (error.candidates.length === 0) {
-            throw new HttpRequestError(404, error.message);
-          }
-          sendJson(response, method, 409, {
-            error: error.message,
-            candidates: error.candidates.map(authorJson),
-          });
-          return;
-        }
-        throw error;
-      }
-      const latest = (await this.#repository.getAuthor(summary.authorId)) ?? summary.author;
-      sendJson(response, method, 200, refreshSummaryJson(summary, latest));
       return;
     }
 
@@ -925,6 +828,64 @@ export class AdminSurface {
     });
   }
 
+  /** The recorded authors as the JSON API exposes them, optionally for one extension. */
+  async listAuthorViews(rawFilter?: string): Promise<AdminAuthorView[]> {
+    let extensionId: string | undefined;
+    if (rawFilter !== undefined) {
+      extensionId = rawFilter.trim();
+      if (extensionId === '') {
+        throw new AdminRequestError(400, 'extension must be a non-empty string');
+      }
+    }
+    const authors = await this.#repository.listAuthors(
+      extensionId === undefined ? {} : { extensionId },
+    );
+    return authors.map(adminAuthorView);
+  }
+
+  /**
+   * Refresh one author through the existing refresh service. Both fields are
+   * trimmed here; a blank field is a public 400, an unregistered extension or
+   * unmatched reference a public 404, and an ambiguous reference the approved
+   * 409 with its candidate listing entries.
+   */
+  async refreshAuthorByReference(
+    extensionId: string,
+    reference: string,
+  ): Promise<AdminAuthorRefreshResponse> {
+    const trimmedExtensionId = extensionId.trim();
+    const trimmedReference = reference.trim();
+    if (trimmedExtensionId === '') {
+      throw new AdminRequestError(400, 'extensionId is required and must be a non-empty string');
+    }
+    if (trimmedReference === '') {
+      throw new AdminRequestError(400, 'author is required and must be a non-empty string');
+    }
+    if (this.#registry.get(trimmedExtensionId) === undefined) {
+      throw new AdminRequestError(404, `no extension registered: ${trimmedExtensionId}`);
+    }
+    let summary: AuthorRefreshSummary;
+    try {
+      summary = await this.#pipeline.authorRefresh.refreshAuthorByReference(
+        trimmedExtensionId,
+        trimmedReference,
+      );
+    } catch (error) {
+      if (error instanceof AuthorReferenceError) {
+        if (error.candidates.length === 0) {
+          throw new AdminRequestError(404, error.message);
+        }
+        throw new AmbiguousAuthorReferenceError(
+          error.message,
+          error.candidates.map(adminAuthorView),
+        );
+      }
+      throw error;
+    }
+    const latest = (await this.#repository.getAuthor(summary.authorId)) ?? summary.author;
+    return adminAuthorRefreshResponse(summary, latest);
+  }
+
   async #accountViews(): Promise<AdminAccountView[]> {
     const accounts = await this.#repository.listSiloAccounts();
     const views: AdminAccountView[] = [];
@@ -1181,51 +1142,6 @@ function blocklistEntryJson(entry: BlocklistEntry): {
     channelKey: entry.scope.channelKey,
     authorIdentity: entry.authorIdentity,
     createdAt: entry.createdAt.toISOString(),
-  };
-}
-
-function authorJson(author: AuthorRecord): AdminAuthorView {
-  return {
-    id: author.id,
-    extensionId: author.extensionId,
-    authorNativeId: author.authorNativeId,
-    authorIdentity: author.authorIdentity,
-    displayName: author.displayName ?? null,
-    handle: author.handle ?? null,
-    profileUrl: author.profileUrl ?? null,
-    avatarUrl: author.avatarUrl ?? null,
-    avatarVersion: author.avatarVersion,
-    refresh: {
-      state: authorRefreshStatus(author),
-      lastAttemptAt: author.refresh.lastAttemptAt?.toISOString() ?? null,
-      lastSuccessAt: author.refresh.lastSuccessAt?.toISOString() ?? null,
-      nextDueAt: author.refresh.nextDueAt?.toISOString() ?? null,
-      consecutiveFailures: author.refresh.consecutiveFailures,
-      lastError: author.refresh.lastError ?? null,
-      unavailableAt: author.refresh.unavailableAt?.toISOString() ?? null,
-    },
-    createdAt: author.createdAt.toISOString(),
-    updatedAt: author.updatedAt.toISOString(),
-  };
-}
-
-function refreshSummaryJson(
-  summary: AuthorRefreshSummary,
-  author: AuthorRecord,
-): AdminAuthorRefreshResponse {
-  return {
-    ok: summary.ok,
-    outcome: summary.outcome,
-    trigger: summary.trigger,
-    extensionId: summary.extensionId,
-    authorId: summary.authorId,
-    authorNativeId: summary.authorNativeId,
-    authorIdentity: summary.authorIdentity,
-    updatedPages: summary.updatedPages,
-    profileChanged: summary.profileChanged,
-    avatar: summary.avatar,
-    reason: summary.reason ?? null,
-    author: authorJson(author),
   };
 }
 

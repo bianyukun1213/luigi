@@ -151,13 +151,21 @@ test('POST /api/authors/refresh uses the existing admin authentication and accep
     body: JSON.stringify(body),
   });
   assert.equal(unauthenticated.status, 401);
-  assert.deepEqual(await unauthenticated.json(), { error: 'unauthorized' });
+  assert.deepEqual(await unauthenticated.json(), {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
 
   const wrongToken = await refresh(started.base, body, {
     authorization: 'Bearer not-the-token',
   });
   assert.equal(wrongToken.status, 401);
-  assert.deepEqual(wrongToken.body, { error: 'unauthorized' });
+  assert.deepEqual(wrongToken.body, {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
 
   // The browser's existing admin cookie authenticates the endpoint too.
   const entry = await fetch(`${started.base}/admin?token=${encodeURIComponent(ADMIN_TOKEN)}`, {
@@ -170,15 +178,34 @@ test('POST /api/authors/refresh uses the existing admin authentication and accep
   // No authors exist yet: the cookie got past authentication to the clear
   // unknown-extension / unknown-author answer rather than 401.
   assert.equal(withCookie.status, 404);
+  assert.deepEqual(withCookie.body, {
+    statusCode: 404,
+    error: 'Not Found',
+    message:
+      'no author matches "bob-native" in extension "fake" ' +
+      '(looked up by author native id, author identity and current stored handle)',
+  });
 
-  for (const method of ['GET', 'HEAD', 'PUT', 'DELETE']) {
+  for (const method of ['GET', 'PUT', 'DELETE']) {
     const response = await fetch(`${started.base}/admin/api/authors/refresh`, {
       method,
       headers: authHeaders(),
     });
-    assert.equal(response.status, 405, method);
-    assert.match(response.headers.get('allow') ?? '', /POST/);
+    assert.equal(response.status, 404, method);
+    assert.equal(response.headers.get('allow'), null, method);
+    assert.deepEqual(await response.json(), {
+      statusCode: 404,
+      error: 'Not Found',
+      message: `Route ${method}:/admin/api/authors/refresh not found`,
+    });
   }
+  const head = await fetch(`${started.base}/admin/api/authors/refresh`, {
+    method: 'HEAD',
+    headers: authHeaders(),
+  });
+  assert.equal(head.status, 404);
+  assert.equal(head.headers.get('allow'), null);
+  assert.equal(await head.text(), '');
 
   // No request reaches a silo for an invalid body.
   assert.equal(started.lookups.length, 0);
@@ -287,7 +314,10 @@ test('POST /api/authors/refresh resolves native id, canonical identity and curre
   // The old handle is no longer a current reference; the current one is.
   const staleHandle = await refresh(base, { extensionId: 'fake', author: '@robert@fake.example' });
   assert.equal(staleHandle.status, 404);
-  assert.match(String(staleHandle.body['error']), /no author matches/);
+  assert.deepEqual(Object.keys(staleHandle.body).sort(), ['error', 'message', 'statusCode']);
+  assert.equal(staleHandle.body['statusCode'], 404);
+  assert.equal(staleHandle.body['error'], 'Not Found');
+  assert.match(String(staleHandle.body['message']), /no author matches/);
   assert.equal(lookups.length, 3);
 
   // A later refresh with the same profile is a successful unchanged summary.
@@ -309,13 +339,20 @@ test('unknown and ambiguous author references fail clearly without any silo look
 
   const unknownAuthor = await refresh(base, { extensionId: 'fake', author: 'nobody' });
   assert.equal(unknownAuthor.status, 404);
-  assert.match(String(unknownAuthor.body['error']), /no author matches/);
-  assert.match(String(unknownAuthor.body['error']), /nobody/);
+  assert.equal(unknownAuthor.body['statusCode'], 404);
+  assert.equal(unknownAuthor.body['error'], 'Not Found');
+  assert.match(String(unknownAuthor.body['message']), /no author matches/);
+  assert.match(String(unknownAuthor.body['message']), /nobody/);
+  assert.equal(Object.hasOwn(unknownAuthor.body, 'candidates'), false);
   assert.equal(lookups.length, 0);
 
   const unknownExtension = await refresh(base, { extensionId: 'missing', author: 'bob-native' });
   assert.equal(unknownExtension.status, 404);
-  assert.match(String(unknownExtension.body['error']), /no extension registered: missing/);
+  assert.deepEqual(unknownExtension.body, {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'no extension registered: missing',
+  });
   assert.equal(lookups.length, 0);
 
   const wrongExtension = await refresh(base, { extensionId: 'fake', author: 'fake:carol-missing' });
@@ -341,9 +378,17 @@ test('unknown and ambiguous author references fail clearly without any silo look
   ];
   const ambiguous = await refresh(base, { extensionId: 'fake', author: '@twin@fake.example' });
   assert.equal(ambiguous.status, 409);
-  assert.match(String(ambiguous.body['error']), /ambiguous/);
-  assert.match(String(ambiguous.body['error']), /twin-a/);
-  assert.match(String(ambiguous.body['error']), /twin-b/);
+  assert.deepEqual(Object.keys(ambiguous.body).sort(), [
+    'candidates',
+    'error',
+    'message',
+    'statusCode',
+  ]);
+  assert.equal(ambiguous.body['statusCode'], 409);
+  assert.equal(ambiguous.body['error'], 'Conflict');
+  assert.match(String(ambiguous.body['message']), /ambiguous/);
+  assert.match(String(ambiguous.body['message']), /twin-a/);
+  assert.match(String(ambiguous.body['message']), /twin-b/);
   const candidates = ambiguous.body['candidates'] as Array<Record<string, unknown>>;
   assert.equal(Array.isArray(candidates), true);
   assert.deepEqual(
@@ -365,17 +410,54 @@ test('unknown and ambiguous author references fail clearly without any silo look
   assert.match(String(byNative.body['reason']), /live source page/);
   assert.equal(lookups.length, 0);
 
-  // Malformed bodies are 400.
+  // Missing or wrong-type fields are strict schema validation failures with
+  // the standard envelope and its validation detail.
   for (const body of [
+    {},
     { extensionId: 'fake' },
     { author: 'bob-native' },
-    { extensionId: 'fake', author: '' },
     { extensionId: 'fake', author: 42 },
-    { extensionId: '   ', author: 'bob-native' },
+    { extensionId: 42, author: 'bob-native' },
+    { extensionId: 'fake', author: null },
+    { extensionId: 'fake', author: true },
+    { extensionId: ['fake'], author: 'bob-native' },
   ]) {
     const response = await refresh(base, body);
     assert.equal(response.status, 400, JSON.stringify(body));
-    assert.equal(typeof response.body['error'], 'string');
+    assert.equal(response.body['statusCode'], 400, JSON.stringify(body));
+    assert.equal(response.body['error'], 'Bad Request', JSON.stringify(body));
+    assert.equal(response.body['code'], 'FST_ERR_VALIDATION', JSON.stringify(body));
+    assert.equal(typeof response.body['message'], 'string', JSON.stringify(body));
+    assert.ok(
+      Array.isArray(response.body['validation']) && response.body['validation'].length > 0,
+      `${JSON.stringify(body)} carries the validation detail`,
+    );
+  }
+  // An absent body misses both required fields in the same validation envelope.
+  const noBody = await fetch(`${base}/admin/api/authors/refresh`, {
+    method: 'POST',
+    headers: authHeaders(),
+  });
+  assert.equal(noBody.status, 400);
+  const noBodyJson = (await noBody.json()) as Record<string, unknown>;
+  assert.equal(noBodyJson['statusCode'], 400);
+  assert.equal(noBodyJson['error'], 'Bad Request');
+  assert.equal(noBodyJson['code'], 'FST_ERR_VALIDATION');
+  assert.ok(Array.isArray(noBodyJson['validation']) && noBodyJson['validation'].length > 0);
+  // Present but blank strings are application-level public 400s.
+  for (const [body, field] of [
+    [{ extensionId: 'fake', author: '' }, 'author'],
+    [{ extensionId: 'fake', author: '   ' }, 'author'],
+    [{ extensionId: '', author: 'bob-native' }, 'extensionId'],
+    [{ extensionId: '   ', author: 'bob-native' }, 'extensionId'],
+  ] as const) {
+    const response = await refresh(base, body);
+    assert.equal(response.status, 400, JSON.stringify(body));
+    assert.deepEqual(response.body, {
+      statusCode: 400,
+      error: 'Bad Request',
+      message: `${field} is required and must be a non-empty string`,
+    });
   }
   const notJson = await fetch(`${base}/admin/api/authors/refresh`, {
     method: 'POST',
@@ -383,7 +465,43 @@ test('unknown and ambiguous author references fail clearly without any silo look
     body: 'not json',
   });
   assert.equal(notJson.status, 400);
+  assert.deepEqual(await notJson.json(), {
+    statusCode: 400,
+    error: 'Bad Request',
+    message: "Body is not valid JSON but content-type is set to 'application/json'",
+    code: 'FST_ERR_CTP_INVALID_JSON_BODY',
+  });
   assert.equal(lookups.length, 0);
+});
+
+test('POST /api/authors/refresh trims both required fields and ignores extra JSON fields', async (t) => {
+  const started = await startedService(t);
+  const { service, base, clock, lookups } = started;
+  await seed(started);
+  clock.advance(60_000);
+  started.setLookup(() => ({ kind: 'ok', profile: RENAMED_PROFILE }));
+
+  const response = await refresh(base, {
+    extensionId: '  fake  ',
+    author: '  bob-native  ',
+    harmlessMetadata: { note: 'ignored' },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.body['ok'], true);
+  assert.equal(response.body['outcome'], 'updated');
+  assert.equal(response.body['extensionId'], 'fake');
+  assert.equal(response.body['authorNativeId'], 'bob-native');
+  assert.equal(response.body['profileChanged'], true);
+  assert.equal(lookups.length, 1);
+  assert.equal(lookups[0]?.nativeId, 'bob-native');
+  for (const interaction of await service.repository.listInteractionsByAuthor(
+    String(response.body['authorId']),
+  )) {
+    assert.equal(interaction.authorDisplayName, 'Bobby');
+  }
+  const stored = await service.repository.findAuthorByNativeId('fake', 'bob-native');
+  assert.equal(stored?.displayName, 'Bobby');
+  assert.equal(stored?.refresh.lastSuccessAt?.getTime(), clock.now().getTime());
 });
 
 test('unavailable and transient-failure refreshes return a summary with the reason, keep snapshots and show their refresh state on the listing', async (t) => {

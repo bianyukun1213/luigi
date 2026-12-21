@@ -532,15 +532,24 @@ manual refresh and avatar work.
 
 All routes sit under the configured admin root and use the existing
 `Authorization: Bearer` management-token header or browser-cookie
-authentication; missing or invalid
-authentication answers `401` with `{"error":"unauthorized"}`. No new admin web
-page exists.
+authentication; missing or invalid authentication answers `401` with the
+standard error envelope
+`{"statusCode":401,"error":"Unauthorized","message":"unauthorized"}`. No new
+admin web page exists. The authors routes use the Fastify JSON API: unsupported
+methods and other route misses answer `404`, schema validation failures carry
+`statusCode`, `code`, `error`, `message` and `validation`, and Luigi-originated
+4xx failures keep their public message in the standard `statusCode`, `error`
+and `message` envelope. An unexpected failure answers a generic `500`
+`internal server error` message and logs the full error.
 
 - `GET <admin root>/api/authors[?extension=<id>]` lists recorded authors in
   deterministic `(extensionId, authorNativeId)` order, optionally filtered to
   one extension. `?extensionId=<id>` is accepted as an equivalent filter name;
-  a blank filter answers `400` with `{"error":"…"}`. The response is
-  `{"count":N,"authors":[…]}`. Each entry has this shape:
+  `extension` wins when both names are present and the first value of a
+  repeated query key is used. The selected value is trimmed; a blank filter
+  answers `400` with
+  `{"statusCode":400,"error":"Bad Request","message":"extension must be a non-empty string"}`.
+  The response is `{"count":N,"authors":[…]}`. Each entry has this shape:
 
   ```json
   {
@@ -577,23 +586,29 @@ page exists.
   set, otherwise `retrying` while `consecutiveFailures` is positive, `never`
   when both `nextDueAt` and `lastSuccessAt` are absent, and `scheduled`
   otherwise. An account-wide retry-after cooldown can make the effective wake
-  time later than `nextDueAt`. Only `GET` and `HEAD` are accepted on this route;
-  other methods answer `405`.
+  time later than `nextDueAt`. A `GET` route also answers `HEAD` with an empty
+  body and the matching headers; unsupported methods answer `404` in the
+  standard error envelope without an `Allow` header.
 
 - `POST <admin root>/api/authors/refresh` takes the JSON body
-  `{"extensionId":"…","author":"…"}`. Both fields must be non-empty strings;
-  malformed JSON, a missing or blank field and any other invalid body answer
-  `400` with `{"error":"…"}`. Only `POST` is accepted; other methods answer
-  `405`. An unregistered extension answers `404` with
-  `{"error":"no extension registered: <id>"}`.
+  `{"extensionId":"…","author":"…"}`. Both fields must be JSON strings and are
+  trimmed before use; unknown extra JSON fields are ignored. Malformed JSON,
+  a missing field and a wrong-type field answer `400` with the standard Fastify
+  validation envelope (`code: "FST_ERR_VALIDATION"` and a `validation` array).
+  A present but blank field answers `400` with the standard envelope and the
+  public message `<field> is required and must be a non-empty string`. Only
+  `POST` is accepted; unsupported methods answer `404`. An unregistered
+  extension answers `404` with the standard envelope and
+  `message: "no extension registered: <id>"`.
 
   `author` is resolved only among the authors of that extension. It is matched
   against the current author native id first, then the canonical author
   identity, then the handle stored on the current author record. Historical
   handles are never consulted. An unmatched reference answers `404` with
-  `{"error":"no author matches …"}`. A handle shared by several authors
-  answers `409` with
-  `{"error":"author reference … is ambiguous: …","candidates":[…]}`
+  the standard envelope and `message: "no author matches …"`. A handle shared
+  by several authors answers `409` with the standard error fields plus
+  `candidates`:
+  `{"statusCode":409,"error":"Conflict","message":"author reference … is ambiguous: …","candidates":[…]}`,
   where each candidate has the full listing entry shape above. No silo lookup
   runs for an unknown or ambiguous reference.
 
