@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { CollectingLogger } from '../fixtures/test-doubles.ts';
-import type { AdminRequestHandler } from './app.ts';
+import { AdminAuthenticator } from './admin/auth.ts';
+import type { AdminAppSurface } from './app.ts';
 import { buildHttpApp } from './app.ts';
 import type { SourcePageRenderer } from './http-server.ts';
 
@@ -152,7 +153,19 @@ test('the native 1,048,576-byte body limit applies to JSON and URL-encoded form 
 test('one temporary raw fallback hands administration requests to the old handler before Fastify parses them', async (t) => {
   const logger = new CollectingLogger();
   const seen: { method: string; url: string; contentType: string | undefined; body: string }[] = [];
-  const admin: AdminRequestHandler = {
+  const admin: AdminAppSurface = {
+    adminRoot: '/admin',
+    ownSites: [],
+    auth: new AdminAuthenticator('unused-token', '/admin'),
+    async listAccountViews() {
+      return [];
+    },
+    async listAccountPageViews() {
+      return [];
+    },
+    listExtensionViews() {
+      return [];
+    },
     async handle(request, response) {
       const url = request.url ?? '';
       if (!(url === '/admin' || url.startsWith('/admin/') || url.startsWith('/admin?'))) return false;

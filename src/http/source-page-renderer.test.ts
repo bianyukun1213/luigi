@@ -134,11 +134,22 @@ test('raw template output is allowlisted to trusted Luigi-owned fragments', () =
   const templatesDirectory = fileURLToPath(new URL('./templates', import.meta.url));
   const templateFiles = readdirSync(templatesDirectory, { recursive: true })
     .map(String)
+    .map((name) => name.replaceAll('\\', '/'))
     .filter((name) => name.endsWith('.eta'));
   assert.ok(templateFiles.includes('source-page.eta'));
   assert.ok(templateFiles.includes('source-page-style.eta'));
+  assert.ok(templateFiles.includes('admin/layout.eta'));
+  assert.ok(templateFiles.includes('admin/accounts.eta'));
+  assert.ok(templateFiles.includes('admin/own-sites.eta'));
 
-  const allowedRawOutput = new Set(["include('source-page-style')"]);
+  const allowedRawFragments = new Set(["include('source-page-style')"]);
+  // A raw include renders another Eta template (which escapes its data) and
+  // the layout body is HTML Eta produced for this page. Both are trusted
+  // Luigi-owned fragments; every other raw expression must be allowlisted.
+  const trustedRaw = (expression: string): boolean =>
+    allowedRawFragments.has(expression) ||
+    expression === 'it.body' ||
+    /^include\('(?:admin\/)?(?:partials\/)?[a-z0-9-]+'(?:,\s*\{[\s\S]*\})?\)$/.test(expression);
   const rawExpressions: { readonly file: string; readonly expression: string }[] = [];
   for (const file of templateFiles) {
     const source = readFileSync(join(templatesDirectory, file), 'utf8');
@@ -149,7 +160,7 @@ test('raw template output is allowlisted to trusted Luigi-owned fragments', () =
   assert.ok(rawExpressions.length > 0, 'the shared stylesheet is included as a trusted raw fragment');
   for (const { file, expression } of rawExpressions) {
     assert.ok(
-      allowedRawOutput.has(expression),
+      trustedRaw(expression),
       `${file} uses only allowlisted raw output, found: ${expression}`,
     );
   }

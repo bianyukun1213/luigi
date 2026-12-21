@@ -10,6 +10,8 @@ import { silentLogger } from '../core/logger.ts';
 import { normalizeBasePath } from '../core/opaque-id.ts';
 import type { RenderedSourcePage } from '../core/pipeline.ts';
 import type { AdminSurface } from './admin.ts';
+import { registerAdminRoutes } from './admin/plugin.ts';
+import type { AdminRouteSurface } from './admin/surface.ts';
 
 /**
  * The one Fastify application behind the listener (ADR-0034).
@@ -28,11 +30,14 @@ export interface SourcePageRenderer {
 /** The temporary raw bridge to the legacy administration surface. */
 export type AdminRequestHandler = Pick<AdminSurface, 'handle'>;
 
+/** The administration surface the Fastify routes and the legacy bridge share. */
+export type AdminAppSurface = AdminRouteSurface & AdminRequestHandler;
+
 export interface HttpAppOptions {
   readonly pipeline: SourcePageRenderer;
   readonly logger?: Logger;
-  /** Present until the administration surface has Fastify routes of its own. */
-  readonly admin?: AdminRequestHandler;
+  /** The administration surface: migrated Fastify routes plus the temporary raw bridge. */
+  readonly admin?: AdminAppSurface;
   /**
    * A public subdirectory such as `/luigi`. Source pages are served at both
    * `<basePath>/i/<opaqueId>` and the internal `/i/<opaqueId>`.
@@ -133,16 +138,30 @@ export function buildHttpApp(options: HttpAppOptions): FastifyInstance {
   }
 
   if (admin !== undefined) {
-    // Ticket #33 bridge: every request that the registered Fastify routes do
-    // not own is offered to the legacy administration surface first, with its
-    // raw request and response and before Fastify parses any body. The old
-    // handler consumes administration paths and declines everything else, so
-    // non-administration misses still use Fastify's native 404.
-    app.addHook('onRequest', async (request, reply) => {
-      if (await admin.handle(request.raw, reply.raw)) {
-        reply.hijack();
-      }
-    });
+    // Ticket #34: the migrated administration families are registered
+    // Fastify routes and run normally through the protected plugin (with
+    // Luigi's token check in onRequest). The temporary raw bridge is now one
+    // explicit not-found fallback: only a request no registered route matched
+    // reaches the legacy handler, through preParsing so it still sees the raw
+    // stream before Fastify parses a body.
+    registerAdminRoutes(app, admin);
+    app.setNotFoundHandler(
+      // Fastify runs every lifecycle hook on the 404 context, including
+      // preParsing; its type declarations list only the validation and
+      // handler hooks on setNotFoundHandler.
+      {
+        preParsing: async (request: FastifyRequest, reply: FastifyReply) => {
+          if (await admin.handle(request.raw, reply.raw, request.cookies)) {
+            reply.hijack();
+          }
+        },
+      } as unknown as {
+        preHandler: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+      },
+      (request, reply) => {
+        reply.code(404).send(notFoundBody(request.method, request.url));
+      },
+    );
   }
 
   return app;

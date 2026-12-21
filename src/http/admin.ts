@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { errorMessage } from '../core/errors.ts';
@@ -20,7 +20,6 @@ import {
   MappingImportError,
   parseMappingImportDocument,
 } from '../core/syndication-mappings.ts';
-import type { CredentialFlow } from '../extension/interface.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
   AuthorRecord,
@@ -35,12 +34,10 @@ import type { TaskDescriptor } from '../scheduling/task-registry.ts';
 import { TaskRegistry, taskJson, taskView, taskViews } from '../scheduling/task-registry.ts';
 import {
   interactionPath,
-  renderAccountsPage,
   renderBlocklistPage,
   renderInteractionPage,
   renderInteractionsPage,
   renderMappingsPage,
-  renderOwnSitesPage,
   renderTasksPage,
 } from './admin-views.ts';
 import type {
@@ -51,8 +48,12 @@ import type {
   BlocklistViewState,
   InteractionScope,
 } from './admin-views.ts';
+import { AdminAuthenticator } from './admin/auth.ts';
+import type { AdminExtensionView } from './admin/surface.ts';
 
 export type { AdminAccountView } from './admin-views.ts';
+export { ADMIN_COOKIE_NAME } from './admin/auth.ts';
+export type { AdminExtensionView } from './admin/surface.ts';
 
 /**
  * The token-guarded admin surface (ADR-0012).
@@ -67,15 +68,8 @@ export type { AdminAccountView } from './admin-views.ts';
  * is guarded by the unguessable flow state instead.
  */
 
-export const ADMIN_COOKIE_NAME = 'luigi_admin';
 const ADMIN_CALLBACK_SUFFIX = '/oauth/callback';
 export const ADMIN_CALLBACK_PATH = `/admin${ADMIN_CALLBACK_SUFFIX}`;
-
-export interface AdminExtensionView {
-  readonly id: string;
-  readonly displayName: string;
-  readonly credentialFlow: CredentialFlow;
-}
 
 /** The refresh state one author entry exposes alongside its current profile. */
 export interface AdminAuthorRefreshView {
@@ -182,7 +176,6 @@ export class AdminSurface {
   readonly #pipeline: Pipeline;
   readonly #repository: Repository;
   readonly #registry: ExtensionRegistry;
-  readonly #token: string;
   readonly #ownSites: readonly string[];
   readonly #localBaseUrl: () => string;
   readonly #adminRoot: string;
@@ -191,22 +184,28 @@ export class AdminSurface {
   readonly #tasks: TaskRegistry;
   readonly #flowsById = new Map<string, RedirectFlow>();
   readonly #flowsByState = new Map<string, RedirectFlow>();
+  /** Luigi's administration credential policy, shared by routes and the legacy bridge. */
+  readonly auth: AdminAuthenticator;
 
   constructor(options: AdminSurfaceOptions) {
     this.#pipeline = options.pipeline;
     this.#repository = options.repository;
     this.#registry = options.registry;
-    this.#token = options.token;
     this.#ownSites = options.ownSites;
     this.#localBaseUrl = options.localBaseUrl;
     this.#adminRoot = adminRootPath(options.basePath);
+    this.auth = new AdminAuthenticator(options.token, this.#adminRoot);
     this.#logger = options.logger ?? silentLogger;
     this.#onAccountsChanged = options.onAccountsChanged;
     this.#tasks = options.tasks ?? new TaskRegistry();
   }
 
-  /** Handle an admin request. Returns true when the request was consumed. */
-  async handle(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+  /** Handle an unmatched admin request. Returns true when the request was consumed. */
+  async handle(
+    request: IncomingMessage,
+    response: ServerResponse,
+    cookies: Readonly<Record<string, string | undefined>>,
+  ): Promise<boolean> {
     const method = request.method ?? 'GET';
     const url = requestUrl(request.url);
     const pathname = this.#adminPathname(url.pathname);
@@ -217,33 +216,7 @@ export class AdminSurface {
       return true;
     }
 
-    // The management link is the browser's one entry point: a valid token in
-    // the query sets the cookie and redirects to the same address without it.
-    if (
-      pathname === '/admin' &&
-      (method === 'GET' || method === 'HEAD') &&
-      url.searchParams.has('token')
-    ) {
-      const candidate = url.searchParams.get('token') ?? '';
-      if (this.#matchesToken(candidate)) {
-        const redirect = url.searchParams;
-        redirect.delete('token');
-        const remaining = redirect.toString();
-        const location =
-          remaining === '' ? this.#adminRoot : `${this.#adminRoot}?${remaining}`;
-        response.writeHead(302, {
-          location,
-          'set-cookie': this.#cookieHeader(),
-          'content-length': '0',
-        });
-        response.end();
-        return true;
-      }
-      // A bad query token does not defeat a valid cookie or header; with
-      // neither present the authorization check below answers 401.
-    }
-
-    if (!this.#isAuthorized(request)) {
+    if (!this.#isAuthorized(request, cookies)) {
       if (pathname === '/admin/api' || pathname.startsWith('/admin/api/')) {
         sendJson(response, method, 401, { error: 'unauthorized' });
       } else {
@@ -278,29 +251,6 @@ export class AdminSurface {
     response: ServerResponse,
   ): Promise<void> {
     const url = requestUrl(request.url);
-    if (pathname === '/admin') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const accounts = await this.#accountViews();
-      const rows = accounts.map((account) => ({
-        ...account,
-        extensionName: this.#registry.get(account.extensionId)?.displayName,
-      }));
-      sendHtml(response, method, 200, renderAccountsPage(rows, this.#adminRoot));
-      return;
-    }
-
-    if (pathname === '/admin/own-sites') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      sendHtml(response, method, 200, renderOwnSitesPage(this.#ownSites, this.#adminRoot));
-      return;
-    }
-
     if (pathname === '/admin/interactions') {
       if (method !== 'GET' && method !== 'HEAD') {
         methodNotAllowed(response, method, 'GET, HEAD');
@@ -634,41 +584,7 @@ export class AdminSurface {
       return;
     }
 
-    if (pathname === '/admin/api/health') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      sendJson(response, method, 200, { ok: true });
-      return;
-    }
-
-    if (pathname === '/admin/api/extensions') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const extensions: AdminExtensionView[] = this.#registry.ids().map((id) => {
-        const extension = this.#registry.get(id);
-        if (extension === undefined) {
-          throw new Error(`extension ${id} disappeared from the registry`);
-        }
-        return {
-          id: extension.id,
-          displayName: extension.displayName,
-          credentialFlow: extension.credentialFlow,
-        };
-      });
-      sendJson(response, method, 200, { extensions });
-      return;
-    }
-
     if (pathname === '/admin/api/accounts') {
-      if (method === 'GET' || method === 'HEAD') {
-        const accounts = await this.#accountViews();
-        sendJson(response, method, 200, { accounts });
-        return;
-      }
       if (method === 'POST') {
         const body = await readJsonBody(request);
         const extensionId = requireString(body, 'extensionId');
@@ -686,7 +602,7 @@ export class AdminSurface {
         }
         return;
       }
-      methodNotAllowed(response, method, 'GET, HEAD, POST');
+      methodNotAllowed(response, method, 'POST');
       return;
     }
 
@@ -970,6 +886,45 @@ export class AdminSurface {
 
   // -- authentication -----------------------------------------------------------
 
+  /** The configured administration root, including any public prefix. */
+  get adminRoot(): string {
+    return this.#adminRoot;
+  }
+
+  /** The canonical own-site domains from configuration, shown read-only. */
+  get ownSites(): readonly string[] {
+    return this.#ownSites;
+  }
+
+  /** The account list as the JSON API exposes it. */
+  async listAccountViews(): Promise<AdminAccountView[]> {
+    return this.#accountViews();
+  }
+
+  /** The account list with extension display names, as the page shows it. */
+  async listAccountPageViews(): Promise<AdminAccountView[]> {
+    const accounts = await this.#accountViews();
+    return accounts.map((account) => ({
+      ...account,
+      extensionName: this.#registry.get(account.extensionId)?.displayName,
+    }));
+  }
+
+  /** The registered extensions as the JSON API exposes them. */
+  listExtensionViews(): AdminExtensionView[] {
+    return this.#registry.ids().map((id) => {
+      const extension = this.#registry.get(id);
+      if (extension === undefined) {
+        throw new Error(`extension ${id} disappeared from the registry`);
+      }
+      return {
+        id: extension.id,
+        displayName: extension.displayName,
+        credentialFlow: extension.credentialFlow,
+      };
+    });
+  }
+
   async #accountViews(): Promise<AdminAccountView[]> {
     const accounts = await this.#repository.listSiloAccounts();
     const views: AdminAccountView[] = [];
@@ -1032,37 +987,14 @@ export class AdminSurface {
     });
   }
 
-  #isAuthorized(request: IncomingMessage): boolean {
-    const header = request.headers.authorization;
-    if (
-      typeof header === 'string' &&
-      header.length > 0 &&
-      this.#matchesAuthorization(header)
-    ) {
-      return true;
-    }
-    const cookie = cookieValue(request.headers.cookie, ADMIN_COOKIE_NAME);
-    return cookie !== undefined && this.#matchesToken(cookie);
-  }
-
-  #matchesAuthorization(header: string): boolean {
-    const trimmed = header.trim();
-    const bearer = /^Bearer\s+(.+)$/i.exec(trimmed);
-    const candidate = bearer?.[1] ?? trimmed;
-    return this.#matchesToken(candidate);
-  }
-
-  #matchesToken(candidate: string): boolean {
-    const provided = Buffer.from(candidate, 'utf8');
-    const expected = Buffer.from(this.#token, 'utf8');
-    return provided.length === expected.length && timingSafeEqual(provided, expected);
-  }
-
-  #cookieHeader(): string {
-    return (
-      `${ADMIN_COOKIE_NAME}=${encodeURIComponent(this.#token)}; HttpOnly; SameSite=Strict; ` +
-      `Path=${this.#adminRoot}`
-    );
+  #isAuthorized(
+    request: IncomingMessage,
+    cookies: Readonly<Record<string, string | undefined>>,
+  ): boolean {
+    return this.auth.isAuthorized({
+      headers: request.headers,
+      cookies,
+    });
   }
 
   /** Map the request path to the canonical `/admin...` route, or null outside it. */
@@ -1303,22 +1235,6 @@ function decodePathPart(part: string | undefined): string {
   } catch {
     throw new HttpRequestError(400, 'malformed path segment');
   }
-}
-
-function cookieValue(header: string | undefined, name: string): string | undefined {
-  if (header === undefined) return undefined;
-  for (const piece of header.split(';')) {
-    const trimmed = piece.trim();
-    const equals = trimmed.indexOf('=');
-    if (equals === -1) continue;
-    if (trimmed.slice(0, equals) !== name) continue;
-    try {
-      return decodeURIComponent(trimmed.slice(equals + 1));
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
 }
 
 function methodNotAllowed(

@@ -1,0 +1,8 @@
+body{font-family:system-ui,sans-serif;margin:2rem;line-height:1.5}
+table{border-collapse:collapse}
+th,td{text-align:left;padding:.4rem .8rem;border-bottom:1px solid #ddd;vertical-align:top}
+code{font-size:.9em}
+.account-state{margin:0}
+.tabs{display:flex;gap:.25rem;border-bottom:1px solid #bbb;margin-bottom:1.5rem}
+.tabs a{display:block;padding:.4rem .8rem;text-decoration:none;color:#0645ad;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs a.active{font-weight:600;color:#000;border-bottom-color:#000}

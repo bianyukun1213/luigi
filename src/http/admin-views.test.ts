@@ -14,6 +14,15 @@ import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension } from '../fixtures/fake-extension.ts';
 import { adminEnvironment, item, link, testCredentialCipher, walkthrough } from '../fixtures/harness.ts';
 import type { Walkthrough } from '../fixtures/harness.ts';
+import {
+  attributeOf,
+  descendantElements,
+  elementsOf,
+  elementsOfTag,
+  elementsWithClass,
+  hasClass,
+  textOf,
+} from '../fixtures/html-dom.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { PollScheduler } from '../scheduling/poll-scheduler.ts';
 import { startService } from '../service/service.ts';
@@ -94,10 +103,11 @@ async function viewHtml(base: string, path: string, cookie: string): Promise<str
 }
 
 function listedOwnSites(html: string): string[] {
-  const list = /<ul class="own-sites">([\s\S]*?)<\/ul>/.exec(html);
-  assert.ok(list !== null, 'the own-sites list is present');
-  const body = list[1] ?? '';
-  return [...body.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((entry) => entry[1] ?? '');
+  const lists = elementsWithClass(html, 'own-sites');
+  assert.equal(lists.length, 1, 'the own-sites list is present');
+  return descendantElements(lists[0] as NonNullable<(typeof lists)[number]>)
+    .filter((element) => element.tagName === 'li')
+    .map((element) => textOf(element));
 }
 
 interface TabLink {
@@ -108,20 +118,18 @@ interface TabLink {
 }
 
 function tabLinks(html: string): TabLink[] {
-  const nav = /<nav\b[^>]*aria-label="Admin views"[^>]*>([\s\S]*?)<\/nav>/.exec(html);
-  assert.ok(nav !== null, 'the shared admin tab header is present');
-  const links: TabLink[] = [];
-  for (const match of (nav[1] ?? '').matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)) {
-    const attrs = match[1] ?? '';
-    const classes = (/\bclass="([^"]*)"/.exec(attrs)?.[1] ?? '').split(/\s+/);
-    links.push({
-      label: (match[2] ?? '').replace(/<[^>]*>/g, '').trim(),
-      href: /\bhref="([^"]*)"/.exec(attrs)?.[1] ?? '',
-      current: /\baria-current="page"/.test(attrs),
-      visuallyActive: classes.includes('active'),
-    });
-  }
-  return links;
+  const nav = elementsOf(html).find(
+    (element) => element.tagName === 'nav' && attributeOf(element, 'aria-label') === 'Admin views',
+  );
+  assert.ok(nav !== undefined, 'the shared admin tab header is present');
+  return descendantElements(nav)
+    .filter((element) => element.tagName === 'a')
+    .map((element) => ({
+      label: textOf(element).replace(/\s+/g, ' ').trim(),
+      href: attributeOf(element, 'href') ?? '',
+      current: attributeOf(element, 'aria-current') === 'page',
+      visuallyActive: hasClass(element, 'active'),
+    }));
 }
 
 /** Assert the shared tab header's order, links, and the one active tab. */
@@ -186,8 +194,11 @@ test('the landing page is the Accounts tab and carries no interaction, examined,
   await w.repo.recordDiscoveryRun(discoveryAt);
 
   const landing = await viewHtml(base, '/admin', cookie);
-  assert.match(landing, /<h1>Silo accounts<\/h1>/);
-  assert.ok(landing.includes('data-account-id'), 'the silo accounts table is rendered');
+  assert.deepEqual(
+    elementsOfTag(landing, 'h1').map((element) => textOf(element)),
+    ['Silo accounts'],
+  );
+  assert.ok(elementsWithClass(landing, 'account').length > 0, 'the silo accounts table is rendered');
   assert.ok(landing.includes('@alice@fake.example'), 'the account identity is rendered');
   assert.equal(landing.includes('data-interaction-id'), false, 'no interaction rows on the landing page');
   assert.equal(
@@ -359,21 +370,31 @@ test('rendered admin pages contain the token in no link, form action, or script 
 
   for (const path of pages) {
     const html = await viewHtml(base, path, cookie);
-    assert.match(html, /^<!doctype html><html lang="en">/i, `${path} is English HTML`);
-    const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.equal(
+      elementsOfTag(html, 'html')[0]?.attrs.find((attr) => attr.name === 'lang')?.value,
+      'en',
+      `${path} is English HTML`,
+    );
+    const scripts = elementsOfTag(html, 'script');
     assert.equal(scripts.length, 1, `${path} carries only the shared inline script`);
-    assert.equal(/<script\b[^>]*\bsrc=/i.test(html), false, `${path} loads no external script`);
-    const script = scripts[0]?.[1] ?? '';
+    assert.equal(
+      scripts.every((element) => attributeOf(element, 'src') === undefined),
+      true,
+      `${path} loads no external script`,
+    );
+    const script = textOf(scripts[0] as NonNullable<(typeof scripts)[number]>);
     assert.match(script, /Intl\.DateTimeFormat/, `${path} formats times in the browser`);
     assert.equal(script.includes(ADMIN_TOKEN), false, `${path} keeps the token out of the script`);
     sharedScripts.add(script);
     assert.equal(html.includes(ADMIN_TOKEN), false, `${path} does not embed the token`);
     if (readOnlyPages.includes(path)) {
-      assert.equal(
-        /<form\b|<input\b|<button\b|<textarea\b|<select\b/i.test(html),
-        false,
-        `${path} offers no edit control or mutating form`,
-      );
+      for (const tag of ['form', 'input', 'button', 'textarea', 'select']) {
+        assert.equal(
+          elementsOfTag(html, tag).length,
+          0,
+          `${path} offers no edit control or mutating ${tag}`,
+        );
+      }
     }
     for (const attribute of html.matchAll(/\b(?:href|action)\s*=\s*"([^"]*)"/gi)) {
       const value = attribute[1] ?? '';

@@ -1,0 +1,29 @@
+import type { CredentialFlow } from '../../extension/interface.ts';
+import type { AdminAuthenticator } from './auth.ts';
+import type { AdminAccountView } from './views/accounts.ts';
+
+/**
+ * The administration surface the protected Fastify plugin depends on. The
+ * concrete `AdminSurface` implements it; later family tickets extend it with
+ * the operations their route modules need instead of editing the bridge.
+ */
+
+export interface AdminExtensionView {
+  readonly id: string;
+  readonly displayName: string;
+  readonly credentialFlow: CredentialFlow;
+}
+
+export interface AdminRouteSurface {
+  readonly adminRoot: string;
+  /** The canonical own-site domains from configuration, shown read-only. */
+  readonly ownSites: readonly string[];
+  /** Luigi's administration credential policy and cookie settings. */
+  readonly auth: AdminAuthenticator;
+  /** The account list as the JSON API exposes it. */
+  listAccountViews(): Promise<AdminAccountView[]>;
+  /** The account list with extension display names, as the page shows it. */
+  listAccountPageViews(): Promise<AdminAccountView[]>;
+  /** The registered extensions as the JSON API exposes them. */
+  listExtensionViews(): AdminExtensionView[];
+}
