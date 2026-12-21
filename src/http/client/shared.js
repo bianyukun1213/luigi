@@ -122,6 +122,60 @@ export async function fetchAdminJson(fetchImpl, url, options = {}) {
 }
 
 /**
+ * @typedef {object} AdminRawRequestOptions
+ * @property {string} [method]
+ * @property {RequestInit['body']} [body]
+ * @property {string} contentType
+ */
+
+/**
+ * Send one raw upload body to an Admin API resource through the existing
+ * same-origin cookie and decode its JSON response. The explicit content type
+ * keeps binary uploads out of JSON serialization; this helper never reads,
+ * stores or attaches the management token.
+ * @param {typeof globalThis.fetch} fetchImpl
+ * @param {string} url
+ * @param {AdminRawRequestOptions} options
+ * @returns {Promise<{ status: number, payload: unknown }>}
+ */
+export async function fetchAdminRawWithStatus(fetchImpl, url, options) {
+  /** @type {Record<string, string>} */
+  const headers = { accept: 'application/json', 'content-type': options.contentType };
+  /** @type {RequestInit} */
+  const init = {
+    method: options.method ?? 'POST',
+    credentials: 'same-origin',
+    headers,
+  };
+  if (options.body !== undefined) init.body = options.body;
+
+  let response;
+  try {
+    response = await fetchImpl(url, init);
+  } catch (error) {
+    throw new AdminApiError(0, error instanceof Error ? error.message : String(error));
+  }
+
+  const text = await response.text();
+  /** @type {unknown} */
+  let payload;
+  try {
+    payload = text === '' ? undefined : JSON.parse(text);
+  } catch {
+    payload = undefined;
+  }
+
+  if (!response.ok) {
+    const message =
+      isRecord(payload) && typeof payload['message'] === 'string'
+        ? payload['message']
+        : `HTTP ${response.status}`;
+    throw new AdminApiError(response.status, message, payload);
+  }
+  return { status: response.status, payload };
+}
+
+/**
  * Create an element whose text is set through the DOM text API.
  * @param {AdminDomDocument} document
  * @param {string} tagName

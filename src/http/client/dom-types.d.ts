@@ -19,6 +19,7 @@ interface AdminDomEvent {
 interface AdminDomFile {
   readonly name?: string;
   text(): Promise<string>;
+  arrayBuffer?(): Promise<ArrayBuffer>;
 }
 
 interface AdminDomElement extends AdminDomNode {
