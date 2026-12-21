@@ -17,7 +17,7 @@ import {
 /**
  * The task registry's public shape: five stable task ids in a fixed order,
  * descriptors that lend the loop status and due time to a view, and the exact
- * task JSON contract shared by the API (and later triggers).
+ * task JSON resource contract shared by the API and its clients.
  */
 
 const AT = new Date('2026-01-01T00:00:00.000Z');
@@ -193,7 +193,7 @@ test('a failed pass keeps the previous successful summary beside its last error'
   assert.equal(view.lastError, 'the store is busy');
 });
 
-test('taskJson has exactly the agreed fields as ISO strings or null and never leaks the page-only reason', () => {
+test('taskJson exposes forceSupported and disabledReason (null when absent) with the other agreed fields', () => {
   const json = taskJson({
     id: 'avatars',
     label: 'Avatar work',
@@ -210,13 +210,14 @@ test('taskJson has exactly the agreed fields as ISO strings or null and never le
     lastFinishedAt: undefined,
     lastSummary: '1 attempted',
     lastError: undefined,
-    disabledReason: 'page-only explanation',
+    disabledReason: 'Avatar storage is not configured.',
   });
 
   assert.deepEqual(Object.keys(json), [
     'id',
     'label',
     'enabled',
+    'forceSupported',
     'kind',
     'intervalMs',
     'running',
@@ -228,15 +229,46 @@ test('taskJson has exactly the agreed fields as ISO strings or null and never le
     'lastFinishedAt',
     'lastSummary',
     'lastError',
+    'disabledReason',
   ]);
+  assert.equal(json.forceSupported, false);
+  assert.equal(json.disabledReason, 'Avatar storage is not configured.');
   assert.equal(json.nextCheckAt, null);
   assert.equal(json.nextDueAt, DUE.toISOString());
   assert.equal(json.lastStartedAt, AT.toISOString());
   assert.equal(json.lastFinishedAt, null);
   assert.equal(json.lastSummary, '1 attempted');
   assert.equal(json.lastError, null);
-  assert.equal('disabledReason' in (json as unknown as Record<string, unknown>), false);
-  assert.equal('forceSupported' in (json as unknown as Record<string, unknown>), false);
+
+  const noReason = taskJson({
+    id: 'poll',
+    label: 'Account poll',
+    enabled: true,
+    forceSupported: true,
+    kind: 'due-driven',
+    intervalMs: 30_000,
+    running: false,
+    pendingWake: false,
+    pendingForce: false,
+    nextCheckAt: undefined,
+    nextDueAt: undefined,
+    lastStartedAt: undefined,
+    lastFinishedAt: undefined,
+    lastSummary: undefined,
+    lastError: undefined,
+    disabledReason: null,
+  });
+  assert.equal(noReason.forceSupported, true);
+  assert.equal(noReason.disabledReason, null);
+});
+
+test('a view without a disabled explanation reports null rather than omitting the field', async () => {
+  const registry = new TaskRegistry();
+  registry.register(descriptor({ id: 'poll', label: 'Account poll' }));
+  const [view] = await taskViews(registry);
+  assert.ok(view !== undefined);
+  assert.equal(view.disabledReason, null);
+  assert.equal(view.forceSupported, false);
 });
 
 test('each summary formatter renders a short readable result and tolerates an unknown shape', () => {

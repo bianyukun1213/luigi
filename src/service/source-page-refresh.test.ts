@@ -733,9 +733,9 @@ test('refreshes add no admin state or task row', async (t) => {
     headers: { authorization: 'Bearer management-secret' },
   });
   assert.equal(tasks.status, 200);
-  const body = (await tasks.json()) as { tasks: { id: string }[] };
+  const body = (await tasks.json()) as { items: { id: string }[] };
   assert.deepEqual(
-    body.tasks.map((task) => task.id).sort(),
+    body.items.map((task) => task.id).sort(),
     ['author-refresh', 'avatars', 'delivery', 'discovery', 'poll'],
   );
   const tasksPage = await fetch(`${started.base}/admin/tasks`, {

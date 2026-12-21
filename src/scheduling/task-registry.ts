@@ -48,7 +48,7 @@ export interface TaskDescriptor {
   readonly nextDueAt?: () => Promise<Date | undefined>;
   /** A short readable rendering of the last successful pass outcome. */
   readonly summarize?: (outcome: unknown) => string | undefined;
-  /** Why a disabled task has no loop; shown on the Tasks page only. */
+  /** Why a disabled task has no loop; carried by the task resource and Tasks page. */
   readonly disabledReason?: string;
 }
 
@@ -69,14 +69,16 @@ export interface TaskView {
   readonly lastFinishedAt: Date | undefined;
   readonly lastSummary: string | undefined;
   readonly lastError: string | undefined;
-  readonly disabledReason?: string;
+  /** Why a disabled task has no loop; null when there is no explanation. */
+  readonly disabledReason: string | null;
 }
 
-/** The exact JSON shape of one task in `GET <admin root>/api/tasks`. */
+/** The exact JSON shape of one task resource in `GET <admin root>/api/tasks`. */
 export interface TaskJson {
   readonly id: TaskId;
   readonly label: string;
   readonly enabled: boolean;
+  readonly forceSupported: boolean;
   readonly kind: TaskKind;
   readonly intervalMs: number;
   readonly running: boolean;
@@ -88,6 +90,7 @@ export interface TaskJson {
   readonly lastFinishedAt: string | null;
   readonly lastSummary: string | null;
   readonly lastError: string | null;
+  readonly disabledReason: string | null;
 }
 
 /**
@@ -145,9 +148,7 @@ export async function taskView(descriptor: TaskDescriptor): Promise<TaskView> {
     lastFinishedAt: status?.lastFinishedAt,
     lastSummary,
     lastError: status?.lastError,
-    ...(descriptor.disabledReason === undefined
-      ? {}
-      : { disabledReason: descriptor.disabledReason }),
+    disabledReason: descriptor.disabledReason ?? null,
   };
 }
 
@@ -170,6 +171,7 @@ export function taskJson(task: TaskView): TaskJson {
     id: task.id,
     label: task.label,
     enabled: task.enabled,
+    forceSupported: task.forceSupported,
     kind: task.kind,
     intervalMs: task.intervalMs,
     running: task.running,
@@ -181,6 +183,7 @@ export function taskJson(task: TaskView): TaskJson {
     lastFinishedAt: iso(task.lastFinishedAt),
     lastSummary: task.lastSummary ?? null,
     lastError: task.lastError ?? null,
+    disabledReason: task.disabledReason,
   };
 }
 

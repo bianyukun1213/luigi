@@ -12,12 +12,19 @@ interface AdminDomNode {
 
 interface AdminDomElement extends AdminDomNode {
   className: string;
+  disabled?: boolean;
+  checked?: boolean;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
   appendChild(node: AdminDomNode): AdminDomNode;
   replaceChildren(...nodes: AdminDomNode[]): void;
   closest(selector: string): AdminDomElement | null;
   querySelector(selector: string): AdminDomElement | null;
+  addEventListener?(type: string, listener: (event: AdminDomEvent) => void): void;
+}
+
+interface AdminDomEvent {
+  preventDefault(): void;
 }
 
 interface AdminDomDocument {
