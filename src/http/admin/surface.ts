@@ -49,12 +49,6 @@ export interface AdminAuthorizationFlow {
   readonly error?: string;
 }
 
-/** The outcome of starting one OAuth redirect flow. */
-export type AdminRedirectStart = AdminAuthorizationFlow;
-
-/** One OAuth redirect flow's current status as the API exposes it. */
-export type AdminRedirectStatus = AdminAuthorizationFlow;
-
 /** The query values the public OAuth callback reads. */
 export interface AdminOAuthCallbackQuery {
   readonly state: string | null;
@@ -97,8 +91,6 @@ export interface AdminRouteSurface {
   listAccountViews(): Promise<AdminAccountView[]>;
   /** One silo account by resource id, or undefined when it does not exist. */
   getAccountView(id: string): Promise<AdminAccountView | undefined>;
-  /** The account list with extension display names, as the page shows it. */
-  listAccountPageViews(): Promise<AdminAccountView[]>;
   /** The registered extensions as the JSON API exposes them. */
   listExtensionViews(): AdminExtensionView[];
   /**
@@ -123,9 +115,9 @@ export interface AdminRouteSurface {
   /** Disconnect one account, keeping its record and history, and wake work. */
   disconnectAccount(id: string): Promise<{ readonly account: AdminAccountView }>;
   /** Start one OAuth redirect flow for a redirect-credential extension. */
-  startRedirectFlow(extensionId: string): AdminRedirectStart;
+  startRedirectFlow(extensionId: string): AdminAuthorizationFlow;
   /** Read one OAuth redirect flow's pending, completed or failed status. */
-  getRedirectFlow(flowId: string): AdminRedirectStatus;
+  getRedirectFlow(flowId: string): AdminAuthorizationFlow;
   /** Complete the public OAuth callback from its state, code and error query. */
   completeOAuthCallback(query: AdminOAuthCallbackQuery): Promise<AdminOAuthCallbackOutcome>;
   /** The stored blocklist entries in repository order, optionally for one scope. */

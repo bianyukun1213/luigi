@@ -202,13 +202,17 @@ test('raw template output is allowlisted to trusted Luigi-owned fragments', () =
   assert.equal(templateFiles.includes('admin/own-sites.eta'), false, 'the old data template is removed');
   assert.ok(templateFiles.includes('admin/tasks-shell.eta'));
   assert.equal(templateFiles.includes('admin/tasks.eta'), false, 'the old tasks data template is removed');
-  assert.ok(templateFiles.includes('admin/partials/timestamp.eta'));
+  assert.equal(
+    templateFiles.includes('admin/partials/timestamp.eta'),
+    false,
+    'the old timestamp data template is removed',
+  );
 
   const allowedRawFragments = new Set(["include('source-page-style')"]);
   // A raw include renders another Eta template (which escapes its data) and
-  // the layout body is HTML Eta produced for this page. Those includes and
-  // the timestamp partial are trusted Luigi-owned fragments; every other raw
-  // expression must be allowlisted.
+  // the layout body is HTML Eta produced for this page. Those includes are
+  // trusted Luigi-owned fragments; every other raw expression must be
+  // allowlisted.
   const trustedRaw = (expression: string): boolean =>
     allowedRawFragments.has(expression) ||
     expression === 'it.body' ||

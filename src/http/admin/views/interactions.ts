@@ -40,19 +40,6 @@ export interface AdminExaminedView {
   readonly accountIdentity?: SiloIdentity;
 }
 
-/** The waiting wording for a recorded interaction that has no own-site target yet. */
-export const NO_TARGETS_EXPLANATION =
-  'No own-site target yet; no source page has been created.';
-
-/** The explicit wording for a targetless interaction whose silo subject was deleted. */
-export const GONE_EXPLANATION =
-  'Gone: the silo subject was deleted before any source page was created.';
-
-/** The path of one interaction view. */
-export function interactionPath(interactionId: string, adminRoot = '/admin'): string {
-  return `${adminRoot}/interactions/${encodeURIComponent(interactionId)}`;
-}
-
 /**
  * What a target's state means, in words that distinguish no endpoint found,
  * destination rejection, and temporary unreachability.

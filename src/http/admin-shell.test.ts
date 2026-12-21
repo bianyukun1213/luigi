@@ -5,14 +5,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import {
-  renderAccountsShell,
-  renderAuthorsShell,
-  renderBlocklistShell,
-  renderMappingsShell,
-  renderOAuthResultPage,
-  renderOwnSitesShell,
-} from './admin-views.ts';
+import { renderAccountsShell } from './admin/views/accounts-shell.ts';
+import { renderAuthorsShell } from './admin/views/authors-shell.ts';
+import { renderBlocklistShell } from './admin/views/blocklist.ts';
+import { renderMappingsShell } from './admin/views/mappings-shell.ts';
+import { renderOAuthResultPage } from './admin/views/oauth-result.ts';
+import { renderOwnSitesShell } from './admin/views/own-sites-shell.ts';
 import type { HtmlElement } from '../fixtures/html-dom.ts';
 import {
   attributeOf,
@@ -331,7 +329,7 @@ test('production template caching still renders current admin data from another 
 
   const moduleUrl = (path: string): string => new URL(path, import.meta.url).href;
   const script = [
-    `import { renderOAuthResultPage } from ${JSON.stringify(moduleUrl('./admin-views.ts'))};`,
+    `import { renderOAuthResultPage } from ${JSON.stringify(moduleUrl('./admin/views/oauth-result.ts'))};`,
     "const first = renderOAuthResultPage('Title', '@first@fake.example');",
     "const second = renderOAuthResultPage('Title', '@second@fake.example');",
     'process.stdout.write(JSON.stringify({ first, second, cwd: process.cwd() }));',

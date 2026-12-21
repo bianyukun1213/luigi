@@ -12,7 +12,7 @@ import {
   visibleBodyTextOf,
 } from '../fixtures/html-dom.ts';
 import type { HtmlElement } from '../fixtures/html-dom.ts';
-import { renderTasksShell } from './admin-views.ts';
+import { renderTasksShell } from './admin/views/tasks-shell.ts';
 
 /**
  * Ticket 48: the Tasks page is an Eta HTML shell that carries navigation and

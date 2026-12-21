@@ -17,7 +17,7 @@ const missingPages: SourcePageRenderer = {
   },
 };
 
-test('the shared Cookie and URL-encoded form plugins are registered in the root scope', async (t) => {
+test('the shared Cookie plugin is registered in the root scope and URL-encoded form bodies have no parser', async (t) => {
   const app = buildHttpApp({ pipeline: missingPages });
   t.after(() => app.close());
   app.get('/__test/cookies', async (request) => ({ cookies: request.cookies }));
@@ -37,8 +37,11 @@ test('the shared Cookie and URL-encoded form plugins are registered in the root 
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     payload: 'scope=all&scope=default',
   });
-  assert.equal(form.statusCode, 200);
-  assert.deepEqual(form.json(), { body: { scope: ['all', 'default'] } });
+  assert.equal(form.statusCode, 415, 'no management route accepts URL-encoded forms');
+  const error = form.json() as { statusCode: number; code: string; error: string };
+  assert.equal(error.statusCode, 415);
+  assert.equal(error.code, 'FST_ERR_CTP_INVALID_MEDIA_TYPE');
+  assert.equal(error.error, 'Unsupported Media Type');
 });
 
 test('Ajv coercion is disabled: JSON fields must have their declared types and validation failures use the standard envelope', async (t) => {
@@ -111,7 +114,7 @@ test('Ajv coercion is disabled: JSON fields must have their declared types and v
   assert.deepEqual(accepted.json(), { force: true, name: 'a', count: 1 });
 });
 
-test('the native 1,048,576-byte body limit applies to JSON and URL-encoded form bodies', async (t) => {
+test('the native 1,048,576-byte body limit applies to JSON bodies', async (t) => {
   const app = buildHttpApp({ pipeline: missingPages });
   t.after(() => app.close());
   app.post('/__test/body', async (request) => {
@@ -122,7 +125,6 @@ test('the native 1,048,576-byte body limit applies to JSON and URL-encoded form 
   const limit = 1_048_576;
   const cases: readonly [string, (bytes: number) => string, number][] = [
     ['application/json', (bytes) => `{"a":"${'x'.repeat(bytes - 8)}"}`, 8],
-    ['application/x-www-form-urlencoded', (bytes) => `a=${'x'.repeat(bytes - 2)}`, 2],
   ];
   for (const [contentType, payloadOf, overhead] of cases) {
     const atLimit = await app.inject({

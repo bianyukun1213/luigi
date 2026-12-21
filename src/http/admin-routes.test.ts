@@ -10,7 +10,10 @@ import { AdminAuthenticator, ADMIN_COOKIE_NAME } from './admin/auth.ts';
 import { AdminHttpError } from './admin/errors.ts';
 import type { AdminResendOutcome, AdminRouteSurface } from './admin/surface.ts';
 import type { AdminAccountView } from './admin/accounts.ts';
-import type { AdminExaminedView, AdminInteractionView } from './admin-views.ts';
+import type {
+  AdminExaminedView,
+  AdminInteractionView,
+} from './admin/views/interactions.ts';
 import { buildHttpApp } from './app.ts';
 import type { SourcePageRenderer } from './app.ts';
 
@@ -144,9 +147,6 @@ function adminStub(
     },
     async getAccountView(id: string): Promise<AdminAccountView | undefined> {
       return id === account.id ? account : undefined;
-    },
-    async listAccountPageViews(): Promise<AdminAccountView[]> {
-      return [account];
     },
     listExtensionViews() {
       return [

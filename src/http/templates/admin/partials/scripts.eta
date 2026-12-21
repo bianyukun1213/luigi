@@ -8,13 +8,4 @@
     element.title = iso;
     element.textContent = format.format(instant);
   }
-  const refresh = typeof document.querySelector === 'function'
-    ? document.querySelector('meta[http-equiv=refresh]')
-    : null;
-  if (refresh != null && typeof setTimeout === 'function' && typeof location !== 'undefined') {
-    const seconds = Number(refresh.getAttribute('content'));
-    if (Number.isFinite(seconds) && seconds > 0) {
-      setTimeout(() => location.reload(), seconds * 1000);
-    }
-  }
 })();</script>

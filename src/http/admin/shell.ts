@@ -57,7 +57,6 @@ export interface AdminPageShell {
   readonly tabs: readonly AdminNavItem[];
   /** The admin-root-prefixed URL of the page's native browser ES module entry. */
   readonly clientModule?: string;
-  readonly refreshSeconds?: number;
 }
 
 /** The admin-root-prefixed URL of a native browser ES module entry. */
@@ -70,7 +69,6 @@ export function adminPageShell(options: {
   readonly adminRoot: string;
   readonly activeTab: AdminTabKey;
   readonly clientModule?: string;
-  readonly refreshSeconds?: number;
 }): AdminPageShell {
   return {
     title: options.title,
@@ -83,6 +81,5 @@ export function adminPageShell(options: {
       current: tab.key === options.activeTab,
     })),
     ...(options.clientModule === undefined ? {} : { clientModule: options.clientModule }),
-    ...(options.refreshSeconds === undefined ? {} : { refreshSeconds: options.refreshSeconds }),
   };
 }

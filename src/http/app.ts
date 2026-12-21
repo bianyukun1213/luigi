@@ -1,7 +1,6 @@
 import { STATUS_CODES } from 'node:http';
 
 import cookie from '@fastify/cookie';
-import formbody from '@fastify/formbody';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
@@ -15,9 +14,9 @@ import type { AdminRouteSurface } from './admin/surface.ts';
 /**
  * The one Fastify application behind the listener (ADR-0034).
  *
- * It owns the shared Cookie and URL-encoded form plugins, the strict Ajv
- * policy, the native body limit, the central error policy, the public
- * source-page routes and the administration route plugins.
+ * It owns the shared Cookie plugin, the strict Ajv policy, the native body
+ * limit, the central error policy, the public source-page routes and the
+ * administration route plugins.
  */
 
 export interface SourcePageRenderer {
@@ -87,7 +86,6 @@ export function buildHttpApp(options: HttpAppOptions): FastifyInstance {
 
   // Shared HTTP formats live in the root scope so every route inherits them.
   app.register(cookie);
-  app.register(formbody);
 
   app.setErrorHandler((error, _request, reply) => {
     sendHandledError(error, reply, logger);

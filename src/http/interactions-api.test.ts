@@ -243,9 +243,6 @@ function apiStub(
     async getAccountView(id: string): Promise<AdminAccountView | undefined> {
       return id === account.id ? account : undefined;
     },
-    async listAccountPageViews(): Promise<AdminAccountView[]> {
-      return [account];
-    },
     listExtensionViews() {
       return [];
     },

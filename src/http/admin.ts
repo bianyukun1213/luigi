@@ -394,15 +394,6 @@ export class AdminSurface {
     return this.#accountView(account);
   }
 
-  /** The account list with extension display names, as the page shows it. */
-  async listAccountPageViews(): Promise<AdminAccountView[]> {
-    const accounts = await this.#accountViews();
-    return accounts.map((account) => ({
-      ...account,
-      extensionName: this.#registry.get(account.extensionId)?.displayName,
-    }));
-  }
-
   /** The registered extensions as the JSON API exposes them. */
   listExtensionViews(): AdminExtensionView[] {
     return this.#registry.ids().map((id) => {

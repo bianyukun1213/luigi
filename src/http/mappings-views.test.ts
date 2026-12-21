@@ -18,7 +18,8 @@ import {
   textOf,
   titleOf,
 } from '../fixtures/html-dom.ts';
-import { renderMappingsShell, renderOwnSitesShell } from './admin-views.ts';
+import { renderMappingsShell } from './admin/views/mappings-shell.ts';
+import { renderOwnSitesShell } from './admin/views/own-sites-shell.ts';
 
 /**
  * The Syndication mappings page is an Eta shell that loads the native browser
@@ -168,7 +169,7 @@ test('production template caching renders the mappings shell from another workin
 
   const moduleUrl = (path: string): string => new URL(path, import.meta.url).href;
   const script = [
-    `import { renderMappingsShell } from ${JSON.stringify(moduleUrl('./admin-views.ts'))};`,
+    `import { renderMappingsShell } from ${JSON.stringify(moduleUrl('./admin/views/mappings-shell.ts'))};`,
     "const first = renderMappingsShell('/admin');",
     "const second = renderMappingsShell('/luigi/admin');",
     'process.stdout.write(JSON.stringify({ first, second, cwd: process.cwd() }));',

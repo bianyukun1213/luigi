@@ -1,1 +1,0 @@
-<% if (it.timestamp.kind === 'time') { %><time datetime="<%= it.timestamp.iso %>"><%= it.timestamp.iso %></time><% } else { %><span class="never"><%= it.timestamp.text %></span><% } %>

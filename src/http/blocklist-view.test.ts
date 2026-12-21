@@ -21,7 +21,7 @@ import {
   visibleBodyTextOf,
 } from '../fixtures/html-dom.ts';
 import { renderBlocklistShell } from './admin/views/blocklist.ts';
-import { renderBlocklistShell as renderFromFacade } from './admin-views.ts';
+import { renderBlocklistShell as renderFromFacade } from './admin/views/blocklist.ts';
 
 /**
  * The Blocklist page is an Eta document shell with navigation, the static
