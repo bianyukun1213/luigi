@@ -178,6 +178,18 @@ test('one temporary raw fallback hands administration requests to the old handle
     async blocklistPage() {
       return { status: 200, entries: [], scopes: [], state: {} };
     },
+    async listInteractionViews() {
+      return [];
+    },
+    async getInteractionView() {
+      return undefined;
+    },
+    async listExaminedViews() {
+      return [];
+    },
+    async resendTarget() {
+      return { kind: 'not-found' as const };
+    },
     async listSyndicationMappings() {
       return [];
     },

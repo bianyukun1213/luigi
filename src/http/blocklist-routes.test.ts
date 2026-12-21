@@ -160,6 +160,20 @@ function adminStub(adminRoot = '/admin'): AdminStub {
         state,
       };
     },
+    // The interaction family has its own route tests; this stub keeps the
+    // shared administration surface complete for the blocklist routes.
+    async listInteractionViews() {
+      return [];
+    },
+    async getInteractionView() {
+      return undefined;
+    },
+    async listExaminedViews() {
+      return [];
+    },
+    async resendTarget() {
+      return { kind: 'not-found' as const };
+    },
     async handle(request) {
       calls.legacy.push(`${request.method ?? ''} ${request.url ?? ''}`);
       return false;

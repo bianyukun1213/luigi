@@ -255,16 +255,29 @@ test('Interactions keeps the interaction list and examined window, Mappings keep
     interactions.includes(`href="/admin/interactions/${interaction.id}"`),
     'the interaction list links to the detail view',
   );
-  assert.match(interactions, /<h2>Examined without a Webmention<\/h2>/);
+  assert.ok(
+    elementsOfTag(interactions, 'h2').some(
+      (heading) => textOf(heading).trim() === 'Examined without a Webmention',
+    ),
+    'the examined window has its heading',
+  );
   assert.ok(interactions.includes('private-1'), 'the examined window is rendered');
   assert.equal(interactions.includes('mappings-summary'), false, 'no mappings summary on Interactions');
   assert.equal(interactions.includes('Last discovery run'), false);
 
   const detail = await viewHtml(base, `/admin/interactions/${interaction.id}`, cookie);
-  assert.match(detail, /<h1>Interaction /);
+  assert.ok(
+    elementsOfTag(detail, 'h1').some((heading) => textOf(heading).startsWith('Interaction ')),
+  );
   assert.ok(detail.includes('like-1'));
   assert.ok(
-    detail.includes('<dt>Silo permalink</dt><dd><code>https://fake.example/@bob/1</code></dd>'),
+    elementsOfTag(detail, 'dt').some((term) => textOf(term).trim() === 'Silo permalink'),
+    'the interaction detail labels the silo address as Silo permalink',
+  );
+  assert.ok(
+    elementsOfTag(detail, 'code').some(
+      (code) => textOf(code).trim() === 'https://fake.example/@bob/1',
+    ),
     'the interaction detail labels the silo address as Silo permalink',
   );
   assert.equal(detail.includes('Silo URL'), false);
