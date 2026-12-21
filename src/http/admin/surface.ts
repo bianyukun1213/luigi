@@ -11,7 +11,6 @@ import type { TaskDescriptor, TaskView } from '../../scheduling/task-registry.ts
 import type { AdminAuthorRefreshResponse, AdminAuthorView } from './authors.ts';
 import type { AdminAuthenticator } from './auth.ts';
 import type { AdminAccountView } from './views/accounts.ts';
-import type { BlocklistViewState } from './views/blocklist.ts';
 import type {
   AdminExaminedView,
   AdminInteractionView,
@@ -62,14 +61,6 @@ export type AdminOAuthCallbackOutcome =
       readonly title: string;
       readonly detail: string;
     };
-
-/** One resolved Blocklist page: its rows, filter choices, feedback and HTTP status. */
-export interface AdminBlocklistPageView {
-  readonly status: number;
-  readonly entries: readonly AccountBlocklistEntryRecord[];
-  readonly scopes: readonly string[];
-  readonly state: BlocklistViewState;
-}
 
 /** What a resend response should do: redirect, report a missing target or refuse. */
 export type AdminResendOutcome =
@@ -122,11 +113,6 @@ export interface AdminRouteSurface {
   addBlocklistEntry(input: BlocklistEntryInput): Promise<AddBlocklistEntryResult>;
   /** Remove one blocklist entry; whether a stored row was removed. */
   removeBlocklistEntry(input: BlocklistEntryInput): Promise<boolean>;
-  /** Resolve a Blocklist page's filtered rows, filter choices, feedback and status. */
-  blocklistPage(
-    state: BlocklistViewState,
-    status?: number,
-  ): Promise<AdminBlocklistPageView>;
   /** The recorded interactions for the chosen scope, as the Interactions list shows them. */
   listInteractionViews(scope: InteractionScope): Promise<AdminInteractionView[]>;
   /** One recorded interaction with its account, source page and targets, or undefined. */

@@ -187,9 +187,6 @@ function adminStub(
     async removeBlocklistEntry() {
       return false;
     },
-    async blocklistPage() {
-      return { status: 200, entries: [], scopes: [], state: {} };
-    },
     async listInteractionViews(scope: 'default' | 'all'): Promise<AdminInteractionView[]> {
       interactionScopes.push(scope);
       return [interactionView];
@@ -1428,9 +1425,9 @@ test('unmatched administration paths answer the standard 404 without credentials
       payload: JSON.stringify({ mappings: [], padding: 'x'.repeat(1_048_576) }),
     },
     {
-      url: '/admin/blocklist',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      payload: `scope=${'x'.repeat(1_048_576)}`,
+      url: '/admin/api/blocklist-entries',
+      headers: { 'content-type': 'application/json' },
+      payload: JSON.stringify({ scope: 'chat:x', authorIdentity: 'x'.repeat(1_048_576) }),
     },
   ];
   for (const request of anonymousRequests) {

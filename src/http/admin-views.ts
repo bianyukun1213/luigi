@@ -12,11 +12,7 @@ export { renderOAuthResultPage } from './admin/views/oauth-result.ts';
 export { renderMappingsShell } from './admin/views/mappings-shell.ts';
 export { renderAuthorsShell } from './admin/views/authors-shell.ts';
 export { renderOwnSitesShell } from './admin/views/own-sites-shell.ts';
-export {
-  BLOCKLIST_NOTICE_TEXT,
-  renderBlocklistPage,
-} from './admin/views/blocklist.ts';
-export type { BlocklistNotice, BlocklistViewState } from './admin/views/blocklist.ts';
+export { renderBlocklistShell } from './admin/views/blocklist.ts';
 export {
   GONE_EXPLANATION,
   NO_TARGETS_EXPLANATION,

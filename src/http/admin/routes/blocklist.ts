@@ -3,17 +3,14 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { BlocklistValidationError, formatChannelScope } from '../../../core/blocklist.ts';
 import type { BlocklistEntry } from '../../../core/blocklist.ts';
 import { AdminHttpError } from '../errors.ts';
-import type { AdminBlocklistPageView } from '../surface.ts';
-import { renderBlocklistPage } from '../views/blocklist.ts';
-import type { BlocklistNotice } from '../views/blocklist.ts';
+import { renderBlocklistShell } from '../views/blocklist.ts';
 import type { AdminRouteContext } from './context.ts';
 import { firstRequestValue } from './request-values.ts';
 
 /**
- * The Blocklist family on Fastify (ticket 40): the page with its filter and
- * notices, the add and remove HTML forms, and the JSON list, add and delete
- * routes. Luigi's blocklist service and registered-extension policy stay the
- * source of truth; this module maps their outcomes to HTTP.
+ * The Blocklist family: the Eta shell and the RESTful blocklist-entry
+ * resources. Luigi's blocklist service and registered-extension policy stay
+ * the source of truth; this module maps their outcomes to HTTP.
  */
 
 interface BlocklistAddBody {
@@ -40,119 +37,67 @@ export function registerBlocklistRoutes(
 ): void {
   const { admin, adminRoot } = context;
 
-  plugin.get('/blocklist', async (request, reply) => {
-    const rawScope = firstRequestValue(request.query, 'scope');
-    const notice = blocklistNotice(firstRequestValue(request.query, 'notice'));
-    const page = await admin.blocklistPage({
-      ...(rawScope === undefined ? {} : { filter: rawScope }),
-      ...(notice === undefined ? {} : { notice }),
-    });
-    return sendBlocklistPage(reply, page, adminRoot);
-  });
+  plugin.get('/blocklist', async (_request, reply) =>
+    reply.type('text/html; charset=utf-8').send(renderBlocklistShell(adminRoot)),
+  );
 
-  plugin.post('/blocklist', async (request, reply) => {
-    const scope = firstRequestValue(request.body, 'scope') ?? '';
-    const authorIdentity = firstRequestValue(request.body, 'authorIdentity') ?? '';
-    const filter = firstRequestValue(request.body, 'filter');
-    try {
-      const result = await admin.addBlocklistEntry({ scope, authorIdentity });
-      return redirectSeeOther(
-        reply,
-        `${adminRoot}/blocklist?notice=${result.created ? 'added' : 'exists'}`,
-      );
-    } catch (error) {
-      if (!(error instanceof BlocklistValidationError)) throw error;
-      const page = await admin.blocklistPage(
-        {
-          error: error.message,
-          submittedScope: scope,
-          submittedAuthorIdentity: authorIdentity,
-          ...(filter === undefined ? {} : { filter }),
-        },
-        400,
-      );
-      return sendBlocklistPage(reply, page, adminRoot);
-    }
-  });
-
-  plugin.post('/blocklist/remove', async (request, reply) => {
-    const scope = firstRequestValue(request.body, 'scope') ?? '';
-    const authorIdentity = firstRequestValue(request.body, 'authorIdentity') ?? '';
-    try {
-      const removed = await admin.removeBlocklistEntry({ scope, authorIdentity });
-      return redirectSeeOther(
-        reply,
-        `${adminRoot}/blocklist?notice=${removed ? 'removed' : 'absent'}`,
-      );
-    } catch (error) {
-      if (!(error instanceof BlocklistValidationError)) throw error;
-      const page = await admin.blocklistPage({ error: error.message }, 400);
-      return sendBlocklistPage(reply, page, adminRoot);
-    }
-  });
-
-  plugin.get('/api/blocklist', async (request) => {
+  plugin.get('/api/blocklist-entries', async (request) => {
     const scope = firstRequestValue(request.query, 'scope');
     const entries = await mapBlocklistValidation(() => admin.listBlocklistEntries(scope));
-    return { count: entries.length, entries: entries.map(blocklistEntryJson) };
+    return { items: entries.map(blocklistEntryJson) };
   });
 
   plugin.post<{ Body: BlocklistAddBody }>(
-    '/api/blocklist',
+    '/api/blocklist-entries',
     { schema: addBlocklistBodySchema },
-    async (request) => {
+    async (request, reply) => {
       const { scope, authorIdentity } = request.body;
       const result = await mapBlocklistValidation(() =>
         admin.addBlocklistEntry({ scope, authorIdentity }),
       );
-      return { entry: blocklistEntryJson(result.entry) };
+      if (result.created) {
+        reply.code(201).header('location', blocklistEntryPath(adminRoot, result.entry));
+      } else {
+        reply.code(200);
+      }
+      return reply.send(blocklistEntryJson(result.entry));
     },
   );
 
-  plugin.delete('/api/blocklist', async (request) => {
-    const scope = requireQueryString(request.query, 'scope');
-    const authorIdentity = requireQueryString(request.query, 'authorIdentity');
-    const removed = await mapBlocklistValidation(() =>
-      admin.removeBlocklistEntry({ scope, authorIdentity }),
-    );
-    return { removed };
-  });
+  plugin.delete<{
+    Params: { extensionId: string; channelKey: string; authorIdentity: string };
+  }>(
+    '/api/blocklist-entries/:extensionId/:channelKey/:authorIdentity',
+    async (request, reply) => {
+      const { extensionId, channelKey, authorIdentity } = request.params;
+      const scope = formatChannelScope({ extensionId, channelKey });
+      const removed = await mapBlocklistValidation(() =>
+        admin.removeBlocklistEntry({ scope, authorIdentity }),
+      );
+      if (!removed) {
+        throw new AdminHttpError(
+          404,
+          `no blocklist entry for ${scope} ${authorIdentity.trim()}`,
+        );
+      }
+      return emptyNoContent(reply);
+    },
+  );
 }
 
-function sendBlocklistPage(
-  reply: FastifyReply,
-  page: AdminBlocklistPageView,
-  adminRoot: string,
-): FastifyReply {
-  return reply
-    .code(page.status)
-    .type('text/html; charset=utf-8')
-    .send(renderBlocklistPage(page.entries, page.scopes, page.state, adminRoot));
+function emptyNoContent(reply: FastifyReply): FastifyReply {
+  return reply.code(204).send();
 }
 
-function redirectSeeOther(reply: FastifyReply, location: string): FastifyReply {
-  return reply.code(303).header('location', location).send();
-}
-
-/** Map a redirect's notice query value to one of the fixed confirmation codes. */
-function blocklistNotice(value: string | undefined): BlocklistNotice | undefined {
-  switch (value) {
-    case 'added':
-    case 'exists':
-    case 'removed':
-    case 'absent':
-      return value;
-    default:
-      return undefined;
-  }
-}
-
-function requireQueryString(query: unknown, name: string): string {
-  const value = firstRequestValue(query, name);
-  if (value === undefined || value.trim() === '') {
-    throw new AdminHttpError(400, `${name} is required and must be a non-empty string`);
-  }
-  return value;
+/** Build the admin-root-prefixed item URL with each composite-key segment encoded. */
+function blocklistEntryPath(adminRoot: string, entry: BlocklistEntry): string {
+  const { extensionId, channelKey } = entry.scope;
+  return (
+    `${adminRoot}/api/blocklist-entries/` +
+    `${encodeURIComponent(extensionId)}/` +
+    `${encodeURIComponent(channelKey)}/` +
+    `${encodeURIComponent(entry.authorIdentity)}`
+  );
 }
 
 /** Map the core blocklist's invalid-input error to the admin API's 400 response. */

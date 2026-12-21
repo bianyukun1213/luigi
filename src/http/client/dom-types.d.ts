@@ -43,5 +43,6 @@ interface AdminDomElement extends AdminDomNode {
 
 interface AdminDomDocument {
   createElement(tagName: string): AdminDomElement;
+  createTextNode(text: string): AdminDomNode;
   querySelector(selector: string): AdminDomElement | null;
 }

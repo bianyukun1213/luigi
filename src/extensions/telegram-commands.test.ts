@@ -208,10 +208,15 @@ interface EntryJson {
 }
 
 async function apiList(base: string, query = ''): Promise<{ status: number; body: any }> {
-  const response = await fetch(`${base}/admin/api/blocklist${query}`, {
+  const response = await fetch(`${base}/admin/api/blocklist-entries${query}`, {
     headers: authHeaders(),
   });
-  return { status: response.status, body: await response.json() };
+  const payload = (await response.json()) as { items?: EntryJson[]; message?: string };
+  if (response.ok) {
+    const items = payload.items ?? [];
+    return { status: 200, body: { count: items.length, entries: items } };
+  }
+  return { status: response.status, body: payload };
 }
 
 async function apiAdd(
@@ -219,12 +224,14 @@ async function apiAdd(
   scope: string,
   authorIdentity: string,
 ): Promise<{ status: number; body: any }> {
-  const response = await fetch(`${base}/admin/api/blocklist`, {
+  const response = await fetch(`${base}/admin/api/blocklist-entries`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ scope, authorIdentity }),
   });
-  return { status: response.status, body: await response.json() };
+  const payload = await response.json();
+  if (response.ok) return { status: 200, body: { entry: payload } };
+  return { status: response.status, body: payload };
 }
 
 async function entryLabels(base: string): Promise<string[]> {

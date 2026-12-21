@@ -1024,26 +1024,31 @@ All routes sit under the configured admin root and use the existing
 `Authorization: Bearer` management-token header or cookie authentication; a
 missing or invalid token gets `401` in the standard error envelope. The
 Blocklist tab at `<admin root>/blocklist` lists, filters, adds and removes the
-same entries through server-rendered forms. The routes below serve JSON clients
-and the CLI.
+same entries through its native browser module. The page itself is only an Eta
+shell; the module and the CLI call the same RESTful resources below.
 
-- `GET <admin root>/api/blocklist[?scope=<scope>]` lists stored entries in
+- `GET <admin root>/api/blocklist-entries[?scope=<scope>]` lists stored entries in
   deterministic `(extensionId, channelKey, authorIdentity)` order, optionally
   filtered to one channel scope:
-  `{"count":1,"entries":[{"scope":"telegram:channel:-1001111","extensionId":"telegram","channelKey":"channel:-1001111","authorIdentity":"telegram:520334623","createdAt":"2026-01-01T00:00:00.000Z"}]}`.
+  `{"items":[{"scope":"telegram:channel:-1001111","extensionId":"telegram","channelKey":"channel:-1001111","authorIdentity":"telegram:520334623","createdAt":"2026-01-01T00:00:00.000Z"}]}`.
   Filtering by `scope=telegram:*` returns only the extension-wide entries.
-- `POST <admin root>/api/blocklist` with JSON `{"scope":"...","authorIdentity":"..."}`
-  stores the entry idempotently and returns `{"entry":{...}}` in the same entry
-  shape. The scope's extension id must be registered in the running service's
-  configured registry. Adding an existing tuple returns the existing entry
-  with its original creation time. Posting `{"scope":"telegram:*","authorIdentity":"telegram:520334623"}`
-  stores the extension-wide entry. A wildcard scope for any other registered
-  extension is rejected with `400` and writes nothing.
-- `DELETE <admin root>/api/blocklist?scope=...&authorIdentity=...` removes the
-  entry and answers `{"removed":true}`, or `{"removed":false}` when no such row
-  existed. Repeating an add or remove is harmless. Deleting `telegram:*` removes
-  only the extension-wide entry; per-channel entries for the same author stay
-  stored.
+- `POST <admin root>/api/blocklist-entries` with JSON
+  `{"scope":"...","authorIdentity":"..."}` stores the entry idempotently. A new
+  entry answers `201` with a `Location` header whose
+  `/api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}` path
+  segments are URL-encoded, and the body is the entry resource in the shape
+  above. Adding an existing tuple answers `200` with the existing entry and its
+  original creation time. The scope's extension id must be registered in the
+  running service's configured registry. Posting
+  `{"scope":"telegram:*","authorIdentity":"telegram:520334623"}` stores the
+  extension-wide entry. A wildcard scope for any other registered extension is
+  rejected with `400` and writes nothing.
+- `DELETE <admin root>/api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}`
+  addresses one entry by its natural composite key with every segment
+  URL-encoded. It answers `204` when the entry was removed and `404` when no
+  such row existed. Repeating a remove is harmless. Deleting `telegram:*`
+  removes only the extension-wide entry; per-channel entries for the same
+  author stay stored.
 
 Malformed JSON, a missing or wrong-type field, a blank field, a malformed scope
 and an unknown extension id answer `400` in the standard error envelope and
@@ -1446,13 +1451,13 @@ account and OAuth routes (`<admin root>/api/accounts`,
 `<admin root>/api/connect/redirect`, and each account's disconnect action), so
 a successful submission returns to the Accounts page or redirects to the
 authorization server. The `luigi connect` and `luigi disconnect` CLI commands
-remain available. The Blocklist tab at `<admin root>/blocklist` manages the
-account blocklist through server-rendered add, remove and filter forms. It
-lists and filters extension-wide entries such as `telegram:*` beside
-per-channel entries; the
-existing add and per-row remove forms carry the canonical wildcard scope like
-any other row. A submitted wildcard scope for another extension re-renders the
-page as an HTML `400` naming the problem and writes nothing.
+remain available. The Blocklist tab at `<admin root>/blocklist` returns an Eta
+shell whose native browser module manages the account blocklist through the
+`api/blocklist-entries` resources. It lists and filters extension-wide entries
+such as `telegram:*` beside per-channel entries; the add and per-row remove
+forms carry the canonical wildcard scope like any other row. A submitted
+wildcard scope for another extension keeps the form values, shows the API
+`400` message and writes nothing.
 
 `<admin root>/interactions` defaults to recorded interactions with at least one
 target row. The stateless `?scope=all` view lists every recorded interaction,

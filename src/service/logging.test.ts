@@ -212,7 +212,7 @@ function adminServiceOptions(): Record<string, unknown> {
 }
 
 async function addBlocklistEntry(serving: Serving, index: number): Promise<void> {
-  const response = await fetch(`${serving.listeningUrl()}/admin/api/blocklist`, {
+  const response = await fetch(`${serving.listeningUrl()}/admin/api/blocklist-entries`, {
     method: 'POST',
     headers: {
       authorization: 'Bearer management-secret',
@@ -223,7 +223,7 @@ async function addBlocklistEntry(serving: Serving, index: number): Promise<void>
       authorIdentity: `author-${index}`,
     }),
   });
-  assert.equal(response.status, 200, await response.text());
+  assert.equal(response.status, 201, await response.text());
 }
 
 test('serve writes timestamped structured lines to the default data-directory log and the injected stderr', async () => {

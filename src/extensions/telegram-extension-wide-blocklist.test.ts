@@ -14,13 +14,6 @@ import type {
 } from './telegram.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { item, link } from '../fixtures/harness.ts';
-import {
-  attributeOf,
-  descendantElements,
-  elementsOf,
-  hasClass,
-  textOf,
-} from '../fixtures/html-dom.ts';
 import { startServer } from '../fixtures/local-server.ts';
 import {
   authHeaders,
@@ -243,10 +236,18 @@ async function apiList(
   base: string,
   query = '',
 ): Promise<{ status: number; body: any }> {
-  const response = await fetch(`${base}/admin/api/blocklist${query}`, {
+  const response = await fetch(`${base}/admin/api/blocklist-entries${query}`, {
     headers: authHeaders(),
   });
-  return { status: response.status, body: await response.json() };
+  const payload = (await response.json()) as { items?: EntryJson[]; message?: string };
+  if (response.ok) {
+    const items = payload.items ?? [];
+    return {
+      status: 200,
+      body: { count: items.length, entries: items },
+    };
+  }
+  return { status: response.status, body: payload };
 }
 
 async function apiAdd(
@@ -254,12 +255,14 @@ async function apiAdd(
   scope: string,
   authorIdentity: string,
 ): Promise<{ status: number; body: any }> {
-  const response = await fetch(`${base}/admin/api/blocklist`, {
+  const response = await fetch(`${base}/admin/api/blocklist-entries`, {
     method: 'POST',
     headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ scope, authorIdentity }),
   });
-  return { status: response.status, body: await response.json() };
+  const payload = await response.json();
+  if (response.ok) return { status: 200, body: { entry: payload } };
+  return { status: response.status, body: payload };
 }
 
 async function apiRemove(
@@ -267,75 +270,17 @@ async function apiRemove(
   scope: string,
   authorIdentity: string,
 ): Promise<{ status: number; body: any }> {
-  const params = new URLSearchParams({ scope, authorIdentity });
-  const response = await fetch(`${base}/admin/api/blocklist?${params.toString()}`, {
+  const colon = scope.indexOf(':');
+  const path =
+    `/admin/api/blocklist-entries/${encodeURIComponent(scope.slice(0, colon))}/` +
+    `${encodeURIComponent(scope.slice(colon + 1))}/${encodeURIComponent(authorIdentity)}`;
+  const response = await fetch(`${base}${path}`, {
     method: 'DELETE',
     headers: authHeaders(),
   });
+  if (response.status === 204) return { status: 200, body: { removed: true } };
+  if (response.status === 404) return { status: 200, body: { removed: false } };
   return { status: response.status, body: await response.json() };
-}
-
-async function postForm(
-  base: string,
-  cookie: string,
-  path: string,
-  fields: Record<string, string>,
-): Promise<{ status: number; body: string; location: string | null }> {
-  const response = await fetch(`${base}${path}`, {
-    method: 'POST',
-    headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(fields).toString(),
-    redirect: 'manual',
-  });
-  return {
-    status: response.status,
-    body: await response.text(),
-    location: response.headers.get('location'),
-  };
-}
-
-interface BlocklistPageRow {
-  readonly scope: string;
-  readonly authorIdentity: string;
-  readonly createdAt: string | undefined;
-}
-
-function blocklistPageRows(html: string): BlocklistPageRow[] {
-  return elementsOf(html)
-    .filter((element) => element.tagName === 'tr' && hasClass(element, 'blocklist-entry'))
-    .map((row) => {
-      const descendants = descendantElements(row);
-      const codeText = (className: string): string => {
-        const code = descendants.find(
-          (element) => element.tagName === 'code' && hasClass(element, className),
-        );
-        return code === undefined ? '' : textOf(code);
-      };
-      const time = descendants.find((element) => element.tagName === 'time');
-      return {
-        scope: codeText('blocklist-scope'),
-        authorIdentity: codeText('blocklist-author'),
-        createdAt: time === undefined ? undefined : attributeOf(time, 'datetime'),
-      };
-    });
-}
-
-function blocklistFilterHrefs(html: string): (string | undefined)[] {
-  const nav = elementsOf(html).find(
-    (element) =>
-      element.tagName === 'nav' &&
-      attributeOf(element, 'aria-label') === 'Blocklist scope filters',
-  );
-  assert.ok(nav !== undefined, 'the Blocklist scope filter navigation is rendered');
-  return descendantElements(nav)
-    .filter((element) => element.tagName === 'a')
-    .map((element) => attributeOf(element, 'href'));
-}
-
-function blocklistAlerts(html: string): string[] {
-  return elementsOf(html)
-    .filter((element) => attributeOf(element, 'role') === 'alert')
-    .map((element) => textOf(element));
 }
 
 test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses new comments across Telegram channels and leaves other authors, extensions and channels alone', async (t) => {
@@ -410,51 +355,39 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
   assert.equal(renderedAfterAdd?.html, renderedBefore.html);
   assert.equal(first.transport.requests.length, requestsBeforeBlock, 'adding the entry resends nothing');
 
-  // The Blocklist page lists the wildcard row and filters to it through the
-  // existing scope filter link.
-  const page = async (path: string) => {
-    const response = await fetch(`${first.base}${path}`, { headers: { cookie: first.cookie } });
-    return { status: response.status, html: await response.text() };
-  };
-  const listedPage = await page('/admin/blocklist');
-  assert.equal(listedPage.status, 200);
-  const wildcardRow = blocklistPageRows(listedPage.html).find(
+  // The resource list exposes the wildcard row with its creation time and
+  // the scope filter narrows it to the wildcard scope.
+  const listedEntries = await apiList(first.base);
+  assert.equal(listedEntries.status, 200);
+  const wildcardRow = (listedEntries.body.entries as EntryJson[]).find(
     (row) => row.scope === 'telegram:*' && row.authorIdentity === BOB_IDENTITY,
   );
   assert.ok(wildcardRow !== undefined, 'the wildcard row is listed');
   assert.equal(
     wildcardRow.createdAt,
     '2026-01-01T00:00:00.000Z',
-    'the wildcard row shows its stored creation time like every other row',
+    'the wildcard row carries its stored creation time',
   );
-  assert.ok(
-    blocklistFilterHrefs(listedPage.html).includes(
-      `/admin/blocklist?scope=${encodeURIComponent('telegram:*')}`,
-    ),
-    'the stored wildcard scope is offered as a filter link',
+  const filteredEntries = await apiList(
+    first.base,
+    `?${new URLSearchParams({ scope: 'telegram:*' }).toString()}`,
   );
-  const filteredPage = await page(
-    `/admin/blocklist?scope=${encodeURIComponent('telegram:*')}`,
-  );
-  assert.equal(filteredPage.status, 200);
+  assert.equal(filteredEntries.status, 200);
   assert.deepEqual(
-    blocklistPageRows(filteredPage.html).map((row) => `${row.scope} ${row.authorIdentity}`),
+    (filteredEntries.body.entries as EntryJson[]).map(
+      (entry) => `${entry.scope} ${entry.authorIdentity}`,
+    ),
     [`telegram:* ${BOB_IDENTITY}`],
-    'the filter narrows the page to the wildcard scope row',
+    'the filter narrows the list to the wildcard scope row',
   );
   assert.equal(
-    blocklistPageRows(filteredPage.html).some((row) => row.scope === SCOPE_A),
+    (filteredEntries.body.entries as EntryJson[]).some((entry) => entry.scope === SCOPE_A),
     false,
   );
 
-  // The page's existing add form adds an extension-wide entry for a fresh
-  // author and its existing remove form removes that entry again.
-  const pageAdded = await postForm(first.base, first.cookie, '/admin/blocklist', {
-    scope: 'telegram:*',
-    authorIdentity: DAVE_IDENTITY,
-  });
-  assert.equal(pageAdded.status, 303);
-  assert.equal(pageAdded.location, '/admin/blocklist?notice=added');
+  // An extension-wide entry for a fresh author is added through the same API.
+  const pageAdded = await apiAdd(first.base, 'telegram:*', DAVE_IDENTITY);
+  assert.equal(pageAdded.status, 200);
   let allEntries = await apiList(first.base);
   assert.equal(allEntries.status, 200);
   assert.deepEqual(
@@ -463,15 +396,6 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
     ),
     [`telegram:* ${BOB_IDENTITY}`, `telegram:* ${DAVE_IDENTITY}`],
   );
-  const pageRejected = await postForm(first.base, first.cookie, '/admin/blocklist', {
-    scope: 'mastodon:*',
-    authorIdentity: 'mastodon:instance.example:123',
-  });
-  assert.equal(pageRejected.status, 400);
-  const pageRejectedAlerts = blocklistAlerts(pageRejected.body);
-  assert.equal(pageRejectedAlerts.length, 1);
-  assert.match(pageRejectedAlerts[0] ?? '', /extension-wide/i);
-  assert.ok((pageRejectedAlerts[0] ?? '').includes('mastodon:*'));
   const apiRejected = await apiAdd(
     first.base,
     'mastodon:*',
@@ -656,14 +580,11 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
     [OWN_A, OWN_B].sort(),
   );
 
-  // The page's remove form removes DAVE's wildcard row; removing CAROL's
-  // per-channel row admits CAROL in channel B on the next poll.
-  const pageRemoved = await postForm(first.base, first.cookie, '/admin/blocklist/remove', {
-    scope: 'telegram:*',
-    authorIdentity: DAVE_IDENTITY,
-  });
-  assert.equal(pageRemoved.status, 303);
-  assert.equal(pageRemoved.location, '/admin/blocklist?notice=removed');
+  // Removing DAVE's wildcard row leaves CAROL's per-channel row; removing
+  // CAROL's row admits CAROL in channel B on the next poll.
+  const pageRemoved = await apiRemove(first.base, 'telegram:*', DAVE_IDENTITY);
+  assert.equal(pageRemoved.status, 200);
+  assert.deepEqual(pageRemoved.body, { removed: true });
   const exactRemoved = await apiRemove(first.base, SCOPE_B, CAROL_IDENTITY);
   assert.equal(exactRemoved.status, 200);
   assert.deepEqual(exactRemoved.body, { removed: true });
@@ -719,13 +640,11 @@ test('telegram:* and per-channel rows survive a SQLite restart and still refuse 
   );
   assert.equal(filtered.status, 200);
   assert.deepEqual(filtered.body.entries, [wildcard.body.entry]);
-  const page = await fetch(`${second.base}/admin/blocklist`, {
-    headers: { cookie: second.cookie },
-  });
-  assert.equal(page.status, 200);
-  const html = await page.text();
+  const afterRestartList = await apiList(second.base);
   assert.deepEqual(
-    blocklistPageRows(html).map((row) => `${row.scope} ${row.authorIdentity}`),
+    (afterRestartList.body.entries as EntryJson[]).map(
+      (entry) => `${entry.scope} ${entry.authorIdentity}`,
+    ),
     [`telegram:* ${BOB_IDENTITY}`, `${SCOPE_B} ${CAROL_IDENTITY}`],
   );
   const cliListed = await cli(

@@ -105,10 +105,6 @@ export class FakeElementNode {
     this.dispatchEvent({ type: 'click' });
   }
 
-  removeAttribute(name: string): void {
-    this.attributes.delete(name.toLowerCase());
-  }
-
   get children(): FakeElementNode[] {
     return this.childNodes.filter((node): node is FakeElementNode => node instanceof FakeElementNode);
   }
@@ -160,6 +156,10 @@ export class FakeElementNode {
 
   getAttribute(name: string): string | null {
     return this.attributes.get(name.toLowerCase()) ?? null;
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name.toLowerCase());
   }
 
   closest(selector: string): FakeElementNode | null {
