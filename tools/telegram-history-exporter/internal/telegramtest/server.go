@@ -55,6 +55,13 @@ type Server struct {
 	qrIssued         bool
 	qrAccepted       bool
 	logoutErr        *tgerr.Error
+
+	history          *HistoryConfig
+	faults           map[string][]*tgerr.Error
+	persistentFaults map[string]*tgerr.Error
+	methodLog        []string
+	requests         []RequestRecord
+	onRequest        func(method string)
 }
 
 // NewServer starts a local Telegram server for one test.
@@ -82,8 +89,10 @@ func NewServer(t testing.TB, opts Options) *Server {
 		apiHash:   opts.APIHash,
 		phone:     opts.Phone,
 		code:      opts.Code,
-		twoFactor: opts.Password != "",
-		calls:     map[string]int{},
+		twoFactor:        opts.Password != "",
+		calls:            map[string]int{},
+		faults:           map[string][]*tgerr.Error{},
+		persistentFaults: map[string]*tgerr.Error{},
 	}
 	s.user = &tg.User{
 		ID:         424242,
@@ -95,6 +104,7 @@ func NewServer(t testing.TB, opts Options) *Server {
 	}
 	s.user.SetFlags()
 	s.register(c.Common())
+	s.registerHistory(c.Common())
 	c.Dispatch(2, "dc")
 
 	g := tdsync.NewCancellableGroup(ctx)
@@ -150,10 +160,7 @@ func (s *Server) SetLogoutError(err *tgerr.Error) {
 func (s *Server) register(d *tgtest.Dispatcher) {
 	handle := func(id uint32, name string, fn func(*tgtest.Server, *tgtest.Request) error) {
 		d.HandleFunc(id, func(server *tgtest.Server, req *tgtest.Request) error {
-			s.mu.Lock()
-			s.calls[name]++
-			s.mu.Unlock()
-			return fn(server, req)
+			return s.dispatch(name, server, req, fn)
 		})
 	}
 
