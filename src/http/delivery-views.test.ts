@@ -5,6 +5,16 @@ import type { TestContext } from 'node:test';
 import type { OutcomeScript } from '../fixtures/test-doubles.ts';
 import { item, link, walkthrough } from '../fixtures/harness.ts';
 import type { Walkthrough } from '../fixtures/harness.ts';
+import type { HtmlElement } from '../fixtures/html-dom.ts';
+import {
+  attributeOf,
+  descendantElements,
+  elementsOf,
+  elementsOfTag,
+  elementsWithClass,
+  hasClass,
+  textOf,
+} from '../fixtures/html-dom.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { skippedOutcome } from '../fixtures/test-doubles.ts';
 import { ADMIN_COOKIE_NAME, AdminSurface } from './admin.ts';
@@ -82,6 +92,77 @@ async function getHtml(base: string, path: string, cookie: string): Promise<stri
   return response.text();
 }
 
+function elementWithAttributes(
+  html: string,
+  tagName: string,
+  attributes: Readonly<Record<string, string>>,
+): HtmlElement | undefined {
+  return elementsOf(html).find(
+    (element) =>
+      element.tagName === tagName &&
+      Object.entries(attributes).every(([name, value]) => attributeOf(element, name) === value),
+  );
+}
+
+function interactionRow(html: string, interactionId: string): HtmlElement {
+  const found = elementWithAttributes(html, 'tr', {
+    class: 'interaction',
+    'data-interaction-id': interactionId,
+  });
+  assert.ok(found !== undefined, `the interaction row for ${interactionId} is rendered`);
+  return found;
+}
+
+function targetRow(html: string, targetId: string): HtmlElement {
+  const found = elementWithAttributes(html, 'tr', {
+    class: 'target',
+    'data-target-id': targetId,
+  });
+  assert.ok(found !== undefined, `the target row for ${targetId} is rendered`);
+  return found;
+}
+
+function hasElement(html: string, tagName: string, attributes: Readonly<Record<string, string>>): boolean {
+  return elementWithAttributes(html, tagName, attributes) !== undefined;
+}
+
+function cellText(row: HtmlElement, className: string): string {
+  const cell = descendantElements(row).find(
+    (element) => element.tagName === 'td' && hasClass(element, className),
+  );
+  assert.ok(cell !== undefined, `the row has a ${className} cell`);
+  return textOf(cell).replace(/\s+/g, ' ').trim();
+}
+
+function resendForms(html: string): HtmlElement[] {
+  return elementsOfTag(html, 'form').filter((form) => hasClass(form, 'resend'));
+}
+
+function formAction(form: HtmlElement): string {
+  const action = attributeOf(form, 'action');
+  assert.ok(action !== undefined, 'the resend form carries an action');
+  return action;
+}
+
+function formButtonLabel(form: HtmlElement): string {
+  const button = descendantElements(form).find((element) => element.tagName === 'button');
+  assert.ok(button !== undefined, 'the resend form carries a submit button');
+  return textOf(button).trim();
+}
+
+function codeTexts(element: HtmlElement): string[] {
+  return descendantElements(element)
+    .filter((child) => child.tagName === 'code')
+    .map((child) => textOf(child).trim());
+}
+
+function paragraphText(row: HtmlElement, className: string): string | undefined {
+  const paragraph = descendantElements(row).find(
+    (element) => element.tagName === 'p' && hasClass(element, className),
+  );
+  return paragraph === undefined ? undefined : textOf(paragraph).replace(/\s+/g, ' ').trim();
+}
+
 test('an interaction view lists each target with state, attempts, last reason or error, status code, and endpoint', async (t) => {
   const { w, base, cookie, poll } = await viewsFixture(t, {
     items: [
@@ -118,42 +199,66 @@ test('an interaction view lists each target with state, attempts, last reason or
   const list = await getHtml(base, '/admin/interactions', cookie);
   for (const interaction of [rejected, temporary, noEndpoint]) {
     assert.ok(
-      list.includes(`href="/admin/interactions/${interaction.id}"`),
+      hasElement(list, 'a', { href: `/admin/interactions/${interaction.id}` }),
       'the interaction list links to each interaction view',
     );
   }
   const landing = await getHtml(base, '/admin', cookie);
   assert.equal(
-    landing.includes(`href="/admin/interactions/${rejected.id}"`),
+    hasElement(landing, 'a', { href: `/admin/interactions/${rejected.id}` }),
     false,
     'the Accounts landing page carries no interaction rows',
   );
 
+  const targetOf = async (interactionId: string) => {
+    const page = await w.repo.findSourcePageByInteraction(interactionId);
+    assert.ok(page !== undefined);
+    const [target] = await w.repo.listTargets(page.id);
+    assert.ok(target !== undefined);
+    return target;
+  };
+  const rejectedTarget = await targetOf(rejected.id);
+  const temporaryTarget = await targetOf(temporary.id);
+  const noEndpointTarget = await targetOf(noEndpoint.id);
+
   const rejectedHtml = await getHtml(base, `/admin/interactions/${rejected.id}`, cookie);
-  assert.match(rejectedHtml, /class="target"/);
-  assert.ok(rejectedHtml.includes('https://own.example/post/rejected'));
-  assert.ok(rejectedHtml.includes('failed'));
-  assert.ok(rejectedHtml.includes('client-error'));
-  assert.ok(rejectedHtml.includes('the endpoint answered 404'));
-  assert.ok(rejectedHtml.includes('404'));
-  assert.ok(rejectedHtml.includes('https://own.example/webmention'));
-  assert.match(rejectedHtml, /attempts?[\s\S]{0,80}>1</);
-  assert.match(rejectedHtml, /the destination rejected it/i);
+  const rejectedRow = targetRow(rejectedHtml, rejectedTarget.id);
+  assert.equal(cellText(rejectedRow, 'target-url'), 'https://own.example/post/rejected');
+  assert.equal(cellText(rejectedRow, 'state'), 'failed');
+  assert.equal(cellText(rejectedRow, 'attempts'), '1');
+  assert.ok(codeTexts(rejectedRow).includes('client-error'));
+  assert.ok(codeTexts(rejectedRow).includes('https://own.example/webmention'));
+  assert.equal(cellText(rejectedRow, 'status-code'), '404');
+  assert.equal(cellText(rejectedRow, 'endpoint'), 'https://own.example/webmention');
+  assert.match(paragraphText(rejectedRow, 'reason-text') ?? '', /the destination rejected it/i);
+  assert.equal(paragraphText(rejectedRow, 'last-error'), 'the endpoint answered 404');
+  const targetTable = elementsWithClass(rejectedHtml, 'targets')[0];
+  assert.ok(targetTable !== undefined, 'the detail page has the targets table');
+  assert.deepEqual(
+    descendantElements(targetTable)
+      .filter((element) => element.tagName === 'th')
+      .map((element) => textOf(element).trim()),
+    ['Target', 'State', 'Attempts', 'Last reason or error', 'Status code', 'Endpoint', 'Last attempt', 'Next attempt', 'Resend'],
+    'the target table keeps its accessible column labels',
+  );
 
   const temporaryHtml = await getHtml(base, `/admin/interactions/${temporary.id}`, cookie);
-  assert.ok(temporaryHtml.includes('https://own.example/post/temporary'));
-  assert.ok(temporaryHtml.includes('error'));
-  assert.ok(temporaryHtml.includes('server-error'));
-  assert.ok(temporaryHtml.includes('the endpoint answered 503'));
-  assert.ok(temporaryHtml.includes('503'));
-  assert.ok(temporaryHtml.includes('https://own.example/webmention'));
-  assert.match(temporaryHtml, /the destination was temporarily unreachable/i);
+  const temporaryRow = targetRow(temporaryHtml, temporaryTarget.id);
+  assert.equal(cellText(temporaryRow, 'target-url'), 'https://own.example/post/temporary');
+  assert.equal(cellText(temporaryRow, 'state'), 'error');
+  assert.equal(cellText(temporaryRow, 'attempts'), '1');
+  assert.ok(codeTexts(temporaryRow).includes('server-error'));
+  assert.ok(codeTexts(temporaryRow).includes('https://own.example/webmention'));
+  assert.equal(cellText(temporaryRow, 'status-code'), '503');
+  assert.match(paragraphText(temporaryRow, 'reason-text') ?? '', /the destination was temporarily unreachable/i);
+  assert.equal(paragraphText(temporaryRow, 'last-error'), 'the endpoint answered 503');
 
   const noEndpointHtml = await getHtml(base, `/admin/interactions/${noEndpoint.id}`, cookie);
-  assert.ok(noEndpointHtml.includes('https://own.example/post/no-endpoint'));
-  assert.ok(noEndpointHtml.includes('skipped'));
-  assert.ok(noEndpointHtml.includes('no-endpoint'));
-  assert.match(noEndpointHtml, /no Webmention endpoint was found/i);
+  const noEndpointRow = targetRow(noEndpointHtml, noEndpointTarget.id);
+  assert.equal(cellText(noEndpointRow, 'target-url'), 'https://own.example/post/no-endpoint');
+  assert.equal(cellText(noEndpointRow, 'state'), 'skipped');
+  assert.ok(codeTexts(noEndpointRow).includes('no-endpoint'));
+  assert.match(paragraphText(noEndpointRow, 'reason-text') ?? '', /no Webmention endpoint was found/i);
 });
 
 test('a targetless interaction waits with the waiting wording while refused observations stay in the examined window', async (t) => {
@@ -207,42 +312,70 @@ test('a targetless interaction waits with the waiting wording while refused obse
   );
 
   const detail = await getHtml(base, `/admin/interactions/${outside.id}`, cookie);
-  assert.ok(detail.includes('No source page has been minted for this item.'));
-  assert.ok(detail.includes('No own-site target yet; no source page has been created.'));
-  assert.equal(detail.includes('produced no Webmention'), false);
-  assert.equal(detail.includes('no target matched the configured own sites'), false);
-  assert.ok(detail.includes('https://friend.example/post/1'), 'the reported links are shown');
+  const detailText = textOf(elementsOfTag(detail, 'main')[0] as HtmlElement);
+  assert.ok(detailText.includes('No source page has been minted for this item.'));
+  assert.ok(detailText.includes('No own-site target yet; no source page has been created.'));
+  assert.equal(detailText.includes('produced no Webmention'), false);
+  assert.equal(detailText.includes('no target matched the configured own sites'), false);
+  assert.ok(detailText.includes('https://friend.example/post/1'), 'the reported links are shown');
+  assert.equal(elementsOfTag(detail, 'form').length, 0, 'a page-less detail offers no resend control');
 
   const list = await getHtml(base, '/admin/interactions', cookie);
-  assert.match(list, /produced no Webmention/i);
-  assert.ok(list.includes('not public on the silo'), 'the list explains the non-public refusal');
-  assert.equal(list.includes("the user's own action"), false);
-  assert.ok(list.includes('data-silo-item-id="private-1"'));
+  const listText = textOf(elementsOfTag(list, 'main')[0] as HtmlElement);
+  assert.match(listText, /produced no Webmention/i);
+  const examinedRow = elementWithAttributes(list, 'tr', {
+    class: 'examined-item',
+    'data-silo-item-id': 'private-1',
+  });
+  assert.ok(examinedRow !== undefined, 'the examined window lists the refused observation');
+  const examinedText = textOf(examinedRow).replace(/\s+/g, ' ').trim();
+  assert.ok(examinedText.includes('not public on the silo'), 'the list explains the non-public refusal');
+  assert.equal(listText.includes("the user's own action"), false);
   assert.equal(
-    list.includes('data-silo-item-id="connected-like-1"'),
+    elementWithAttributes(list, 'tr', {
+      class: 'examined-item',
+      'data-silo-item-id': 'connected-like-1',
+    }) !== undefined,
     false,
     'an admitted interaction by the connected identity is not in the examined window',
   );
-  assert.ok(list.includes('connected-like-1'), 'its recorded interaction row is listed');
+  assert.ok(
+    listText.includes('connected-like-1'),
+    'its recorded interaction row is listed',
+  );
   assert.equal(
-    list.includes(`data-interaction-id="${outside.id}"`),
+    elementWithAttributes(list, 'tr', {
+      class: 'interaction',
+      'data-interaction-id': outside.id,
+    }) !== undefined,
     false,
     'the default Interactions view omits the targetless interaction',
   );
   const all = await getHtml(base, '/admin/interactions?scope=all', cookie);
-  assert.match(all, /<h2>Examined without a Webmention<\/h2>/);
-  assert.ok(all.includes('not public on the silo'));
-  assert.ok(all.includes('data-silo-item-id="private-1"'));
   assert.ok(
-    all.includes(`data-interaction-id="${outside.id}"`),
+    elementsOfTag(all, 'h2').some(
+      (heading) => textOf(heading).trim() === 'Examined without a Webmention',
+    ),
+  );
+  assert.ok(textOf(elementsOfTag(all, 'main')[0] as HtmlElement).includes('not public on the silo'));
+  assert.ok(
+    elementWithAttributes(all, 'tr', {
+      class: 'examined-item',
+      'data-silo-item-id': 'private-1',
+    }) !== undefined,
+  );
+  assert.ok(
+    elementWithAttributes(all, 'tr', {
+      class: 'interaction',
+      'data-interaction-id': outside.id,
+    }) !== undefined,
     'the all-interactions view lists the targetless interaction',
   );
-  assert.match(
-    all,
-    new RegExp(
-      `<tr class="interaction" data-interaction-id="${outside.id}">` +
-        '[\\s\\S]*?No own-site target yet; no source page has been created\\.[\\s\\S]*?</tr>',
+  assert.ok(
+    cellText(interactionRow(all, outside.id), 'outcome').includes(
+      'No own-site target yet; no source page has been created.',
     ),
+    'the targetless interaction keeps the waiting wording in its Outcome cell',
   );
   assert.deepEqual(
     w.pipeline.examinedWithoutWebmention().map((entry) => [entry.siloItemId, entry.reason]),
@@ -250,7 +383,7 @@ test('a targetless interaction waits with the waiting wording while refused obse
   );
   const landing = await getHtml(base, '/admin', cookie);
   assert.equal(
-    landing.includes('not public on the silo'),
+    textOf(elementsOfTag(landing, 'main')[0] as HtmlElement).includes('not public on the silo'),
     false,
     'the examined-without-a-Webmention window lives on the Interactions tab only',
   );
@@ -287,11 +420,16 @@ test('a failed target can be resent with the browser cookie and is attempted imm
   assert.equal(transport.requests.length, 1);
 
   const detail = await getHtml(base, `/admin/interactions/${interaction.id}`, cookie);
-  const action = resendAction(detail);
+  const forms = resendForms(detail);
+  assert.equal(forms.length, 1, 'the failed target renders one resend form');
+  assert.equal(attributeOf(forms[0] as HtmlElement, 'method')?.toLowerCase(), 'post');
+  assert.equal(formButtonLabel(forms[0] as HtmlElement), 'Resend');
+  const action = formAction(forms[0] as HtmlElement);
   assert.equal(action.startsWith('/admin/targets/'), true);
   assert.equal(action.includes(ADMIN_TOKEN), false, 'the form action carries no token');
-  assert.match(detail, /<form[^>]*method="post"/i);
-  assert.equal(/<input\b|<textarea\b|<select\b/i.test(detail), false);
+  assert.equal(elementsOfTag(detail, 'input').length, 0);
+  assert.equal(elementsOfTag(detail, 'textarea').length, 0);
+  assert.equal(elementsOfTag(detail, 'select').length, 0);
 
   const response = await fetch(`${base}${action}`, {
     method: 'POST',
@@ -309,12 +447,19 @@ test('a failed target can be resent with the browser cookie and is attempted imm
   assert.equal(transport.requests.length, 2, 'the next attempt happened without an edit or a wait');
 
   const after = await getHtml(base, `/admin/interactions/${interaction.id}`, cookie);
-  assert.match(after, /<tr class="target"[\s\S]*?sent[\s\S]*?attempts">2</);
+  const afterRow = targetRow(after, failed.id);
+  assert.equal(cellText(afterRow, 'state'), 'sent');
+  assert.equal(cellText(afterRow, 'attempts'), '2');
+  const afterForm = resendForms(after)[0];
+  assert.ok(afterForm !== undefined);
+  assert.equal(formAction(afterForm), action);
+  assert.equal(formButtonLabel(afterForm), 'Re-send anyway');
   assert.ok(
-    after.includes(
-      `<form class="resend" method="post" action="/admin/targets/${encodeURIComponent(failed.id)}/resend">` +
-        '<button type="submit">Re-send anyway</button></form>',
-    ),
+    hasElement(after, 'form', {
+      class: 'resend',
+      method: 'post',
+      action: `/admin/targets/${encodeURIComponent(failed.id)}/resend`,
+    }),
     'a delivered target offers the separately labelled Re-send anyway form',
   );
 });
@@ -351,7 +496,7 @@ test('an errored target is resent without waiting for its retry time', async (t)
   assert.equal(transport.requests.length, 1);
 
   const detail = await getHtml(base, `/admin/interactions/${interaction.id}`, cookie);
-  const action = resendAction(detail);
+  const action = formAction(resendForms(detail)[0] as HtmlElement);
   // The clock has not moved, so the retry time is still in the future.
   const response = await fetch(`${base}${action}`, {
     method: 'POST',
@@ -365,6 +510,9 @@ test('an errored target is resent without waiting for its retry time', async (t)
   assert.equal(updated?.attempts, 2);
   assert.equal(updated?.nextAttemptAt, undefined);
   assert.equal(transport.requests.length, 2);
+  const after = await getHtml(base, `/admin/interactions/${interaction.id}`, cookie);
+  assert.equal(cellText(targetRow(after, errored.id), 'state'), 'sent');
+  assert.equal(formButtonLabel(resendForms(after)[0] as HtmlElement), 'Re-send anyway');
 });
 
 test('resending one target leaves the other targets and their state undisturbed', async (t) => {
@@ -409,11 +557,11 @@ test('resending one target leaves the other targets and their state undisturbed'
   assert.equal(transport.requests.length, 2);
 
   const detail = await getHtml(base, `/admin/interactions/${interaction.id}`, cookie);
-  const forms = [...detail.matchAll(/<form\b[^>]*action="([^"]*)"/gi)];
+  const forms = resendForms(detail);
   assert.equal(forms.length, 1, 'only the failed target offers a resend form');
-  assert.ok((forms[0]?.[1] ?? '').includes(encodeURIComponent(failed.id)));
+  assert.ok(formAction(forms[0] as HtmlElement).includes(encodeURIComponent(failed.id)));
 
-  const response = await fetch(`${base}${forms[0]?.[1] ?? ''}`, {
+  const response = await fetch(`${base}${formAction(forms[0] as HtmlElement)}`, {
     method: 'POST',
     headers: { cookie },
     redirect: 'manual',
@@ -453,7 +601,7 @@ test('a resend request without the cookie is rejected and changes nothing', asyn
   const [failed] = await w.repo.listTargets(page.id);
   assert.ok(failed !== undefined);
   const detail = await getHtml(base, `/admin/interactions/${interaction.id}`, cookie);
-  const action = resendAction(detail);
+  const action = formAction(resendForms(detail)[0] as HtmlElement);
   const before = structuredClone(failed);
 
   assert.equal((await fetch(`${base}${action}`, { method: 'POST' })).status, 401);
@@ -468,7 +616,21 @@ test('a resend request without the cookie is rejected and changes nothing', asyn
   );
   assert.deepEqual(await w.repo.getTarget(failed.id), before);
   assert.equal(transport.requests.length, 1);
-  assert.equal((await fetch(`${base}${action}`)).status, 401);
+  const unsupportedMethod = await fetch(`${base}${action}`);
+  assert.equal(
+    unsupportedMethod.status,
+    404,
+    'GET on the resend-only path is an unsupported method and answers Fastify 404',
+  );
+  assert.equal(unsupportedMethod.headers.get('allow'), null, 'the old Allow header is gone');
+  const unsupportedBody = (await unsupportedMethod.json()) as {
+    statusCode: number;
+    error: string;
+    message: string;
+  };
+  assert.equal(unsupportedBody.statusCode, 404);
+  assert.equal(unsupportedBody.error, 'Not Found');
+  assert.match(unsupportedBody.message, /^Route GET:\/admin\/targets\//);
 });
 
 test('a sent target offers Re-send anyway, skipped targets stay non-resendable, and the read-only views offer no other write', async (t) => {
@@ -502,24 +664,35 @@ test('a sent target offers Re-send anyway, skipped targets stay non-resendable, 
   assert.equal(transport.requests.length, 2);
 
   const detail = await getHtml(base, `/admin/interactions/${interaction.id}`, cookie);
+  const sentForm = resendForms(detail)[0];
+  assert.ok(sentForm !== undefined);
+  assert.equal(formAction(sentForm), `/admin/targets/${encodeURIComponent(sent.id)}/resend`);
+  assert.equal(formButtonLabel(sentForm), 'Re-send anyway');
   assert.ok(
-    detail.includes(
-      `<form class="resend" method="post" action="/admin/targets/${encodeURIComponent(sent.id)}/resend">` +
-        '<button type="submit">Re-send anyway</button></form>',
-    ),
+    hasElement(detail, 'form', {
+      class: 'resend',
+      method: 'post',
+      action: `/admin/targets/${encodeURIComponent(sent.id)}/resend`,
+    }),
     'a sent target has a separately labelled Re-send anyway form',
   );
-  const skippedRow = new RegExp(
-    `<tr class="target" data-target-id="${skipped.id}">[\\s\\S]*?</tr>`,
-  ).exec(detail);
-  assert.ok(skippedRow !== null, 'the skipped target has a row');
+  const skippedRow = targetRow(detail, skipped.id);
   assert.equal(
-    /<form\b|<button\b/i.test(skippedRow[0]),
+    descendantElements(skippedRow).some(
+      (element) => element.tagName === 'form' || element.tagName === 'button',
+    ),
     false,
     'a skipped target shows no resend control',
   );
-  assert.equal(skippedRow[0].includes('/resend'), false, 'a skipped target shows no resend action');
-  assert.equal(detail.match(/<form\b/g)?.length, 1, 'only the sent target offers a resend form');
+  assert.equal(
+    descendantElements(skippedRow).some(
+      (element) => (attributeOf(element, 'action') ?? '').includes('/resend'),
+    ),
+    false,
+    'a skipped target shows no resend action',
+  );
+  assert.equal(cellText(skippedRow, 'resend'), 'not resendable');
+  assert.equal(resendForms(detail).length, 1, 'only the sent target offers a resend form');
   assert.equal(detail.includes(ADMIN_TOKEN), false);
 
   const response = await fetch(`${base}/admin/targets/${encodeURIComponent(sent.id)}/resend`, {
@@ -540,31 +713,89 @@ test('a sent target offers Re-send anyway, skipped targets stay non-resendable, 
     redirect: 'manual',
   });
   assert.equal(refused.status, 409, 'a skipped target stays non-resendable');
+  assert.deepEqual(await refused.json(), {
+    statusCode: 409,
+    error: 'Conflict',
+    message: `target ${skipped.id} is skipped; only failed, errored, or sent targets can be resent`,
+  });
   assert.deepEqual(await w.repo.getTarget(skipped.id), skippedBefore);
   assert.equal(transport.requests.length, 3);
-  assert.equal(
-    (
-      await fetch(`${base}/admin/targets/${encodeURIComponent(sent.id)}/resend`, {
-        headers: { cookie },
-      })
-    ).status,
-    405,
-  );
+  const unsupported = await fetch(`${base}/admin/targets/${encodeURIComponent(sent.id)}/resend`, {
+    headers: { cookie },
+  });
+  assert.equal(unsupported.status, 404);
+  assert.equal(unsupported.headers.get('allow'), null);
+  const unsupportedBody = (await unsupported.json()) as {
+    statusCode: number;
+    error: string;
+    message: string;
+  };
+  assert.equal(unsupportedBody.statusCode, 404);
+  assert.equal(unsupportedBody.error, 'Not Found');
+  assert.match(unsupportedBody.message, /^Route GET:/);
 
   for (const path of ['/admin', '/admin/own-sites', '/admin/interactions']) {
     const html = await getHtml(base, path, cookie);
-    assert.equal(/<form\b|<button\b|<input\b|<textarea\b|<select\b/i.test(html), false, path);
+    for (const tag of ['form', 'button', 'input', 'textarea', 'select']) {
+      assert.equal(elementsOfTag(html, tag).length, 0, `${path} carries no ${tag}`);
+    }
     assert.equal(html.includes(ADMIN_TOKEN), false, path);
   }
-  for (const attribute of detail.matchAll(/\b(?:href|action)\s*=\s*"([^"]*)"/gi)) {
-    const value = attribute[1] ?? '';
-    assert.equal(value.includes(ADMIN_TOKEN), false);
-    assert.equal(decodeURIComponent(value).includes(ADMIN_TOKEN), false);
+  for (const element of elementsOf(detail)) {
+    for (const name of ['href', 'action']) {
+      const value = attributeOf(element, name);
+      if (value === undefined) continue;
+      assert.equal(value.includes(ADMIN_TOKEN), false);
+      assert.equal(decodeURIComponent(value).includes(ADMIN_TOKEN), false);
+    }
   }
 });
 
-function resendAction(html: string): string {
-  const match = /<form\b[^>]*action="([^"]*)"/i.exec(html);
-  assert.ok(match !== null, 'the resend form is rendered');
-  return match[1] ?? '';
-}
+test('missing interactions and targets return the standard 404 envelope while valid credentials stay required', async (t) => {
+  const { base, cookie } = await viewsFixture(t, {
+    items: [
+      item({
+        id: 'present-1',
+        classified: 'like-of',
+        links: [link('https://own.example/post/present')],
+      }),
+    ],
+  });
+
+  const missingInteraction = await fetch(`${base}/admin/interactions/no-such-interaction`, {
+    headers: { cookie },
+  });
+  assert.equal(missingInteraction.status, 404);
+  assert.match(missingInteraction.headers.get('content-type') ?? '', /^application\/json/);
+  assert.deepEqual(await missingInteraction.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'no such interaction: no-such-interaction',
+  });
+
+  const missingTarget = await fetch(`${base}/admin/targets/no-such-target/resend`, {
+    method: 'POST',
+    headers: { cookie },
+    redirect: 'manual',
+  });
+  assert.equal(missingTarget.status, 404);
+  assert.match(missingTarget.headers.get('content-type') ?? '', /^application\/json/);
+  assert.deepEqual(await missingTarget.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'no such target: no-such-target',
+  });
+
+  const unauthenticatedDetail = await fetch(`${base}/admin/interactions/no-such-interaction`);
+  assert.equal(unauthenticatedDetail.status, 401);
+  const unauthenticatedResend = await fetch(`${base}/admin/targets/no-such-target/resend`, {
+    method: 'POST',
+    redirect: 'manual',
+  });
+  assert.equal(unauthenticatedResend.status, 401);
+  assert.deepEqual(await unauthenticatedResend.json(), {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
+});

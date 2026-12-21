@@ -27,29 +27,30 @@ import type {
   InteractionRecord,
   Repository,
   SiloAccountRecord,
+  TargetRecord,
 } from '../repository/interface.ts';
 import { isActiveSyndicationMapping } from '../repository/interface.ts';
 import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
 import type { TaskDescriptor } from '../scheduling/task-registry.ts';
 import { TaskRegistry, taskJson, taskView, taskViews } from '../scheduling/task-registry.ts';
 import {
-  interactionPath,
   renderBlocklistPage,
-  renderInteractionPage,
-  renderInteractionsPage,
   renderMappingsPage,
   renderTasksPage,
 } from './admin-views.ts';
 import type {
   AdminAccountView,
-  AdminExaminedView,
-  AdminInteractionView,
   BlocklistNotice,
   BlocklistViewState,
-  InteractionScope,
 } from './admin-views.ts';
 import { AdminAuthenticator } from './admin/auth.ts';
-import type { AdminExtensionView } from './admin/surface.ts';
+import type { AdminExtensionView, AdminResendOutcome } from './admin/surface.ts';
+import { interactionPath } from './admin/views/interactions.ts';
+import type {
+  AdminExaminedView,
+  AdminInteractionView,
+  InteractionScope,
+} from './admin/views/interactions.ts';
 
 export type { AdminAccountView } from './admin-views.ts';
 export { ADMIN_COOKIE_NAME } from './admin/auth.ts';
@@ -210,6 +211,7 @@ export class AdminSurface {
     const url = requestUrl(request.url);
     const pathname = this.#adminPathname(url.pathname);
     if (pathname === null) return false;
+    if (this.#isFastifyInteractionPath(pathname)) return false;
 
     if (pathname === ADMIN_CALLBACK_PATH) {
       await this.#handleCallback(response, url);
@@ -251,28 +253,6 @@ export class AdminSurface {
     response: ServerResponse,
   ): Promise<void> {
     const url = requestUrl(request.url);
-    if (pathname === '/admin/interactions') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const scopeValues = url.searchParams.getAll('scope');
-      const scope: InteractionScope =
-        scopeValues.length === 1 && scopeValues[0] === 'all' ? 'all' : 'default';
-      sendHtml(
-        response,
-        method,
-        200,
-        renderInteractionsPage(
-          await this.#interactionViews(scope),
-          await this.#examinedViews(),
-          this.#adminRoot,
-          scope,
-        ),
-      );
-      return;
-    }
-
     if (pathname === '/admin/mappings') {
       if (method !== 'GET' && method !== 'HEAD') {
         methodNotAllowed(response, method, 'GET, HEAD');
@@ -373,57 +353,6 @@ export class AdminSurface {
         if (!(error instanceof BlocklistValidationError)) throw error;
         await this.#sendBlocklistPage(response, method, 400, { error: error.message });
       }
-      return;
-    }
-
-    const interactionRoute = /^\/admin\/interactions\/([^/]+)$/.exec(pathname);
-    if (interactionRoute !== null) {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const id = decodePathPart(interactionRoute[1]);
-      const interaction = await this.#repository.getInteraction(id);
-      if (interaction === undefined) {
-        throw new HttpRequestError(404, `no such interaction: ${id}`);
-      }
-      sendHtml(
-        response,
-        method,
-        200,
-        renderInteractionPage(await this.#interactionView(interaction), this.#adminRoot),
-      );
-      return;
-    }
-
-    const resendRoute = /^\/admin\/targets\/([^/]+)\/resend$/.exec(pathname);
-    if (resendRoute !== null) {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const id = decodePathPart(resendRoute[1]);
-      let target;
-      try {
-        target = await this.#pipeline.resendTarget(id);
-      } catch (error) {
-        if (error instanceof TargetNotResendableError) {
-          throw new HttpRequestError(409, error.message);
-        }
-        throw error;
-      }
-      if (target === undefined) {
-        throw new HttpRequestError(404, `no such target: ${id}`);
-      }
-      const page = await this.#repository.getSourcePage(target.sourcePageId);
-      const interaction =
-        page === undefined ? undefined : await this.#repository.getInteraction(page.interactionId);
-      const location =
-        interaction === undefined
-          ? `${this.#adminRoot}/interactions`
-          : interactionPath(interaction.id, this.#adminRoot);
-      response.writeHead(303, { location, 'content-length': '0' });
-      response.end();
       return;
     }
 
@@ -938,7 +867,10 @@ export class AdminSurface {
     return toAccountView(account, await findLastDelivery(this.#repository, account.id));
   }
 
-  async #interactionViews(scope: InteractionScope = 'default'): Promise<AdminInteractionView[]> {
+  /** The recorded interactions for the chosen scope, as the Interactions list shows them. */
+  async listInteractionViews(
+    scope: InteractionScope = 'default',
+  ): Promise<AdminInteractionView[]> {
     const views: AdminInteractionView[] = [];
     for (const account of await this.#repository.listSiloAccounts()) {
       for (const interaction of await this.#repository.listInteractions(account.id)) {
@@ -948,6 +880,39 @@ export class AdminSurface {
       }
     }
     return views;
+  }
+
+  /** One recorded interaction with its account, source page and targets. */
+  async getInteractionView(interactionId: string): Promise<AdminInteractionView | undefined> {
+    const interaction = await this.#repository.getInteraction(interactionId);
+    if (interaction === undefined) return undefined;
+    return this.#interactionView(interaction);
+  }
+
+  /**
+   * Stage one target through the delivery pipeline and resolve where the
+   * browser returns. Domain refusals stay explicit so the route maps them to
+   * the standard HTTP envelope.
+   */
+  async resendTarget(targetId: string): Promise<AdminResendOutcome> {
+    let target: TargetRecord | undefined;
+    try {
+      target = await this.#pipeline.resendTarget(targetId);
+    } catch (error) {
+      if (error instanceof TargetNotResendableError) {
+        return { kind: 'not-resendable', message: error.message };
+      }
+      throw error;
+    }
+    if (target === undefined) return { kind: 'not-found' };
+    const page = await this.#repository.getSourcePage(target.sourcePageId);
+    const interaction =
+      page === undefined ? undefined : await this.#repository.getInteraction(page.interactionId);
+    const location =
+      interaction === undefined
+        ? `${this.#adminRoot}/interactions`
+        : interactionPath(interaction.id, this.#adminRoot);
+    return { kind: 'resent', location };
   }
 
   async #interactionView(
@@ -972,7 +937,8 @@ export class AdminSurface {
     };
   }
 
-  async #examinedViews(): Promise<AdminExaminedView[]> {
+  /** The process-local examined-without-a-Webmention window, with account labels. */
+  async listExaminedViews(): Promise<AdminExaminedView[]> {
     const accounts = new Map(
       (await this.#repository.listSiloAccounts()).map((account) => [account.id, account]),
     );
@@ -1003,6 +969,19 @@ export class AdminSurface {
     const prefix = `${this.#adminRoot}/`;
     if (!pathname.startsWith(prefix)) return null;
     return `/admin${pathname.slice(this.#adminRoot.length)}`;
+  }
+
+  /**
+   * Interaction list, detail and resend belong to Fastify routes. Declining
+   * these paths here lets the raw fallback return false so Fastify's standard
+   * 404 handles misses and unsupported methods.
+   */
+  #isFastifyInteractionPath(pathname: string): boolean {
+    return (
+      pathname === '/admin/interactions' ||
+      pathname.startsWith('/admin/interactions/') ||
+      /^\/admin\/targets\/[^/]+\/resend$/.test(pathname)
+    );
   }
 }
 

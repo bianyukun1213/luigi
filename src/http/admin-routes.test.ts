@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { AdminAuthenticator, ADMIN_COOKIE_NAME } from './admin/auth.ts';
-import type { AdminRouteSurface } from './admin/surface.ts';
+import type { AdminResendOutcome, AdminRouteSurface } from './admin/surface.ts';
 import type { AdminAccountView } from './admin/views/accounts.ts';
+import type { AdminExaminedView, AdminInteractionView } from './admin-views.ts';
 import { buildHttpApp } from './app.ts';
 import type { SourcePageRenderer } from './app.ts';
 
@@ -44,15 +45,88 @@ interface LegacyCall {
   readonly body: string;
 }
 
+const interactionRecord: AdminInteractionView['interaction'] = {
+  id: 'interaction-1',
+  siloAccountId: 'account-1',
+  siloItemId: 'silo-item-1',
+  type: 'like-of',
+  authorIdentity: '@bob@fake.example',
+  avatarVersion: 0,
+  body: 'A recorded interaction.',
+  siloPermalink: 'https://fake.example/@bob/1',
+  publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+  links: [{ url: 'https://own.example/post/1', role: 'in-body' }],
+  contentHash: 'hash-1',
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+};
+
+const interactionPage: NonNullable<AdminInteractionView['sourcePage']> = {
+  id: 'page-1',
+  interactionId: interactionRecord.id,
+  opaqueId: 'opaque-1',
+  state: 'live',
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+};
+
+const interactionTarget: AdminInteractionView['targets'][number] = {
+  id: 'target-1',
+  sourcePageId: interactionPage.id,
+  targetUrl: 'https://own.example/post/1',
+  state: 'failed',
+  attempts: 1,
+  lastAttemptAt: new Date('2026-01-01T00:05:00.000Z'),
+  endpoint: 'https://own.example/webmention',
+  statusCode: 404,
+  lastReason: 'client-error',
+  lastError: 'the endpoint answered 404',
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  updatedAt: new Date('2026-01-01T00:05:00.000Z'),
+};
+
+const interactionView: AdminInteractionView = {
+  interaction: interactionRecord,
+  extensionId: 'fake',
+  extensionName: 'Fake Application',
+  accountIdentity: { accountId: '@alice@fake.example', displayName: 'Alice' },
+  sourcePage: interactionPage,
+  sourceUrl: 'https://public.example/i/opaque-1',
+  targets: [interactionTarget],
+};
+
+const examinedView: AdminExaminedView = {
+  item: {
+    siloAccountId: 'account-1',
+    siloItemId: 'examined-1',
+    type: 'like-of',
+    authorIdentity: '@carol@fake.example',
+    body: 'A refused observation.',
+    reason: 'not public on the silo',
+    examinedAt: new Date('2026-01-01T00:00:00.000Z'),
+  },
+  extensionName: 'Fake Application',
+  accountIdentity: { accountId: '@alice@fake.example', displayName: 'Alice' },
+};
+
 interface AdminStub {
   readonly admin: AdminRouteSurface & {
     handle(request: IncomingMessage, response: ServerResponse): Promise<boolean>;
   };
   readonly legacyCalls: LegacyCall[];
+  readonly interactionScopes: string[];
+  readonly interactionIds: string[];
+  readonly resendIds: string[];
 }
 
-function adminStub(adminRoot = ADMIN_ROOT): AdminStub {
+function adminStub(
+  adminRoot = ADMIN_ROOT,
+  resendOutcomes: Readonly<Record<string, AdminResendOutcome>> = {},
+): AdminStub {
   const legacyCalls: LegacyCall[] = [];
+  const interactionScopes: string[] = [];
+  const interactionIds: string[] = [];
+  const resendIds: string[] = [];
   const admin = {
     adminRoot,
     ownSites: ['own.example', 'second.example'],
@@ -72,6 +146,26 @@ function adminStub(adminRoot = ADMIN_ROOT): AdminStub {
         },
       ];
     },
+    async listInteractionViews(scope: 'default' | 'all'): Promise<AdminInteractionView[]> {
+      interactionScopes.push(scope);
+      return [interactionView];
+    },
+    async getInteractionView(id: string): Promise<AdminInteractionView | undefined> {
+      interactionIds.push(id);
+      return id === interactionRecord.id ? interactionView : undefined;
+    },
+    async listExaminedViews(): Promise<AdminExaminedView[]> {
+      return [examinedView];
+    },
+    async resendTarget(id: string): Promise<AdminResendOutcome> {
+      resendIds.push(id);
+      return (
+        resendOutcomes[id] ?? {
+          kind: 'resent',
+          location: `${adminRoot}/interactions/${interactionRecord.id}`,
+        }
+      );
+    },
     async handle(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
       const url = request.url ?? '';
       if (
@@ -81,6 +175,16 @@ function adminStub(adminRoot = ADMIN_ROOT): AdminStub {
           url.startsWith(`${adminRoot}?`)
         )
       ) {
+        return false;
+      }
+      const pathname = url.split('?', 1)[0] ?? '';
+      if (
+        pathname === `${adminRoot}/interactions` ||
+        pathname.startsWith(`${adminRoot}/interactions/`) ||
+        new RegExp(`^${adminRoot}/targets/[^/]+/resend$`).test(pathname)
+      ) {
+        // The real surface declines interaction-family paths so Fastify's
+        // standard 404 answers misses and unsupported methods.
         return false;
       }
       if (url === `${adminRoot}/declined`) return false;
@@ -99,7 +203,7 @@ function adminStub(adminRoot = ADMIN_ROOT): AdminStub {
       return true;
     },
   };
-  return { admin, legacyCalls };
+  return { admin, legacyCalls, interactionScopes, interactionIds, resendIds };
 }
 
 function cookiePair(setCookie: string | undefined): string {
@@ -363,5 +467,176 @@ test('a prefixed administration root keeps its paths on the Fastify routes and c
     headers: { cookie },
   });
   assert.equal(unprefixedOwnSites.statusCode, 404);
+  assert.equal(legacyCalls.length, 0);
+});
+
+test('the interactions list, detail and resend are Fastify routes and never reach the legacy bridge', async (t) => {
+  const { admin, legacyCalls, interactionScopes, interactionIds, resendIds } = adminStub(
+    ADMIN_ROOT,
+    {
+      'skipped-target': {
+        kind: 'not-resendable',
+        message:
+          'target skipped-target is skipped; only failed, errored, or sent targets can be resent',
+      },
+      'missing-target': { kind: 'not-found' },
+    },
+  );
+  const app = buildHttpApp({ pipeline: missingPages, admin });
+  t.after(() => app.close());
+  const auth = { authorization: `Bearer ${TOKEN}` };
+
+  for (const path of [
+    '/admin/interactions',
+    `/admin/interactions/${interactionRecord.id}`,
+    '/admin/targets/target-1/resend',
+  ]) {
+    const method = path.endsWith('/resend') ? 'POST' : 'GET';
+    const response = await app.inject({ method, url: path });
+    assert.equal(response.statusCode, 401, `${method} ${path} needs a credential`);
+  }
+  assert.deepEqual(interactionScopes, []);
+  assert.deepEqual(interactionIds, []);
+  assert.deepEqual(resendIds, []);
+  assert.equal(legacyCalls.length, 0);
+
+  const list = await app.inject({ method: 'GET', url: '/admin/interactions', headers: auth });
+  assert.equal(list.statusCode, 200);
+  assert.match(list.headers['content-type'] ?? '', /^text\/html; charset=utf-8$/);
+  assert.match(list.body, /data-interaction-id="interaction-1"/);
+  assert.match(list.body, /href="\/admin\/interactions\/interaction-1"/);
+  assert.match(list.body, /data-silo-item-id="examined-1"/);
+  assert.match(list.body, /aria-label="Interaction scope"/);
+  assert.deepEqual(interactionScopes, ['default']);
+  assert.equal(legacyCalls.length, 0);
+
+  await app.inject({ method: 'GET', url: '/admin/interactions?scope=all', headers: auth });
+  assert.equal(interactionScopes.at(-1), 'all');
+  for (const query of [
+    'scope=all&scope=all',
+    'scope=all&scope=default',
+    'scope=ALL',
+    'scope=',
+    'scope=default',
+    'scope%5B%5D=all',
+    'scope%5B0%5D=all',
+  ]) {
+    const response = await app.inject({
+      method: 'GET',
+      url: `/admin/interactions?${query}`,
+      headers: auth,
+    });
+    assert.equal(response.statusCode, 200, query);
+    assert.equal(interactionScopes.at(-1), 'default', `${query} falls back to the default scope`);
+  }
+
+  const detail = await app.inject({
+    method: 'GET',
+    url: `/admin/interactions/${interactionRecord.id}`,
+    headers: auth,
+  });
+  assert.equal(detail.statusCode, 200);
+  assert.match(detail.body, /data-target-id="target-1"/);
+  assert.match(detail.body, /action="\/admin\/targets\/target-1\/resend"/);
+  assert.deepEqual(interactionIds, [interactionRecord.id]);
+  assert.equal(legacyCalls.length, 0);
+
+  const missingInteraction = await app.inject({
+    method: 'GET',
+    url: '/admin/interactions/missing-interaction',
+    headers: auth,
+  });
+  assert.equal(missingInteraction.statusCode, 404);
+  assert.deepEqual(missingInteraction.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'no such interaction: missing-interaction',
+  });
+  assert.equal(legacyCalls.length, 0, 'the legacy bridge does not swallow interaction misses');
+
+  const resent = await app.inject({
+    method: 'POST',
+    url: '/admin/targets/target-1/resend',
+    headers: auth,
+  });
+  assert.equal(resent.statusCode, 303);
+  assert.equal(resent.headers.location, `/admin/interactions/${interactionRecord.id}`);
+  assert.equal(resent.body, '');
+
+  const notResendable = await app.inject({
+    method: 'POST',
+    url: '/admin/targets/skipped-target/resend',
+    headers: auth,
+  });
+  assert.equal(notResendable.statusCode, 409);
+  assert.deepEqual(notResendable.json(), {
+    statusCode: 409,
+    error: 'Conflict',
+    message:
+      'target skipped-target is skipped; only failed, errored, or sent targets can be resent',
+  });
+
+  const missingTarget = await app.inject({
+    method: 'POST',
+    url: '/admin/targets/missing-target/resend',
+    headers: auth,
+  });
+  assert.equal(missingTarget.statusCode, 404);
+  assert.deepEqual(missingTarget.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'no such target: missing-target',
+  });
+
+  const unsupportedMethod = await app.inject({
+    method: 'GET',
+    url: '/admin/targets/target-1/resend',
+    headers: auth,
+  });
+  assert.equal(unsupportedMethod.statusCode, 404);
+  assert.deepEqual(unsupportedMethod.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'Route GET:/admin/targets/target-1/resend not found',
+  });
+  assert.deepEqual(resendIds, ['target-1', 'skipped-target', 'missing-target']);
+  assert.equal(legacyCalls.length, 0, 'every interaction and resend request stays in Fastify');
+});
+
+test('prefixed interaction pages and resend actions keep the configured administration root', async (t) => {
+  const { admin, legacyCalls, interactionScopes } = adminStub('/luigi/admin');
+  const app = buildHttpApp({ pipeline: missingPages, admin, basePath: '/luigi/' });
+  t.after(() => app.close());
+  const auth = { authorization: `Bearer ${TOKEN}` };
+
+  const list = await app.inject({ method: 'GET', url: '/luigi/admin/interactions?scope=all', headers: auth });
+  assert.equal(list.statusCode, 200);
+  assert.match(list.body, /href="\/luigi\/admin\/interactions"/);
+  assert.match(list.body, /href="\/luigi\/admin\/interactions\?scope=all"/);
+  assert.equal(list.body.includes('href="/admin'), false);
+  assert.equal(interactionScopes.at(-1), 'all');
+
+  const detail = await app.inject({
+    method: 'GET',
+    url: `/luigi/admin/interactions/${interactionRecord.id}`,
+    headers: auth,
+  });
+  assert.equal(detail.statusCode, 200);
+  assert.match(detail.body, /action="\/luigi\/admin\/targets\/target-1\/resend"/);
+
+  const resent = await app.inject({
+    method: 'POST',
+    url: '/luigi/admin/targets/target-1/resend',
+    headers: auth,
+  });
+  assert.equal(resent.statusCode, 303);
+  assert.equal(resent.headers.location, `/luigi/admin/interactions/${interactionRecord.id}`);
+
+  const unprefixed = await app.inject({
+    method: 'GET',
+    url: '/admin/interactions',
+    headers: auth,
+  });
+  assert.equal(unprefixed.statusCode, 404);
   assert.equal(legacyCalls.length, 0);
 });

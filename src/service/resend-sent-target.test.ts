@@ -3,6 +3,15 @@ import assert from 'node:assert/strict';
 
 import { TargetNotResendableError } from '../core/pipeline.ts';
 import type { TargetRecord } from '../repository/interface.ts';
+import type { HtmlElement } from '../fixtures/html-dom.ts';
+import {
+  attributeOf,
+  descendantElements,
+  elementsOf,
+  elementsOfTag,
+  hasClass,
+  textOf,
+} from '../fixtures/html-dom.ts';
 import { item, link } from '../fixtures/harness.ts';
 import { ADMIN_TOKEN, runningService } from '../fixtures/running-service.ts';
 import {
@@ -20,6 +29,48 @@ import {
  */
 
 const OWN = 'https://own.example';
+
+function targetRow(html: string, targetId: string): HtmlElement {
+  const found = elementsOf(html).find(
+    (element) =>
+      element.tagName === 'tr' &&
+      hasClass(element, 'target') &&
+      attributeOf(element, 'data-target-id') === targetId,
+  );
+  assert.ok(found !== undefined, `target ${targetId} has a row`);
+  return found;
+}
+
+function resendForms(html: string): HtmlElement[] {
+  return elementsOfTag(html, 'form').filter((form) => hasClass(form, 'resend'));
+}
+
+function formAction(form: HtmlElement): string {
+  const action = attributeOf(form, 'action');
+  assert.ok(action !== undefined);
+  return action;
+}
+
+function formButtonLabel(form: HtmlElement): string {
+  const button = descendantElements(form).find((element) => element.tagName === 'button');
+  assert.ok(button !== undefined);
+  return textOf(button).trim();
+}
+
+function cellText(row: HtmlElement, className: string): string {
+  const cell = descendantElements(row).find(
+    (element) => element.tagName === 'td' && hasClass(element, className),
+  );
+  assert.ok(cell !== undefined, `the row has a ${className} cell`);
+  return textOf(cell).replace(/\s+/g, ' ').trim();
+}
+
+function paragraphText(row: HtmlElement, className: string): string | undefined {
+  const paragraph = descendantElements(row).find(
+    (element) => element.tagName === 'p' && hasClass(element, className),
+  );
+  return paragraph === undefined ? undefined : textOf(paragraph).replace(/\s+/g, ' ').trim();
+}
 
 test('a sent target renders a Re-send anyway form whose POST attempts delivery immediately and records the new outcome', async (t) => {
   const transport = new ScriptedTransport((_request, attempt) =>
@@ -65,20 +116,20 @@ test('a sent target renders a Re-send anyway form whose POST attempts delivery i
   assert.equal(detail.status, 200);
   const detailHtml = await detail.text();
   const action = `/admin/targets/${encodeURIComponent(sent.id)}/resend`;
+  const forms = resendForms(detailHtml);
+  assert.equal(forms.length, 1);
+  assert.equal(formAction(forms[0] as HtmlElement), action);
+  assert.equal(attributeOf(forms[0] as HtmlElement, 'method'), 'post');
+  assert.equal(formButtonLabel(forms[0] as HtmlElement), 'Re-send anyway');
   assert.ok(
-    detailHtml.includes(
-      `<form class="resend" method="post" action="${action}">` +
-        '<button type="submit">Re-send anyway</button></form>',
-    ),
+    forms.some((form) => formButtonLabel(form) === 'Re-send anyway'),
     'the sent target has a separately labelled Re-send anyway form',
   );
   assert.equal(action.includes(ADMIN_TOKEN), false, 'the form action carries no token');
   assert.equal(detailHtml.includes(ADMIN_TOKEN), false, 'the page embeds no admin token');
-  assert.match(
-    detailHtml,
-    new RegExp(`<tr class="target" data-target-id="${sent.id}">[\\s\\S]*?<td class="attempts">1</td>`),
-    'the interaction page shows the target and its existing attempt count',
-  );
+  const sentRow = targetRow(detailHtml, sent.id);
+  assert.equal(cellText(sentRow, 'state'), 'sent');
+  assert.equal(cellText(sentRow, 'attempts'), '1', 'the interaction page shows the existing attempt count');
 
   // Browser-cookie authentication stays in place for the new action.
   const unauthorized = await fetch(`${started.base}${action}`, {
@@ -146,20 +197,17 @@ test('a sent target renders a Re-send anyway form whose POST attempts delivery i
   });
   assert.equal(after.status, 200);
   const afterHtml = await after.text();
-  assert.match(
-    afterHtml,
-    new RegExp(
-      `<tr class="target" data-target-id="${sent.id}">[\\s\\S]*?` +
-        '<span class="delivery-state">error</span>[\\s\\S]*?<td class="attempts">2</td>',
-    ),
-  );
-  assert.ok(afterHtml.includes('destination server-error'), 'the new error is shown');
-  assert.ok(afterHtml.includes('<td class="status-code">500</td>'), 'the new status code is shown');
+  const afterRow = targetRow(afterHtml, sent.id);
+  assert.equal(cellText(afterRow, 'state'), 'error');
+  assert.equal(cellText(afterRow, 'attempts'), '2');
+  assert.equal(paragraphText(afterRow, 'last-error'), 'destination server-error', 'the new error is shown');
+  assert.equal(cellText(afterRow, 'status-code'), '500', 'the new status code is shown');
+  const afterForm = resendForms(afterHtml)[0];
+  assert.ok(afterForm !== undefined);
+  assert.equal(formAction(afterForm), action);
+  assert.equal(formButtonLabel(afterForm), 'Resend');
   assert.ok(
-    afterHtml.includes(
-      `<form class="resend" method="post" action="${action}">` +
-        '<button type="submit">Resend</button></form>',
-    ),
+    resendForms(afterHtml).some((form) => formButtonLabel(form) === 'Resend'),
     'an errored target keeps the existing Resend label',
   );
 });
@@ -227,30 +275,47 @@ test('failed and error targets keep Resend, a skipped target offers no resend co
   const resendAction = (target: TargetRecord): string =>
     `/admin/targets/${encodeURIComponent(target.id)}/resend`;
 
-  assert.equal(
-    html.match(/<form\b/g)?.length,
-    3,
-    'only the sent, failed, and error targets render a resend form',
-  );
+  const forms = resendForms(html);
+  assert.equal(forms.length, 3, 'only the sent, failed, and error targets render a resend form');
+  const sentRow = targetRow(html, sent.id);
+  const sentForm = resendForms(html).find((form) => formAction(form) === resendAction(sent));
+  assert.ok(sentForm !== undefined);
+  assert.equal(formButtonLabel(sentForm), 'Re-send anyway');
   assert.ok(
-    targetRow(html, sent.id).includes(
-      `<form class="resend" method="post" action="${resendAction(sent)}">` +
-        '<button type="submit">Re-send anyway</button></form>',
+    descendantElements(sentRow).some(
+      (element) => element.tagName === 'form' && formAction(element as HtmlElement) === resendAction(sent),
     ),
     'the sent target carries the separate Re-send anyway label',
   );
   for (const target of [failed, error]) {
+    const row = targetRow(html, target.id);
+    const form = resendForms(html).find((candidate) => formAction(candidate) === resendAction(target));
+    assert.ok(form !== undefined);
+    assert.equal(formButtonLabel(form), 'Resend');
     assert.ok(
-      targetRow(html, target.id).includes(
-        `<form class="resend" method="post" action="${resendAction(target)}">` +
-          '<button type="submit">Resend</button></form>',
+      descendantElements(row).some(
+        (element) =>
+          element.tagName === 'form' &&
+          formAction(element as HtmlElement) === resendAction(target),
       ),
       `the ${target.state} target keeps the existing Resend form`,
     );
   }
   const skippedRow = targetRow(html, skipped.id);
-  assert.equal(/<form\b|<button\b/i.test(skippedRow), false, 'a skipped target offers no control');
-  assert.equal(skippedRow.includes('/resend'), false, 'a skipped target shows no resend action');
+  assert.equal(
+    descendantElements(skippedRow).some(
+      (element) => element.tagName === 'form' || element.tagName === 'button',
+    ),
+    false,
+    'a skipped target offers no control',
+  );
+  assert.equal(
+    descendantElements(skippedRow).some(
+      (element) => (attributeOf(element, 'action') ?? '').includes('/resend'),
+    ),
+    false,
+    'a skipped target shows no resend action',
+  );
   assert.equal(html.includes(ADMIN_TOKEN), false, 'no resend form action carries the token');
 
   const skippedBefore = structuredClone(skipped);
@@ -274,11 +339,3 @@ test('failed and error targets keep Resend, a skipped target offers no resend co
   assert.deepEqual(await repository.getTarget(skipped.id), skippedBefore);
   assert.equal(transport.requests.length, 4);
 });
-
-function targetRow(html: string, targetId: string): string {
-  const match = new RegExp(
-    `<tr class="target" data-target-id="${targetId}">[\\s\\S]*?</tr>`,
-  ).exec(html);
-  assert.ok(match !== null, `target ${targetId} has a row`);
-  return match[0];
-}

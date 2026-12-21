@@ -2,7 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { countingIds, item, link } from '../fixtures/harness.ts';
-import { interactionRow } from '../fixtures/html-dom.ts';
+import {
+  attributeOf,
+  descendantElements,
+  elementsOf,
+  elementsOfTag,
+  hasClass,
+  interactionRow,
+  textOf,
+} from '../fixtures/html-dom.ts';
 import { runningService } from '../fixtures/running-service.ts';
 import { ScriptedTransport, failedOutcome, sentOutcome } from '../fixtures/test-doubles.ts';
 
@@ -202,18 +210,32 @@ interface ScopeLink {
 }
 
 function scopeLinks(html: string): ScopeLink[] {
-  const nav = /<nav\b[^>]*aria-label="Interaction scope"[^>]*>([\s\S]*?)<\/nav>/.exec(html);
-  assert.ok(nav !== null, 'the Interactions view offers its scope navigation');
-  const links: ScopeLink[] = [];
-  for (const match of (nav[1] ?? '').matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)) {
-    const attrs = match[1] ?? '';
-    links.push({
-      label: (match[2] ?? '').replace(/<[^>]*>/g, '').trim(),
-      href: /\bhref="([^"]*)"/.exec(attrs)?.[1] ?? '',
-      current: /\baria-current="page"/.test(attrs),
-    });
-  }
-  return links;
+  const nav = elementsOf(html).find(
+    (element) =>
+      element.tagName === 'nav' && attributeOf(element, 'aria-label') === 'Interaction scope',
+  );
+  assert.ok(nav !== undefined, 'the Interactions view offers its scope navigation');
+  return descendantElements(nav)
+    .filter((element) => element.tagName === 'a')
+    .map((element) => ({
+      label: textOf(element).trim(),
+      href: attributeOf(element, 'href') ?? '',
+      current: attributeOf(element, 'aria-current') === 'page',
+    }));
+}
+
+function currentTabHref(html: string): string | undefined {
+  const nav = elementsOf(html).find(
+    (element) =>
+      element.tagName === 'nav' && attributeOf(element, 'aria-label') === 'Admin views',
+  );
+  assert.ok(nav !== undefined, 'the shared admin tab header is present');
+  return descendantElements(nav)
+    .filter(
+      (element) =>
+        element.tagName === 'a' && attributeOf(element, 'aria-current') === 'page',
+    )
+    .map((element) => attributeOf(element, 'href'))[0];
 }
 
 test('the default and scope=all views render stateless navigation links, keep the active tab and share the default for other scope values', async (t) => {
@@ -266,10 +288,7 @@ test('the default and scope=all views render stateless navigation links, keep th
   ]);
   assert.equal(fresh.html.includes(`data-interaction-id="${waiting.id}"`), false);
   assert.ok(interactionRow(fresh.html, withTarget.id).includes('data-interaction-id'));
-  assert.match(
-    fresh.html,
-    /<a class="tab active" aria-current="page" href="\/admin\/interactions">Interactions<\/a>/,
-  );
+  assert.equal(currentTabHref(fresh.html), '/admin/interactions');
   assert.equal(/<form\b|<button\b|<input\b|<textarea\b|<select\b/i.test(fresh.html), false);
 
   const all = await view('/admin/interactions?scope=all');
@@ -279,10 +298,7 @@ test('the default and scope=all views render stateless navigation links, keep th
   ]);
   assert.equal(interactionRow(all.html, withTarget.id), interactionRow(fresh.html, withTarget.id));
   assert.ok(interactionRow(all.html, waiting.id).includes('data-interaction-id'));
-  assert.match(
-    all.html,
-    /<a class="tab active" aria-current="page" href="\/admin\/interactions">Interactions<\/a>/,
-  );
+  assert.equal(currentTabHref(all.html), '/admin/interactions');
   assert.equal(/<form\b|<button\b|<input\b|<textarea\b|<select\b/i.test(all.html), false);
 
   const refreshed = await view('/admin/interactions?scope=all');
@@ -294,6 +310,11 @@ test('the default and scope=all views render stateless navigation links, keep th
     '/admin/interactions?scope=ALL',
     '/admin/interactions?scope=waiting',
     '/admin/interactions?scope=all&scope=default',
+    '/admin/interactions?scope=all&scope=all',
+    '/admin/interactions?scope=all&scope=all&scope=default',
+    '/admin/interactions?scope%5B%5D=all',
+    '/admin/interactions?scope%5B0%5D=all',
+    '/admin/interactions?scope%5Bscope%5D=all',
     '/admin/interactions?scope=default',
   ]) {
     const current = await view(path);
@@ -402,13 +423,42 @@ test('target-bearing interactions keep their details and resend control and stay
     ),
     'the existing source link and public URL stay visible',
   );
-  assert.match(detailHtml, /<table class="targets">/);
-  assert.match(detailHtml, new RegExp(`<tr class="target" data-target-id="${failed.id}">`));
+  const sourceLine = elementsOf(detailHtml).find((element) => hasClass(element, 'source-page'));
+  assert.ok(sourceLine !== undefined, 'the detail carries its source-page line');
+  assert.ok(
+    descendantElements(sourceLine).some(
+      (element) => element.tagName === 'a' && attributeOf(element, 'href') === '/i/opaque-1',
+    ),
+    'the internal source-page link stays unprefixed',
+  );
+  assert.ok(
+    descendantElements(sourceLine).some(
+      (element) => hasClass(element, 'source-state') && textOf(element).trim() === '(live)',
+    ),
+  );
+  assert.ok(
+    textOf(sourceLine).includes('https://public.example/i/opaque-1'),
+    'the source-page line exposes the public URL',
+  );
+  assert.ok(
+    elementsOfTag(detailHtml, 'table').some((table) => hasClass(table, 'targets')),
+    'the detail carries the targets table',
+  );
+  const failedRow = elementsOf(detailHtml).find(
+    (element) =>
+      element.tagName === 'tr' &&
+      hasClass(element, 'target') &&
+      attributeOf(element, 'data-target-id') === failed.id,
+  );
+  assert.ok(failedRow !== undefined, 'the failed target has a row');
   assert.ok(detailHtml.includes(`${OWN}/post/1`));
   assert.ok(
-    detailHtml.includes(
-      `<form class="resend" method="post" action="/admin/targets/${failed.id}/resend">` +
-        '<button type="submit">Resend</button></form>',
+    descendantElements(failedRow).some(
+      (element) =>
+        element.tagName === 'form' &&
+        hasClass(element, 'resend') &&
+        attributeOf(element, 'method') === 'post' &&
+        attributeOf(element, 'action') === `/admin/targets/${failed.id}/resend`,
     ),
     'a failed target keeps its resend control',
   );
@@ -429,12 +479,27 @@ test('target-bearing interactions keep their details and resend control and stay
   });
   assert.equal(afterResend.status, 200);
   const afterResendHtml = await afterResend.text();
-  assert.ok(afterResendHtml.includes('<span class="source-state">(live)</span>'));
-  assert.match(afterResendHtml, /<tr class="target"[\s\S]*?<span class="delivery-state">sent<\/span>/);
   assert.ok(
-    afterResendHtml.includes(
-      `<form class="resend" method="post" action="/admin/targets/${failed.id}/resend">` +
-        '<button type="submit">Re-send anyway</button></form>',
+    elementsOf(afterResendHtml).some(
+      (element) => hasClass(element, 'source-state') && textOf(element).trim() === '(live)',
+    ),
+  );
+  const afterRow = elementsOf(afterResendHtml).find(
+    (element) =>
+      element.tagName === 'tr' &&
+      hasClass(element, 'target') &&
+      attributeOf(element, 'data-target-id') === failed.id,
+  );
+  assert.ok(afterRow !== undefined);
+  assert.ok(
+    descendantElements(afterRow).some(
+      (element) => hasClass(element, 'delivery-state') && textOf(element).trim() === 'sent',
+    ),
+  );
+  assert.ok(
+    descendantElements(afterRow).some(
+      (element) =>
+        element.tagName === 'button' && textOf(element).trim() === 'Re-send anyway',
     ),
     'a sent target offers the separately labelled Re-send anyway form',
   );
@@ -496,6 +561,10 @@ test('target-bearing interactions keep their details and resend control and stay
   });
   assert.equal(tombstoneDetail.status, 200);
   const tombstoneDetailHtml = await tombstoneDetail.text();
-  assert.ok(tombstoneDetailHtml.includes('<span class="source-state">(tombstone)</span>'));
+  assert.ok(
+    elementsOf(tombstoneDetailHtml).some(
+      (element) => hasClass(element, 'source-state') && textOf(element).trim() === '(tombstone)',
+    ),
+  );
   assert.ok(tombstoneDetailHtml.includes(`${OWN}/post/1`));
 });
