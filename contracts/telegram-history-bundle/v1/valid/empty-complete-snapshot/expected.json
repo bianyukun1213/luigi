@@ -1,0 +1,21 @@
+{
+  "fixture": "empty-complete-snapshot",
+  "counts": {
+    "channelPosts": 0,
+    "threads": 0,
+    "threadMessages": 0,
+    "automaticForwardRoots": 0,
+    "directComments": 0,
+    "nestedReplies": 0,
+    "ignoredMessages": 0,
+    "authors": 0,
+    "avatarStates": {
+      "available": 0,
+      "none": 0,
+      "unavailable": 0
+    },
+    "avatarFiles": 0
+  },
+  "observations": [],
+  "authors": []
+}

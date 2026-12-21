@@ -1,0 +1,380 @@
+{
+  "format": "telegram-history-bundle",
+  "version": 1,
+  "exportedAt": 1797902000,
+  "exporter": {
+    "name": "telegram-history-exporter",
+    "version": "0.1.0"
+  },
+  "exporterAccount": {
+    "kind": "user",
+    "id": 590000001,
+    "title": "Synthetic Exporter",
+    "username": "synthetic_exporter"
+  },
+  "channel": {
+    "kind": "channel",
+    "id": 2000000001,
+    "title": "Synthetic Channel",
+    "username": "synthetic_channel"
+  },
+  "discussion": {
+    "kind": "chat",
+    "id": 2000000002,
+    "title": "Synthetic Discussion",
+    "username": "synthetic_discussion"
+  },
+  "range": {
+    "requested": {
+      "since": null,
+      "until": null,
+      "minPostId": null,
+      "maxPostId": null
+    },
+    "coverage": {
+      "complete": true,
+      "oldestPostId": 401,
+      "newestPostId": 402,
+      "oldestPostAt": 1797900000,
+      "newestPostAt": 1797901000
+    }
+  },
+  "authors": {
+    "channel:2000000001": {
+      "title": "Synthetic Channel",
+      "username": "synthetic_channel",
+      "avatar": {
+        "state": "available",
+        "mediaType": "image/jpeg",
+        "sha256": "f78b536b15391d293d4aeca04ee8fd60f42de101dd48d63806def45d80976b5a",
+        "size": 8,
+        "path": "avatars/f78b536b15391d293d4aeca04ee8fd60f42de101dd48d63806def45d80976b5a.jpg"
+      }
+    },
+    "chat:2000000002": {
+      "title": "Synthetic Discussion",
+      "username": "synthetic_discussion",
+      "avatar": {
+        "state": "available",
+        "mediaType": "image/gif",
+        "sha256": "9a6228ebadc0708f559d86f574185de44b59dd6f9e56fd64af83a8df074e2809",
+        "size": 8,
+        "path": "avatars/9a6228ebadc0708f559d86f574185de44b59dd6f9e56fd64af83a8df074e2809.gif"
+      }
+    },
+    "user:510000001": {
+      "title": "Ada Synthetic",
+      "username": "ada_synthetic",
+      "isBot": false,
+      "avatar": {
+        "state": "available",
+        "mediaType": "image/png",
+        "sha256": "c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436",
+        "size": 14,
+        "path": "avatars/c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436.png"
+      }
+    },
+    "user:510000002": {
+      "title": "Ben Synthetic",
+      "username": "ben_synthetic",
+      "isBot": false,
+      "avatar": {
+        "state": "available",
+        "mediaType": "image/png",
+        "sha256": "c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436",
+        "size": 14,
+        "path": "avatars/c44c68ccb19176550a5158087488e8f2fd7ac2bec741dd0fbe7116633fa98436.png"
+      }
+    },
+    "user:510000003": {
+      "title": "Cy Synthetic",
+      "isBot": false,
+      "avatar": {
+        "state": "none"
+      }
+    },
+    "user:510000004": {
+      "title": "Dana Synthetic",
+      "username": "dana_synthetic",
+      "isBot": false,
+      "avatar": {
+        "state": "unavailable"
+      }
+    },
+    "user:510000005": {
+      "title": "Synthetic Notify Bot",
+      "username": "synthetic_notify_bot",
+      "isBot": true,
+      "avatar": {
+        "state": "available",
+        "mediaType": "image/webp",
+        "sha256": "4e07c4ee3edef6f0efd11f8382384a9b924ad71ca12c39ce8c9fa5a9bbccdab2",
+        "size": 17,
+        "path": "avatars/4e07c4ee3edef6f0efd11f8382384a9b924ad71ca12c39ce8c9fa5a9bbccdab2.webp"
+      }
+    }
+  },
+  "posts": [
+    {
+      "id": 401,
+      "date": 1797900000,
+      "text": "📣 Synthetic release notes: read the notes at https://example.test/notes/401 and the follow-up guide.",
+      "entities": [
+        {
+          "type": "bold",
+          "offset": 3,
+          "length": 23
+        },
+        {
+          "type": "url",
+          "offset": 46,
+          "length": 30
+        },
+        {
+          "type": "text_link",
+          "offset": 85,
+          "length": 15,
+          "url": "https://example.test/launch?from=post"
+        }
+      ]
+    },
+    {
+      "id": 402,
+      "date": 1797901000,
+      "caption": "Second synthetic post with a link https://example.test/post-402 and a short note.",
+      "captionEntities": [
+        {
+          "type": "bold",
+          "offset": 0,
+          "length": 21
+        },
+        {
+          "type": "url",
+          "offset": 34,
+          "length": 29
+        }
+      ],
+      "media": {
+        "type": "video"
+      }
+    }
+  ],
+  "threads": [
+    {
+      "postId": 401,
+      "rootMessageId": 70,
+      "messages": [
+        {
+          "id": 70,
+          "senderRef": "channel:2000000001",
+          "replyToMessageId": null,
+          "threadRootMessageId": 70,
+          "date": 1797900001,
+          "text": "📣 Synthetic release notes: read the notes at https://example.test/notes/401 and the follow-up guide.",
+          "entities": [
+            {
+              "type": "bold",
+              "offset": 3,
+              "length": 23
+            },
+            {
+              "type": "url",
+              "offset": 46,
+              "length": 30
+            },
+            {
+              "type": "text_link",
+              "offset": 85,
+              "length": 15,
+              "url": "https://example.test/launch?from=post"
+            }
+          ]
+        },
+        {
+          "id": 71,
+          "senderRef": "user:510000001",
+          "replyToMessageId": 70,
+          "threadRootMessageId": 70,
+          "date": 1797900100,
+          "text": "Excellent summary! Details: https://example.test/ada/comment-71 and the follow-up guide.",
+          "entities": [
+            {
+              "type": "bold",
+              "offset": 0,
+              "length": 17
+            },
+            {
+              "type": "url",
+              "offset": 28,
+              "length": 35
+            },
+            {
+              "type": "text_link",
+              "offset": 72,
+              "length": 15,
+              "url": "https://example.test/details/71"
+            }
+          ]
+        },
+        {
+          "id": 72,
+          "senderRef": "channel:2000000001",
+          "replyToMessageId": 70,
+          "threadRootMessageId": 70,
+          "date": 1797900200,
+          "editedAt": 1797900250,
+          "text": "Channel follow-up note: https://example.test/channel-note/72",
+          "entities": [
+            {
+              "type": "url",
+              "offset": 24,
+              "length": 36
+            }
+          ]
+        },
+        {
+          "id": 73,
+          "senderRef": "user:510000003",
+          "replyToMessageId": 70,
+          "threadRootMessageId": 70,
+          "date": 1797900300,
+          "media": {
+            "type": "photo"
+          }
+        },
+        {
+          "id": 74,
+          "senderRef": "chat:2000000002",
+          "replyToMessageId": 70,
+          "threadRootMessageId": 70,
+          "date": 1797900400,
+          "caption": "Caption from the discussion chat: https://example.test/caption/74",
+          "captionEntities": [
+            {
+              "type": "url",
+              "offset": 34,
+              "length": 31
+            }
+          ],
+          "media": {
+            "type": "photo"
+          }
+        },
+        {
+          "id": 75,
+          "senderRef": "user:510000002",
+          "replyToMessageId": 71,
+          "threadRootMessageId": 70,
+          "date": 1797900500,
+          "text": "Nested reply to Ada from Ben."
+        },
+        {
+          "id": 76,
+          "senderRef": "user:510000004",
+          "replyToMessageId": 70,
+          "threadRootMessageId": 70,
+          "date": 1797900600,
+          "text": "Thanks from Dana."
+        },
+        {
+          "id": 77,
+          "senderRef": "user:510000005",
+          "replyToMessageId": 70,
+          "threadRootMessageId": 70,
+          "date": 1797900700,
+          "text": "Automated reply: https://example.test/bot/77",
+          "entities": [
+            {
+              "type": "url",
+              "offset": 17,
+              "length": 27
+            }
+          ]
+        },
+        {
+          "id": 78,
+          "senderRef": "user:510000002",
+          "replyToMessageId": 70,
+          "threadRootMessageId": 70,
+          "date": 1797900800,
+          "text": "Second direct comment from Ben, with a link to https://example.test/ben/78.",
+          "entities": [
+            {
+              "type": "url",
+              "offset": 47,
+              "length": 27
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "postId": 402,
+      "rootMessageId": 80,
+      "messages": [
+        {
+          "id": 80,
+          "senderRef": "channel:2000000001",
+          "replyToMessageId": null,
+          "threadRootMessageId": 80,
+          "date": 1797901001,
+          "caption": "Second synthetic post with a link https://example.test/post-402 and a short note.",
+          "captionEntities": [
+            {
+              "type": "bold",
+              "offset": 0,
+              "length": 21
+            },
+            {
+              "type": "url",
+              "offset": 34,
+              "length": 29
+            }
+          ],
+          "media": {
+            "type": "video"
+          }
+        },
+        {
+          "id": 81,
+          "senderRef": "user:510000001",
+          "replyToMessageId": 80,
+          "threadRootMessageId": 80,
+          "date": 1797901100,
+          "text": "Question about the second post: https://example.test/question/81",
+          "entities": [
+            {
+              "type": "url",
+              "offset": 32,
+              "length": 32
+            }
+          ]
+        },
+        {
+          "id": 82,
+          "senderRef": "user:510000004",
+          "replyToMessageId": 81,
+          "threadRootMessageId": 80,
+          "date": 1797901200,
+          "text": "Nested answer from Dana."
+        },
+        {
+          "id": 83,
+          "senderRef": "user:510000002",
+          "replyToMessageId": 80,
+          "threadRootMessageId": 80,
+          "date": 1797901300,
+          "text": "🎉 Read the follow-up guide",
+          "entities": [
+            {
+              "type": "text_link",
+              "offset": 12,
+              "length": 15,
+              "url": "https://example.test/guide/83"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

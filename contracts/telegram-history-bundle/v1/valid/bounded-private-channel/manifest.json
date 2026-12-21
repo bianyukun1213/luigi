@@ -1,0 +1,107 @@
+{
+  "format": "telegram-history-bundle",
+  "version": 1,
+  "exportedAt": 1797803000,
+  "exporter": {
+    "name": "telegram-history-exporter",
+    "version": "0.1.0"
+  },
+  "exporterAccount": {
+    "kind": "user",
+    "id": 590000001,
+    "title": "Synthetic Exporter",
+    "username": "synthetic_exporter"
+  },
+  "channel": {
+    "kind": "channel",
+    "id": 2000000011,
+    "title": "Synthetic Private Channel"
+  },
+  "discussion": {
+    "kind": "chat",
+    "id": 2000000012,
+    "title": "Synthetic Private Discussion"
+  },
+  "range": {
+    "requested": {
+      "since": 1797800000,
+      "until": 1797802000,
+      "minPostId": 501,
+      "maxPostId": 501
+    },
+    "coverage": {
+      "complete": true,
+      "oldestPostId": 501,
+      "newestPostId": 501,
+      "oldestPostAt": 1797800500,
+      "newestPostAt": 1797800500
+    }
+  },
+  "authors": {
+    "channel:2000000011": {
+      "title": "Synthetic Private Channel",
+      "avatar": {
+        "state": "none"
+      }
+    },
+    "user:510000011": {
+      "title": "Eve Synthetic",
+      "isBot": false,
+      "avatar": {
+        "state": "unavailable"
+      }
+    }
+  },
+  "posts": [
+    {
+      "id": 501,
+      "date": 1797800500,
+      "text": "Private synthetic post with https://example.test/private-post/501.",
+      "entities": [
+        {
+          "type": "url",
+          "offset": 28,
+          "length": 37
+        }
+      ]
+    }
+  ],
+  "threads": [
+    {
+      "postId": 501,
+      "rootMessageId": 90,
+      "messages": [
+        {
+          "id": 90,
+          "senderRef": "channel:2000000011",
+          "replyToMessageId": null,
+          "threadRootMessageId": 90,
+          "date": 1797800501,
+          "text": "Private synthetic post with https://example.test/private-post/501.",
+          "entities": [
+            {
+              "type": "url",
+              "offset": 28,
+              "length": 37
+            }
+          ]
+        },
+        {
+          "id": 91,
+          "senderRef": "user:510000011",
+          "replyToMessageId": 90,
+          "threadRootMessageId": 90,
+          "date": 1797800600,
+          "text": "Private comment by Eve: https://example.test/eve/91",
+          "entities": [
+            {
+              "type": "url",
+              "offset": 24,
+              "length": 27
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
