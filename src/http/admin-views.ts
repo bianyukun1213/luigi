@@ -12,10 +12,8 @@ import type {
   AccountBlocklistEntryRecord,
   InteractionRecord,
   SourcePageRecord,
-  SyndicationMappingRecord,
   TargetRecord,
 } from '../repository/interface.ts';
-import { isActiveSyndicationMapping } from '../repository/interface.ts';
 import type { TaskView } from '../scheduling/task-registry.ts';
 import { formatInterval } from './admin/format.ts';
 import { ADMIN_TABS, adminTabHref } from './admin/shell.ts';
@@ -28,6 +26,7 @@ export { renderAccountsPage } from './admin/views/accounts.ts';
 export type { AdminAccountView } from './admin/views/accounts.ts';
 export type { AccountsPageOptions } from './admin/views/accounts.ts';
 export { renderOAuthResultPage } from './admin/views/oauth-result.ts';
+export { renderMappingsPage } from './admin/views/mappings.ts';
 export { renderOwnSitesPage } from './admin/views/own-sites.ts';
 
 /**
@@ -98,58 +97,6 @@ export const GONE_EXPLANATION =
 /** The path of one interaction view. */
 export function interactionPath(interactionId: string, adminRoot = '/admin'): string {
   return `${adminRoot}/interactions/${encodeURIComponent(interactionId)}`;
-}
-
-/** The read-only view of syndication mappings and the discovery schedule. */
-export function renderMappingsPage(
-  mappings: readonly SyndicationMappingRecord[],
-  lastDiscoveryAt?: Date,
-  adminRoot = '/admin',
-): string {
-  const active = mappings.filter(isActiveSyndicationMapping).length;
-  const rows =
-    mappings.length === 0
-      ? '<tr><td colspan="5">No syndication mappings have been discovered or imported yet.</td></tr>'
-      : mappings.map((mapping) => renderMappingRow(mapping)).join('');
-  return page(
-    'Syndication mappings',
-    '<h1>Syndication mappings</h1>' +
-      '<p class="intro">Each mapping pairs a silo copy with the own-site post it ' +
-      'syndicates. The crawler maintains the discovered claims on its own schedule; a manual ' +
-      'import stays active alongside them.</p>' +
-      mappingsSummaryLine(mappings.length, active, lastDiscoveryAt) +
-      '<table class="mappings">' +
-      '<thead><tr><th>Own-site post</th><th>Silo copy</th><th>Manual claim</th>' +
-      '<th>Discovered claim</th><th>Updated</th></tr></thead>' +
-      `<tbody>${rows}</tbody></table>`,
-    adminRoot,
-    'mappings',
-  );
-}
-
-function mappingsSummaryLine(
-  totalCount: number,
-  activeCount: number,
-  lastDiscoveryAt: Date | undefined,
-): string {
-  return (
-    '<p class="mappings-summary">Mappings: ' +
-    `<span class="mapping-count">${totalCount}</span> total, ` +
-    `<span class="active-mapping-count">${activeCount}</span> active. ` +
-    `Last discovery run: ${timestamp(lastDiscoveryAt, 'never')}.</p>`
-  );
-}
-
-function renderMappingRow(mapping: SyndicationMappingRecord): string {
-  return (
-    `<tr class="mapping" data-mapping-id="${escapeHtml(mapping.id)}">` +
-    `<td class="own-site-url"><code>${escapeHtml(mapping.ownSiteUrl)}</code></td>` +
-    `<td class="silo-copy-url"><code>${escapeHtml(mapping.siloCopyUrl)}</code></td>` +
-    `<td class="manual-claim">${mapping.manual ? 'yes' : 'no'}</td>` +
-    `<td class="discovered-claim">${mapping.discovered ? 'yes' : 'no'}</td>` +
-    `<td class="updated">${timestamp(mapping.updatedAt, 'unknown')}</td>` +
-    '</tr>'
-  );
 }
 
 /**

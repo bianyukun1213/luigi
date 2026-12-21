@@ -181,6 +181,15 @@ test('one temporary raw fallback hands administration requests to the old handle
     async completeOAuthCallback() {
       throw new Error('unexpected callback in the route-surface stub');
     },
+    async listSyndicationMappings() {
+      return [];
+    },
+    async getDiscoveryState() {
+      return {};
+    },
+    async importSyndicationMappings() {
+      return [];
+    },
     async handle(request, response) {
       const url = request.url ?? '';
       if (!(url === '/admin' || url.startsWith('/admin/') || url.startsWith('/admin?'))) return false;

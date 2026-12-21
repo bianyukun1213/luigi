@@ -2,7 +2,7 @@ import { STATUS_CODES } from 'node:http';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
-import { AdminRouteError } from '../errors.ts';
+import { AdminHttpError } from '../errors.ts';
 import { renderAccountsPage } from '../views/accounts.ts';
 import type { AdminRouteContext } from './context.ts';
 
@@ -47,19 +47,19 @@ export function registerAccountsRoutes(
       const { extensionId, credential } = request.body;
       try {
         if (extensionId.trim() === '') {
-          throw new AdminRouteError(
+          throw new AdminHttpError(
             400,
             'extensionId is required and must be a non-empty string',
           );
         }
         if (credential.trim() === '') {
-          throw new AdminRouteError(400, 'credential is required and must be a non-empty string');
+          throw new AdminHttpError(400, 'credential is required and must be a non-empty string');
         }
         const connected = await admin.connectAccount({ extensionId, credential });
         if (form) return reply.redirect(adminRoot, 303);
         return connected;
       } catch (error) {
-        if (!(error instanceof AdminRouteError)) throw error;
+        if (!(error instanceof AdminHttpError)) throw error;
         if (form) {
           if (error.statusCode === 500) throw error;
           return replyAccountsError(admin, adminRoot, reply, error, extensionId);
@@ -81,7 +81,7 @@ export function registerAccountsRoutes(
       const extensionId = request.body.extensionId;
       try {
         if (extensionId.trim() === '') {
-          throw new AdminRouteError(
+          throw new AdminHttpError(
             400,
             'extensionId is required and must be a non-empty string',
           );
@@ -90,7 +90,7 @@ export function registerAccountsRoutes(
         if (form) return reply.redirect(started.authorizationUrl, 303);
         return started;
       } catch (error) {
-        if (!(error instanceof AdminRouteError)) throw error;
+        if (!(error instanceof AdminHttpError)) throw error;
         if (form) {
           if (error.statusCode === 500) throw error;
           return replyAccountsError(admin, adminRoot, reply, error, extensionId);
@@ -115,7 +115,7 @@ export function registerAccountsRoutes(
       if (form) return reply.redirect(adminRoot, 303);
       return disconnected;
     } catch (error) {
-      if (!(error instanceof AdminRouteError)) throw error;
+      if (!(error instanceof AdminHttpError)) throw error;
       if (form) {
         if (error.statusCode === 500) throw error;
         return replyAccountsError(admin, adminRoot, reply, error);
@@ -201,7 +201,7 @@ async function replyAccountsError(
   admin: AdminRouteContext['admin'],
   adminRoot: string,
   reply: FastifyReply,
-  error: AdminRouteError,
+  error: AdminHttpError,
   submittedExtensionId?: string,
 ): Promise<FastifyReply> {
   const accounts = await admin.listAccountPageViews();
@@ -219,7 +219,7 @@ async function replyAccountsError(
 }
 
 /** The explicit public 502 mapping for the JSON connect route. */
-function sendExplicitRouteError(reply: FastifyReply, error: AdminRouteError): FastifyReply {
+function sendExplicitRouteError(reply: FastifyReply, error: AdminHttpError): FastifyReply {
   const statusCode = error.statusCode;
   return reply.code(statusCode).send({
     statusCode,

@@ -16,19 +16,17 @@ import { silentLogger } from '../core/logger.ts';
 import { adminRootPath } from '../core/opaque-id.ts';
 import type { Pipeline } from '../core/pipeline.ts';
 import { TargetNotResendableError } from '../core/pipeline.ts';
-import {
-  MappingImportError,
-  parseMappingImportDocument,
-} from '../core/syndication-mappings.ts';
+import { parseMappingImportDocument } from '../core/syndication-mappings.ts';
 import type { ExtensionRegistry } from '../extension/registry.ts';
 import type {
   AuthorRecord,
   DeliveryState,
+  DiscoveryStateRecord,
   InteractionRecord,
   Repository,
   SiloAccountRecord,
+  SyndicationMappingRecord,
 } from '../repository/interface.ts';
-import { isActiveSyndicationMapping } from '../repository/interface.ts';
 import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
 import type { TaskDescriptor } from '../scheduling/task-registry.ts';
 import { TaskRegistry, taskJson, taskView, taskViews } from '../scheduling/task-registry.ts';
@@ -37,7 +35,6 @@ import {
   renderBlocklistPage,
   renderInteractionPage,
   renderInteractionsPage,
-  renderMappingsPage,
   renderTasksPage,
 } from './admin-views.ts';
 import type {
@@ -49,7 +46,7 @@ import type {
   InteractionScope,
 } from './admin-views.ts';
 import { AdminAuthenticator } from './admin/auth.ts';
-import { AdminRouteError } from './admin/errors.ts';
+import { AdminHttpError } from './admin/errors.ts';
 import type {
   AdminExtensionView,
   AdminOAuthCallbackOutcome,
@@ -211,7 +208,7 @@ export class AdminSurface {
     try {
       await this.#route(method, pathname, request, response);
     } catch (error) {
-      if (error instanceof AdminRouteError) {
+      if (error instanceof AdminHttpError) {
         sendJson(response, method, error.statusCode, { error: error.message });
         return true;
       }
@@ -252,22 +249,6 @@ export class AdminSurface {
           this.#adminRoot,
           scope,
         ),
-      );
-      return;
-    }
-
-    if (pathname === '/admin/mappings') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const mappings = await this.#repository.listSyndicationMappings();
-      const discovery = await this.#repository.getDiscoveryState();
-      sendHtml(
-        response,
-        method,
-        200,
-        renderMappingsPage(mappings, discovery.lastRunAt, this.#adminRoot),
       );
       return;
     }
@@ -368,7 +349,7 @@ export class AdminSurface {
       const id = decodePathPart(interactionRoute[1]);
       const interaction = await this.#repository.getInteraction(id);
       if (interaction === undefined) {
-        throw new AdminRouteError(404, `no such interaction: ${id}`);
+        throw new AdminHttpError(404, `no such interaction: ${id}`);
       }
       sendHtml(
         response,
@@ -391,12 +372,12 @@ export class AdminSurface {
         target = await this.#pipeline.resendTarget(id);
       } catch (error) {
         if (error instanceof TargetNotResendableError) {
-          throw new AdminRouteError(409, error.message);
+          throw new AdminHttpError(409, error.message);
         }
         throw error;
       }
       if (target === undefined) {
-        throw new AdminRouteError(404, `no such target: ${id}`);
+        throw new AdminHttpError(404, `no such target: ${id}`);
       }
       const page = await this.#repository.getSourcePage(target.sourcePageId);
       const interaction =
@@ -407,26 +388,6 @@ export class AdminSurface {
           : interactionPath(interaction.id, this.#adminRoot);
       response.writeHead(303, { location, 'content-length': '0' });
       response.end();
-      return;
-    }
-
-    if (pathname === '/admin/api/mappings/import') {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const body = await readJsonValue(request);
-      let mappings;
-      try {
-        mappings = parseMappingImportDocument(body);
-      } catch (error) {
-        if (error instanceof MappingImportError) {
-          throw new AdminRouteError(400, error.message);
-        }
-        throw error;
-      }
-      const imported = await this.#pipeline.importSyndicationMappings(mappings);
-      sendJson(response, method, 200, { imported: imported.length, mappings: imported });
       return;
     }
 
@@ -462,22 +423,6 @@ export class AdminSurface {
         return;
       }
       methodNotAllowed(response, method, 'GET, HEAD, POST, DELETE');
-      return;
-    }
-
-    if (pathname === '/admin/api/mappings') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const mappings = await this.#repository.listSyndicationMappings();
-      const discovery = await this.#repository.getDiscoveryState();
-      sendJson(response, method, 200, {
-        count: mappings.length,
-        activeCount: mappings.filter(isActiveSyndicationMapping).length,
-        lastDiscoveryAt: discovery.lastRunAt?.toISOString() ?? null,
-        mappings,
-      });
       return;
     }
 
@@ -519,7 +464,7 @@ export class AdminSurface {
       if (rawFilter !== undefined && rawFilter !== null) {
         extensionId = rawFilter.trim();
         if (extensionId === '') {
-          throw new AdminRouteError(400, 'extension must be a non-empty string');
+          throw new AdminHttpError(400, 'extension must be a non-empty string');
         }
       }
       const authors = await this.#repository.listAuthors(
@@ -541,7 +486,7 @@ export class AdminSurface {
       const extensionId = requireString(body, 'extensionId').trim();
       const reference = requireString(body, 'author').trim();
       if (this.#registry.get(extensionId) === undefined) {
-        throw new AdminRouteError(404, `no extension registered: ${extensionId}`);
+        throw new AdminHttpError(404, `no extension registered: ${extensionId}`);
       }
       let summary: AuthorRefreshSummary;
       try {
@@ -552,7 +497,7 @@ export class AdminSurface {
       } catch (error) {
         if (error instanceof AuthorReferenceError) {
           if (error.candidates.length === 0) {
-            throw new AdminRouteError(404, error.message);
+            throw new AdminHttpError(404, error.message);
           }
           sendJson(response, method, 409, {
             error: error.message,
@@ -588,13 +533,13 @@ export class AdminSurface {
   ): TaskDescriptor {
     const descriptor = this.#tasks.get(id);
     if (descriptor === undefined) {
-      throw new AdminRouteError(404, `no such scheduled task: ${id}`);
+      throw new AdminHttpError(404, `no such scheduled task: ${id}`);
     }
     if (!descriptor.enabled || descriptor.loop === undefined) {
-      throw new AdminRouteError(409, `scheduled task is disabled: ${id}`);
+      throw new AdminHttpError(409, `scheduled task is disabled: ${id}`);
     }
     if (options.force === true && !descriptor.forceSupported) {
-      throw new AdminRouteError(400, `scheduled task does not support force: ${id}`);
+      throw new AdminHttpError(400, `scheduled task does not support force: ${id}`);
     }
     this.#logger.info('task run requested', {
       taskId: descriptor.id,
@@ -674,14 +619,14 @@ export class AdminSurface {
   }): Promise<{ readonly account: AdminAccountView }> {
     const extension = this.#registry.get(input.extensionId);
     if (extension === undefined) {
-      throw new AdminRouteError(404, `no extension registered: ${input.extensionId}`);
+      throw new AdminHttpError(404, `no extension registered: ${input.extensionId}`);
     }
     try {
       const account = await this.#pipeline.connectAccount(input);
       this.#onAccountsChanged?.();
       return { account: await this.#accountView(account) };
     } catch (error) {
-      throw new AdminRouteError(502, errorMessage(error));
+      throw new AdminHttpError(502, errorMessage(error));
     }
   }
 
@@ -689,7 +634,7 @@ export class AdminSurface {
   async disconnectAccount(id: string): Promise<{ readonly account: AdminAccountView }> {
     const account = await this.#pipeline.disconnectAccount(id);
     if (account === undefined) {
-      throw new AdminRouteError(404, `no such silo account: ${id}`);
+      throw new AdminHttpError(404, `no such silo account: ${id}`);
     }
     this.#onAccountsChanged?.();
     return { account: await this.#accountView(account) };
@@ -698,11 +643,11 @@ export class AdminSurface {
   startRedirectFlow(extensionId: string): AdminRedirectStart {
     const extension = this.#registry.get(extensionId);
     if (extension === undefined) {
-      throw new AdminRouteError(404, `no extension registered: ${extensionId}`);
+      throw new AdminHttpError(404, `no extension registered: ${extensionId}`);
     }
     const flow = extension.credentialFlow;
     if (flow.kind !== 'redirect') {
-      throw new AdminRouteError(
+      throw new AdminHttpError(
         400,
         `extension ${extensionId} does not use a redirect credential flow`,
       );
@@ -712,7 +657,7 @@ export class AdminSurface {
     try {
       authorizationUrl = new URL(flow.startUrl);
     } catch {
-      throw new AdminRouteError(500, `extension ${extensionId} declares an invalid startUrl`);
+      throw new AdminHttpError(500, `extension ${extensionId} declares an invalid startUrl`);
     }
     const flowId = randomUUID();
     const state = randomBytes(24).toString('base64url');
@@ -744,7 +689,7 @@ export class AdminSurface {
   getRedirectFlow(flowId: string): AdminRedirectStatus {
     const flow = this.#flowsById.get(flowId);
     if (flow === undefined) {
-      throw new AdminRouteError(404, 'no such authorization flow');
+      throw new AdminHttpError(404, 'no such authorization flow');
     }
     return {
       flowId: flow.flowId,
@@ -888,6 +833,26 @@ export class AdminSurface {
         credentialFlow: extension.credentialFlow,
       };
     });
+  }
+
+  /** Every stored syndication mapping, as the mappings page and list API expose it. */
+  async listSyndicationMappings(): Promise<SyndicationMappingRecord[]> {
+    return this.#repository.listSyndicationMappings();
+  }
+
+  /** The discovery state, including the time of the last completed run. */
+  async getDiscoveryState(): Promise<DiscoveryStateRecord> {
+    return this.#repository.getDiscoveryState();
+  }
+
+  /**
+   * Validate one mapping import document with the existing domain parser and
+   * persist its entries through the pipeline. A malformed document throws
+   * `MappingImportError` for the route to map to Luigi's public 400.
+   */
+  async importSyndicationMappings(document: unknown): Promise<SyndicationMappingRecord[]> {
+    const mappings = parseMappingImportDocument(document);
+    return this.#pipeline.importSyndicationMappings(mappings);
   }
 
   async #accountViews(): Promise<AdminAccountView[]> {
@@ -1040,7 +1005,7 @@ async function readBodyText(request: IncomingMessage): Promise<string> {
     const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer);
     size += buffer.length;
     if (size > 1_000_000) {
-      throw new AdminRouteError(413, 'request body is too large');
+      throw new AdminHttpError(413, 'request body is too large');
     }
     chunks.push(buffer);
   }
@@ -1055,14 +1020,14 @@ async function readJsonValue(request: IncomingMessage): Promise<unknown> {
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    throw new AdminRouteError(400, 'request body must be JSON');
+    throw new AdminHttpError(400, 'request body must be JSON');
   }
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
   const parsed = await readJsonValue(request);
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new AdminRouteError(400, 'request body must be a JSON object');
+    throw new AdminHttpError(400, 'request body must be a JSON object');
   }
   return parsed as Record<string, unknown>;
 }
@@ -1070,7 +1035,7 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
 function requireString(body: Record<string, unknown>, name: string): string {
   const value = body[name];
   if (typeof value !== 'string' || value.trim() === '') {
-    throw new AdminRouteError(400, `${name} is required and must be a non-empty string`);
+    throw new AdminHttpError(400, `${name} is required and must be a non-empty string`);
   }
   return value;
 }
@@ -1080,7 +1045,7 @@ function readForce(body: Record<string, unknown>): boolean {
   const value = body['force'];
   if (value === undefined) return false;
   if (typeof value !== 'boolean') {
-    throw new AdminRouteError(400, 'force must be a boolean');
+    throw new AdminHttpError(400, 'force must be a boolean');
   }
   return value;
 }
@@ -1116,7 +1081,7 @@ function blocklistNotice(value: string | null): BlocklistNotice | undefined {
 function requireQueryString(url: URL, name: string): string {
   const value = url.searchParams.get(name);
   if (value === null || value.trim() === '') {
-    throw new AdminRouteError(400, `${name} is required and must be a non-empty string`);
+    throw new AdminHttpError(400, `${name} is required and must be a non-empty string`);
   }
   return value;
 }
@@ -1127,7 +1092,7 @@ async function mapBlocklistValidation<T>(operation: () => Promise<T>): Promise<T
     return await operation();
   } catch (error) {
     if (error instanceof BlocklistValidationError) {
-      throw new AdminRouteError(400, error.message);
+      throw new AdminHttpError(400, error.message);
     }
     throw error;
   }
@@ -1198,7 +1163,7 @@ function decodePathPart(part: string | undefined): string {
   try {
     return decodeURIComponent(part ?? '');
   } catch {
-    throw new AdminRouteError(400, 'malformed path segment');
+    throw new AdminHttpError(400, 'malformed path segment');
   }
 }
 
