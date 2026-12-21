@@ -10,6 +10,13 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { adminEnvironment, item, link, testCredentialCipher } from '../fixtures/harness.ts';
+import {
+  attributeOf,
+  descendantElements,
+  elementsOf,
+  elementsWithClass,
+  textOf,
+} from '../fixtures/html-dom.ts';
 import { CollectingLogger, ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
 import { startService } from './service.ts';
 
@@ -146,13 +153,47 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   const accountsPage = await fetch(`${base}/luigi/admin`, { headers: { cookie } });
   assert.equal(accountsPage.status, 200);
   const accountsHtml = await accountsPage.text();
-  assert.ok(accountsHtml.includes('href="/luigi/admin/own-sites"'));
-  assert.ok(accountsHtml.includes('href="/luigi/admin/interactions"'));
-  assert.ok(accountsHtml.includes('href="/luigi/admin/mappings"'));
+  const navOf = (html: string) => {
+    const nav = elementsOf(html).find(
+      (element) => element.tagName === 'nav' && attributeOf(element, 'aria-label') === 'Admin views',
+    );
+    assert.ok(nav !== undefined, 'the shared administration navigation is present');
+    return descendantElements(nav)
+      .filter((element) => element.tagName === 'a')
+      .map((element) => ({
+        label: textOf(element).trim(),
+        href: attributeOf(element, 'href'),
+        current: attributeOf(element, 'aria-current') === 'page',
+      }));
+  };
+  assert.deepEqual(navOf(accountsHtml), [
+    { label: 'Accounts', href: '/luigi/admin', current: true },
+    { label: 'Interactions', href: '/luigi/admin/interactions', current: false },
+    { label: 'Blocklist', href: '/luigi/admin/blocklist', current: false },
+    { label: 'Mappings', href: '/luigi/admin/mappings', current: false },
+    { label: 'Tasks', href: '/luigi/admin/tasks', current: false },
+    { label: 'Own sites', href: '/luigi/admin/own-sites', current: false },
+  ]);
   assert.equal(accountsHtml.includes('href="/admin'), false, 'tab links keep the subdirectory prefix');
-  const landingRoot = /<a\b([^>]*aria-current="page"[^>]*)>([^<]*)<\/a>/.exec(accountsHtml);
-  assert.equal(landingRoot?.[2], 'Accounts', 'the landing page marks Accounts active');
-  assert.match(landingRoot?.[1] ?? '', /href="\/luigi\/admin"/);
+
+  const ownSitesPage = await fetch(`${base}/luigi/admin/own-sites`, { headers: { cookie } });
+  assert.equal(ownSitesPage.status, 200);
+  const ownSitesHtml = await ownSitesPage.text();
+  const ownSitesLists = elementsWithClass(ownSitesHtml, 'own-sites');
+  assert.equal(ownSitesLists.length, 1);
+  assert.deepEqual(
+    descendantElements(ownSitesLists[0] as NonNullable<(typeof ownSitesLists)[number]>)
+      .filter((element) => element.tagName === 'li')
+      .map((element) => textOf(element)),
+    ['own.example'],
+  );
+  assert.equal(navOf(ownSitesHtml).find((link) => link.current)?.href, '/luigi/admin/own-sites');
+
+  const prefixedHealth = await fetch(`${base}/luigi/admin/api/health`, { headers: { cookie } });
+  assert.equal(prefixedHealth.status, 200);
+  assert.deepEqual(await prefixedHealth.json(), { ok: true });
+  const unprefixedHealth = await fetch(`${base}/admin/api/health`, { headers: { cookie } });
+  assert.equal(unprefixedHealth.status, 404, 'the JSON routes keep the configured prefix');
 
   const target = (await service.repository.listTargets(page.id))[0];
   assert.ok(target !== undefined);

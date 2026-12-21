@@ -2,7 +2,7 @@ import { formatChannelScope } from '../core/blocklist.ts';
 import { isResendableTargetState } from '../core/delivery-policy.ts';
 import { escapeHtml } from '../core/html.ts';
 import type { ExaminedItem } from '../core/pipeline.ts';
-import type { LossWindow, SiloIdentity } from '../extension/interface.ts';
+import type { SiloIdentity } from '../extension/interface.ts';
 import {
   BLOCKLIST_AUTHOR_EXAMPLE,
   BLOCKLIST_EXTENSION_WIDE_SCOPE_EXAMPLE,
@@ -10,7 +10,6 @@ import {
 } from '../extensions/blocklist-examples.ts';
 import type {
   AccountBlocklistEntryRecord,
-  DeliveryState,
   InteractionRecord,
   SourcePageRecord,
   SyndicationMappingRecord,
@@ -18,6 +17,16 @@ import type {
 } from '../repository/interface.ts';
 import { isActiveSyndicationMapping } from '../repository/interface.ts';
 import type { TaskView } from '../scheduling/task-registry.ts';
+import { formatInterval } from './admin/format.ts';
+import { ADMIN_TABS, adminTabHref } from './admin/shell.ts';
+import type { AdminTab, AdminTabKey } from './admin/shell.ts';
+
+export { ADMIN_TABS, adminTabHref };
+export type { AdminTab, AdminTabKey };
+export { formatInterval };
+export { renderAccountsPage } from './admin/views/accounts.ts';
+export type { AdminAccountView } from './admin/views/accounts.ts';
+export { renderOwnSitesPage } from './admin/views/own-sites.ts';
 
 /**
  * The server-rendered read-only views under the configured admin root (ticket 05).
@@ -26,25 +35,6 @@ import type { TaskView } from '../scheduling/task-registry.ts';
  * knows the management token, the repository, or the configuration file. A
  * token can therefore never leak into a link, an action, or page text.
  */
-
-/** One silo account as the admin views and API expose it. */
-export interface AdminAccountView {
-  readonly id: string;
-  readonly extensionId: string;
-  readonly extensionName?: string;
-  readonly identity: SiloIdentity;
-  readonly lastPolledAt?: Date;
-  readonly lastDeliveryAt?: Date;
-  readonly lastDeliveryState?: DeliveryState;
-  readonly nextPollAt?: Date;
-  readonly pollIntervalMs?: number;
-  readonly disabledAt?: Date;
-  readonly disabledReason?: string;
-  readonly credentialError?: string;
-  readonly lossWindows?: readonly LossWindow[];
-  readonly createdAt: Date;
-  readonly connected: boolean;
-}
 
 /** One recorded interaction as an interaction view shows it. */
 export interface AdminInteractionView {
@@ -70,33 +60,6 @@ export interface AdminExaminedView {
 
 /** One scheduled task as the Tasks tab shows it. */
 export type AdminTaskView = TaskView;
-
-/** The admin tabs the shell can mark as current. */
-export type AdminTabKey =
-  | 'accounts'
-  | 'interactions'
-  | 'blocklist'
-  | 'mappings'
-  | 'tasks'
-  | 'own-sites';
-
-/** One entry of the shared tab header. */
-export interface AdminTab {
-  readonly key: AdminTabKey;
-  readonly label: string;
-  /** The tab's path relative to the configured admin root; empty for Accounts. */
-  readonly path: string;
-}
-
-/** The tabs the shared header renders, in display order. */
-export const ADMIN_TABS: readonly AdminTab[] = [
-  { key: 'accounts', label: 'Accounts', path: '' },
-  { key: 'interactions', label: 'Interactions', path: 'interactions' },
-  { key: 'blocklist', label: 'Blocklist', path: 'blocklist' },
-  { key: 'mappings', label: 'Mappings', path: 'mappings' },
-  { key: 'tasks', label: 'Tasks', path: 'tasks' },
-  { key: 'own-sites', label: 'Own sites', path: 'own-sites' },
-];
 
 /** How often the Tasks page refreshes itself, in seconds, while work is in flight. */
 export const TASKS_REFRESH_SECONDS = 2;
@@ -133,36 +96,6 @@ export const GONE_EXPLANATION =
 /** The path of one interaction view. */
 export function interactionPath(interactionId: string, adminRoot = '/admin'): string {
   return `${adminRoot}/interactions/${encodeURIComponent(interactionId)}`;
-}
-
-/**
- * The read-only list of silo accounts and their state: the whole Accounts tab.
- * Each tab owns its content, so interaction rows, the examined window, and the
- * mappings summary live on their own tabs. This table is not a form.
- */
-export function renderAccountsPage(
-  accounts: readonly AdminAccountView[],
-  adminRoot = '/admin',
-): string {
-  const rows =
-    accounts.length === 0
-      ? '<tr><td colspan="6">No silo accounts have been connected yet.</td></tr>'
-      : accounts.map(renderAccountRow).join('');
-  return page(
-    'Accounts',
-    '<h1>Silo accounts</h1>' +
-      '<p class="intro">Read-only view of the silo accounts <code>luigi</code> polls. ' +
-      'Connect or disconnect an account with the <code>luigi</code> CLI.</p>' +
-      '<table class="accounts">' +
-      '<thead><tr>' +
-      '<th>Extension</th><th>Identity</th><th>Last successful poll</th>' +
-      '<th>Last delivery</th><th>Current interval</th><th>State</th>' +
-      '</tr></thead>' +
-      `<tbody>${rows}</tbody>` +
-      '</table>',
-    adminRoot,
-    'accounts',
-  );
 }
 
 /** The read-only view of syndication mappings and the discovery schedule. */
@@ -214,21 +147,6 @@ function renderMappingRow(mapping: SyndicationMappingRecord): string {
     `<td class="discovered-claim">${mapping.discovered ? 'yes' : 'no'}</td>` +
     `<td class="updated">${timestamp(mapping.updatedAt, 'unknown')}</td>` +
     '</tr>'
-  );
-}
-
-/** The read-only list of domains configured as the user's own sites. */
-export function renderOwnSitesPage(ownSites: readonly string[], adminRoot = '/admin'): string {
-  const entries = ownSites.map((domain) => `<li>${escapeHtml(domain)}</li>`).join('');
-  return page(
-    'Own sites',
-    '<h1>Own sites</h1>' +
-      '<p class="intro">The domains <code>luigi</code> accepts as targets. The list comes ' +
-      'from the configuration file and is read-only here; change it in the file and restart ' +
-      'the service.</p>' +
-      `<ul class="own-sites">${entries}</ul>`,
-    adminRoot,
-    'own-sites',
   );
 }
 
@@ -811,33 +729,6 @@ function excerpt(text: string): string {
   return flat.length <= 160 ? flat : `${flat.slice(0, 157)}…`;
 }
 
-/** Escape text-node content while keeping an apostrophe readable in the markup. */
-function escapeDisplayText(value: string): string {
-  return escapeHtml(value).replace(/&#39;/g, "'");
-}
-
-function renderAccountRow(account: AdminAccountView): string {
-  const state = accountState(account);
-  return (
-    `<tr class="account" data-account-id="${escapeHtml(account.id)}">` +
-    `<td class="extension">${extensionLabel(account)}</td>` +
-    `<td class="identity">${identityLabel(account.identity)}</td>` +
-    `<td class="last-poll">${timestamp(account.lastPolledAt, 'never')}</td>` +
-    `<td class="last-delivery">${lastDelivery(account)}</td>` +
-    `<td class="interval">${interval(account.pollIntervalMs)}</td>` +
-    `<td class="state">${state}</td>` +
-    '</tr>'
-  );
-}
-
-function extensionLabel(account: AdminAccountView): string {
-  const id = `<code>${escapeHtml(account.extensionId)}</code>`;
-  if (account.extensionName === undefined || account.extensionName === account.extensionId) {
-    return id;
-  }
-  return `${escapeHtml(account.extensionName)} ${id}`;
-}
-
 function identityLabel(identity: SiloIdentity): string {
   const account = `<code>${escapeHtml(identity.accountId)}</code>`;
   if (identity.displayName === '' || identity.displayName === identity.accountId) {
@@ -846,49 +737,9 @@ function identityLabel(identity: SiloIdentity): string {
   return `${escapeHtml(identity.displayName)} ${account}`;
 }
 
-function lastDelivery(account: AdminAccountView): string {
-  if (account.lastDeliveryAt === undefined) {
-    return timestamp(undefined, 'never');
-  }
-  const state =
-    account.lastDeliveryState === undefined
-      ? ''
-      : ` <span class="delivery-state">(${escapeHtml(account.lastDeliveryState)})</span>`;
-  return `${timestamp(account.lastDeliveryAt, 'never')}${state}`;
-}
-
-function accountState(account: AdminAccountView): string {
-  const parts: string[] = [];
-  if (account.disabledAt !== undefined) {
-    const reason = account.disabledReason ?? 'no reason was recorded';
-    parts.push(
-      '<p class="account-state state-disabled"><strong>Disabled</strong> since ' +
-        `${timestamp(account.disabledAt, 'an unrecorded time')}: ${escapeHtml(reason)}</p>`,
-    );
-  }
-  if (account.credentialError !== undefined) {
-    parts.push(
-      '<p class="account-state state-credential-error">' +
-        '<strong>Needs its credential entered again</strong>: ' +
-        `${escapeHtml(account.credentialError)}</p>`,
-    );
-  }
-  if (parts.length === 0) {
-    parts.push(
-      account.connected
-        ? '<p class="account-state state-connected"><strong>Connected</strong></p>'
-        : '<p class="account-state state-disabled"><strong>Disabled</strong>: ' +
-            'no reason was recorded</p>',
-    );
-  }
-  for (const window of account.lossWindows ?? []) {
-    parts.push(
-      '<p class="loss-window"><strong>Loss window</strong>: interactions may have been lost from ' +
-        `${timestamp(window.from, 'an unrecorded time')} to ` +
-        `${timestamp(window.to, 'an unrecorded time')} — ${escapeHtml(window.reason)}</p>`,
-    );
-  }
-  return parts.join('');
+/** Escape text-node content while keeping an apostrophe readable in the markup. */
+function escapeDisplayText(value: string): string {
+  return escapeHtml(value).replace(/&#39;/g, "'");
 }
 
 function timestamp(instant: Date | undefined, fallback: string): string {
@@ -897,40 +748,6 @@ function timestamp(instant: Date | undefined, fallback: string): string {
   }
   const iso = instant.toISOString();
   return `<time datetime="${iso}">${iso}</time>`;
-}
-
-/** A cadence as a person reads it, with the exact milliseconds kept visible. */
-export function formatInterval(ms: number): string {
-  const seconds = ms / 1000;
-  let human: string;
-  if (seconds < 60) {
-    human = `${round(seconds)}s`;
-  } else {
-    const minutes = seconds / 60;
-    if (minutes < 60) {
-      human = `${round(minutes)} min`;
-    } else {
-      const hours = minutes / 60;
-      human = hours < 24 ? `${round(hours)} h` : `${round(hours / 24)} d`;
-    }
-  }
-  return `${human} (${ms} ms)`;
-}
-
-function round(value: number): string {
-  return String(Number(value.toFixed(1)));
-}
-
-function interval(ms: number | undefined): string {
-  if (ms === undefined) {
-    return '<span class="never">not set yet</span>';
-  }
-  return escapeHtml(formatInterval(ms));
-}
-
-/** One tab's public URL under the configured admin root. */
-export function adminTabHref(tab: AdminTab, adminRoot: string): string {
-  return tab.path === '' ? adminRoot : `${adminRoot}/${tab.path}`;
 }
 
 function tabHeader(adminRoot: string, activeTab: AdminTabKey): string {
