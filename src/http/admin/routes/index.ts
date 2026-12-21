@@ -9,6 +9,7 @@ import { registerHealthRoutes } from './health.ts';
 import { registerInteractionsRoutes } from './interactions.ts';
 import { registerMappingsRoutes } from './mappings.ts';
 import { registerOwnSitesRoutes } from './own-sites.ts';
+import { registerTasksRoutes } from './tasks.ts';
 
 export { registerPublicAdminRoutes } from './oauth.ts';
 
@@ -31,4 +32,5 @@ export function registerProtectedAdminRoutes(
   registerExtensionsRoutes(plugin, context);
   registerBlocklistRoutes(plugin, context);
   registerMappingsRoutes(plugin, context);
+  registerTasksRoutes(plugin, context);
 }

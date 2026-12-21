@@ -125,6 +125,12 @@ function adminStub(adminRoot = '/admin'): AdminStub {
     async importSyndicationMappings() {
       return [];
     },
+    async listTaskViews() {
+      return [];
+    },
+    triggerTask(): never {
+      throw new Error('unexpected task trigger in the blocklist route stub');
+    },
     async listBlocklistEntries(scope?: string): Promise<AccountBlocklistEntryRecord[]> {
       calls.list.push(scope);
       if (stub.failWith !== undefined) throw stub.failWith;

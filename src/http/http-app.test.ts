@@ -150,7 +150,7 @@ test('the native 1,048,576-byte body limit applies to JSON and URL-encoded form 
   }
 });
 
-test('one temporary raw fallback hands administration requests to the old handler before Fastify parses them', async (t) => {
+test('one temporary raw fallback hands unmatched administration requests to the old handler before Fastify parses them', async (t) => {
   const logger = new CollectingLogger();
   const seen: { method: string; url: string; contentType: string | undefined; body: string }[] = [];
   const admin: AdminAppSurface = {
@@ -220,6 +220,12 @@ test('one temporary raw fallback hands administration requests to the old handle
     async importSyndicationMappings() {
       return [];
     },
+    async listTaskViews() {
+      return [];
+    },
+    triggerTask(): never {
+      throw Object.assign(new Error('no such scheduled task'), { statusCode: 404 });
+    },
     async handle(request, response) {
       const url = request.url ?? '';
       if (!(url === '/admin' || url.startsWith('/admin/') || url.startsWith('/admin?'))) return false;
@@ -254,12 +260,12 @@ test('one temporary raw fallback hands administration requests to the old handle
 
   const form = await app.inject({
     method: 'POST',
-    url: '/admin/tasks/poll/run',
+    url: '/admin/api/unmatched-form',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     payload: 'scope=global&authorIdentity=%40bob',
   });
   assert.equal(form.statusCode, 200);
-  assert.equal(form.body, 'POST /admin/tasks/poll/run scope=global&authorIdentity=%40bob');
+  assert.equal(form.body, 'POST /admin/api/unmatched-form scope=global&authorIdentity=%40bob');
 
   const malformedAdminPath = await app.inject({ method: 'GET', url: '/admin/%E0%A4%A' });
   assert.equal(malformedAdminPath.statusCode, 400, 'a malformed URL is a framework error for other paths');

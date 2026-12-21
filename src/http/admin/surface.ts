@@ -6,6 +6,8 @@ import type {
   DiscoveryStateRecord,
   SyndicationMappingRecord,
 } from '../../repository/interface.ts';
+import type { ScheduledLoopWakeOptions } from '../../scheduling/scheduled-loop.ts';
+import type { TaskDescriptor, TaskView } from '../../scheduling/task-registry.ts';
 import type { AdminAuthorRefreshResponse, AdminAuthorView } from './authors.ts';
 import type { AdminAuthenticator } from './auth.ts';
 import type { AdminAccountView } from './views/accounts.ts';
@@ -143,4 +145,8 @@ export interface AdminRouteSurface {
    * domain `MappingImportError` for the route to map to Luigi's public 400.
    */
   importSyndicationMappings(document: unknown): Promise<SyndicationMappingRecord[]>;
+  /** Every registered task's current state, as the Tasks page and JSON API show it. */
+  listTaskViews(): Promise<TaskView[]>;
+  /** Wake one scheduled task's loop; rejections carry a public HTTP status. */
+  triggerTask(id: string, options?: ScheduledLoopWakeOptions): TaskDescriptor;
 }

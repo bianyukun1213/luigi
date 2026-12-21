@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { CollectingLogger, fields } from '../fixtures/test-doubles.ts';
 import { MappingImportError } from '../core/syndication-mappings.ts';
 import type { SyndicationMappingRecord } from '../repository/interface.ts';
+import type { TaskDescriptor } from '../scheduling/task-registry.ts';
 import type { AdminAuthorView } from './admin/authors.ts';
 import { AdminAuthenticator, ADMIN_COOKIE_NAME } from './admin/auth.ts';
 import {
@@ -257,6 +258,12 @@ function adminStub(
         updatedAt: new Date('2026-01-04T00:00:00.000Z'),
       }));
     },
+    async listTaskViews() {
+      return [];
+    },
+    triggerTask(): never {
+      throw Object.assign(new Error('no such scheduled task'), { statusCode: 404 });
+    },
     async handle(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
       const url = request.url ?? '';
       if (
@@ -276,6 +283,16 @@ function adminStub(
       ) {
         // The real surface declines interaction-family paths so Fastify's
         // standard 404 answers misses and unsupported methods.
+        return false;
+      }
+      if (
+        pathname === `${adminRoot}/tasks` ||
+        pathname.startsWith(`${adminRoot}/tasks/`) ||
+        pathname === `${adminRoot}/api/tasks` ||
+        pathname.startsWith(`${adminRoot}/api/tasks/`)
+      ) {
+        // Ticket 39 migrated the last family. The real surface declines task
+        // paths as well, so an unsupported method is a plain Fastify 404.
         return false;
       }
       if (url === `${adminRoot}/declined`) return false;
@@ -387,9 +404,12 @@ test('registered administration routes run through Fastify while unmatched legac
   );
   assert.equal(legacyCalls.length, 0);
 
+  // The test double still stands in for an installed raw fallback. No real
+  // protected family uses it now; an arbitrary unmatched path exercises the
+  // plumbing, and the registered task paths below stay on Fastify.
   const legacy = await app.inject({
     method: 'POST',
-    url: '/admin/tasks/poll/run',
+    url: '/admin/api/anything',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     payload: 'scope=global&authorIdentity=%40bob',
   });
@@ -401,7 +421,7 @@ test('registered administration routes run through Fastify while unmatched legac
 
   const malformedLegacyJson = await app.inject({
     method: 'POST',
-    url: '/admin/api/anything',
+    url: '/admin/api/anything-else',
     headers: { 'content-type': 'application/json' },
     payload: '{not json',
   });
@@ -1060,4 +1080,156 @@ test('an unexpected author failure returns only the generic 500 envelope and log
     assert.ok(logged.includes(secret), 'the log holds the actual error detail');
     assert.ok(logged.includes('Error'), 'the log holds the error type');
   }
+});
+
+test('the task routes enforce strict JSON force, first-value form force and surface task errors', async (t) => {
+  const { admin } = adminStub();
+  const calls: Array<{ id: string; options: unknown }> = [];
+  let failure: { statusCode: number; message: string } | undefined;
+  const descriptor: TaskDescriptor = {
+    id: 'poll',
+    label: 'Account poll',
+    enabled: true,
+    forceSupported: true,
+    kind: 'due-driven',
+    intervalMs: 30_000,
+    loop: {
+      status() {
+        return {
+          running: false,
+          pendingWake: false,
+          pendingForce: false,
+          nextCheckAt: new Date('2026-01-01T00:00:30.000Z'),
+          lastStartedAt: undefined,
+          lastFinishedAt: undefined,
+          lastOutcome: undefined,
+          lastError: undefined,
+        };
+      },
+      wake() {},
+    },
+  };
+  admin.triggerTask = (id: string, options?: { force?: boolean }) => {
+    calls.push({ id, options });
+    if (failure !== undefined) {
+      throw Object.assign(new Error(failure.message), { statusCode: failure.statusCode });
+    }
+    return descriptor;
+  };
+  const app = buildHttpApp({ pipeline: missingPages, admin });
+  t.after(() => app.close());
+  const authorization = { authorization: `Bearer ${TOKEN}` };
+  const post = (url: string, headers: Record<string, string> = {}, payload?: string) =>
+    app.inject({
+      method: 'POST',
+      url,
+      headers: { ...authorization, ...headers },
+      ...(payload === undefined ? {} : { payload }),
+    });
+
+  // No body and no content type is an ordinary run.
+  const noBody = await post('/admin/api/tasks/poll/run');
+  assert.equal(noBody.statusCode, 202);
+  assert.deepEqual(Object.keys(noBody.json() as object), ['task']);
+  const noBodyTask = (noBody.json() as { task: { id: string; running: boolean; nextCheckAt: string } }).task;
+  assert.equal(noBodyTask.id, 'poll');
+  assert.equal(noBodyTask.running, false);
+  assert.equal(noBodyTask.nextCheckAt, '2026-01-01T00:00:30.000Z');
+  assert.deepEqual(calls.at(-1), { id: 'poll', options: { force: false } });
+
+  for (const [payload, force] of [
+    ['{}', false],
+    ['{"force":false,"extra":"ignored"}', false],
+    ['{"force":true}', true],
+  ] as const) {
+    const before = calls.length;
+    const response = await post(
+      '/admin/api/tasks/poll/run',
+      { 'content-type': 'application/json' },
+      payload,
+    );
+    assert.equal(response.statusCode, 202);
+    assert.equal(response.json().task.id, 'poll');
+    assert.equal(calls.length, before + 1);
+    assert.deepEqual(calls.at(-1), { id: 'poll', options: { force } });
+  }
+
+  // Non-boolean JSON force is rejected by Ajv before the surface is called.
+  const beforeRejected = calls.length;
+  for (const payload of ['{"force":"true"}', '{"force":1}', '{"force":null}']) {
+    const rejected = await post(
+      '/admin/api/tasks/poll/run',
+      { 'content-type': 'application/json' },
+      payload,
+    );
+    assert.equal(rejected.statusCode, 400);
+    const body = rejected.json() as { code: string; validation?: unknown[]; message: string };
+    assert.equal(body.code, 'FST_ERR_VALIDATION');
+    assert.ok(Array.isArray(body.validation) && body.validation.length > 0);
+    assert.match(body.message, /force/);
+  }
+  assert.equal(calls.length, beforeRejected, 'validation refuses the request before the trigger');
+
+  // A surface task error keeps its public status and message in the standard envelope.
+  failure = { statusCode: 400, message: 'scheduled task does not support force: poll' };
+  const unsupported = await post(
+    '/admin/api/tasks/poll/run',
+    { 'content-type': 'application/json' },
+    '{"force":true}',
+  );
+  assert.equal(unsupported.statusCode, 400);
+  assert.deepEqual(unsupported.json(), {
+    statusCode: 400,
+    error: 'Bad Request',
+    message: 'scheduled task does not support force: poll',
+  });
+  failure = undefined;
+
+  // Form checkbox spellings keep their meaning and the first submitted value wins.
+  for (const [payload, force] of [
+    ['force=on&force=false', true],
+    ['force=false&force=on', false],
+    ['force=TRUE', true],
+    ['force=0', false],
+    ['force=no', false],
+    ['force=off', false],
+    ['force=yes', true],
+    ['', false],
+    ['other=1', false],
+  ] as const) {
+    const before = calls.length;
+    const response = await post(
+      '/admin/tasks/poll/run',
+      { 'content-type': 'application/x-www-form-urlencoded' },
+      payload,
+    );
+    assert.equal(response.statusCode, 303, `force form body ${JSON.stringify(payload)}`);
+    assert.equal(response.headers.location, '/admin/tasks');
+    assert.equal(response.body, '');
+    assert.equal(calls.length, before + 1);
+    assert.deepEqual(calls.at(-1), { id: 'poll', options: { force } });
+  }
+
+  // A form with no body and no content type is ordinary as well.
+  const formNoBody = await post('/admin/tasks/poll/run');
+  assert.equal(formNoBody.statusCode, 303);
+  assert.equal(formNoBody.headers.location, '/admin/tasks');
+  assert.deepEqual(calls.at(-1), { id: 'poll', options: { force: false } });
+
+  failure = { statusCode: 404, message: 'no such scheduled task: nope' };
+  const unknown = await post('/admin/tasks/nope/run');
+  assert.equal(unknown.statusCode, 404);
+  assert.deepEqual(unknown.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'no such scheduled task: nope',
+  });
+  failure = { statusCode: 409, message: 'scheduled task is disabled: poll' };
+  const disabled = await post('/admin/tasks/poll/run');
+  assert.equal(disabled.statusCode, 409);
+  assert.deepEqual(disabled.json(), {
+    statusCode: 409,
+    error: 'Conflict',
+    message: 'scheduled task is disabled: poll',
+  });
 });

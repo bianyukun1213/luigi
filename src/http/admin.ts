@@ -28,9 +28,8 @@ import type {
   TargetRecord,
 } from '../repository/interface.ts';
 import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
-import type { TaskDescriptor } from '../scheduling/task-registry.ts';
-import { TaskRegistry, taskJson, taskView, taskViews } from '../scheduling/task-registry.ts';
-import { renderTasksPage } from './admin-views.ts';
+import type { TaskDescriptor, TaskView } from '../scheduling/task-registry.ts';
+import { TaskRegistry, taskViews } from '../scheduling/task-registry.ts';
 import type { AdminAccountView, BlocklistViewState } from './admin-views.ts';
 import { adminAuthorRefreshResponse, adminAuthorView } from './admin/authors.ts';
 import type {
@@ -140,138 +139,16 @@ export class AdminSurface {
 
   /** Handle an unmatched admin request. Returns true when the request was consumed. */
   async handle(
-    request: IncomingMessage,
-    response: ServerResponse,
-    cookies: Readonly<Record<string, string | undefined>>,
+    _request: IncomingMessage,
+    _response: ServerResponse,
+    _cookies: Readonly<Record<string, string | undefined>>,
   ): Promise<boolean> {
-    const method = request.method ?? 'GET';
-    const url = requestUrl(request.url);
-    const pathname = this.#adminPathname(url.pathname);
-    if (pathname === null) return false;
-    // Only a family that still lives behind the temporary raw bridge is
-    // consumed here. A miss in Fastify's router is an ordinary 404 that never
-    // reaches authorization or a handler, including an unknown method on a
-    // route that already moved to Fastify.
-    if (!isLegacyAdminPath(pathname)) return false;
-
-    if (!this.#isAuthorized(request, cookies)) {
-      if (pathname === '/admin/api' || pathname.startsWith('/admin/api/')) {
-        sendJson(response, method, 401, { error: 'unauthorized' });
-      } else {
-        sendText(response, method, 401, 'unauthorized');
-      }
-      return true;
-    }
-
-    try {
-      await this.#route(method, pathname, request, response);
-    } catch (error) {
-      if (error instanceof AdminHttpError) {
-        sendJson(response, method, error.statusCode, { error: error.message });
-        return true;
-      }
-      this.#logger.error('admin request failed', { error: String(error) });
-      if (!response.headersSent) {
-        sendJson(response, method, 500, { error: 'internal server error' });
-      } else {
-        response.end();
-      }
-    }
-    return true;
-  }
-
-  // -- routing -----------------------------------------------------------------
-
-  async #route(
-    method: string,
-    pathname: string,
-    request: IncomingMessage,
-    response: ServerResponse,
-  ): Promise<void> {
-    if (pathname === '/admin/tasks') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      sendHtml(response, method, 200, renderTasksPage(await taskViews(this.#tasks), this.#adminRoot));
-      return;
-    }
-
-    const taskRunFormRoute = /^\/admin\/tasks\/([^/]+)\/run$/.exec(pathname);
-    if (taskRunFormRoute !== null) {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      // The `Run now` form may carry a checked `force` checkbox; the rest of
-      // its URL-encoded body is not used.
-      const form = await readFormBody(request);
-      const force = formForce(form.get('force'));
-      const id = decodePathPart(taskRunFormRoute[1]);
-      this.#triggerTask(id, { force });
-      sendRedirect303(response, `${this.#adminRoot}/tasks`);
-      return;
-    }
-
-    if (pathname === '/admin/api/tasks') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        methodNotAllowed(response, method, 'GET, HEAD');
-        return;
-      }
-      const views = await taskViews(this.#tasks);
-      sendJson(response, method, 200, { tasks: views.map(taskJson) });
-      return;
-    }
-
-    const taskRunApiRoute = /^\/admin\/api\/tasks\/([^/]+)\/run$/.exec(pathname);
-    if (taskRunApiRoute !== null) {
-      if (method !== 'POST') {
-        methodNotAllowed(response, method, 'POST');
-        return;
-      }
-      const body = await readJsonBody(request);
-      const force = readForce(body);
-      const id = decodePathPart(taskRunApiRoute[1]);
-      const descriptor = this.#triggerTask(id, { force });
-      sendJson(response, method, 202, { task: taskJson(await taskView(descriptor)) });
-      return;
-    }
-
-    if (pathname === '/admin/api' || pathname.startsWith('/admin/api/')) {
-      sendJson(response, method, 404, { error: 'not found' });
-      return;
-    }
-    sendText(response, method, 404, 'not found');
-  }
-
-  // -- scheduled task triggers -------------------------------------------------
-
-  /**
-   * Wake one scheduled task's loop for an immediate pass and return its
-   * descriptor without waiting for the pass. An unknown id is a 404 and a
-   * disabled task (no loop) is a 409. Every accepted trigger is logged with
-   * the task id and whether the pass was forced; no request data is carried.
-   */
-  #triggerTask(
-    id: string,
-    options: ScheduledLoopWakeOptions = {},
-  ): TaskDescriptor {
-    const descriptor = this.#tasks.get(id);
-    if (descriptor === undefined) {
-      throw new AdminHttpError(404, `no such scheduled task: ${id}`);
-    }
-    if (!descriptor.enabled || descriptor.loop === undefined) {
-      throw new AdminHttpError(409, `scheduled task is disabled: ${id}`);
-    }
-    if (options.force === true && !descriptor.forceSupported) {
-      throw new AdminHttpError(400, `scheduled task does not support force: ${id}`);
-    }
-    this.#logger.info('task run requested', {
-      taskId: descriptor.id,
-      force: options.force === true,
-    });
-    descriptor.loop.wake(options);
-    return descriptor;
+    // Ticket 39 moved the last raw-bridge family (scheduled tasks) to Fastify.
+    // Nothing is consumed here now: every administration path, including an
+    // unsupported method or sub-path, belongs to Fastify and its standard 404.
+    // The not-found fallback that calls this method stays until the cleanup
+    // ticket removes the temporary bridge.
+    return false;
   }
 
   /** The shared registered-extension rule for every blocklist add edge. */
@@ -645,6 +522,39 @@ export class AdminSurface {
     return this.#pipeline.importSyndicationMappings(mappings);
   }
 
+  /** Every registered task's current state, as the Tasks page and JSON API show it. */
+  async listTaskViews(): Promise<TaskView[]> {
+    return taskViews(this.#tasks);
+  }
+
+  /**
+   * Wake one scheduled task's loop for an immediate pass and return its
+   * descriptor without waiting for the pass. An unknown id is a 404 and a
+   * disabled task (no loop) is a 409. Every accepted trigger is logged with
+   * the task id and whether the pass was forced; no request data is carried.
+   */
+  triggerTask(
+    id: string,
+    options: ScheduledLoopWakeOptions = {},
+  ): TaskDescriptor {
+    const descriptor = this.#tasks.get(id);
+    if (descriptor === undefined) {
+      throw new AdminHttpError(404, `no such scheduled task: ${id}`);
+    }
+    if (!descriptor.enabled || descriptor.loop === undefined) {
+      throw new AdminHttpError(409, `scheduled task is disabled: ${id}`);
+    }
+    if (options.force === true && !descriptor.forceSupported) {
+      throw new AdminHttpError(400, `scheduled task does not support force: ${id}`);
+    }
+    this.#logger.info('task run requested', {
+      taskId: descriptor.id,
+      force: options.force === true,
+    });
+    descriptor.loop.wake(options);
+    return descriptor;
+  }
+
   async #accountViews(): Promise<AdminAccountView[]> {
     const accounts = await this.#repository.listSiloAccounts();
     const views: AdminAccountView[] = [];
@@ -744,23 +654,6 @@ export class AdminSurface {
     });
   }
 
-  #isAuthorized(
-    request: IncomingMessage,
-    cookies: Readonly<Record<string, string | undefined>>,
-  ): boolean {
-    return this.auth.isAuthorized({
-      headers: request.headers,
-      cookies,
-    });
-  }
-
-  /** Map the request path to the canonical `/admin...` route, or null outside it. */
-  #adminPathname(pathname: string): string | null {
-    if (pathname === this.#adminRoot) return '/admin';
-    const prefix = `${this.#adminRoot}/`;
-    if (!pathname.startsWith(prefix)) return null;
-    return `/admin${pathname.slice(this.#adminRoot.length)}`;
-  }
 }
 
 interface LastDelivery {
@@ -814,156 +707,4 @@ function toAccountView(
       account.disabledAt === undefined &&
       account.credentialError === undefined,
   };
-}
-
-function requestUrl(raw: string | undefined): URL {
-  try {
-    return new URL(raw ?? '/', 'http://localhost');
-  } catch {
-    return new URL('http://localhost/');
-  }
-}
-
-/** Read one admin request body as UTF-8 text, refusing anything over the shared limit. */
-async function readBodyText(request: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer);
-    size += buffer.length;
-    if (size > 1_000_000) {
-      throw new AdminHttpError(413, 'request body is too large');
-    }
-    chunks.push(buffer);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
-
-async function readJsonValue(request: IncomingMessage): Promise<unknown> {
-  const text = await readBodyText(request);
-  if (text.trim() === '') {
-    return {};
-  }
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new AdminHttpError(400, 'request body must be JSON');
-  }
-}
-
-async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
-  const parsed = await readJsonValue(request);
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new AdminHttpError(400, 'request body must be a JSON object');
-  }
-  return parsed as Record<string, unknown>;
-}
-
-/** Read the optional `force` field of a task run body: only a boolean is accepted. */
-function readForce(body: Record<string, unknown>): boolean {
-  const value = body['force'];
-  if (value === undefined) return false;
-  if (typeof value !== 'boolean') {
-    throw new AdminHttpError(400, 'force must be a boolean');
-  }
-  return value;
-}
-
-/**
- * Read a submitted checkbox: absence is ordinary, and the usual "not checked"
- * spellings stay ordinary too. Any checked value (`on`, `true`, `1`, …) forces.
- */
-function formForce(value: string | null): boolean {
-  if (value === null) return false;
-  const normalized = value.trim().toLowerCase();
-  return !['', 'false', '0', 'off', 'no'].includes(normalized);
-}
-
-/** Read a URL-encoded HTML form body; an absent or empty body yields no fields. */
-async function readFormBody(request: IncomingMessage): Promise<URLSearchParams> {
-  return new URLSearchParams(await readBodyText(request));
-}
-
-function decodePathPart(part: string | undefined): string {
-  try {
-    return decodeURIComponent(part ?? '');
-  } catch {
-    throw new AdminHttpError(400, 'malformed path segment');
-  }
-}
-
-function methodNotAllowed(
-  response: ServerResponse,
-  method: string,
-  allow: string,
-): void {
-  response.setHeader('allow', allow);
-  sendJson(response, method, 405, { error: 'method not allowed' });
-}
-
-/**
- * The administration families still served by the temporary raw bridge. A
- * path outside this list belongs to Fastify (or is an ordinary 404), so it
- * never reaches the legacy authentication branch.
- */
-function isLegacyAdminPath(pathname: string): boolean {
-  if (
-    [
-      '/admin/tasks',
-      '/admin/api/tasks',
-    ].includes(pathname)
-  ) {
-    return true;
-  }
-  return [
-    /^\/admin\/tasks\/[^/]+\/run$/,
-    /^\/admin\/api\/tasks\/[^/]+\/run$/,
-  ].some((pattern) => pattern.test(pathname));
-}
-
-function sendText(
-  response: ServerResponse,
-  method: string,
-  status: number,
-  text: string,
-): void {
-  sendBody(response, method, status, 'text/plain; charset=utf-8', text);
-}
-
-function sendHtml(
-  response: ServerResponse,
-  method: string,
-  status: number,
-  text: string,
-): void {
-  sendBody(response, method, status, 'text/html; charset=utf-8', text);
-}
-
-function sendJson(
-  response: ServerResponse,
-  method: string,
-  status: number,
-  payload: unknown,
-): void {
-  sendBody(response, method, status, 'application/json; charset=utf-8', JSON.stringify(payload));
-}
-
-function sendRedirect303(response: ServerResponse, location: string): void {
-  response.writeHead(303, { location, 'content-length': '0' });
-  response.end();
-}
-
-function sendBody(
-  response: ServerResponse,
-  method: string,
-  status: number,
-  contentType: string,
-  text: string,
-): void {
-  const body = Buffer.from(text, 'utf8');
-  response.writeHead(status, {
-    'content-type': contentType,
-    'content-length': String(body.length),
-  });
-  response.end(method === 'HEAD' ? undefined : body);
 }
