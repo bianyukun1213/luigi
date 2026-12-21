@@ -15,6 +15,7 @@ import {
   attributesOf,
   attributesOfTag,
   canonicalOf,
+  descendantElements,
   elementsOf,
   elementsOfTag,
   elementsWithClass,
@@ -48,6 +49,62 @@ test('the shared web renderer lays out a core source-page presentation through E
   assert.equal(titleOf(html), 'Interaction from Bob');
   assert.equal(canonicalOf(html), 'https://fake.example/@bob/123');
   assert.equal(refreshDestinationOf(html), 'https://fake.example/@bob/123');
+});
+
+test('an avatar is visually separated from the author name in profile-link and plain-name cards', () => {
+  const avatarUrl = 'https://avatars.example/alice.jpg';
+  for (const profileUrl of ['https://fake.example/@alice', undefined]) {
+    const html = renderSourcePageHtml(
+      sourcePagePresentation(
+        view({
+          authorDisplayName: 'Alice',
+          authorHandle: '@alice',
+          authorAvatarUrl: avatarUrl,
+          ...(profileUrl === undefined ? {} : { authorProfileUrl: profileUrl }),
+        }),
+      ),
+    );
+    const card = elementsWithClass(html, 'h-card')[0];
+    const avatar = elementsWithClass(html, 'u-photo')[0];
+    const name = elementsWithClass(html, 'p-name')[0];
+    assert.ok(card !== undefined, 'the author card is present');
+    assert.ok(avatar !== undefined, 'the avatar is present');
+    assert.ok(name !== undefined, 'the visible author name is present');
+    assert.equal(attributeOf(avatar, 'src'), avatarUrl);
+    if (profileUrl === undefined) {
+      assert.equal(name.tagName, 'span');
+    } else {
+      assert.equal(name.tagName, 'a');
+      assert.equal(attributeOf(name, 'href'), profileUrl);
+      assert.ok(
+        descendantElements(name).some(
+          (element) =>
+            hasClass(element, 'u-photo') && attributeOf(element, 'src') === avatarUrl,
+        ),
+        'the profile link wraps the avatar it precedes',
+      );
+    }
+    assert.match(
+      textOf(card),
+      /^\s+Alice\s+@alice$/,
+      'a whitespace separator sits between the alt-empty avatar and the visible name',
+    );
+
+    const parsedAuthor = mf2(html, { baseUrl: SOURCE_URL }).items[0]?.properties['author']?.[0];
+    assert.ok(
+      parsedAuthor !== undefined &&
+        typeof parsedAuthor === 'object' &&
+        'type' in parsedAuthor &&
+        'properties' in parsedAuthor,
+    );
+    assert.deepEqual(parsedAuthor.type, ['h-card']);
+    assert.deepEqual(parsedAuthor.properties['name'], ['Alice']);
+    assert.deepEqual(parsedAuthor.properties['photo'], [avatarUrl]);
+    assert.deepEqual(parsedAuthor.properties['nickname'], ['@alice']);
+    if (profileUrl !== undefined) {
+      assert.deepEqual(parsedAuthor.properties['url'], [profileUrl]);
+    }
+  }
 });
 
 test('hostile presentation text and attributes stay escaped and inject no markup', () => {
@@ -115,7 +172,7 @@ test('hostile presentation text and attributes stay escaped and inject no markup
   const profile = anchors.find((anchor) => hasClass(anchor, 'p-name'));
   assert.ok(profile !== undefined);
   assert.equal(attributeOf(profile, 'href'), presentation.author.profileUrl);
-  assert.equal(textOf(profile), presentation.author.name);
+  assert.equal(textOf(profile).trim(), presentation.author.name);
   assert.deepEqual(
     elementsWithClass(html, 'p-nickname').map((element) => textOf(element)),
     [presentation.author.nickname],
@@ -141,11 +198,13 @@ test('raw template output is allowlisted to trusted Luigi-owned fragments', () =
   assert.ok(templateFiles.includes('admin/layout.eta'));
   assert.ok(templateFiles.includes('admin/accounts.eta'));
   assert.ok(templateFiles.includes('admin/own-sites.eta'));
+  assert.ok(templateFiles.includes('admin/partials/timestamp.eta'));
 
   const allowedRawFragments = new Set(["include('source-page-style')"]);
   // A raw include renders another Eta template (which escapes its data) and
-  // the layout body is HTML Eta produced for this page. Both are trusted
-  // Luigi-owned fragments; every other raw expression must be allowlisted.
+  // the layout body is HTML Eta produced for this page. Those includes and
+  // the timestamp partial are trusted Luigi-owned fragments; every other raw
+  // expression must be allowlisted.
   const trustedRaw = (expression: string): boolean =>
     allowedRawFragments.has(expression) ||
     expression === 'it.body' ||

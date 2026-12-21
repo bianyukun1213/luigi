@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 
 import type { AdminRouteContext } from './context.ts';
+import { firstRequestValue } from './request-values.ts';
 
 /**
  * The Authors JSON family (ticket 37): list recorded authors with the existing
@@ -57,10 +58,7 @@ export function registerAuthorsRoutes(
  * value stays `''` so the application can reject it as blank.
  */
 function authorFilter(query: AuthorsListQuery): string | undefined {
-  const raw = query.extension !== undefined ? query.extension : query.extensionId;
-  return firstValue(raw);
-}
-
-function firstValue(value: string | readonly string[] | undefined): string | undefined {
-  return typeof value === 'string' ? value : value?.[0];
+  return query.extension !== undefined
+    ? firstRequestValue(query, 'extension')
+    : firstRequestValue(query, 'extensionId');
 }

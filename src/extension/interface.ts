@@ -384,8 +384,9 @@ export type AuthorProfileResult =
  * Presentation data a silo supplies for the author of one interaction.
  *
  * It is a snapshot, independent of the internal `authorIdentity` used for
- * matching. Every value is untrusted silo text: the core escapes it when it
- * renders, and an omitted or empty value means the next fallback applies.
+ * matching. Every value is untrusted silo text: the web layer's Eta templates
+ * escape it when rendering, and an omitted or empty value means the next
+ * fallback applies.
  */
 export interface AuthorProfile {
   /** Trimmed; empty is absent. */

@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { taskJson, taskView } from '../../../scheduling/task-registry.ts';
 import { renderTasksPage } from '../views/tasks.ts';
 import type { AdminRouteContext } from './context.ts';
+import { firstRequestValue } from './request-values.ts';
 
 /**
  * The scheduled-tasks family (ticket 39): the Tasks page, the JSON task list,
@@ -59,25 +60,18 @@ export function registerTasksRoutes(
     Params: { id: string };
     Body: Record<string, unknown> | undefined;
   }>('/tasks/:id/run', async (request, reply) => {
-    const body = request.body;
-    const force = formForce(firstFormValue(body?.['force']));
+    const force = formForce(firstRequestValue(request.body, 'force'));
     admin.triggerTask(request.params.id, { force });
     return reply.redirect(`${adminRoot}/tasks`, 303);
   });
-}
-
-/** A URL-encoded form value resolves to its first submission, when present. */
-function firstFormValue(value: unknown): string | null {
-  if (Array.isArray(value)) return firstFormValue(value[0]);
-  return typeof value === 'string' ? value : null;
 }
 
 /**
  * Read a submitted checkbox: absence is ordinary, and the usual "not checked"
  * spellings stay ordinary too. Any checked value (`on`, `true`, `1`, …) forces.
  */
-function formForce(value: string | null): boolean {
-  if (value === null) return false;
+function formForce(value: string | undefined): boolean {
+  if (value === undefined) return false;
   const normalized = value.trim().toLowerCase();
   return !['', 'false', '0', 'off', 'no'].includes(normalized);
 }

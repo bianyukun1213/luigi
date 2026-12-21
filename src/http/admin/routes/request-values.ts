@@ -19,3 +19,21 @@ export function firstRequestValue(source: unknown, name: string): string | undef
   }
   return undefined;
 }
+
+/**
+ * Normalize the named fields of a URL-encoded form submission.
+ *
+ * The form routes keep every named field present for their imperative
+ * validation, so an absent or non-string field becomes the empty string while
+ * repeated fields keep their first submitted string value.
+ */
+export function firstRequestFormValues(
+  source: unknown,
+  names: readonly string[],
+): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const name of names) {
+    values[name] = firstRequestValue(source, name) ?? '';
+  }
+  return values;
+}

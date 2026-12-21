@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 
 import { renderOAuthResultPage } from '../views/oauth-result.ts';
 import type { AdminRouteContext } from './context.ts';
+import { firstRequestValue } from './request-values.ts';
 
 /**
  * The public OAuth callback registered under the configured administration
@@ -17,9 +18,9 @@ export function registerPublicAdminRoutes(
   plugin.get('/oauth/callback', async (request, reply) => {
     const query = request.query as Record<string, unknown>;
     const outcome = await admin.completeOAuthCallback({
-      state: firstQueryValue(query['state']),
-      code: firstQueryValue(query['code']),
-      error: firstQueryValue(query['error']),
+      state: firstRequestValue(query, 'state') ?? null,
+      code: firstRequestValue(query, 'code') ?? null,
+      error: firstRequestValue(query, 'error') ?? null,
     });
     if (outcome.kind === 'unauthorized') {
       return reply.code(401).type('text/plain; charset=utf-8').send('unauthorized');
@@ -29,15 +30,4 @@ export function registerPublicAdminRoutes(
       .type('text/html; charset=utf-8')
       .send(renderOAuthResultPage(outcome.title, outcome.detail));
   });
-}
-
-/** A query value's first string form, keeping absent distinct from empty. */
-function firstQueryValue(value: unknown): string | null {
-  if (typeof value === 'string') return value;
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      if (typeof item === 'string') return item;
-    }
-  }
-  return null;
 }
