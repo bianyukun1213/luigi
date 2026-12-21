@@ -297,7 +297,27 @@ test('registered administration routes run through the protected Fastify plugin'
   });
   assert.equal(ownSites.statusCode, 200);
   assert.match(ownSites.headers['content-type'] ?? '', /^text\/html; charset=utf-8$/);
-  assert.match(ownSites.body, /own\.example/);
+  assert.match(ownSites.body, /data-own-sites-root/);
+  assert.match(ownSites.body, /<script type="module" src="\/admin\/client\/own-sites\.js"><\/script>/);
+  assert.equal(ownSites.body.includes('own.example'), false, 'the shell carries no server-rendered domains');
+
+  const ownSitesApi = await app.inject({
+    method: 'GET',
+    url: '/admin/api/own-sites',
+    headers: { authorization: `Bearer ${TOKEN}` },
+  });
+  assert.equal(ownSitesApi.statusCode, 200);
+  assert.match(ownSitesApi.headers['content-type'] ?? '', /^application\/json; charset=utf-8$/);
+  assert.deepEqual(ownSitesApi.json(), {
+    items: [{ domain: 'own.example' }, { domain: 'second.example' }],
+  });
+  const ownSitesApiHead = await app.inject({
+    method: 'HEAD',
+    url: '/admin/api/own-sites',
+    headers: { authorization: `Bearer ${TOKEN}` },
+  });
+  assert.equal(ownSitesApiHead.statusCode, 200);
+  assert.equal(ownSitesApiHead.body, '');
 
   const health = await app.inject({
     method: 'GET',
@@ -306,7 +326,7 @@ test('registered administration routes run through the protected Fastify plugin'
   });
   assert.equal(health.statusCode, 200);
   assert.match(health.headers['content-type'] ?? '', /^application\/json; charset=utf-8$/);
-  assert.deepEqual(health.json(), { ok: true });
+  assert.deepEqual(health.json(), { status: 'ok' });
   const healthHead = await app.inject({
     method: 'HEAD',
     url: '/admin/api/health',
@@ -341,6 +361,65 @@ test('registered administration routes run through the protected Fastify plugin'
     accountList.json(),
     JSON.parse(JSON.stringify({ accounts: [account] })) as unknown,
   );
+});
+
+test('native admin client modules are served under the admin root behind admin auth', async (t) => {
+  const { admin } = adminStub();
+  const app = buildHttpApp({ pipeline: missingPages, admin });
+  t.after(() => app.close());
+  const authorization = { authorization: `Bearer ${TOKEN}` };
+  const cookie = `${ADMIN_COOKIE_NAME}=${encodeURIComponent(TOKEN)}`;
+
+  for (const path of ['/admin/client/own-sites.js', '/admin/client/shared.js']) {
+    const anonymous = await app.inject({ method: 'GET', url: path });
+    assert.equal(anonymous.statusCode, 401, `${path} needs a credential`);
+    assert.deepEqual(anonymous.json(), {
+      statusCode: 401,
+      error: 'Unauthorized',
+      message: 'unauthorized',
+    });
+
+    const page = await app.inject({ method: 'GET', url: path, headers: authorization });
+    assert.equal(page.statusCode, 200, `${path} is served to a bearer credential`);
+    assert.equal(page.headers['content-type'], 'text/javascript; charset=utf-8');
+    assert.equal(page.body.includes(TOKEN), false, 'client source never carries the management token');
+  }
+
+  const shared = await app.inject({
+    method: 'GET',
+    url: '/admin/client/shared.js',
+    headers: { cookie },
+  });
+  assert.equal(shared.statusCode, 200, 'the module route accepts the admin cookie');
+  assert.match(shared.body, /export async function fetchAdminJson/);
+  assert.match(shared.body, /credentials: 'same-origin'/);
+  assert.equal(/\.innerHTML\s*=/.test(shared.body), false, 'client rendering uses DOM text APIs');
+
+  const ownSites = await app.inject({
+    method: 'GET',
+    url: '/admin/client/own-sites.js',
+    headers: authorization,
+  });
+  assert.match(ownSites.body, /from '\.\/shared\.js'/);
+  assert.match(ownSites.body, /\/api\/own-sites/);
+
+  const head = await app.inject({
+    method: 'HEAD',
+    url: '/admin/client/own-sites.js',
+    headers: authorization,
+  });
+  assert.equal(head.statusCode, 200);
+  assert.equal(head.body, '');
+
+  for (const path of [
+    '/admin/client/missing.js',
+    '/admin/client/own-sites.css',
+    '/admin/client/%2e%2e%2fown-sites.js',
+    '/admin/client/sub%2f..%2fown-sites.js',
+  ]) {
+    const missing = await app.inject({ method: 'GET', url: path, headers: authorization });
+    assert.equal(missing.statusCode, 404, `${path} is not a client module`);
+  }
 });
 
 test('the management link sets Luigi cookie attributes and redirects token-free from the admin root', async (t) => {
@@ -607,6 +686,38 @@ test('a prefixed administration root keeps its paths on the Fastify routes and c
   });
   assert.equal(ownSites.statusCode, 200);
   assert.match(ownSites.body, /href="\/luigi\/admin\/own-sites"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/luigi\/admin\/own-sites"/);
+  assert.match(ownSites.body, /<script type="module" src="\/luigi\/admin\/client\/own-sites\.js"><\/script>/);
+  assert.equal(ownSites.body.includes('own.example'), false, 'the shell carries no configured domains');
+
+  const ownSitesApi = await app.inject({
+    method: 'GET',
+    url: '/luigi/admin/api/own-sites',
+    headers: { cookie },
+  });
+  assert.equal(ownSitesApi.statusCode, 200);
+  assert.deepEqual(ownSitesApi.json(), {
+    items: [{ domain: 'own.example' }, { domain: 'second.example' }],
+  });
+
+  const prefixedModule = await app.inject({
+    method: 'GET',
+    url: '/luigi/admin/client/own-sites.js',
+    headers: { cookie },
+  });
+  assert.equal(prefixedModule.statusCode, 200);
+  assert.equal(prefixedModule.headers['content-type'], 'text/javascript; charset=utf-8');
+  const unprefixedModule = await app.inject({
+    method: 'GET',
+    url: '/admin/client/own-sites.js',
+    headers: { cookie },
+  });
+  assert.equal(unprefixedModule.statusCode, 404);
+  const unprefixedOwnSitesApi = await app.inject({
+    method: 'GET',
+    url: '/admin/api/own-sites',
+    headers: { cookie },
+  });
+  assert.equal(unprefixedOwnSitesApi.statusCode, 404);
 
   const health = await app.inject({
     method: 'GET',
@@ -614,7 +725,7 @@ test('a prefixed administration root keeps its paths on the Fastify routes and c
     headers: { cookie },
   });
   assert.equal(health.statusCode, 200);
-  assert.deepEqual(health.json(), { ok: true });
+  assert.deepEqual(health.json(), { status: 'ok' });
 
   const mappingsPage = await app.inject({
     method: 'GET',

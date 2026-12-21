@@ -11,7 +11,7 @@ import {
   renderAccountsPage,
   renderBlocklistPage,
   renderOAuthResultPage,
-  renderOwnSitesPage,
+  renderOwnSitesShell,
 } from './admin-views.ts';
 import type { HtmlElement } from '../fixtures/html-dom.ts';
 import {
@@ -99,16 +99,28 @@ function oneElements(html: string, tagName: string): HtmlElement[] {
 }
 
 function inlineScriptText(html: string): string {
-  const scripts = elementsOfTag(html, 'script');
+  const scripts = elementsOfTag(html, 'script').filter(
+    (element) => attributeOf(element, 'src') === undefined,
+  );
   assert.equal(scripts.length, 1, 'the shell carries one shared inline script');
   return textOf(scripts[0] as HtmlElement);
 }
 
 test('the shared shell renders its document, navigation, inline style and inline script for every admin page', () => {
-  const pages: readonly { readonly html: string; readonly title: string; readonly tab: string }[] = [
+  const pages: readonly {
+    readonly html: string;
+    readonly title: string;
+    readonly tab: string;
+    readonly module?: string;
+  }[] = [
     { html: renderAccountsPage([ACCOUNT], '/luigi/admin'), title: 'Accounts', tab: 'Accounts' },
     { html: renderBlocklistPage([], [], {}, '/luigi/admin'), title: 'Blocklist', tab: 'Blocklist' },
-    { html: renderOwnSitesPage(['own.example'], '/luigi/admin'), title: 'Own sites', tab: 'Own sites' },
+    {
+      html: renderOwnSitesShell('/luigi/admin'),
+      title: 'Own sites',
+      tab: 'Own sites',
+      module: '/luigi/admin/client/own-sites.js',
+    },
   ];
 
   for (const page of pages) {
@@ -127,10 +139,18 @@ test('the shared shell renders its document, navigation, inline style and inline
     assert.match(textOf(styles[0] as HtmlElement), /\.tabs/);
 
     const scripts = oneElements(page.html, 'script');
-    assert.equal(scripts.length, 1, 'the shared script is inline');
-    assert.equal(attributeOf(scripts[0] as HtmlElement, 'src'), undefined);
-    assert.match(textOf(scripts[0] as HtmlElement), /Intl\.DateTimeFormat/);
-    assert.match(textOf(scripts[0] as HtmlElement), /time\[datetime\]/);
+    const inlineScripts = scripts.filter((element) => attributeOf(element, 'src') === undefined);
+    assert.equal(inlineScripts.length, 1, 'the shared script is inline');
+    assert.match(textOf(inlineScripts[0] as HtmlElement), /Intl\.DateTimeFormat/);
+    assert.match(textOf(inlineScripts[0] as HtmlElement), /time\[datetime\]/);
+    const moduleScripts = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
+    if (page.module === undefined) {
+      assert.equal(moduleScripts.length, 0, 'unmigrated pages load no client module');
+    } else {
+      assert.equal(moduleScripts.length, 1, 'the migrated page names one client module entry');
+      assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'type'), 'module');
+      assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'src'), page.module);
+    }
 
     assert.deepEqual(
       elementsOfTag(page.html, 'link').map((element) => attributeOf(element, 'rel')),
@@ -152,6 +172,7 @@ test('the shared shell renders its document, navigation, inline style and inline
 
   assert.equal(styleTextOf(pages[0]!.html), styleTextOf(pages[1]!.html), 'one shared stylesheet');
   assert.equal(inlineScriptText(pages[0]!.html), inlineScriptText(pages[1]!.html), 'one shared script');
+  assert.equal(inlineScriptText(pages[0]!.html), inlineScriptText(pages[2]!.html), 'one shared script');
 });
 
 test('the accounts page preserves its information, labels, timestamps and state feedback and offers disconnect controls', () => {
@@ -486,26 +507,43 @@ test('hostile account text and attributes stay escaped in the shared shell', () 
   assert.equal(inlineScriptText(html).includes(attack), false, 'hostile text never reaches the shared script');
 });
 
-test('the own-sites page lists only the configured sites, escapes them and keeps the shared shell', () => {
-  const attack = '<script>alert("sites")</script><img src=x onerror=alert(1)>';
-  const html = renderOwnSitesPage(['own.example', attack], '/admin');
+test('the own-sites page is an Eta shell with navigation and a module entry and carries no data', () => {
+  const html = renderOwnSitesShell('/admin');
   assertNavigation(html, 'Own sites');
 
   const heading = elementsOfTag(html, 'h1');
   assert.equal(textOf(heading[0] as HtmlElement), 'Own sites');
   assert.match(visibleBodyTextOf(html), /configuration file/);
   assert.match(visibleBodyTextOf(html), /read-only/);
-  const lists = elementsWithClass(html, 'own-sites');
-  assert.equal(lists.length, 1);
-  const items = descendantElements(lists[0] as HtmlElement)
-    .filter((element) => element.tagName === 'li')
-    .map((element) => textOf(element));
-  assert.deepEqual(items, ['own.example', attack]);
-  assert.equal(elementsOfTag(html, 'script').length, 1);
+  const main = elementsOfTag(html, 'main')[0] as HtmlElement;
+  assert.equal(attributeOf(main, 'data-admin-root'), '/admin');
+
+  const mounts = elementsOf(html).filter(
+    (element) => attributeOf(element, 'data-own-sites-root') !== undefined,
+  );
+  assert.equal(mounts.length, 1, 'one client mount is present');
+  const mount = mounts[0] as HtmlElement;
+  assert.equal(textOf(mount), '', 'the server renders no domain data into the mount');
+  assert.equal(descendantElements(mount).length, 0, 'the mount starts empty');
+  assert.equal(elementsWithClass(html, 'own-sites').length, 0, 'no server-rendered data list');
+
+  const scripts = elementsOfTag(html, 'script');
+  const inline = scripts.filter((element) => attributeOf(element, 'src') === undefined);
+  const modules = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
+  assert.equal(inline.length, 1, 'the shared inline script stays rendered');
+  assert.match(textOf(inline[0] as HtmlElement), /Intl\.DateTimeFormat/);
+  assert.equal(modules.length, 1, 'the page names one native ES module entry');
+  assert.equal(attributeOf(modules[0] as HtmlElement, 'type'), 'module');
+  assert.equal(attributeOf(modules[0] as HtmlElement, 'src'), '/admin/client/own-sites.js');
+  assert.equal(
+    modules.some((element) => textOf(element).trim() !== ''),
+    false,
+    'the module is loaded by src and carries no inline source',
+  );
   assert.equal(elementsOfTag(html, 'img').length, 0);
-  assert.equal(elementsOfTag(html, 'form').length, 0);
-  assert.equal(elementsOfTag(html, 'input').length, 0);
-  assert.equal(elementsOfTag(html, 'button').length, 0);
+  for (const tag of ['form', 'input', 'button', 'textarea', 'select']) {
+    assert.equal(elementsOfTag(html, tag).length, 0, `the read-only shell carries no ${tag}`);
+  }
 });
 
 test('the OAuth result page renders through the shared Eta layout and escapes its title and detail', () => {
@@ -537,9 +575,10 @@ test('production template caching still renders current admin data from another 
 
   const moduleUrl = (path: string): string => new URL(path, import.meta.url).href;
   const script = [
-    `import { renderOwnSitesPage } from ${JSON.stringify(moduleUrl('./admin-views.ts'))};`,
-    "const first = renderOwnSitesPage(['first.example'], '/admin');",
-    "const second = renderOwnSitesPage(['second.example'], '/admin');",
+    `import { renderAccountsPage } from ${JSON.stringify(moduleUrl('./admin-views.ts'))};`,
+    "const account = (accountId) => ({ id: 'rec-1', extensionId: 'fake', identity: { accountId, displayName: '' }, createdAt: new Date('2026-01-01T00:00:00.000Z'), connected: true });",
+    "const first = renderAccountsPage([account('@first@fake.example')], '/admin');",
+    "const second = renderAccountsPage([account('@second@fake.example')], '/admin');",
     'process.stdout.write(JSON.stringify({ first, second, cwd: process.cwd() }));',
   ].join('\n');
 
@@ -552,9 +591,9 @@ test('production template caching still renders current admin data from another 
   ) as { first: string; second: string; cwd: string };
 
   assert.notEqual(output.cwd, process.cwd(), 'the child rendered from a different working directory');
-  assert.equal(titleOf(output.first), 'luigi admin — Own sites');
-  assert.ok(visibleBodyTextOf(output.first).includes('first.example'));
-  assert.ok(visibleBodyTextOf(output.second).includes('second.example'));
-  assert.equal(visibleBodyTextOf(output.second).includes('first.example'), false);
+  assert.equal(titleOf(output.first), 'luigi admin — Accounts');
+  assert.ok(visibleBodyTextOf(output.first).includes('@first@fake.example'));
+  assert.ok(visibleBodyTextOf(output.second).includes('@second@fake.example'));
+  assert.equal(visibleBodyTextOf(output.second).includes('@first@fake.example'), false);
   assert.equal(styleTextOf(output.first), styleTextOf(output.second));
 });

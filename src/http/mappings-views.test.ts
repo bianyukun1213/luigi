@@ -20,7 +20,7 @@ import {
   visibleBodyTextOf,
 } from '../fixtures/html-dom.ts';
 import type { SyndicationMappingRecord } from '../repository/interface.ts';
-import { renderMappingsPage, renderOwnSitesPage } from './admin-views.ts';
+import { renderMappingsPage, renderOwnSitesShell } from './admin-views.ts';
 
 /**
  * Ticket 38: the read-only Syndication mappings page renders through the
@@ -146,11 +146,15 @@ test('the mappings page renders through the shared admin shell with the Mappings
     }
   }
 
-  const ownSites = renderOwnSitesPage(['own.example'], '/admin');
+  const ownSites = renderOwnSitesShell('/admin');
   assert.equal(styleTextOf(rootPage), styleTextOf(ownSites), 'one shared stylesheet');
+  const ownSitesInlineScript = elementsOfTag(ownSites, 'script').find(
+    (element) => attributeOf(element, 'src') === undefined,
+  );
+  assert.ok(ownSitesInlineScript !== undefined, 'the own-sites shell keeps the shared inline script');
   assert.equal(
     textOf(elementsOfTag(rootPage, 'script')[0] as HtmlElement),
-    textOf(elementsOfTag(ownSites, 'script')[0] as HtmlElement),
+    textOf(ownSitesInlineScript),
     'one shared script',
   );
 });

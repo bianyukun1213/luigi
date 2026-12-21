@@ -7,5 +7,5 @@ export function registerHealthRoutes(
   plugin: FastifyInstance,
   _context: AdminRouteContext,
 ): void {
-  plugin.get('/api/health', async () => ({ ok: true }));
+  plugin.get('/api/health', async () => ({ status: 'ok' }));
 }

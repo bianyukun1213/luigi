@@ -179,6 +179,7 @@ test('a wildcard listener serves LAN clients and gives local clients a loopback 
     headers: { authorization: 'management-secret' },
   });
   assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { status: 'ok' });
 
   const configPath = join(directory, 'luigi.config.json');
   writeFileSync(
