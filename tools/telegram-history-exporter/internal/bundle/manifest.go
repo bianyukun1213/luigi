@@ -84,8 +84,8 @@ type Range struct {
 	Coverage  Coverage       `json:"coverage"`
 }
 
-// Avatar is the sender portrait state. In this exporter slice only
-// "unavailable" is produced.
+// Avatar is the sender portrait state. Available avatars are content addressed
+// by the lowercase SHA-256 of the accepted bytes.
 type Avatar struct {
 	State     string `json:"state"`
 	MediaType string `json:"mediaType,omitempty"`
@@ -163,6 +163,9 @@ type Manifest struct {
 	Authors         map[string]Author `json:"authors"`
 	Posts           []Post            `json:"posts"`
 	Threads         []Thread          `json:"threads"`
+	// AvatarFiles carries the bytes for every distinct available avatar path.
+	// It is never serialized into manifest.json.
+	AvatarFiles map[string][]byte `json:"-"`
 }
 
 // NewManifest returns a manifest skeleton with the fixed envelope fields and
