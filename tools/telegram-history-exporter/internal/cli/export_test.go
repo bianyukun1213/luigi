@@ -1010,7 +1010,7 @@ func TestExportBudgetFailureSuggestsNarrowingAndPreservesExistingOutput(t *testi
 
 func TestExportUsageErrorsAndHelp(t *testing.T) {
 	usageCases := [][]string{
-		{"export", "--output", "out.zip"},
+		{"export", "--channel", "", "--output", "out.zip"},
 		{"export", "--channel", "@synthetic_channel"},
 		{"export", "--channel", "12345", "--output", "out.zip"},
 		{"export", "--channel", "@12345", "--output", "out.zip"},
@@ -1048,8 +1048,8 @@ func TestExportUsageErrorsAndHelp(t *testing.T) {
 		})
 	}
 
-	missingChannel := runExportCommand(t, nil, baseEnv(nil), exportPrompt(), t.TempDir(), nil, "export", "--output", "out.zip")
-	if missingChannel.code != 2 || !strings.Contains(missingChannel.stderr, "--channel") || !strings.Contains(missingChannel.stderr, "requires") {
+	missingChannel := runExportCommand(t, nil, baseEnv(nil), &fakePrompter{interactive: false}, t.TempDir(), nil, "export", "--output", "out.zip")
+	if missingChannel.code != 2 || !strings.Contains(missingChannel.stderr, "--channel @username") || !strings.Contains(missingChannel.stderr, "interactive terminal") {
 		t.Fatalf("missing --channel result = %d %q", missingChannel.code, missingChannel.stderr)
 	}
 	missingOutput := runExportCommand(t, nil, baseEnv(nil), exportPrompt(), t.TempDir(), nil, "export", "--channel", "@synthetic_channel")

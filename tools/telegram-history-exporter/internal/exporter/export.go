@@ -21,7 +21,8 @@ const (
 	defaultMaxFloodWaits = 3
 )
 
-// ExportOptions configures one public-channel history export.
+// ExportOptions configures one broadcast-channel history export, selected
+// either by the public ChannelSelector or by ExportSelected.
 type ExportOptions struct {
 	// ChannelSelector is an @username or a public t.me/<username> link.
 	ChannelSelector string
@@ -50,6 +51,43 @@ func Export(ctx context.Context, active *Authorized, opts ExportOptions) (*bundl
 	if err := validateExportOptions(opts); err != nil {
 		return nil, err
 	}
+	runner, now := newExportRuntime(active, opts)
+	meta := newMetadata()
+	meta.addUser(active.User)
+
+	channel, err := resolveChannel(ctx, runner, meta, username)
+	if err != nil {
+		return nil, err
+	}
+	return exportSelectedChannel(ctx, active, runner, meta, now, channel, opts)
+}
+
+// ExportSelected reads a joined broadcast channel previously returned by
+// ListJoinedChannels. Selection uses the raw channel metadata captured from
+// the dialog list (including its access hash) instead of resolving a public
+// username, so private broadcast channels follow the same export pipeline as
+// public --channel selections.
+func ExportSelected(ctx context.Context, active *Authorized, selected *JoinedChannel, opts ExportOptions) (*bundle.Manifest, error) {
+	if active == nil || active.Client == nil || active.User == nil {
+		return nil, errors.New("the exporter account is not authorized")
+	}
+	if selected == nil || selected.channel == nil || selected.channel.ID <= 0 {
+		return nil, errors.New("no joined broadcast channel was selected")
+	}
+	if !selected.channel.Broadcast || selected.channel.Megagroup || selected.channel.Left {
+		return nil, errors.New("the selected dialog is not a joined broadcast channel")
+	}
+	if err := validateExportOptions(opts); err != nil {
+		return nil, err
+	}
+	runner, now := newExportRuntime(active, opts)
+	meta := newMetadata()
+	meta.addUser(active.User)
+	meta.addChats([]tg.ChatClass{selected.channel})
+	return exportSelectedChannel(ctx, active, runner, meta, now, selected.channel, opts)
+}
+
+func newExportRuntime(active *Authorized, opts ExportOptions) (*rpcRunner, func() time.Time) {
 	sleep := opts.Sleep
 	if sleep == nil {
 		sleep = sleepWithContext
@@ -62,14 +100,18 @@ func Export(ctx context.Context, active *Authorized, opts ExportOptions) (*bundl
 	if now == nil {
 		now = time.Now
 	}
-	runner := &rpcRunner{api: active.Client.API(), sleep: sleep, maxRetries: maxRetries}
-	meta := newMetadata()
-	meta.addUser(active.User)
+	return &rpcRunner{api: active.Client.API(), sleep: sleep, maxRetries: maxRetries}, now
+}
 
-	channel, err := resolveChannel(ctx, runner, meta, username)
-	if err != nil {
-		return nil, err
-	}
+func exportSelectedChannel(
+	ctx context.Context,
+	active *Authorized,
+	runner *rpcRunner,
+	meta *metadata,
+	now func() time.Time,
+	channel *tg.Channel,
+	opts ExportOptions,
+) (*bundle.Manifest, error) {
 	full, channel, err := fetchFullChannel(ctx, runner, meta, channel)
 	if err != nil {
 		return nil, err

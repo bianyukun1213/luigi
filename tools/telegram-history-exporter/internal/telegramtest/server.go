@@ -57,6 +57,7 @@ type Server struct {
 	logoutErr        *tgerr.Error
 
 	history          *HistoryConfig
+	dialogs          *DialogConfig
 	faults           map[string][]*tgerr.Error
 	persistentFaults map[string]*tgerr.Error
 	methodLog        []string
@@ -105,6 +106,7 @@ func NewServer(t testing.TB, opts Options) *Server {
 	s.user.SetFlags()
 	s.register(c.Common())
 	s.registerHistory(c.Common())
+	s.registerDialogs(c.Common())
 	c.Dispatch(2, "dc")
 
 	g := tdsync.NewCancellableGroup(ctx)

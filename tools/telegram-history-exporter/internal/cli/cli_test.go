@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -32,10 +33,45 @@ type fakePrompter struct {
 	interactive bool
 	answers     []string
 	prompts     []string
+	lines       []string
+	linePrompts []string
+	lineHook    func()
 }
 
 func (p *fakePrompter) Interactive() bool {
 	return p.interactive
+}
+
+// ReadLine supplies scripted chooser input. A nil/empty line script yields
+// io.EOF, matching a closed non-interactive stdin.
+func (p *fakePrompter) ReadLine(ctx context.Context, prompt string) (string, error) {
+	p.mu.Lock()
+	hook := p.lineHook
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !p.interactive {
+		return "", errors.New("line prompt called without interactive input")
+	}
+	p.linePrompts = append(p.linePrompts, prompt)
+	if len(p.lines) == 0 {
+		return "", io.EOF
+	}
+	line := p.lines[0]
+	p.lines = p.lines[1:]
+	return line, nil
+}
+
+func (p *fakePrompter) linePromptCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.linePrompts)
 }
 
 func (p *fakePrompter) ReadSecret(prompt string) (string, error) {

@@ -6,11 +6,11 @@ It is a separate Go module built on `github.com/gotd/td`; it does not use the
 luigi Node runtime, Docker image, database, configuration, or `gotd/cli` state.
 
 It implements exporter account login, in-memory reuse, encrypted named
-sessions, logout, and `export`: resolving a public broadcast channel, reading
-its complete visible channel history and linked discussion threads, and
-writing a validated `telegram-history-bundle/v1` ZIP. The interactive
-joined-channel chooser and avatar capture are later tickets; until then
-`--channel` is required and every author carries avatar state `unavailable`.
+sessions, logout, and `export`: choosing a public channel with `--channel` or
+an interactive chooser over the account's joined broadcast channels, reading
+the selected channel's complete visible history and linked discussion threads,
+and writing a validated `telegram-history-bundle/v1` ZIP. Avatar capture is a
+later ticket; every author currently carries avatar state `unavailable`.
 
 ## Build and test
 
@@ -31,10 +31,13 @@ optional two-factor authentication, encrypted session reopen, wrong-passphrase
 refusal, logout revocation and failure handling, in-memory reuse, output
 redaction, credential-flag rejection, and isolation from `gotd/cli` state.
 Export tests use synthetic channel, discussion group, thread, media and fault
-fixtures: username/link selection, multi-page history and thread completeness,
-inclusive time/id bounds, native automatic-forward roots, effective
-user/channel/chat senders, entities, FloodWait retries, permission/transport
-failures, cancellation, overwrite protection, budgets and archive contents.
+fixtures: username/link selection, the joined-channel chooser (dialog
+pagination across the main and archived folders, public and private broadcast
+selection, search then numbered selection, invalid input, cancellation and
+non-interactive refusal), multi-page history and thread completeness, inclusive
+time/id bounds, native automatic-forward roots, effective user/channel/chat
+senders, entities, FloodWait retries, permission/transport failures,
+cancellation, overwrite protection, budgets and archive contents.
 Contract tests round-trip the shared fixtures under
 `contracts/telegram-history-bundle/v1` and reject the invalid corpus. An
 end-to-end test builds the CLI with a test-only transport hook and runs that
@@ -46,14 +49,14 @@ and credentials.
 
 ```text
 telegram-history-exporter login [--method qr|phone] [--session PATH]
-telegram-history-exporter export --channel SELECTOR --output PATH [options]
+telegram-history-exporter export [--channel SELECTOR] --output PATH [options]
 telegram-history-exporter logout --session PATH
 ```
 
 ### Export
 
 ```text
-telegram-history-exporter export --channel @username --output bundle.zip \
+telegram-history-exporter export [--channel @username] --output bundle.zip \
   [--session PATH] [--since UNIX] [--until UNIX] \
   [--min-post-id N] [--max-post-id N] [--force] [--method qr|phone]
 ```
@@ -65,7 +68,36 @@ as `t.me/+hash` or `t.me/joinchat/...` are rejected before any network call.
 The username must resolve to a broadcast channel. The linked discussion
 supergroup comes from `channels.getFullChannel` metadata; a channel without a
 linked group produces a valid complete bundle with `discussion: null` and no
-posts or threads.
+posts or threads. When `--channel` is present the interactive chooser and the
+dialog-list request are skipped entirely, so explicit selectors also work in
+non-interactive runs.
+
+Without `--channel`, `export` requires an interactive terminal that can read
+selection lines. In a non-interactive run it fails with exit status 2 before
+any account work or output creation, telling the operator to pass
+`--channel @username` or use an interactive terminal. After the normal login or
+session reopen, it reads `messages.getDialogs` from both the main and archived
+(`folder_id` 1) dialog lists, following Telegram's peer, top-message id and
+top-message date cursors with a bounded page guard and duplicate-page stop.
+From those pages it keeps only joined broadcast channels: `*tg.Channel` with
+`broadcast` set, `megagroup` and `left` unset, a usable access hash, and an
+entry on the current page. Public and private channels are both included;
+supergroups, basic groups, users, bots, left channels, deleted rows and other
+non-broadcast dialogs are excluded before display. Channels repeated across
+pages or folders are deduplicated by raw channel id.
+
+The chooser prints numbered joined broadcast channels as `Title (@username)`
+for public channels and `Title (private)` for channels without a username. Enter a number to select the matching entry in the currently
+displayed list, or enter text to filter by a case-insensitive substring of the
+title or username; filtered lists are renumbered from 1 and the next number
+selects from that filtered list. A blank line restores the full list, an
+unmatched search says so and restores the full list, and invalid numbers
+re-prompt with the displayed range. `q`, `quit`, closing input (EOF) or Ctrl-C
+cancels cleanly without writing a bundle or temporary output. A selected
+channel uses the access hash captured from the dialog list in memory, so
+chooser selections never call `contacts.resolveUsername` and need no public
+username. The chooser never joins, leaves, invites, sends, edits, deletes or
+reacts.
 
 The default range is all original channel posts currently visible to the
 exporter account. `--since`/`--until` bound the original post send time
@@ -103,9 +135,15 @@ logs in inside the process and leaves no session file on disk; with
 before contacting Telegram) or a new encrypted session is created after login.
 The exporter makes only read calls for the selected channel and its linked
 discussion threads. It never joins, invites, sends, edits, deletes or reacts.
-Success output is a short summary line; errors, logs and summaries never
-contain session material, passphrases, application credentials, access hashes,
-message bodies or avatar bytes.
+Success output is a short summary line naming the selected channel as
+`@username` when public or by title when private (no invented `@`), followed by
+the output path and counts. Errors, logs and summaries never contain session
+material, passphrases, application credentials, access hashes, dialog-list
+data, message bodies or avatar bytes. The dialog list and access hashes stay
+in memory; only joined broadcast channel titles/usernames are shown to the
+operator in the interactive chooser, and access hashes never enter the bundle,
+manifest, filename, summary, logs or error text. `messages.getDialogs` uses
+the same bounded FloodWait retry and cancellation behavior as the history RPCs.
 
 `login` defaults to `--method qr`. QR login prints a scannable code and waits
 until it is accepted in Telegram (Settings > Devices > Scan QR). Phone login
@@ -141,8 +179,9 @@ not confirmed, and exits with status 1. An already-revoked remote authorization
 (`401`) counts as revoked.
 
 Exit status 0 means success, 1 means an authentication/session/export/network
-operation failed, and 2 means invalid command-line usage (including invalid
-selectors and inverted range bounds).
+operation failed or the chooser was cancelled, and 2 means invalid
+command-line usage or configuration (including invalid selectors, a missing
+`--channel` in a non-interactive run, and inverted range bounds).
 
 ## Environment
 
