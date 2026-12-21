@@ -5,6 +5,8 @@
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "types": ["node"],
+    "allowJs": true,
+    "checkJs": true,
 
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -21,5 +23,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.js"]
 }

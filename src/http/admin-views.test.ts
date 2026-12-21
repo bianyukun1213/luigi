@@ -31,11 +31,12 @@ import { ADMIN_COOKIE_NAME, AdminSurface } from './admin.ts';
 import { LuigiHttpServer } from './http-server.ts';
 
 /**
- * Ticket 05: the read-only admin views of accounts and own sites.
+ * Ticket 05 and ticket 43: the administration views, their shared shell and
+ * the Own sites page as a client of the admin JSON API.
  *
  * Every assertion is what a browser sees on the loopback listener: the
  * management link's cookie and redirect, the 401s, the rendered account rows,
- * and the own-sites list.
+ * the own-sites shell and its JSON collection.
  */
 
 const ADMIN_TOKEN = 'management-secret';
@@ -101,14 +102,6 @@ async function viewHtml(base: string, path: string, cookie: string): Promise<str
   assert.equal(response.status, 200, `${path} is served with the cookie`);
   assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
   return response.text();
-}
-
-function listedOwnSites(html: string): string[] {
-  const lists = elementsWithClass(html, 'own-sites');
-  assert.equal(lists.length, 1, 'the own-sites list is present');
-  return descendantElements(lists[0] as NonNullable<(typeof lists)[number]>)
-    .filter((element) => element.tagName === 'li')
-    .map((element) => textOf(element));
 }
 
 interface TabLink {
@@ -412,7 +405,7 @@ test('the management link sets an HttpOnly SameSite=Strict cookie, redirects tok
   assert.equal(source.headers.get('set-cookie'), null);
 });
 
-test('rendered admin pages contain the token in no link, form action, or script and carry only the shared time-formatting script', async (t) => {
+test('rendered admin pages contain no token and load only the shared inline script plus the own-sites module', async (t) => {
   const { base, w } = await adminFixture(t);
   const cookie = await enterAdmin(base);
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
@@ -439,16 +432,23 @@ test('rendered admin pages contain the token in no link, form action, or script 
       `${path} is English HTML`,
     );
     const scripts = elementsOfTag(html, 'script');
-    assert.equal(scripts.length, 1, `${path} carries only the shared inline script`);
-    assert.equal(
-      scripts.every((element) => attributeOf(element, 'src') === undefined),
-      true,
-      `${path} loads no external script`,
-    );
-    const script = textOf(scripts[0] as NonNullable<(typeof scripts)[number]>);
+    const inlineScripts = scripts.filter((element) => attributeOf(element, 'src') === undefined);
+    const moduleScripts = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
+    assert.equal(inlineScripts.length, 1, `${path} carries the shared inline script`);
+    const script = textOf(inlineScripts[0] as HtmlElement);
     assert.match(script, /Intl\.DateTimeFormat/, `${path} formats times in the browser`);
     assert.equal(script.includes(ADMIN_TOKEN), false, `${path} keeps the token out of the script`);
     sharedScripts.add(script);
+    if (path === '/admin/own-sites') {
+      assert.equal(moduleScripts.length, 1, 'Own sites loads its native client module');
+      assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'type'), 'module');
+      assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'src'), '/admin/client/own-sites.js');
+    } else {
+      assert.equal(moduleScripts.length, 0, `${path} loads no external script`);
+    }
+    for (const scriptElement of scripts) {
+      assert.equal(textOf(scriptElement).includes(ADMIN_TOKEN), false, `${path}: script token`);
+    }
     assert.equal(html.includes(ADMIN_TOKEN), false, `${path} does not embed the token`);
     if (readOnlyPages.includes(path)) {
       for (const tag of ['form', 'input', 'button', 'textarea', 'select']) {
@@ -604,17 +604,42 @@ test('a silo that refuses a poll disables the account, and its error is the reas
   );
 });
 
-test('the own-sites view lists exactly the configured ownSites and offers no edit control', async (t) => {
+test('the own-sites page is a data-free shell whose client loads the configured domains from the JSON API', async (t) => {
   const { base } = await adminFixture(t);
   const cookie = await enterAdmin(base);
 
   const html = await viewHtml(base, '/admin/own-sites', cookie);
-  assert.deepEqual(listedOwnSites(html), OWN_SITES);
-  assert.equal(html.includes('other.example'), false);
+  assert.equal(elementsWithClass(html, 'own-sites').length, 0, 'no domain list is server-rendered');
+  for (const domain of OWN_SITES) {
+    assert.equal(html.includes(domain), false, `the shell carries no ${domain} data`);
+  }
+  const moduleScript = elementsOfTag(html, 'script').find(
+    (element) => attributeOf(element, 'src') === '/admin/client/own-sites.js',
+  );
+  assert.ok(moduleScript !== undefined, 'the shell names the own-sites module');
+  assert.equal(attributeOf(moduleScript, 'type'), 'module');
+  assert.ok(
+    elementsOf(html).some((element) => attributeOf(element, 'data-own-sites-root') !== undefined),
+    'the shell carries the page mount',
+  );
   assert.equal(/<form\b|<input\b|<button\b|<textarea\b|<select\b/i.test(html), false);
+
+  const listed = await fetch(`${base}/admin/api/own-sites`, { headers: { cookie } });
+  assert.equal(listed.status, 200);
+  assert.match(listed.headers.get('content-type') ?? '', /^application\/json/);
+  assert.deepEqual(await listed.json(), { items: OWN_SITES.map((domain) => ({ domain })) });
+  assert.equal((await fetch(`${base}/admin/api/own-sites`)).status, 401);
+  assert.equal(
+    (
+      await fetch(`${base}/admin/api/own-sites`, {
+        headers: { cookie: `${ADMIN_COOKIE_NAME}=wrong` },
+      })
+    ).status,
+    401,
+  );
 });
 
-test('the running service serves the configured ownSites in the own-sites view', async (t) => {
+test('the running service serves normalized own sites in configuration order from the JSON API', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-admin-'));
   const config = parseConfiguration(
     JSON.stringify({
@@ -642,9 +667,27 @@ test('the running service serves the configured ownSites in the own-sites view',
   });
 
   const base = `http://127.0.0.1:${service.address.port}`;
-  const response = await fetch(`${base}/admin/own-sites`, {
+  const response = await fetch(`${base}/admin/api/own-sites`, {
     headers: { authorization: ADMIN_TOKEN },
   });
   assert.equal(response.status, 200);
-  assert.deepEqual(listedOwnSites(await response.text()), ['first.example', 'second.example']);
+  assert.deepEqual(await response.json(), {
+    items: [{ domain: 'first.example' }, { domain: 'second.example' }],
+  });
+
+  const page = await fetch(`${base}/admin/own-sites`, {
+    headers: { authorization: ADMIN_TOKEN },
+  });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /<script type="module" src="\/admin\/client\/own-sites\.js"><\/script>/);
+  assert.equal(html.includes('first.example'), false, 'the shell carries no configured domain');
+  assert.equal(html.includes('second.example'), false);
+
+  const module = await fetch(`${base}/admin/client/own-sites.js`, {
+    headers: { authorization: ADMIN_TOKEN },
+  });
+  assert.equal(module.status, 200);
+  assert.match(module.headers.get('content-type') ?? '', /^text\/javascript/);
+  assert.match(await module.text(), /fetchAdminJson/);
 });

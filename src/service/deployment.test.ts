@@ -224,7 +224,12 @@ test('the sample, default config path, and fresh-directory procedure start the r
     const cookie = setCookie.split(';')[0] ?? '';
     const ownSites = await fetch(`${serviceUrl}/admin/own-sites`, { headers: { cookie } });
     assert.equal(ownSites.status, 200);
-    assert.match(await ownSites.text(), /127\.0\.0\.1/);
+    const ownSitesHtml = await ownSites.text();
+    assert.match(ownSitesHtml, /data-own-sites-root/);
+    assert.equal(ownSitesHtml.includes('127.0.0.1'), false, 'the shell carries no configured own sites');
+    const ownSitesApi = await fetch(`${serviceUrl}/admin/api/own-sites`, { headers: { cookie } });
+    assert.equal(ownSitesApi.status, 200);
+    assert.deepEqual(await ownSitesApi.json(), { items: [{ domain: '127.0.0.1' }] });
 
     const second = spawn(process.execPath, [APP, 'serve'], {
       cwd: directory,

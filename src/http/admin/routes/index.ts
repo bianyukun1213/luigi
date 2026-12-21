@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { registerAccountsRoutes } from './accounts.ts';
 import { registerAuthorsRoutes } from './authors.ts';
 import { registerBlocklistRoutes } from './blocklist.ts';
+import { registerClientModuleRoutes } from './client-modules.ts';
 import type { AdminRouteContext } from './context.ts';
 import { registerExtensionsRoutes } from './extensions.ts';
 import { registerHealthRoutes } from './health.ts';
@@ -27,6 +28,7 @@ export function registerProtectedAdminRoutes(
   registerAccountsRoutes(plugin, context);
   registerAuthorsRoutes(plugin, context);
   registerInteractionsRoutes(plugin, context);
+  registerClientModuleRoutes(plugin, context);
   registerOwnSitesRoutes(plugin, context);
   registerHealthRoutes(plugin, context);
   registerExtensionsRoutes(plugin, context);

@@ -1,15 +1,18 @@
 import type { FastifyInstance } from 'fastify';
 
-import { renderOwnSitesPage } from '../views/own-sites.ts';
+import { renderOwnSitesShell } from '../views/own-sites-shell.ts';
 import type { AdminRouteContext } from './context.ts';
 
-/** The own-sites family: the read-only list of configured own sites. */
+/** The own-sites family: the browser shell and its read-only JSON collection. */
 export function registerOwnSitesRoutes(
   plugin: FastifyInstance,
   context: AdminRouteContext,
 ): void {
   const { admin, adminRoot } = context;
   plugin.get('/own-sites', async (_request, reply) =>
-    reply.type('text/html; charset=utf-8').send(renderOwnSitesPage(admin.ownSites, adminRoot)),
+    reply.type('text/html; charset=utf-8').send(renderOwnSitesShell(adminRoot)),
   );
+  plugin.get('/api/own-sites', async () => ({
+    items: admin.ownSites.map((domain) => ({ domain })),
+  }));
 }

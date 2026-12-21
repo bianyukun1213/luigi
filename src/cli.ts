@@ -105,6 +105,8 @@ const HELP = [
   '                                      refresh one author now through the',
   '                                      running service; <author> is a native id,',
   '                                      author identity or current stored handle',
+  '  own-sites list [--config <path>]    list the configured own sites, one',
+  '                                      normalized domain per line',
   '',
   `  --config, -c defaults to ./${DEFAULT_CONFIG_PATH}`,
   `Required environment variables for serve: ${ADMIN_TOKEN_ENV} and ${ENCRYPTION_KEY_ENV}.`,
@@ -258,6 +260,9 @@ export async function runCli(
     if (command === 'authors') {
       return await runAuthors(positionals, parsed, configPath, stdout, dependencies);
     }
+    if (command === 'own-sites') {
+      return await runOwnSitesList(positionals, configPath, stdout, dependencies);
+    }
 
     throw new CliUsageError(`unknown command: ${command}\n\n${HELP}`);
   } catch (error) {
@@ -346,6 +351,11 @@ interface AdminAccount {
 interface AdminBlocklistEntry {
   readonly scope: string;
   readonly authorIdentity: string;
+}
+
+/** The subset of an admin API own-site resource the CLI prints. */
+interface AdminOwnSite {
+  readonly domain: string;
 }
 
 /** The subset of an admin API author entry the CLI prints. */
@@ -649,6 +659,36 @@ async function runAuthors(
   }
   for (const author of authors) {
     stdout(`${describeAuthor(author)}\n`);
+  }
+  return 0;
+}
+
+async function runOwnSitesList(
+  positionals: readonly string[],
+  configPath: string,
+  stdout: (text: string) => void,
+  dependencies: CliDependencies,
+): Promise<number> {
+  const subcommand = positionals[0];
+  if (subcommand !== 'list') {
+    throw new CliUsageError('own-sites requires a subcommand: list');
+  }
+  if (positionals.length > 1) {
+    throw new CliUsageError(`unexpected argument for own-sites list: ${positionals[1]}`);
+  }
+  const context = adminContext(configPath, stdout, dependencies);
+  await requireService(context);
+  const listed = (await context.client.request('GET', '/api/own-sites')) as {
+    items?: AdminOwnSite[];
+  };
+  if (
+    !Array.isArray(listed.items) ||
+    listed.items.some((item) => typeof item?.domain !== 'string')
+  ) {
+    throw new Error('the service returned an invalid own-sites list');
+  }
+  for (const site of listed.items) {
+    stdout(`${site.domain}\n`);
   }
   return 0;
 }

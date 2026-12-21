@@ -7,6 +7,12 @@ code{font-size:.9em}
 .tabs a{display:block;padding:.4rem .8rem;text-decoration:none;color:#0645ad;border-bottom:2px solid transparent;margin-bottom:-1px}
 .tabs a.active{font-weight:600;color:#000;border-bottom-color:#000}
 .form-error{color:#a00;font-weight:600}
+.loading,.empty{color:#555}
+.notice{margin:1rem 0;padding:.6rem .8rem;border:1px solid #bbb;background:#f7f7f7}
+.notice-error{border-color:#a00;background:#fff5f5}
+.notice-session-expired{border-color:#a60;background:#fff8e8}
+.notice-title{display:block}
+.notice-message{margin:.25rem 0 0}
 .connect-extension{margin-top:1.25rem}
 .connect-form p{margin:.35rem 0}
 .hint{color:#555}

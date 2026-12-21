@@ -184,15 +184,28 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   const ownSitesPage = await fetch(`${base}/luigi/admin/own-sites`, { headers: { cookie } });
   assert.equal(ownSitesPage.status, 200);
   const ownSitesHtml = await ownSitesPage.text();
-  const ownSitesLists = elementsWithClass(ownSitesHtml, 'own-sites');
-  assert.equal(ownSitesLists.length, 1);
-  assert.deepEqual(
-    descendantElements(ownSitesLists[0] as NonNullable<(typeof ownSitesLists)[number]>)
-      .filter((element) => element.tagName === 'li')
-      .map((element) => textOf(element)),
-    ['own.example'],
-  );
+  assert.equal(elementsWithClass(ownSitesHtml, 'own-sites').length, 0, 'no server-rendered domains');
+  assert.equal(ownSitesHtml.includes('own.example'), false, 'the shell carries no configured domain');
+  assert.match(ownSitesHtml, /<script type="module" src="\/luigi\/admin\/client\/own-sites\.js"><\/script>/);
+  assert.deepEqual(unprefixedAdminLinks(ownSitesHtml), [], 'own-sites asset links keep the prefix');
   assert.equal(navOf(ownSitesHtml).find((link) => link.current)?.href, '/luigi/admin/own-sites');
+  const ownSitesApi = await fetch(`${base}/luigi/admin/api/own-sites`, { headers: { cookie } });
+  assert.equal(ownSitesApi.status, 200);
+  assert.deepEqual(await ownSitesApi.json(), { items: [{ domain: 'own.example' }] });
+  assert.equal((await fetch(`${base}/admin/api/own-sites`, { headers: { cookie } })).status, 404);
+
+  const ownSitesModule = await fetch(`${base}/luigi/admin/client/own-sites.js`, {
+    headers: { cookie },
+  });
+  assert.equal(ownSitesModule.status, 200);
+  assert.match(ownSitesModule.headers.get('content-type') ?? '', /^text\/javascript/);
+  assert.match(await ownSitesModule.text(), /fetchAdminJson/);
+  assert.equal((await fetch(`${base}/luigi/admin/client/own-sites.js`)).status, 401);
+  assert.equal(
+    (await fetch(`${base}/admin/client/own-sites.js`, { headers: { cookie } })).status,
+    404,
+    'the module route keeps the configured prefix',
+  );
 
   await service.repository.upsertSyndicationMapping({
     siloCopyUrl: 'https://fake.example/@alice/prefix-copy',
@@ -248,7 +261,7 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
 
   const prefixedHealth = await fetch(`${base}/luigi/admin/api/health`, { headers: { cookie } });
   assert.equal(prefixedHealth.status, 200);
-  assert.deepEqual(await prefixedHealth.json(), { ok: true });
+  assert.deepEqual(await prefixedHealth.json(), { status: 'ok' });
   const unprefixedHealth = await fetch(`${base}/admin/api/health`, { headers: { cookie } });
   assert.equal(unprefixedHealth.status, 404, 'the JSON routes keep the configured prefix');
 
