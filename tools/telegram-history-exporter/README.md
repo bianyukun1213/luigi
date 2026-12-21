@@ -9,8 +9,8 @@ It implements exporter account login, in-memory reuse, encrypted named
 sessions, logout, and `export`: choosing a public channel with `--channel` or
 an interactive chooser over the account's joined broadcast channels, reading
 the selected channel's complete visible history and linked discussion threads,
-and writing a validated `telegram-history-bundle/v1` ZIP. Avatar capture is a
-later ticket; every author currently carries avatar state `unavailable`.
+and writing a validated `telegram-history-bundle/v1` ZIP with content-addressed
+avatars for the distinct effective senders it exports.
 
 ## Build and test
 
@@ -38,6 +38,12 @@ non-interactive refusal), multi-page history and thread completeness, inclusive
 time/id bounds, native automatic-forward roots, effective user/channel/chat
 senders, entities, FloodWait retries, permission/transport failures,
 cancellation, overwrite protection, budgets and archive contents.
+Avatar tests cover static JPEG/PNG/WebP/GIF portraits, animated users with
+static sizes and video sizes, animated channel `Big=true`/`Big=false` fallback,
+absent photos, mismatched listings, per-author download errors, invalid bytes,
+oversized candidates, duplicate-byte sharing, referenced-author-only fetching,
+FloodWait exhaustion, content-addressed verification, archive budgets and the
+success summary.
 Contract tests round-trip the shared fixtures under
 `contracts/telegram-history-bundle/v1` and reject the invalid corpus. An
 end-to-end test builds the CLI with a test-only transport hook and runs that
@@ -87,17 +93,17 @@ non-broadcast dialogs are excluded before display. Channels repeated across
 pages or folders are deduplicated by raw channel id.
 
 The chooser prints numbered joined broadcast channels as `Title (@username)`
-for public channels and `Title (private)` for channels without a username. Enter a number to select the matching entry in the currently
-displayed list, or enter text to filter by a case-insensitive substring of the
-title or username; filtered lists are renumbered from 1 and the next number
-selects from that filtered list. A blank line restores the full list, an
-unmatched search says so and restores the full list, and invalid numbers
-re-prompt with the displayed range. `q`, `quit`, closing input (EOF) or Ctrl-C
-cancels cleanly without writing a bundle or temporary output. A selected
-channel uses the access hash captured from the dialog list in memory, so
-chooser selections never call `contacts.resolveUsername` and need no public
-username. The chooser never joins, leaves, invites, sends, edits, deletes or
-reacts.
+for public channels and `Title (private)` for channels without a username.
+Enter a number to select the matching entry in the currently displayed list, or
+enter text to filter by a case-insensitive substring of the title or username;
+filtered lists are renumbered from 1 and the next number selects from that
+filtered list. A blank line restores the full list, an unmatched search says so
+and restores the full list, and invalid numbers re-prompt with the displayed
+range. `q`, `quit`, closing input (EOF) or Ctrl-C cancels cleanly without
+writing a bundle or temporary output. A selected channel uses the access hash
+captured from the dialog list in memory, so chooser selections never call
+`contacts.resolveUsername` and need no public username. The chooser never
+joins, leaves, invites, sends, edits, deletes or reacts.
 
 The default range is all original channel posts currently visible to the
 exporter account. `--since`/`--until` bound the original post send time
@@ -114,20 +120,74 @@ senders (`user:`, `channel:`, `chat:supergroup:`, `chat:basic:`). Original post
 ids and discussion message ids stay in their own namespaces.
 
 The manifest is validated against the `telegram-history-bundle/v1` contract
-before publishing. The ZIP contains exactly one root entry, `manifest.json`, in
-this slice; no avatar bytes are fetched and every author's `avatar` is
-`{"state":"unavailable"}`. Text vs caption, `entities`/`captionEntities` with
-UTF-16 offsets, edit time, media-only markers and coverage follow the shared
-contract.
+before publishing. Text vs caption, `entities`/`captionEntities` with UTF-16
+offsets, edit time, media-only markers and coverage follow the shared contract.
+Message media bytes and other Telegram content are never archived; the only
+non-manifest ZIP entries are avatars.
+
+### Avatars
+
+Every distinct effective sender referenced by an exported thread message,
+including the automatic-forward root, is attempted exactly once. The authors
+table contains no senders outside those threads, so no avatar RPC runs for
+non-authors. A sender's `avatar.state` is:
+
+- `available` with `mediaType`, lowercase hex `sha256`, byte `size` and
+  `path: "avatars/<sha256>.<ext>"` when bytes pass luigi's avatar contract: a
+  nonempty JPEG, PNG, WebP or GIF sniffed from magic bytes, at most 1 MiB. The
+  extension comes from the sniffed media type (`jpg`, `png`, `webp`, `gif`).
+- `none` when the sender metadata has no usable current profile photo
+  (`UserProfilePhotoEmpty`, `ChatPhotoEmpty`, nil or `photoID == 0`). No
+  download RPC is made for that sender.
+- `unavailable` with only the state when the current photo exists but every
+  candidate is absent, fails, is a CDN redirect, has invalid or unsupported
+  bytes, or exceeds the per-avatar limit. These state values are presence-only
+  and carry no extra fields.
+
+For users, the exporter first requests `photos.getUserPhotos` with the sender's
+current photo id, offset 0 and limit 1. Static `photoSize`,
+`photoSizeProgressive` and `photoCachedSize` candidates are considered;
+`videoSizes`, `photoStrippedSize`, `photoSizeEmpty` and `photoPathSize` are
+ignored. Candidates are tried from largest pixel area to smallest, then by
+declared byte size. When the listing is empty, mismatched or fails, or yields
+no usable static bytes, the exporter falls back to `upload.getFile` with an
+`InputPeerPhotoFileLocation` for the metadata photo id.
+
+Channels, supergroups and basic groups have no chat-photo listing RPC in this
+schema. The exporter uses `InputPeerPhotoFileLocation` with `Big=true` as the
+largest static attempt and `Big=false` as the smaller fallback. This also
+provides a usable still for animated profile photos: an invalid or oversized
+`Big=true` response is discarded and `Big=false` is tried. Individual avatar
+absence, RPC errors, invalid bytes, oversize candidates and exhausted bounded
+FloodWait retries are recorded as `unavailable` for that sender without failing
+the history export. All avatar RPCs use the same bounded FloodWait retry helper
+and respect cancellation; cancellation still fails the run without publishing.
+
+Downloads use `upload.getFile` with `precise=true`, 1 KiB-aligned 64 KiB
+chunks, and reject a candidate as soon as its total bytes exceed the limit, so
+truncated bytes are never accepted. Identical accepted bytes across authors
+share one SHA-256 hash, one path and one ZIP entry. The ZIP archive contains
+exactly `manifest.json` plus each distinct referenced avatar file, sorted by
+name, stored with a fixed 1980-01-01 timestamp. Publishing and
+`bundle.VerifyArchive` re-check the exact avatar set, actual bytes, magic media
+type, size, SHA-256, path, content address and all budgets.
 
 An existing output path is refused before account work unless `--force` is
 given. Output is written to a temporary file in the destination directory,
 fsynced, reopened and validated, then atomically renamed. A failure,
 cancellation or exhaustion of bounded FloodWait retries removes the temporary
 file and leaves any previous bundle unchanged. Budgets are a 64 MiB compressed
-archive, a 64 MiB manifest, 64 MiB of total avatar bytes, 1 MiB per avatar and
-at most 10,000 entries; exceeding a budget fails with guidance to narrow the
-post range using the range flags. There is no delta/incremental state.
+archive, a 64 MiB uncompressed manifest, 64 MiB of total avatar bytes across
+distinct entries, 1 MiB per avatar and at most 10,000 entries including
+`manifest.json`. Total avatar bytes and entry count are enforced while
+acquiring avatars, and archive/manifest/avatar budgets are enforced again
+before the final rename. A budget overrun fails with `bundle.BudgetError`
+guidance to narrow the post range with `--since/--until/--min-post-id/--max-post-id`
+and leaves no final ZIP or temporary file; an existing bundle is preserved
+unless replaced by a later successful `--force` run. Oversized individual image
+candidates are skipped and can make that author `unavailable`; an archive
+containing an unreferenced, missing, invalid or over-budget avatar is refused
+before publishing. There is no delta/incremental state.
 
 `export` follows the same session rules as `login`: without `--session` it
 logs in inside the process and leaves no session file on disk; with
@@ -135,15 +195,29 @@ logs in inside the process and leaves no session file on disk; with
 before contacting Telegram) or a new encrypted session is created after login.
 The exporter makes only read calls for the selected channel and its linked
 discussion threads. It never joins, invites, sends, edits, deletes or reacts.
-Success output is a short summary line naming the selected channel as
-`@username` when public or by title when private (no invented `@`), followed by
-the output path and counts. Errors, logs and summaries never contain session
-material, passphrases, application credentials, access hashes, dialog-list
-data, message bodies or avatar bytes. The dialog list and access hashes stay
-in memory; only joined broadcast channel titles/usernames are shown to the
-operator in the interactive chooser, and access hashes never enter the bundle,
-manifest, filename, summary, logs or error text. `messages.getDialogs` uses
-the same bounded FloodWait retry and cancellation behavior as the history RPCs.
+Success output is a concise multi-line summary on stdout (errors go to stderr):
+the output path, post/thread/message counts, selected channel title with its
+`@username` or `(private)`, coverage completeness with oldest/newest post ids
+and Unix timestamps (or an explicit empty snapshot with null bounds), and the
+number of authors in each avatar state. For example:
+
+```text
+Exported 2 posts, 2 threads, 14 messages to history.zip.
+Channel: Synthetic Channel (@synthetic_channel)
+Coverage: complete; posts 401..402; times 1797900000..1797901000.
+Avatars: 1 available, 2 none, 1 unavailable.
+```
+
+The selected channel is shown as its title with `@username` when public or
+`(private)` when private, with no invented `@` for private channels. The
+exporter writes no per-message logs. Errors, logs and summaries never contain
+session material, passphrases, application credentials, access hashes,
+dialog-list data, message bodies or avatar bytes. The dialog list and access
+hashes stay in memory; only joined broadcast channel titles/usernames are shown
+to the operator in the interactive chooser, and access hashes never enter the
+bundle, manifest, filename, summary, logs or error text. `messages.getDialogs`
+uses the same bounded FloodWait retry and cancellation behavior as the history
+RPCs.
 
 `login` defaults to `--method qr`. QR login prints a scannable code and waits
 until it is accepted in Telegram (Settings > Devices > Scan QR). Phone login

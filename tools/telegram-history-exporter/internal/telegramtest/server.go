@@ -107,6 +107,7 @@ func NewServer(t testing.TB, opts Options) *Server {
 	s.register(c.Common())
 	s.registerHistory(c.Common())
 	s.registerDialogs(c.Common())
+	s.registerAvatars(c.Common())
 	c.Dispatch(2, "dc")
 
 	g := tdsync.NewCancellableGroup(ctx)

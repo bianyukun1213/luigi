@@ -149,7 +149,9 @@ func TestBuiltCLIQRLoginReopenAndLogoutAgainstFakeServer(t *testing.T) {
 	if stderr != "" {
 		t.Fatalf("built CLI export wrote stderr: %s", stderr)
 	}
-	if !strings.Contains(stdout, "Exported @synthetic_channel") || strings.Contains(stdout, "Excellent summary") {
+	if !strings.Contains(stdout, "Exported 2 posts, 2 threads, 14 messages to "+exportPath+".") ||
+		!strings.Contains(stdout, "Channel: Synthetic Channel (@synthetic_channel)") ||
+		strings.Contains(stdout, "Excellent summary") {
 		t.Fatalf("unexpected built CLI export output: %s", stdout)
 	}
 	if got := srv.Count("auth.exportLoginToken"); got != exportsAfterLogin {
@@ -191,7 +193,9 @@ func TestBuiltCLIQRLoginReopenAndLogoutAgainstFakeServer(t *testing.T) {
 	}
 
 	// A one-off export without --session logs in with QR in process memory and
-	// leaves only the requested ZIP on disk.
+	// leaves only the requested ZIP on disk. This run also carries the avatar
+	// fixture so the built binary exercises avatar files end to end.
+	srv.SetHistory(fixtureAvatarHistory())
 	inMemoryDir := t.TempDir()
 	inMemoryPath := filepath.Join(inMemoryDir, "memory.zip")
 	code, stdout, stderr = run("export", "--channel", "t.me/synthetic_channel", "--output", inMemoryPath)
@@ -201,7 +205,9 @@ func TestBuiltCLIQRLoginReopenAndLogoutAgainstFakeServer(t *testing.T) {
 	if stderr != "" {
 		t.Fatalf("built CLI in-memory export wrote stderr: %s", stderr)
 	}
-	if !strings.Contains(stdout, "Exported @synthetic_channel") {
+	if !strings.Contains(stdout, "Exported 2 posts, 2 threads, 14 messages to "+inMemoryPath+".") ||
+		!strings.Contains(stdout, "Channel: Synthetic Channel (@synthetic_channel)") ||
+		!strings.Contains(stdout, "Avatars: 6 available, 1 none, 1 unavailable.") {
 		t.Fatalf("unexpected built CLI in-memory export output: %s", stdout)
 	}
 	entries, err := os.ReadDir(inMemoryDir)
@@ -211,9 +217,19 @@ func TestBuiltCLIQRLoginReopenAndLogoutAgainstFakeServer(t *testing.T) {
 	if _, err := os.Stat(sessionPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("built CLI in-memory export created a session file: %v", err)
 	}
-	_, memoryManifest := readZipManifest(t, inMemoryPath)
+	memoryEntries, memoryManifest := readZipContents(t, inMemoryPath)
 	if len(memoryManifest.Posts) != 2 || memoryManifest.ExportedAt <= 0 {
 		t.Fatalf("unexpected built CLI in-memory manifest: posts=%d exportedAt=%d", len(memoryManifest.Posts), memoryManifest.ExportedAt)
+	}
+	if len(memoryEntries) != 6 {
+		t.Fatalf("built CLI avatar bundle has %d entries, want manifest plus 5 distinct avatars", len(memoryEntries))
+	}
+	for _, author := range memoryManifest.Authors {
+		if author.Avatar.State == "available" {
+			if _, ok := memoryEntries[author.Avatar.Path]; !ok {
+				t.Fatalf("built CLI archive lacks referenced avatar %s", author.Avatar.Path)
+			}
+		}
 	}
 	for _, secret := range []string{passphrase, telegramtest.DefaultAPIHash, "fake-qr-login-token"} {
 		if strings.Contains(stdout+stderr, secret) {

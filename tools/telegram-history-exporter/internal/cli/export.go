@@ -205,6 +205,7 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 			Now:                 a.Now,
 			Sleep:               a.Sleep,
 			MaxFloodWaitRetries: a.MaxFloodWaitRetries,
+			Limits:              a.Limits,
 		}
 		var exported *bundle.Manifest
 		var exportErr error
@@ -257,18 +258,6 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 		a.printError(err)
 		return 1
 	}
-	messageCount := 0
-	for _, thread := range manifest.Threads {
-		messageCount += len(thread.Messages)
-	}
-	summaryName := cleanDisplayText(manifest.Channel.Title)
-	if name := cleanDisplayText(manifest.Channel.Username); name != "" {
-		summaryName = "@" + name
-	}
-	if summaryName == "" {
-		summaryName = "selected channel"
-	}
-	fmt.Fprintf(a.Stdout, "Exported %s to %s (%d posts, %d threads, %d messages).\n",
-		summaryName, *outputFlag, len(manifest.Posts), len(manifest.Threads), messageCount)
+	fmt.Fprint(a.Stdout, formatExportSummary(manifest, *outputFlag))
 	return 0
 }

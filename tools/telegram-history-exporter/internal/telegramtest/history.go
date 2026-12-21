@@ -29,6 +29,16 @@ type RequestRecord struct {
 	OffsetPeerChannelID int64
 	OffsetPeerUserID    int64
 	OffsetPeerChatID    int64
+	// Avatar-related request facts.
+	UserID       int64
+	PhotoID      int64
+	ThumbSize    string
+	Big          bool
+	PeerKind     string
+	PeerID       int64
+	UploadOffset int64
+	UploadLimit  int
+	Precise      bool
 }
 
 // HistoryConfig configures the synthetic public channel, its linked
@@ -83,6 +93,20 @@ type HistoryConfig struct {
 	// per page even when the client asks for more. Zero means no server cap.
 	HistoryPageSize int
 	ThreadPageSize  int
+
+	// UserPhotos maps a raw user id to the photos returned by
+	// photos.getUserPhotos. UserPhotosResult overrides it with an exact
+	// photos.Photos response (for example a PhotosPhotosSlice).
+	UserPhotos       map[int64][]tg.PhotoClass
+	UserPhotosResult map[int64]tg.PhotosPhotosClass
+	// UserPhotoErrors maps a raw user id to the RPC error returned by
+	// photos.getUserPhotos for that user.
+	UserPhotoErrors map[int64]*tgerr.Error
+	// PhotoFiles maps an upload.getFile avatar location to complete bytes or
+	// an RPC error. UploadFile, when non-nil, resolves every upload.getFile
+	// request instead.
+	PhotoFiles map[AvatarFileKey]AvatarMedia
+	UploadFile func(request AvatarRequest) AvatarMedia
 }
 
 // SetHistory installs the synthetic history fixture for later export calls.

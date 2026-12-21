@@ -76,6 +76,8 @@ func assertReadOnlyRPCs(t *testing.T, srv *telegramtest.Server) {
 		"messages.getHistory":           true,
 		"messages.getReplies":           true,
 		"messages.getDiscussionMessage": true,
+		"photos.getUserPhotos":          true,
+		"upload.getFile":                true,
 	}
 	for _, call := range srv.Calls() {
 		if !allowed[call] {
@@ -171,9 +173,12 @@ func TestExportChooserListsJoinedBroadcastChannelsAndSelectsPublic(t *testing.T)
 			t.Fatalf("chooser list lacks %q:\n%s", want, result.stdout)
 		}
 	}
-	summary := "Exported @synthetic_channel to " + outPath + " (2 posts, 2 threads, 14 messages)."
-	if !strings.Contains(result.stdout, summary) {
-		t.Fatalf("public chooser summary lacks %q:\n%s", summary, result.stdout)
+	wantSummary := "Exported 2 posts, 2 threads, 14 messages to " + outPath + ".\n" +
+		"Channel: Synthetic Channel (@synthetic_channel)\n" +
+		"Coverage: complete; posts 401..402; times 1797900000..1797901000.\n" +
+		"Avatars: 0 available, 8 none, 0 unavailable.\n"
+	if index := strings.Index(result.stdout, "Exported "); index < 0 || result.stdout[index:] != wantSummary {
+		t.Fatalf("public chooser summary mismatch:\n--- got ---\n%s--- want ---\n%s", result.stdout, wantSummary)
 	}
 	if srv.Count("contacts.resolveUsername") != 0 {
 		t.Fatalf("chooser-selected public channel called contacts.resolveUsername %d times, want 0", srv.Count("contacts.resolveUsername"))
@@ -209,21 +214,16 @@ func TestExportChooserSelectsPrivateBroadcastChannelByNumber(t *testing.T) {
 	if !strings.Contains(result.stdout, "3. Synthetic Private (private)") {
 		t.Fatalf("chooser list does not mark the private channel:\n%s", result.stdout)
 	}
-	summaryLine := ""
-	for _, line := range strings.Split(result.stdout, "\n") {
-		if strings.HasPrefix(line, "Exported ") {
-			summaryLine = line
-		}
+	wantSummary := "Exported 1 posts, 1 threads, 2 messages to " + outPath + ".\n" +
+		"Channel: " + privateChannelTitle + " (private)\n" +
+		"Coverage: complete; posts 501..501; times 1797900000..1797900000.\n" +
+		"Avatars: 0 available, 2 none, 0 unavailable.\n"
+	index := strings.Index(result.stdout, "Exported ")
+	if index < 0 || result.stdout[index:] != wantSummary {
+		t.Fatalf("private chooser summary mismatch:\n--- got ---\n%s--- want ---\n%s", result.stdout, wantSummary)
 	}
-	if summaryLine == "" {
-		t.Fatalf("no success summary line in:\n%s", result.stdout)
-	}
-	wantSummary := "Exported " + privateChannelTitle + " to " + outPath + " (1 posts, 1 threads, 2 messages)."
-	if summaryLine != wantSummary {
-		t.Fatalf("private summary = %q, want %q", summaryLine, wantSummary)
-	}
-	if strings.Contains(strings.TrimPrefix(summaryLine, "Exported "), "@") {
-		t.Fatalf("private channel summary invented an @ handle: %q", summaryLine)
+	if strings.Contains(result.stdout[index:], "@") {
+		t.Fatalf("private channel summary invented an @ handle:\n%s", result.stdout[index:])
 	}
 	if srv.Count("contacts.resolveUsername") != 0 {
 		t.Fatalf("chooser-selected private channel called contacts.resolveUsername %d times, want 0", srv.Count("contacts.resolveUsername"))
@@ -263,6 +263,54 @@ func TestExportChooserSelectsPrivateBroadcastChannelByNumber(t *testing.T) {
 		t.Fatalf("private root sender = %q", got)
 	}
 	assertChooserPrivacy(t, result, raw)
+	assertReadOnlyRPCs(t, srv)
+}
+
+func TestExportChooserSelectedChannelFollowsAvatarAndSummaryPipeline(t *testing.T) {
+	srv := telegramtest.NewServer(t, telegramtest.Options{})
+	srv.SetHistory(fixtureAvatarHistory())
+	srv.SetDialogs(fixtureDialogs())
+	outDir := t.TempDir()
+	outPath := filepath.Join(outDir, "avatars.zip")
+	result := runExportCommand(t, srv, baseEnv(nil), chooserPrompt("2"), t.TempDir(), nil,
+		"export", "--output", outPath, "--method", "phone")
+	if result.code != 0 {
+		t.Fatalf("chooser avatar export exit = %d, want 0; stderr: %s", result.code, result.stderr)
+	}
+	if result.stderr != "" {
+		t.Fatalf("successful chooser avatar export wrote stderr: %s", result.stderr)
+	}
+	wantSummary := "Exported 2 posts, 2 threads, 14 messages to " + outPath + ".\n" +
+		"Channel: Synthetic Channel (@synthetic_channel)\n" +
+		"Coverage: complete; posts 401..402; times 1797900000..1797901000.\n" +
+		"Avatars: 6 available, 1 none, 1 unavailable.\n"
+	if index := strings.Index(result.stdout, "Exported "); index < 0 || result.stdout[index:] != wantSummary {
+		t.Fatalf("chooser avatar summary mismatch:\n--- got ---\n%s--- want ---\n%s", result.stdout, wantSummary)
+	}
+	entries, manifest := readZipContents(t, outPath)
+	if manifest.Channel.ID != testChannelID || len(manifest.Posts) != 2 {
+		t.Fatalf("chooser avatar export selected unexpected channel: %+v posts=%d", manifest.Channel, len(manifest.Posts))
+	}
+	if len(entries) != 6 {
+		t.Fatalf("chooser avatar bundle has %d entries, want manifest plus 5 distinct avatars", len(entries))
+	}
+	for _, author := range manifest.Authors {
+		if author.Avatar.State != bundle.AvatarStateAvailable {
+			continue
+		}
+		if _, ok := entries[author.Avatar.Path]; !ok {
+			t.Fatalf("chooser avatar bundle lacks referenced avatar %s", author.Avatar.Path)
+		}
+	}
+	assertOnlyFiles(t, outDir, "avatars.zip")
+	if srv.Count("contacts.resolveUsername") != 0 {
+		t.Fatalf("chooser-selected avatar export called contacts.resolveUsername %d times, want 0", srv.Count("contacts.resolveUsername"))
+	}
+	if srv.Count("photos.getUserPhotos") == 0 || srv.Count("upload.getFile") == 0 {
+		t.Fatalf("chooser-selected export did not run the avatar pipeline: photos=%d upload=%d",
+			srv.Count("photos.getUserPhotos"), srv.Count("upload.getFile"))
+	}
+	assertChooserPrivacy(t, result, entries["manifest.json"])
 	assertReadOnlyRPCs(t, srv)
 }
 
@@ -732,8 +780,12 @@ func TestExportWithChannelDoesNotRequireInteractiveTerminal(t *testing.T) {
 	if result.code != 0 {
 		t.Fatalf("non-interactive explicit --channel export exit = %d, want 0; stderr: %s", result.code, result.stderr)
 	}
-	if !strings.Contains(result.stdout, "Exported @synthetic_channel to "+outPath+" (2 posts, 2 threads, 14 messages).") {
-		t.Fatalf("unexpected explicit QR export output:\n%s", result.stdout)
+	wantSummary := "Exported 2 posts, 2 threads, 14 messages to " + outPath + ".\n" +
+		"Channel: Synthetic Channel (@synthetic_channel)\n" +
+		"Coverage: complete; posts 401..402; times 1797900000..1797901000.\n" +
+		"Avatars: 0 available, 8 none, 0 unavailable.\n"
+	if index := strings.Index(result.stdout, "Exported "); index < 0 || result.stdout[index:] != wantSummary {
+		t.Fatalf("unexpected explicit QR export summary:\n--- got ---\n%s--- want ---\n%s", result.stdout, wantSummary)
 	}
 	if srv.Count("messages.getDialogs") != 0 {
 		t.Fatalf("explicit --channel export called messages.getDialogs %d times, want 0", srv.Count("messages.getDialogs"))
