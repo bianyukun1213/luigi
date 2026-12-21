@@ -115,8 +115,12 @@ func TestExportPublicChannelByUsernameAndLink(t *testing.T) {
 			if result.stderr != "" {
 				t.Fatalf("successful export wrote to stderr: %s", result.stderr)
 			}
-			if !strings.Contains(result.stdout, "Exported @synthetic_channel to "+outPath+" (2 posts, 2 threads, 14 messages).") {
-				t.Fatalf("unexpected success output: %s", result.stdout)
+			wantSummary := "Exported 2 posts, 2 threads, 14 messages to " + outPath + ".\n" +
+				"Channel: Synthetic Channel (@synthetic_channel)\n" +
+				"Coverage: complete; posts 401..402; times 1797900000..1797901000.\n" +
+				"Avatars: 0 available, 8 none, 0 unavailable.\n"
+			if result.stdout != wantSummary {
+				t.Fatalf("unexpected success output:\n--- got ---\n%s--- want ---\n%s", result.stdout, wantSummary)
 			}
 			assertOnlyFiles(t, outDir, "history.zip")
 			requests := srv.Requests()
@@ -223,9 +227,9 @@ func assertMainManifest(t *testing.T, manifest *bundle.Manifest) {
 		if (author.IsBot == nil) != (want.isBot == nil) || (author.IsBot != nil && *author.IsBot != *want.isBot) {
 			t.Fatalf("author %s isBot = %v, want %v", ref, author.IsBot, want.isBot)
 		}
-		wantAvatar := bundle.Avatar{State: "unavailable"}
+		wantAvatar := bundle.Avatar{State: "none"}
 		if author.Avatar != wantAvatar {
-			t.Fatalf("author %s avatar = %+v, want unavailable only", ref, author.Avatar)
+			t.Fatalf("author %s avatar = %+v, want none for a sender without a photo", ref, author.Avatar)
 		}
 	}
 
@@ -714,6 +718,13 @@ func TestExportNoLinkedDiscussionProducesValidEmptyBundle(t *testing.T) {
 	result := runExportCommand(t, srv, baseEnv(nil), exportPrompt(), t.TempDir(), nil, exportArgs(outPath)...)
 	if result.code != 0 {
 		t.Fatalf("export exit = %d, want 0; stderr: %s", result.code, result.stderr)
+	}
+	wantSummary := "Exported 0 posts, 0 threads, 0 messages to " + outPath + ".\n" +
+		"Channel: Synthetic Channel (@synthetic_channel)\n" +
+		"Coverage: complete; empty snapshot; posts null..null; times null..null.\n" +
+		"Avatars: 0 available, 0 none, 0 unavailable.\n"
+	if result.stdout != wantSummary {
+		t.Fatalf("unexpected empty-snapshot summary:\n--- got ---\n%s--- want ---\n%s", result.stdout, wantSummary)
 	}
 	raw, manifest := readZipManifest(t, outPath)
 	if manifest.Discussion != nil {

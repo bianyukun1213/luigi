@@ -4,8 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -57,6 +55,11 @@ func (l Limits) withDefaults() Limits {
 	return l
 }
 
+// Effective returns the limits with zero fields replaced by the v1 defaults.
+func (l Limits) Effective() Limits {
+	return l.withDefaults()
+}
+
 // BudgetError reports that a produced bundle would exceed a contract budget.
 type BudgetError struct {
 	Detail string
@@ -70,6 +73,12 @@ func budgetError(detail string) error {
 	return &BudgetError{Detail: detail}
 }
 
+// NewBudgetError reports a produced bundle budget overflow with operator
+// guidance to narrow the post range.
+func NewBudgetError(detail string) error {
+	return budgetError(detail)
+}
+
 // IsBudgetError reports whether err is a bundle budget failure.
 func IsBudgetError(err error) bool {
 	var target *BudgetError
@@ -78,29 +87,52 @@ func IsBudgetError(err error) bool {
 
 var fixedZipTime = time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// buildArchive renders the ZIP archive for the manifest. Entries are sorted
-// by name and stored with a fixed timestamp so identical manifests produce
-// identical archive bytes.
+// buildArchive renders the ZIP archive for the manifest. Entries are
+// manifest.json plus every distinct referenced avatar file, sorted by name and
+// stored with a fixed timestamp so identical inputs produce identical bytes.
 func buildArchive(m *Manifest, limits Limits) ([]byte, error) {
+	limits = limits.withDefaults()
 	manifestJSON, err := MarshalManifest(m, limits)
 	if err != nil {
 		return nil, err
 	}
+	if err := validateAvatarPayloads(m, limits); err != nil {
+		return nil, err
+	}
+	type archiveEntry struct {
+		name string
+		data []byte
+	}
+	entries := make([]archiveEntry, 0, len(m.AvatarFiles)+1)
+	for path, data := range m.AvatarFiles {
+		entries = append(entries, archiveEntry{name: path, data: data})
+	}
+	entries = append(entries, archiveEntry{name: "manifest.json", data: manifestJSON})
+	if int64(len(entries)) > limits.MaxEntries {
+		return nil, budgetError(fmt.Sprintf("archive would have %d entries, above the %d entry limit", len(entries), limits.MaxEntries))
+	}
+	// Sort by name across all entries, matching the shared contract artifacts.
+	for i := 1; i < len(entries); i++ {
+		for j := i; j > 0 && entries[j].name < entries[j-1].name; j-- {
+			entries[j], entries[j-1] = entries[j-1], entries[j]
+		}
+	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-
-	header := &zip.FileHeader{
-		Name:     "manifest.json",
-		Method:   zip.Store,
-		Modified: fixedZipTime,
-	}
-	header.SetMode(0o644)
-	writer, err := zw.CreateHeader(header)
-	if err != nil {
-		return nil, fmt.Errorf("build manifest entry: %w", err)
-	}
-	if _, err := writer.Write(manifestJSON); err != nil {
-		return nil, fmt.Errorf("write manifest entry: %w", err)
+	for _, item := range entries {
+		header := &zip.FileHeader{
+			Name:     item.name,
+			Method:   zip.Store,
+			Modified: fixedZipTime,
+		}
+		header.SetMode(0o644)
+		writer, err := zw.CreateHeader(header)
+		if err != nil {
+			return nil, fmt.Errorf("build archive entry %s: %w", item.name, err)
+		}
+		if _, err := writer.Write(item.data); err != nil {
+			return nil, fmt.Errorf("write archive entry %s: %w", item.name, err)
+		}
 	}
 	if err := zw.Close(); err != nil {
 		return nil, fmt.Errorf("finish bundle archive: %w", err)
@@ -109,6 +141,65 @@ func buildArchive(m *Manifest, limits Limits) ([]byte, error) {
 		return nil, budgetError(fmt.Sprintf("compressed archive is %d bytes, above the %d byte limit", buf.Len(), limits.MaxArchiveBytes))
 	}
 	return buf.Bytes(), nil
+}
+
+// validateAvatarPayloads verifies that AvatarFiles holds exactly the distinct
+// available avatar paths referenced by authors, that every payload satisfies
+// its declared content address, and that the configured budgets hold.
+func validateAvatarPayloads(m *Manifest, limits Limits) error {
+	if m == nil {
+		return errors.New("manifest is nil")
+	}
+	authorKeys := make([]string, 0, len(m.Authors))
+	for key := range m.Authors {
+		authorKeys = append(authorKeys, key)
+	}
+	sortStrings(authorKeys)
+	referenced := map[string]bool{}
+	var total int64
+	for _, key := range authorKeys {
+		avatar := m.Authors[key].Avatar
+		if avatar.State != AvatarStateAvailable {
+			continue
+		}
+		path := avatar.Path
+		data, ok := m.AvatarFiles[path]
+		if !ok {
+			return fmt.Errorf("author %s declares avatar %s but no avatar bytes were provided", key, path)
+		}
+		referenced[path] = true
+		if int64(len(data)) > limits.MaxAvatarBytes {
+			return budgetError(fmt.Sprintf("avatar %s is %d bytes, above the %d byte limit", path, len(data), limits.MaxAvatarBytes))
+		}
+		actual, ok := InspectAvatar(data, limits.MaxAvatarBytes)
+		if !ok {
+			return fmt.Errorf("avatar %s for author %s is not a valid image", path, key)
+		}
+		if actual.MediaType != avatar.MediaType || actual.SHA256 != avatar.SHA256 ||
+			actual.Size != avatar.Size || actual.Path != path {
+			return fmt.Errorf("author %s declares avatar metadata that does not match %s", key, path)
+		}
+	}
+	for path := range m.AvatarFiles {
+		if !referenced[path] {
+			return fmt.Errorf("avatar file %q is not referenced by any available author", path)
+		}
+	}
+	for path := range referenced {
+		total += int64(len(m.AvatarFiles[path]))
+		if total > limits.MaxTotalAvatarBytes {
+			return budgetError(fmt.Sprintf("avatar bytes total %d, above the %d byte total limit", total, limits.MaxTotalAvatarBytes))
+		}
+	}
+	return nil
+}
+
+func sortStrings(values []string) {
+	for i := 1; i < len(values); i++ {
+		for j := i; j > 0 && values[j] < values[j-1]; j-- {
+			values[j], values[j-1] = values[j-1], values[j]
+		}
+	}
 }
 
 // PrecheckOutput verifies that path can be the final output location. It
@@ -297,7 +388,6 @@ func VerifyArchive(path string, limits Limits) (*Manifest, error) {
 	// Every author declares its own size/hash/media type and must match the
 	// stored bytes, even when several authors share one content-addressed file.
 	avatarData := map[string][]byte{}
-	digests := map[string]string{}
 	for _, item := range referenced {
 		entry, ok := entries[item.path]
 		if !ok {
@@ -315,16 +405,15 @@ func VerifyArchive(path string, limits Limits) (*Manifest, error) {
 				return nil, fmt.Errorf("read avatar %s: %w", item.path, err)
 			}
 			avatarData[item.path] = data
-			digest := sha256.Sum256(data)
-			digests[item.path] = hex.EncodeToString(digest[:])
 		}
 		if int64(len(data)) != avatar.Size {
 			return nil, fmt.Errorf("author %s declares %d avatar bytes but %s holds %d", item.key, avatar.Size, item.path, len(data))
 		}
-		if digests[item.path] != avatar.SHA256 {
+		if actual, ok := InspectAvatar(data, limits.MaxAvatarBytes); !ok {
+			return nil, fmt.Errorf("avatar %s is not a valid image", item.path)
+		} else if actual.SHA256 != avatar.SHA256 {
 			return nil, fmt.Errorf("avatar %s bytes do not match the sha256 declared by author %s", item.path, item.key)
-		}
-		if sniffImageMediaType(data) != avatar.MediaType {
+		} else if actual.MediaType != avatar.MediaType {
 			return nil, fmt.Errorf("avatar %s bytes do not match the media type declared by author %s", item.path, item.key)
 		}
 	}

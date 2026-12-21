@@ -108,8 +108,7 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 		a.errorf("export requires --channel @username or a public t.me/<username> link (interactive channel selection is not available yet)")
 		return 2
 	}
-	normalizedChannel, err := exporter.NormalizeChannelSelector(*channelFlag)
-	if err != nil {
+	if _, err := exporter.NormalizeChannelSelector(*channelFlag); err != nil {
 		a.errorf("invalid --channel: %v", err)
 		return 2
 	}
@@ -185,6 +184,7 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 			Now:                 a.Now,
 			Sleep:               a.Sleep,
 			MaxFloodWaitRetries: a.MaxFloodWaitRetries,
+			Limits:              a.Limits,
 		})
 		if exportErr != nil {
 			return exportErr
@@ -211,11 +211,6 @@ func (a *App) runExport(ctx context.Context, args []string) int {
 		a.printError(err)
 		return 1
 	}
-	messageCount := 0
-	for _, thread := range manifest.Threads {
-		messageCount += len(thread.Messages)
-	}
-	fmt.Fprintf(a.Stdout, "Exported @%s to %s (%d posts, %d threads, %d messages).\n",
-		normalizedChannel, *outputFlag, len(manifest.Posts), len(manifest.Threads), messageCount)
+	fmt.Fprint(a.Stdout, formatExportSummary(manifest, *outputFlag))
 	return 0
 }
