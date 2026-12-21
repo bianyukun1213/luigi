@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { AdminAccountView } from './admin-views.ts';
-import { renderAccountsPage, renderOwnSitesPage } from './admin-views.ts';
+import { renderAccountsPage, renderBlocklistPage, renderOwnSitesPage } from './admin-views.ts';
 import type { HtmlElement } from '../fixtures/html-dom.ts';
 import {
   attributeOf,
@@ -101,6 +101,7 @@ function inlineScriptText(html: string): string {
 test('the shared shell renders its document, navigation, inline style and inline script for every admin page', () => {
   const pages: readonly { readonly html: string; readonly title: string; readonly tab: string }[] = [
     { html: renderAccountsPage([ACCOUNT], '/luigi/admin'), title: 'Accounts', tab: 'Accounts' },
+    { html: renderBlocklistPage([], [], {}, '/luigi/admin'), title: 'Blocklist', tab: 'Blocklist' },
     { html: renderOwnSitesPage(['own.example'], '/luigi/admin'), title: 'Own sites', tab: 'Own sites' },
   ];
 

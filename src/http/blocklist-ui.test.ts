@@ -9,6 +9,17 @@ import {
 } from '../extensions/blocklist-examples.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { item, link } from '../fixtures/harness.ts';
+import type { HtmlElement } from '../fixtures/html-dom.ts';
+import {
+  attributeOf,
+  descendantElements,
+  elementsOf,
+  elementsOfTag,
+  elementsWithClass,
+  hasClass,
+  textOf,
+  visibleBodyTextOf,
+} from '../fixtures/html-dom.ts';
 import { ADMIN_TOKEN, authHeaders, runningService } from '../fixtures/running-service.ts';
 import {
   CollectingLogger,
@@ -81,24 +92,165 @@ async function postForm(
 }
 
 interface ParsedRow {
-  readonly html: string;
+  readonly element: HtmlElement;
   readonly scope: string;
   readonly authorIdentity: string;
   readonly createdAt: string;
+  readonly hidden: Readonly<Record<string, string>>;
+  readonly formAction: string | undefined;
+  readonly formMethod: string | undefined;
+  readonly button: string | undefined;
 }
 
 function listRows(html: string): ParsedRow[] {
-  const rows: ParsedRow[] = [];
-  for (const match of html.matchAll(/<tr class="blocklist-entry"[^>]*>([\s\S]*?)<\/tr>/g)) {
-    const row = match[0];
-    const scope = /<code class="blocklist-scope">([\s\S]*?)<\/code>/.exec(row)?.[1] ?? '';
-    const authorIdentity =
-      /<code class="blocklist-author">([\s\S]*?)<\/code>/.exec(row)?.[1] ?? '';
-    const createdAt =
-      /<time datetime="([^"]*)">[^<]*<\/time>/.exec(row)?.[1] ?? '';
-    rows.push({ html: row, scope, authorIdentity, createdAt });
-  }
-  return rows;
+  return elementsOf(html)
+    .filter((element) => element.tagName === 'tr' && hasClass(element, 'blocklist-entry'))
+    .map((element) => {
+      const descendants = descendantElements(element);
+      const codeText = (className: string): string => {
+        const code = descendants.find(
+          (candidate) => candidate.tagName === 'code' && hasClass(candidate, className),
+        );
+        return code === undefined ? '' : textOf(code);
+      };
+      const time = descendants.find((candidate) => candidate.tagName === 'time');
+      const form = descendants.find((candidate) => candidate.tagName === 'form');
+      const formParts = form === undefined ? [] : descendantElements(form);
+      const button = formParts.find((candidate) => candidate.tagName === 'button');
+      return {
+        element,
+        scope: codeText('blocklist-scope'),
+        authorIdentity: codeText('blocklist-author'),
+        createdAt: time === undefined ? '' : attributeOf(time, 'datetime') ?? '',
+        hidden: Object.fromEntries(
+          formParts
+            .filter(
+              (candidate) =>
+                candidate.tagName === 'input' && attributeOf(candidate, 'type') === 'hidden',
+            )
+            .map((candidate) => [
+              attributeOf(candidate, 'name') ?? '',
+              attributeOf(candidate, 'value') ?? '',
+            ]),
+        ),
+        formAction: form === undefined ? undefined : attributeOf(form, 'action'),
+        formMethod: form === undefined ? undefined : attributeOf(form, 'method'),
+        button: button === undefined ? undefined : textOf(button),
+      };
+    });
+}
+
+interface ParsedFilterLink {
+  readonly label: string;
+  readonly href: string;
+  readonly active: boolean;
+}
+
+function filterLinks(html: string): ParsedFilterLink[] {
+  const nav = elementsOf(html).find(
+    (element) =>
+      element.tagName === 'nav' &&
+      attributeOf(element, 'aria-label') === 'Blocklist scope filters',
+  );
+  assert.ok(nav !== undefined, 'the scope filter links are rendered');
+  return descendantElements(nav)
+    .filter((element) => element.tagName === 'a')
+    .map((element) => ({
+      label: textOf(element).trim(),
+      href: attributeOf(element, 'href') ?? '',
+      active:
+        hasClass(element, 'active') && attributeOf(element, 'aria-current') === 'page',
+    }));
+}
+
+function addForm(html: string): HtmlElement {
+  const form = elementsOfTag(html, 'form').find((element) => hasClass(element, 'add-entry'));
+  assert.ok(form !== undefined, 'the add form is rendered');
+  return form;
+}
+
+function optionalInput(form: HtmlElement, name: string): HtmlElement | undefined {
+  return descendantElements(form).find(
+    (element) => element.tagName === 'input' && attributeOf(element, 'name') === name,
+  );
+}
+
+function fieldInput(form: HtmlElement, name: string): HtmlElement {
+  const input = optionalInput(form, name);
+  assert.ok(input !== undefined, `no input named ${name} is rendered`);
+  return input;
+}
+
+function inputValue(form: HtmlElement, name: string): string {
+  return attributeOf(fieldInput(form, name), 'value') ?? '';
+}
+
+function labelText(form: HtmlElement, htmlFor: string): string | undefined {
+  const label = descendantElements(form).find(
+    (element) => element.tagName === 'label' && attributeOf(element, 'for') === htmlFor,
+  );
+  return label === undefined ? undefined : textOf(label).trim();
+}
+
+function alertTexts(html: string): string[] {
+  return elementsOf(html)
+    .filter((element) => attributeOf(element, 'role') === 'alert')
+    .map((element) => textOf(element));
+}
+
+function errorText(html: string): string {
+  return alertTexts(html)[0] ?? '';
+}
+
+function assertNotice(html: string, kind: string, text: string): void {
+  const statuses = elementsOf(html).filter(
+    (element) => attributeOf(element, 'role') === 'status',
+  );
+  assert.equal(statuses.length, 1, `exactly one ${kind} status is rendered`);
+  const notice = statuses[0] as HtmlElement;
+  assert.equal(hasClass(notice, 'notice'), true);
+  assert.equal(hasClass(notice, `notice-${kind}`), true);
+  assert.equal(textOf(notice), text);
+}
+
+interface TabLink {
+  readonly label: string;
+  readonly href: string;
+  readonly current: boolean;
+  readonly active: boolean;
+}
+
+function adminTabLinks(html: string): TabLink[] {
+  const nav = elementsOf(html).find(
+    (element) =>
+      element.tagName === 'nav' && attributeOf(element, 'aria-label') === 'Admin views',
+  );
+  assert.ok(nav !== undefined, 'the shared admin tab header is present');
+  return descendantElements(nav)
+    .filter((element) => element.tagName === 'a')
+    .map((element) => ({
+      label: textOf(element).replace(/\s+/g, ' ').trim(),
+      href: attributeOf(element, 'href') ?? '',
+      current: attributeOf(element, 'aria-current') === 'page',
+      active: hasClass(element, 'active'),
+    }));
+}
+
+function assertActiveTab(html: string, label: string, href: string): void {
+  const links = adminTabLinks(html);
+  assert.deepEqual(
+    links.map((link) => link.label),
+    ['Accounts', 'Interactions', 'Blocklist', 'Mappings', 'Tasks', 'Own sites'],
+  );
+  const active = links.filter((link) => link.current);
+  assert.equal(active.length, 1, 'exactly one tab is marked current');
+  assert.equal(active[0]?.label, label);
+  assert.equal(active[0]?.href, href);
+  assert.equal(active[0]?.active, true);
+}
+
+function scriptTagCount(html: string): number {
+  return elementsOfTag(html, 'script').length;
 }
 
 async function addEntry(
@@ -125,26 +277,10 @@ test('the Blocklist tab lists stored entries in canonical order with creation ti
   const result = await page(started, '/admin/blocklist');
   assert.equal(result.status, 200);
   assert.match(result.contentType, /^text\/html/);
-  assert.match(result.html, /<h1>Account blocklist<\/h1>/);
+  assert.equal(textOf(elementsOfTag(result.html, 'h1')[0] as HtmlElement), 'Account blocklist');
 
   // The tab sits between Interactions and Mappings and is the current one.
-  const nav = /<nav\b[^>]*aria-label="Admin views"[^>]*>([\s\S]*?)<\/nav>/.exec(result.html);
-  assert.ok(nav !== null, 'the shared admin tab header is present');
-  const labels = [...(nav[1] ?? '').matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/g)].map((match) =>
-    (match[1] ?? '').replace(/<[^>]*>/g, '').trim(),
-  );
-  assert.deepEqual(labels, [
-    'Accounts',
-    'Interactions',
-    'Blocklist',
-    'Mappings',
-    'Tasks',
-    'Own sites',
-  ]);
-  assert.ok(
-    result.html.includes('<a class="tab active" aria-current="page" href="/admin/blocklist">Blocklist</a>'),
-    'Blocklist marks itself active',
-  );
+  assertActiveTab(result.html, 'Blocklist', '/admin/blocklist');
 
   const rows = listRows(result.html);
   assert.deepEqual(
@@ -172,24 +308,15 @@ test('the Blocklist tab lists stored entries in canonical order with creation ti
 
   // Each row carries a token-free Remove form posting the exact hidden key.
   for (const row of rows) {
-    assert.ok(
-      row.html.includes(
-        `<form class="remove-entry" method="post" action="/admin/blocklist/remove">`,
-      ),
-      'the Remove form posts to the form removal route',
+    assert.equal(row.formAction, '/admin/blocklist/remove');
+    assert.equal(row.formMethod, 'post');
+    assert.deepEqual(
+      row.hidden,
+      { scope: row.scope, authorIdentity: row.authorIdentity },
+      'the hidden inputs carry the canonical scope and stored author identity',
     );
-    assert.ok(
-      row.html.includes(`<input type="hidden" name="scope" value="${row.scope}">`),
-      'the hidden scope carries the canonical spelling',
-    );
-    assert.ok(
-      row.html.includes(
-        `<input type="hidden" name="authorIdentity" value="${row.authorIdentity}">`,
-      ),
-      'the hidden author identity carries the stored identity',
-    );
-    assert.ok(row.html.includes('<button type="submit">Remove</button>'));
-    assert.equal(row.html.includes(ADMIN_TOKEN), false);
+    assert.equal(row.button, 'Remove');
+    assert.equal(textOf(row.element).includes(ADMIN_TOKEN), false);
   }
 });
 
@@ -199,34 +326,43 @@ test('the Blocklist tab describes public allow-all and the connected account own
   assert.equal(result.status, 200);
   assert.match(result.contentType, /^text\/html/);
   const { html } = result;
+  const text = visibleBodyTextOf(html);
 
-  assert.match(html, /empty by default/i, 'the default is named');
-  assert.match(html, /every public interaction is allowed unless its author is listed/i);
-  assert.match(html, /default allow-all/i);
+  assert.match(text, /empty by default/i, 'the default is named');
+  assert.match(text, /every public interaction is allowed unless its author is listed/i);
+  assert.match(text, /default allow-all/i);
   assert.match(
-    html,
-    /The connected account(?:&#39;|')s own author identity is an ordinary entry: add it or remove it with the same forms/i,
+    text,
+    /The connected account's own author identity is an ordinary entry: add it or remove it with the same forms/i,
     'the page explains that the connected account own author identity uses the ordinary forms',
   );
-  assert.equal(/non-own/i.test(html), false, 'the page no longer mentions a non-own exclusion');
-  assert.equal(/non-private/i.test(html), false, 'the page no longer states a non-private allow-all rule');
+  assert.equal(/non-own/i.test(text), false, 'the page no longer mentions a non-own exclusion');
+  assert.equal(/non-private/i.test(text), false, 'the page no longer states a non-private allow-all rule');
   assert.deepEqual(listRows(html), [], 'no entry rows are rendered');
-  assert.match(
-    html,
-    /<tr class="blocklist-empty"><td colspan="4">The blocklist is empty\. Every public interaction is allowed by default\.<\/td><\/tr>/,
-    'with no active filter the global empty state explains the default allow-all',
+  const empty = elementsWithClass(html, 'blocklist-empty');
+  assert.equal(empty.length, 1, 'with no active filter the global empty state is rendered');
+  assert.equal(
+    textOf(empty[0] as HtmlElement),
+    'The blocklist is empty. Every public interaction is allowed by default.',
   );
   assert.equal(
-    html.includes('No blocklist entries match channel scope'),
+    elementsWithClass(html, 'blocklist-filtered-empty').length,
+    0,
+    'the global empty state is not the filtered-empty message',
+  );
+  assert.equal(
+    text.includes('No blocklist entries match channel scope'),
     false,
     'the global empty state is not the filtered-empty message',
   );
-  assert.match(html, /Matching is exact and case-sensitive against the canonical author identity/i);
-  assert.match(html, /apply only to newly observed interactions/i);
-  assert.match(html, /existing interactions, source pages, targets, and deliveries stay untouched/i);
-  assert.match(html, /examined-without-a-Webmention window/i);
+  assert.match(text, /Matching is exact and case-sensitive against the canonical author identity/i);
+  assert.match(text, /apply only to newly observed interactions/i);
+  assert.match(text, /existing interactions, source pages, targets, and deliveries stay untouched/i);
+  assert.match(text, /examined-without-a-Webmention window/i);
   assert.ok(
-    html.includes('href="/admin/interactions"'),
+    elementsOfTag(html, 'a').some(
+      (element) => attributeOf(element, 'href') === '/admin/interactions',
+    ),
     'the prose links to the Interactions tab where refusals are explained',
   );
 
@@ -234,16 +370,17 @@ test('the Blocklist tab describes public allow-all and the connected account own
   const filled = await page(started, '/admin/blocklist');
   assert.equal(filled.status, 200);
   assert.equal(listRows(filled.html).length, 1);
-  assert.match(filled.html, /every public interaction is allowed unless its author is listed/i);
+  const filledText = visibleBodyTextOf(filled.html);
+  assert.match(filledText, /every public interaction is allowed unless its author is listed/i);
   assert.match(
-    filled.html,
-    /The connected account(?:&#39;|')s own author identity is an ordinary entry: add it or remove it with the same forms/i,
+    filledText,
+    /The connected account's own author identity is an ordinary entry: add it or remove it with the same forms/i,
     'a non-empty blocklist still explains that the connected account own identity uses the same forms',
   );
-  assert.equal(/non-own/i.test(filled.html), false, 'the non-empty page no longer mentions a non-own exclusion');
-  assert.equal(/non-private/i.test(filled.html), false);
+  assert.equal(/non-own/i.test(filledText), false, 'the non-empty page no longer mentions a non-own exclusion');
+  assert.equal(/non-private/i.test(filledText), false);
   assert.equal(
-    filled.html.includes('class="blocklist-empty"'),
+    elementsWithClass(filled.html, 'blocklist-empty').length > 0,
     false,
     'a non-empty blocklist omits the empty-state row',
   );
@@ -255,17 +392,18 @@ test('the Blocklist page explains extension-wide entries, manages a supporting e
   const wildcardScope = 'chat:*';
 
   const { html } = await page(started, '/admin/blocklist');
-  assert.match(html, /extension-wide/i, 'the page explains extension-wide entries');
+  const introText = visibleBodyTextOf(html);
+  assert.match(introText, /extension-wide/i, 'the page explains extension-wide entries');
   assert.ok(
-    html.includes(BLOCKLIST_EXTENSION_WIDE_SCOPE_EXAMPLE),
+    introText.includes(BLOCKLIST_EXTENSION_WIDE_SCOPE_EXAMPLE),
     'the page names the canonical extension-wide scope example',
   );
   assert.match(
-    html,
+    introText,
     /every public interaction is allowed unless its author is listed/i,
     'the existing allow-all wording stays',
   );
-  assert.match(html, /Matching is exact and case-sensitive against the canonical author identity/i);
+  assert.match(introText, /Matching is exact and case-sensitive against the canonical author identity/i);
 
   // Add the extension-wide entry through the existing add form.
   const added = await postForm(started, '/admin/blocklist', {
@@ -293,12 +431,10 @@ test('the Blocklist page explains extension-wide entries, manages a supporting e
   );
   const wildcardRow = rows[0];
   assert.ok(wildcardRow !== undefined);
-  assert.ok(
-    wildcardRow.html.includes(`<input type="hidden" name="scope" value="${wildcardScope}">`),
-    'the per-row Remove form carries the canonical wildcard scope',
-  );
-  assert.ok(
-    wildcardRow.html.includes(`<input type="hidden" name="authorIdentity" value="${author}">`),
+  assert.deepEqual(
+    wildcardRow.hidden,
+    { scope: wildcardScope, authorIdentity: author },
+    'the per-row Remove form carries the canonical wildcard scope and author identity',
   );
   assert.equal(listed.html.includes(ADMIN_TOKEN), false);
 
@@ -321,9 +457,9 @@ test('the Blocklist page explains extension-wide entries, manages a supporting e
     listRows(filtered.html).map((row) => `${row.scope} ${row.authorIdentity}`),
     [`${wildcardScope} ${author}`],
   );
-  assert.match(
-    filtered.html,
-    /Showing entries for channel scope <code>chat:\*<\/code>\./,
+  assert.equal(
+    textOf(elementsWithClass(filtered.html, 'active-filter')[0] as HtmlElement),
+    `Showing entries for channel scope ${wildcardScope}.`,
   );
 
   // Repeating the add through the form is idempotent and keeps the creation time.
@@ -343,19 +479,20 @@ test('the Blocklist page explains extension-wide entries, manages a supporting e
     authorIdentity: '@bob@example.social',
   });
   assert.equal(rejected.status, 400);
-  assert.match(rejected.body, /<h1>Account blocklist<\/h1>/);
-  assert.match(rejected.body, /role="alert"/);
-  assert.match(rejected.body, /extension-wide/i);
-  assert.ok(rejected.body.includes(rejectedScope));
+  assert.equal(textOf(elementsOfTag(rejected.body, 'h1')[0] as HtmlElement), 'Account blocklist');
+  assert.equal(alertTexts(rejected.body).length, 1);
+  assert.match(alertTexts(rejected.body)[0] ?? '', /extension-wide/i);
+  assert.ok((alertTexts(rejected.body)[0] ?? '').includes(rejectedScope));
+  assertActiveTab(rejected.body, 'Blocklist', '/admin/blocklist');
   assert.equal(inputValue(addForm(rejected.body), 'scope'), rejectedScope);
   const rejectedFilter = await page(
     started,
     `/admin/blocklist?scope=${encodeURIComponent(rejectedScope)}`,
   );
   assert.equal(rejectedFilter.status, 400);
-  assert.match(rejectedFilter.html, /role="alert"/);
-  assert.match(rejectedFilter.html, /extension-wide/i);
-  assert.equal(rejectedFilter.html.includes('class="notice notice-added"'), false);
+  assert.equal(alertTexts(rejectedFilter.html).length, 1);
+  assert.match(alertTexts(rejectedFilter.html)[0] ?? '', /extension-wide/i);
+  assert.equal(elementsWithClass(rejectedFilter.html, 'notice-added').length, 0);
   assert.deepEqual(
     listRows(rejectedFilter.html).map((row) => row.scope),
     [wildcardScope, exactScope],
@@ -376,27 +513,6 @@ test('the Blocklist page explains extension-wide entries, manages a supporting e
     'removing the extension-wide entry leaves the per-channel entry intact',
   );
 });
-
-interface ParsedFilterLink {
-  readonly label: string;
-  readonly href: string;
-  readonly active: boolean;
-}
-
-function filterLinks(html: string): ParsedFilterLink[] {
-  const nav = /<nav class="blocklist-filters"[^>]*>([\s\S]*?)<\/nav>/.exec(html);
-  assert.ok(nav !== null, 'the scope filter links are rendered');
-  const links: ParsedFilterLink[] = [];
-  for (const match of (nav[1] ?? '').matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)) {
-    const attrs = match[1] ?? '';
-    links.push({
-      label: (match[2] ?? '').replace(/<[^>]*>/g, '').trim(),
-      href: /\bhref="([^"]*)"/.exec(attrs)?.[1] ?? '',
-      active: /\bactive\b/.test(attrs) && /\baria-current="page"/.test(attrs),
-    });
-  }
-  return links;
-}
 
 test('scope filter links offer All and every stored scope, and ?scope= narrows the visible rows', async (t) => {
   const started = await runningBlocklistUiService(t).start();
@@ -426,7 +542,10 @@ test('scope filter links offer All and every stored scope, and ?scope= narrows t
     },
   ]);
   assert.equal(listRows(all.html).length, 4);
-  assert.match(all.html, /Showing all blocklist entries\./);
+  assert.equal(
+    textOf(elementsWithClass(all.html, 'active-filter')[0] as HtmlElement),
+    'Showing all blocklist entries.',
+  );
 
   const filtered = await page(
     started,
@@ -450,9 +569,9 @@ test('scope filter links offer All and every stored scope, and ?scope= narrows t
     ['chat:channel:-1001111'],
     'the active filter is marked visibly and with aria-current',
   );
-  assert.match(
-    filtered.html,
-    /Showing entries for channel scope <code>chat:channel:-1001111<\/code>\./,
+  assert.equal(
+    textOf(elementsWithClass(filtered.html, 'active-filter')[0] as HtmlElement),
+    'Showing entries for channel scope chat:channel:-1001111.',
   );
 
   // A valid scope with no stored entries is an empty filtered list, not an error.
@@ -462,7 +581,9 @@ test('scope filter links offer All and every stored scope, and ?scope= narrows t
   );
   assert.equal(none.status, 200);
   assert.deepEqual(listRows(none.html), []);
-  const noneBar = /<tr class="blocklist-filtered-empty">([\s\S]*?)<\/tr>/.exec(none.html)?.[0] ?? '';
+  const noneRows = elementsWithClass(none.html, 'blocklist-filtered-empty');
+  assert.equal(noneRows.length, 1);
+  const noneBar = textOf(noneRows[0] as HtmlElement);
   assert.match(
     noneBar,
     /No blocklist entries match channel scope/i,
@@ -470,10 +591,11 @@ test('scope filter links offer All and every stored scope, and ?scope= narrows t
   );
   assert.match(noneBar, /chat:channel:-9999999/);
   assert.equal(
-    none.html.includes('The blocklist is empty. Every public'),
+    noneBar.includes('The blocklist is empty. Every public'),
     false,
     'a filtered-empty list never claims the whole blocklist is empty',
   );
+  assert.equal(elementsWithClass(none.html, 'blocklist-empty').length, 0);
   assert.ok(filterLinks(none.html).some((link) => link.label === 'All'), 'All stays available');
 });
 
@@ -495,31 +617,13 @@ test('an invalid scope filter answers an HTML 400 naming the problem instead of 
     );
     assert.equal(result.status, 400, JSON.stringify(scope));
     assert.match(result.contentType, /^text\/html/, JSON.stringify(scope));
-    assert.match(result.html, /role="alert"/, 'the reason renders on the Blocklist page');
-    assert.match(result.html, pattern, JSON.stringify(scope));
-    assert.match(result.html, /<h1>Account blocklist<\/h1>/);
+    const alerts = alertTexts(result.html);
+    assert.equal(alerts.length, 1, 'the reason renders on the Blocklist page');
+    assert.match(alerts[0] ?? '', pattern, JSON.stringify(scope));
+    assert.equal(textOf(elementsOfTag(result.html, 'h1')[0] as HtmlElement), 'Account blocklist');
     assert.equal(result.html.includes('"error":"'), false, 'the answer is not a JSON error body');
   }
 });
-
-function addForm(html: string): string {
-  const form = /<form class="add-entry"[\s\S]*?<\/form>/.exec(html);
-  assert.ok(form !== null, 'the add form is rendered');
-  return form[0];
-}
-
-function inputValue(html: string, name: string): string {
-  for (const match of html.matchAll(/<input\b[^>]*>/g)) {
-    const tag = match[0];
-    if (!new RegExp(`\\bname="${name}"`).test(tag)) continue;
-    return /\bvalue="([^"]*)"/.exec(tag)?.[1] ?? '';
-  }
-  assert.fail(`no input named ${name} is rendered`);
-}
-
-function errorText(html: string): string {
-  return /<p class="error" role="alert">([\s\S]*?)<\/p>/.exec(html)?.[1] ?? '';
-}
 
 test('the add form offers labelled Channel scope and Author identity fields, a datalist of stored scopes, and examples', async (t) => {
   const started = await runningBlocklistUiService(t).start();
@@ -529,27 +633,38 @@ test('the add form offers labelled Channel scope and Author identity fields, a d
 
   const { html } = await page(started, '/admin/blocklist');
   const form = addForm(html);
-  assert.ok(form.includes('method="post"'));
-  assert.ok(form.includes('action="/admin/blocklist"'));
-  assert.ok(form.includes('<label for="blocklist-scope">Channel scope</label>'));
-  assert.ok(form.includes('<label for="blocklist-author">Author identity</label>'));
-  const scopeInput = /<input\b[^>]*\bname="scope"[^>]*>/.exec(form)?.[0] ?? '';
-  assert.match(scopeInput, /\btype="text"/);
-  assert.match(scopeInput, /\blist="blocklist-scopes"/);
-  assert.ok(scopeInput.includes(`placeholder="${BLOCKLIST_SCOPE_EXAMPLE}"`));
-  const authorInput = /<input\b[^>]*\bname="authorIdentity"[^>]*>/.exec(form)?.[0] ?? '';
-  assert.match(authorInput, /\btype="text"/);
-  assert.ok(authorInput.includes(`placeholder="${BLOCKLIST_AUTHOR_EXAMPLE}"`));
-  assert.ok(form.includes('<button type="submit">Add entry</button>'));
+  assert.equal(attributeOf(form, 'method'), 'post');
+  assert.equal(attributeOf(form, 'action'), '/admin/blocklist');
+  assert.equal(labelText(form, 'blocklist-scope'), 'Channel scope');
+  assert.equal(labelText(form, 'blocklist-author'), 'Author identity');
+  const scopeInput = fieldInput(form, 'scope');
+  assert.equal(attributeOf(scopeInput, 'type'), 'text');
+  assert.equal(attributeOf(scopeInput, 'list'), 'blocklist-scopes');
+  assert.equal(attributeOf(scopeInput, 'placeholder'), BLOCKLIST_SCOPE_EXAMPLE);
+  const authorInput = fieldInput(form, 'authorIdentity');
+  assert.equal(attributeOf(authorInput, 'type'), 'text');
+  assert.equal(attributeOf(authorInput, 'placeholder'), BLOCKLIST_AUTHOR_EXAMPLE);
+  const button = descendantElements(form).find((element) => element.tagName === 'button');
+  assert.equal(textOf(button as HtmlElement), 'Add entry');
+  assert.equal(attributeOf(button as HtmlElement, 'type'), 'submit');
 
-  const datalist = /<datalist id="blocklist-scopes">([\s\S]*?)<\/datalist>/.exec(form);
-  assert.ok(datalist !== null, 'the scope datalist is rendered inside the add form');
+  const datalist = descendantElements(form).find((element) => element.tagName === 'datalist');
+  assert.ok(datalist !== undefined, 'the scope datalist is rendered inside the add form');
+  assert.equal(attributeOf(datalist, 'id'), 'blocklist-scopes');
   assert.deepEqual(
-    [...(datalist[1] ?? '').matchAll(/<option value="([^"]*)">/g)].map((match) => match[1]),
+    descendantElements(datalist)
+      .filter((element) => element.tagName === 'option')
+      .map((element) => attributeOf(element, 'value')),
     ['chat:channel:-1001111', 'social:@alice@instance'],
     'datalist suggestions are the distinct stored scopes in repository order',
   );
-  assert.equal(form.includes('type="hidden"'), false, 'an unfiltered add form carries no hidden state');
+  assert.equal(
+    descendantElements(form).some(
+      (element) => element.tagName === 'input' && attributeOf(element, 'type') === 'hidden',
+    ),
+    false,
+    'an unfiltered add form carries no hidden state',
+  );
   assert.equal(html.includes(ADMIN_TOKEN), false);
 });
 
@@ -590,21 +705,23 @@ test('invalid add input answers 400, re-renders the Blocklist page with the reas
     const result = await postForm(started, '/admin/blocklist', fields);
     assert.equal(result.status, 400, JSON.stringify(fields));
     assert.match(result.contentType, /^text\/html/, JSON.stringify(fields));
-    assert.match(result.body, /<h1>Account blocklist<\/h1>/, JSON.stringify(fields));
-    assert.ok(
-      result.body.includes('<a class="tab active" aria-current="page" href="/admin/blocklist">Blocklist</a>'),
-      'the 400 re-renders the Blocklist tab',
+    assert.equal(
+      textOf(elementsOfTag(result.body, 'h1')[0] as HtmlElement),
+      'Account blocklist',
+      JSON.stringify(fields),
     );
-    assert.match(result.body, pattern, `the reason names the problem for ${JSON.stringify(fields)}`);
-    assert.match(result.body, /role="alert"/);
+    assertActiveTab(result.body, 'Blocklist', '/admin/blocklist');
+    const alerts = alertTexts(result.body);
+    assert.equal(alerts.length, 1, `one role=alert renders for ${JSON.stringify(fields)}`);
+    assert.match(alerts[0] ?? '', pattern, `the reason names the problem for ${JSON.stringify(fields)}`);
     assert.equal(
       inputValue(addForm(result.body), 'scope'),
-      fields.scope === undefined ? '' : escapeAttribute(fields.scope),
+      fields.scope ?? '',
       'the submitted scope is retained',
     );
     assert.equal(
       inputValue(addForm(result.body), 'authorIdentity'),
-      fields.authorIdentity === undefined ? '' : escapeAttribute(fields.authorIdentity),
+      fields.authorIdentity ?? '',
       'the submitted author identity is retained',
     );
   }
@@ -620,22 +737,15 @@ test('invalid add input answers 400, re-renders the Blocklist page with the reas
     authorIdentity: '<script>alert(1)</script>',
   });
   assert.equal(hostile.status, 400);
-  assert.equal(scriptTagCount(hostile.body), 1, 'the retained value injects no script');
+  assert.equal(elementsOfTag(hostile.body, 'script').length, 1, 'the retained value injects no script');
+  assert.equal(elementsOfTag(hostile.body, 'img').length, 0, 'the retained value injects no element');
+  assert.equal(
+    inputValue(addForm(hostile.body), 'authorIdentity'),
+    '<script>alert(1)</script>',
+    'the retained hostile value reads back as literal input text',
+  );
   assert.ok(hostile.body.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
 });
-
-function scriptTagCount(html: string): number {
-  return (html.match(/<script\b/gi) ?? []).length;
-}
-
-function escapeAttribute(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 test('an invalid add from a filtered page keeps the active scope filter and the submitted values', async (t) => {
   const started = await runningBlocklistUiService(t).start();
@@ -656,7 +766,10 @@ test('an invalid add from a filtered page keeps the active scope filter and the 
     filter: scope,
   });
   assert.equal(result.status, 400);
-  assert.match(result.body, /<code>chat:channel:-1001111<\/code>\.<\/p>/);
+  assert.equal(
+    textOf(elementsWithClass(result.body, 'active-filter')[0] as HtmlElement),
+    `Showing entries for channel scope ${scope}.`,
+  );
   const links = filterLinks(result.body);
   assert.deepEqual(
     links.filter((link) => link.active).map((link) => link.label),
@@ -703,13 +816,54 @@ test('a valid add persists immediately, redirects 303 with a fixed added notice,
   });
   assert.equal(listed.status, 200);
   const html = await listed.text();
-  assert.match(html, /<p class="notice notice-added" role="status">The blocklist entry was added\.<\/p>/);
+  assertNotice(html, 'added', 'The blocklist entry was added.');
   const rows = listRows(html);
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.scope, 'chat:channel:-1001111');
   assert.equal(rows[0]?.authorIdentity, 'chat:520334623');
   assert.equal(rows[0]?.createdAt, '2026-01-01T00:00:00.000Z');
   assert.equal(html.includes(ADMIN_TOKEN), false);
+});
+
+test('repeated URL-encoded add and remove fields use the first submitted value in the running service', async (t) => {
+  const started = await runningBlocklistUiService(t).start();
+  const added = await postForm(
+    started,
+    '/admin/blocklist',
+    new URLSearchParams([
+      ['scope', 'chat:channel:-1001111'],
+      ['scope', 'chat:channel:-1002222'],
+      ['authorIdentity', 'chat:520334623'],
+      ['authorIdentity', 'chat:520334624'],
+    ]),
+  );
+  assert.equal(added.status, 303);
+  assert.equal(added.location, '/admin/blocklist?notice=added');
+  assert.deepEqual(
+    (await started.service.pipeline.blocklist.list()).map(
+      (entry) => `${entry.scope.extensionId}:${entry.scope.channelKey} ${entry.authorIdentity}`,
+    ),
+    ['chat:channel:-1001111 chat:520334623'],
+    'only the first repeated scope and author identity were stored',
+  );
+
+  const removed = await postForm(
+    started,
+    '/admin/blocklist/remove',
+    new URLSearchParams([
+      ['scope', 'chat:channel:-1001111'],
+      ['scope', 'chat:channel:-1002222'],
+      ['authorIdentity', 'chat:520334623'],
+      ['authorIdentity', 'chat:520334624'],
+    ]),
+  );
+  assert.equal(removed.status, 303);
+  assert.equal(removed.location, '/admin/blocklist?notice=removed');
+  assert.deepEqual(
+    await started.service.pipeline.blocklist.list(),
+    [],
+    'the first repeated scope and author identity selected the removed row',
+  );
 });
 
 test('adding an already-present entry is idempotent, shows the already-exists notice, and preserves the creation time', async (t) => {
@@ -738,8 +892,12 @@ test('adding an already-present entry is idempotent, shows the already-exists no
   });
   assert.equal(listed.status, 200);
   const html = await listed.text();
-  assert.match(html, /already exists/i);
-  assert.equal(html.includes('The blocklist entry was added.'), false);
+  assertNotice(
+    html,
+    'exists',
+    'That blocklist entry already exists; its creation time is unchanged.',
+  );
+  assert.equal(visibleBodyTextOf(html).includes('The blocklist entry was added.'), false);
   const rows = listRows(html);
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.createdAt, '2026-01-01T00:00:00.000Z', 'the original creation time survives');
@@ -823,8 +981,7 @@ test('the existing add and remove forms block the connected account own author i
   );
   const row = rows[0];
   assert.ok(row !== undefined);
-  assert.ok(row.html.includes(`<input type="hidden" name="scope" value="${scope}">`));
-  assert.ok(row.html.includes(`<input type="hidden" name="authorIdentity" value="${selfAuthor}">`));
+  assert.deepEqual(row.hidden, { scope, authorIdentity: selfAuthor });
 
   // Add the entry before the first poll, then observe a new self-authored item.
   started.extension.setItems([selfReply('self-reply-1')]);
@@ -893,8 +1050,10 @@ test('a row Remove form deletes exactly that entry and redirects 303 with a fixe
       row.scope === 'chat:channel:-1001111' && row.authorIdentity === 'chat:520334623',
   );
   assert.ok(target !== undefined);
-  const forms = [...target.html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/g)].map((match) => match[0]);
-  assert.equal(forms.length, 1);
+  assert.equal(
+    descendantElements(target.element).filter((element) => element.tagName === 'form').length,
+    1,
+  );
 
   const result = await postForm(started, '/admin/blocklist/remove', {
     scope: target.scope,
@@ -916,7 +1075,7 @@ test('a row Remove form deletes exactly that entry and redirects 303 with a fixe
   });
   assert.equal(listed.status, 200);
   const html = await listed.text();
-  assert.match(html, /<p class="notice notice-removed" role="status">The blocklist entry was removed\.<\/p>/);
+  assertNotice(html, 'removed', 'The blocklist entry was removed.');
   assert.deepEqual(
     listRows(html).map((row) => `${row.scope} ${row.authorIdentity}`),
     ['chat:channel:-1001111 chat:520334624', 'social:@alice@instance @bob@example.social'],
@@ -938,7 +1097,11 @@ test('removing an entry that is not present is harmless and answers 303 with an 
   });
   assert.equal(listed.status, 200);
   const html = await listed.text();
-  assert.match(html, /<p class="notice notice-absent" role="status">That blocklist entry was not present; nothing was removed\.<\/p>/);
+  assertNotice(
+    html,
+    'absent',
+    'That blocklist entry was not present; nothing was removed.',
+  );
   assert.deepEqual(
     listRows(html).map((row) => `${row.scope} ${row.authorIdentity}`),
     ['chat:channel:-1001111 chat:520334623'],
@@ -954,7 +1117,7 @@ test('an invalid Remove form post re-renders the Blocklist page with an HTML 400
   assert.equal(missing.status, 400);
   assert.match(missing.contentType, /^text\/html/);
   assert.match(errorText(missing.body), /scope/i);
-  assert.match(missing.body, /<h1>Account blocklist<\/h1>/);
+  assert.equal(textOf(elementsOfTag(missing.body, 'h1')[0] as HtmlElement), 'Account blocklist');
   assert.equal((await started.service.repository.listBlocklistEntries()).length, 1);
 });
 
@@ -965,25 +1128,37 @@ test('the Blocklist page offers no bulk clear or confirmation step and carries o
   const { html } = await page(started, '/admin/blocklist');
 
   assert.equal(scriptTagCount(html), 1, 'only the shared time-formatting script is present');
-  assert.match(html, /Intl\.DateTimeFormat/, 'the shared script formats times in the browser');
-  assert.equal(/<dialog\b|\bconfirm\s*\(|window\./i.test(html), false, 'no confirmation dialog');
-  const forms = [...html.matchAll(/<form\b([^>]*)>/g)].map((match) => match[1] ?? '');
+  const script = elementsOfTag(html, 'script')[0] as HtmlElement;
+  assert.match(textOf(script), /Intl\.DateTimeFormat/, 'the shared script formats times in the browser');
+  assert.equal(elementsOfTag(html, 'dialog').length, 0, 'no confirmation dialog');
+  assert.equal(/\bconfirm\s*\(|window\./i.test(textOf(script)), false, 'no confirmation script');
+  const forms = elementsOfTag(html, 'form');
   assert.equal(forms.length, 3, 'one add form and one remove form per row');
-  for (const attrs of forms) {
-    assert.match(attrs, /\bmethod="post"/);
-    assert.equal(/clear|bulk|confirm|remove-all/i.test(attrs), false);
+  for (const form of forms) {
+    assert.equal(attributeOf(form, 'method'), 'post');
+    assert.equal(
+      /clear|bulk|confirm|remove-all/i.test(
+        `${attributeOf(form, 'action') ?? ''} ${attributeOf(form, 'class') ?? ''}`,
+      ),
+      false,
+    );
   }
-  const buttons = [...html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)].map((match) =>
-    (match[1] ?? '').replace(/<[^>]*>/g, '').trim(),
-  );
+  const buttons = elementsOfTag(html, 'button').map((button) => textOf(button).trim());
   assert.deepEqual(buttons, ['Remove', 'Remove', 'Add entry']);
   assert.equal(
-    /clear scope|remove all|clear all|confirm/i.test(html.replace(/<[^>]*>/g, ' ')),
+    /clear scope|remove all|clear all|confirm/i.test(visibleBodyTextOf(html)),
     false,
     'no bulk or confirmation control is offered',
   );
-  assert.equal(/<input\b[^>]*\btype="(?:checkbox|radio|file)"/i.test(html), false);
-  assert.equal(/<select\b|<textarea\b/i.test(html), false);
+  assert.equal(
+    elementsOf(html).some(
+      (element) =>
+        element.tagName === 'input' &&
+        /^(?:checkbox|radio|file)$/i.test(attributeOf(element, 'type') ?? ''),
+    ),
+    false,
+  );
+  assert.equal(elementsOfTag(html, 'select').length + elementsOfTag(html, 'textarea').length, 0);
 });
 
 test('the Blocklist page and both form routes are guarded by the existing admin authentication', async (t) => {
@@ -993,8 +1168,12 @@ test('the Blocklist page and both form routes are guarded by the existing admin 
 
   const unauthenticatedPage = await fetch(`${started.base}/admin/blocklist`);
   assert.equal(unauthenticatedPage.status, 401);
-  assert.match(unauthenticatedPage.headers.get('content-type') ?? '', /^text\/plain/);
-  assert.equal(await unauthenticatedPage.text(), 'unauthorized');
+  assert.match(unauthenticatedPage.headers.get('content-type') ?? '', /^application\/json/);
+  assert.deepEqual(await unauthenticatedPage.json(), {
+    statusCode: 401,
+    error: 'Unauthorized',
+    message: 'unauthorized',
+  });
   const unauthenticatedFilter = await fetch(
     `${started.base}/admin/blocklist?scope=${encodeURIComponent('chat:channel:-1001111')}`,
   );
@@ -1069,24 +1248,36 @@ test('the Blocklist page and both form routes are guarded by the existing admin 
   assert.equal(cookieRemove.location, '/admin/blocklist?notice=removed');
 });
 
-test('unsupported methods on the form routes answer 405 with the allowed methods', async (t) => {
+test('unsupported methods on the form routes answer the standard Fastify 404 without Allow', async (t) => {
   const started = await runningBlocklistUiService(t).start();
-  const put = await fetch(`${started.base}/admin/blocklist`, {
-    method: 'PUT',
-    headers: { cookie: started.cookie },
-  });
-  assert.equal(put.status, 405);
-  assert.equal(put.headers.get('allow'), 'GET, HEAD, POST');
-  const getRemove = await fetch(`${started.base}/admin/blocklist/remove`, {
-    headers: { cookie: started.cookie },
-  });
-  assert.equal(getRemove.status, 405);
-  assert.equal(getRemove.headers.get('allow'), 'POST');
-  const putRemove = await fetch(`${started.base}/admin/blocklist/remove`, {
-    method: 'PUT',
-    headers: { cookie: started.cookie },
-  });
-  assert.equal(putRemove.status, 405);
+  const cases: readonly (readonly [method: string, path: string])[] = [
+    ['PUT', '/admin/blocklist'],
+    ['GET', '/admin/blocklist/remove'],
+    ['PUT', '/admin/blocklist/remove'],
+  ];
+  for (const [method, path] of cases) {
+    const response = await fetch(`${started.base}${path}`, {
+      method,
+      headers: { cookie: started.cookie },
+    });
+    assert.equal(response.status, 404, `${method} ${path}`);
+    assert.equal(response.headers.get('allow'), null, `${method} ${path} has no Allow header`);
+    const body = (await response.json()) as {
+      statusCode: number;
+      error: string;
+      message: string;
+    };
+    assert.equal(body.statusCode, 404);
+    assert.equal(body.error, 'Not Found');
+    assert.match(body.message, /not found/i);
+  }
+  // An unsupported method has no registered route, so no credential is consulted.
+  const unauthenticatedPut = await fetch(`${started.base}/admin/blocklist`, { method: 'PUT' });
+  assert.equal(unauthenticatedPut.status, 404);
+  assert.equal(
+    ((await unauthenticatedPut.json()) as { error: string }).error,
+    'Not Found',
+  );
 });
 
 test('HTML add and remove emit the existing structured lifecycle logs and no-op writes emit none', async (t) => {
@@ -1142,19 +1333,22 @@ test('HTML add and remove emit the existing structured lifecycle logs and no-op 
 });
 
 function assertTokenFree(html: string, context: string): void {
-  assert.match(html, /^<!doctype html><html lang="en">/i, `${context} is English HTML`);
+  assert.equal(attributeOf(elementsOfTag(html, 'html')[0] as HtmlElement, 'lang'), 'en', `${context} is English HTML`);
   assert.equal(scriptTagCount(html), 1, `${context} carries only the shared inline script`);
   assert.equal(html.includes(ADMIN_TOKEN), false, `${context} does not embed the token`);
-  for (const attribute of html.matchAll(/\b(?:href|action)\s*=\s*"([^"]*)"/gi)) {
-    const value = attribute[1] ?? '';
-    assert.equal(value.includes(ADMIN_TOKEN), false, `${context}: ${value}`);
-    let decoded = value;
-    try {
-      decoded = decodeURIComponent(value);
-    } catch {
-      // The raw check above already ran.
+  for (const element of elementsOf(html)) {
+    for (const name of ['href', 'action']) {
+      const value = attributeOf(element, name);
+      if (value === undefined) continue;
+      assert.equal(value.includes(ADMIN_TOKEN), false, `${context}: ${value}`);
+      let decoded = value;
+      try {
+        decoded = decodeURIComponent(value);
+      } catch {
+        // The raw check above already ran.
+      }
+      assert.equal(decoded.includes(ADMIN_TOKEN), false, `${context}: ${value}`);
     }
-    assert.equal(decoded.includes(ADMIN_TOKEN), false, `${context}: ${value}`);
   }
 }
 
@@ -1217,15 +1411,29 @@ test('a publicUrl subdirectory prefixes Blocklist links, form actions, and redir
 
   const empty = await page(started, '/luigi/admin/blocklist', { cookie });
   assert.equal(empty.status, 200);
+  const initialLinks = elementsOfTag(empty.html, 'a').map((element) =>
+    attributeOf(element, 'href'),
+  );
+  const initialActions = elementsOfTag(empty.html, 'form').map((element) =>
+    attributeOf(element, 'action'),
+  );
   for (const tab of ['', '/interactions', '/blocklist', '/mappings', '/own-sites']) {
     assert.ok(
-      empty.html.includes(`href="/luigi/admin${tab}"`),
+      initialLinks.includes(`/luigi/admin${tab}`),
       `the prefixed tab link /luigi/admin${tab} is rendered`,
     );
   }
-  assert.equal(empty.html.includes('href="/admin'), false, 'tab links keep the prefix');
-  assert.equal(empty.html.includes('action="/admin'), false, 'form actions keep the prefix');
-  assert.ok(empty.html.includes('action="/luigi/admin/blocklist"'));
+  assert.equal(
+    initialLinks.some((href) => href?.startsWith('/admin') === true),
+    false,
+    'tab links keep the prefix',
+  );
+  assert.equal(
+    initialActions.some((action) => action?.startsWith('/admin') === true),
+    false,
+    'form actions keep the prefix',
+  );
+  assert.ok(initialActions.includes('/luigi/admin/blocklist'));
 
   const added = await postForm(
     started,
@@ -1238,15 +1446,31 @@ test('a publicUrl subdirectory prefixes Blocklist links, form actions, and redir
 
   const listed = await page(started, '/luigi/admin/blocklist?notice=added', { cookie });
   assert.equal(listed.status, 200);
-  assert.match(listed.html, /The blocklist entry was added\./);
+  assertNotice(listed.html, 'added', 'The blocklist entry was added.');
   assert.ok(
-    listed.html.includes(
-      `href="/luigi/admin/blocklist?scope=${encodeURIComponent('chat:channel:-1001111')}"`,
+    filterLinks(listed.html).some(
+      (link) =>
+        link.href ===
+        `/luigi/admin/blocklist?scope=${encodeURIComponent('chat:channel:-1001111')}`,
     ),
     'filter links keep the prefix',
   );
-  assert.ok(listed.html.includes('action="/luigi/admin/blocklist/remove"'));
-  assert.equal(/href="\/admin|action="\/admin/.test(listed.html), false);
+  assert.ok(
+    elementsOfTag(listed.html, 'form').some(
+      (form) => attributeOf(form, 'action') === '/luigi/admin/blocklist/remove',
+    ),
+  );
+  for (const element of elementsOf(listed.html)) {
+    for (const name of ['href', 'action']) {
+      const value = attributeOf(element, name);
+      if (value === undefined) continue;
+      assert.equal(
+        value === '/admin' || value.startsWith('/admin/'),
+        false,
+        `${name} keeps the prefix: ${value}`,
+      );
+    }
+  }
   assert.equal(listed.html.includes(ADMIN_TOKEN), false);
 
   const removed = await postForm(
@@ -1258,7 +1482,7 @@ test('a publicUrl subdirectory prefixes Blocklist links, form actions, and redir
   assert.equal(removed.status, 303);
   assert.equal(removed.location, '/luigi/admin/blocklist?notice=removed');
   const after = await page(started, '/luigi/admin/blocklist?notice=removed', { cookie });
-  assert.match(after.html, /The blocklist entry was removed\./);
+  assertNotice(after.html, 'removed', 'The blocklist entry was removed.');
   assert.deepEqual(listRows(after.html), []);
 
   assert.equal((await fetch(`${started.base}/admin/blocklist`)).status, 404, 'no unprefixed alias');
