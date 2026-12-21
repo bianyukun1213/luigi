@@ -12,6 +12,7 @@ import {
   loadServiceSettings,
 } from './config/configuration.ts';
 import { ENCRYPTION_KEY_ENV } from './core/credential-cipher.ts';
+import { parseChannelScope } from './core/blocklist.ts';
 import { errorMessage } from './core/errors.ts';
 import { formatLogLine } from './core/log-line.ts';
 import type { Logger } from './core/logger.ts';
@@ -556,23 +557,33 @@ async function runBlocklist(
     const context = adminContext(configPath, stdout, dependencies);
     await requireService(context);
     if (subcommand === 'add') {
-      const added = (await context.client.request('POST', '/api/blocklist', {
+      const added = (await context.client.request('POST', '/api/blocklist-entries', {
         scope,
         authorIdentity,
-      })) as { entry?: AdminBlocklistEntry };
+      })) as Partial<AdminBlocklistEntry> | undefined;
       // The service trims the author identity and derives the canonical scope;
       // confirm with what was actually stored.
-      const storedScope = added.entry?.scope ?? scope;
-      const storedIdentity = added.entry?.authorIdentity ?? authorIdentity;
+      const storedScope = added?.scope ?? scope;
+      const storedIdentity = added?.authorIdentity ?? authorIdentity.trim();
       stdout(`added blocklist entry ${storedScope} ${storedIdentity}\n`);
       return 0;
     }
-    const query = new URLSearchParams({ scope, authorIdentity }).toString();
-    const removed = (await context.client.request('DELETE', `/api/blocklist?${query}`)) as {
-      removed?: unknown;
-    };
+    const parsedScope = parseChannelScope(scope);
+    const entryPath =
+      `/api/blocklist-entries/${encodeURIComponent(parsedScope.extensionId)}/` +
+      `${encodeURIComponent(parsedScope.channelKey)}/${encodeURIComponent(authorIdentity)}`;
+    let removed = true;
+    try {
+      await context.client.request('DELETE', entryPath);
+    } catch (error) {
+      if (error instanceof AdminHttpError && error.status === 404) {
+        removed = false;
+      } else {
+        throw error;
+      }
+    }
     const shownIdentity = authorIdentity.trim();
-    if (removed.removed === true) {
+    if (removed) {
       stdout(`removed blocklist entry ${scope} ${shownIdentity}\n`);
     } else {
       stdout(`no blocklist entry for ${scope} ${shownIdentity}\n`);
@@ -588,10 +599,10 @@ async function runBlocklist(
     const context = adminContext(configPath, stdout, dependencies);
     await requireService(context);
     const query = scope === undefined ? '' : `?${new URLSearchParams({ scope }).toString()}`;
-    const listed = (await context.client.request('GET', `/api/blocklist${query}`)) as {
-      entries?: AdminBlocklistEntry[];
+    const listed = (await context.client.request('GET', `/api/blocklist-entries${query}`)) as {
+      items?: AdminBlocklistEntry[];
     };
-    const entries = Array.isArray(listed.entries) ? listed.entries : [];
+    const entries = Array.isArray(listed?.items) ? listed.items : [];
     if (entries.length === 0) {
       stdout(
         scope === undefined

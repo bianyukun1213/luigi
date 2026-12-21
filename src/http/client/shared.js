@@ -67,9 +67,9 @@ function isRecord(value) {
  * @param {typeof globalThis.fetch} fetchImpl
  * @param {string} url
  * @param {AdminRequestOptions} [options]
- * @returns {Promise<unknown>}
+ * @returns {Promise<{ status: number, payload: unknown }>}
  */
-export async function fetchAdminJson(fetchImpl, url, options = {}) {
+export async function fetchAdminJsonWithStatus(fetchImpl, url, options = {}) {
   /** @type {Record<string, string>} */
   const headers = { accept: 'application/json', ...(options.headers ?? {}) };
   /** @type {RequestInit} */
@@ -106,7 +106,19 @@ export async function fetchAdminJson(fetchImpl, url, options = {}) {
         : `HTTP ${response.status}`;
     throw new AdminApiError(response.status, message, payload);
   }
-  return payload;
+  return { status: response.status, payload };
+}
+
+/**
+ * Fetch and decode one Admin JSON API resource. Browser authentication is the
+ * existing same-origin cookie; this helper never reads or attaches a token.
+ * @param {typeof globalThis.fetch} fetchImpl
+ * @param {string} url
+ * @param {AdminRequestOptions} [options]
+ * @returns {Promise<unknown>}
+ */
+export async function fetchAdminJson(fetchImpl, url, options = {}) {
+  return (await fetchAdminJsonWithStatus(fetchImpl, url, options)).payload;
 }
 
 /**

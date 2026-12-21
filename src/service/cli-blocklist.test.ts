@@ -480,18 +480,17 @@ test('blocklist CLI commands follow the configured admin base path', async (t) =
   assert.equal(listed.stdout, 'chat:channel:-1001111 chat:520334623\n');
 
   // The entry lives behind the prefixed admin root; the unprefixed path has no alias.
-  const prefixed = await fetch(`${base}/luigi/admin/api/blocklist`, {
+  const prefixed = await fetch(`${base}/luigi/admin/api/blocklist-entries`, {
     headers: authHeaders(),
   });
   assert.equal(prefixed.status, 200);
   const body = (await prefixed.json()) as {
-    count: number;
-    entries: { scope: string; authorIdentity: string }[];
+    items: { scope: string; authorIdentity: string }[];
   };
-  assert.equal(body.count, 1);
-  assert.equal(body.entries[0]?.scope, 'chat:channel:-1001111');
-  assert.equal(body.entries[0]?.authorIdentity, 'chat:520334623');
-  const unprefixed = await fetch(`${base}/admin/api/blocklist`, {
+  assert.equal(body.items.length, 1);
+  assert.equal(body.items[0]?.scope, 'chat:channel:-1001111');
+  assert.equal(body.items[0]?.authorIdentity, 'chat:520334623');
+  const unprefixed = await fetch(`${base}/admin/api/blocklist-entries`, {
     headers: authHeaders(),
   });
   assert.equal(unprefixed.status, 404);
@@ -609,5 +608,135 @@ test('blocklist add, list and remove accept a supporting extension wildcard whil
     ),
     [`chat:channel:-1001111 ${author}`],
     'rejected CLI wildcard input stored nothing',
+  );
+});
+
+test('blocklist CLI commands call the RESTful resources, encode composite keys and map DELETE 404 to the no-entry result', async (t) => {
+  const scratch = runningService(t, { prefix: 'luigi-cli-blocklist-rest-' });
+  const directory = scratch.directory;
+  const port = await closedLoopbackPort();
+  const configPath = join(directory, 'luigi.config.json');
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      ownSites: ['own.example'],
+      publicUrl: 'https://public.example',
+      dataDir: scratch.dataDirectory,
+      listen: `127.0.0.1:${port}`,
+      extensions: REQUIRED_EXTENSIONS,
+    }),
+    'utf8',
+  );
+
+  const requests: { readonly method: string; readonly url: string; readonly body: unknown }[] = [];
+  let deleteCount = 0;
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const method = init?.method ?? 'GET';
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) as unknown : undefined;
+    requests.push({ method, url, body });
+    const json = (status: number, payload: unknown) =>
+      new Response(JSON.stringify(payload), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+    const adminRoot = 'http://127.0.0.1:' + String(port) + '/admin';
+    if (method === 'GET' && url === `${adminRoot}/api/health`) {
+      return json(200, { status: 'ok' });
+    }
+    if (method === 'POST' && url === `${adminRoot}/api/blocklist-entries`) {
+      const payload = body as { scope: string; authorIdentity: string };
+      const colon = payload.scope.indexOf(':');
+      return json(201, {
+        scope: payload.scope,
+        extensionId: payload.scope.slice(0, colon),
+        channelKey: payload.scope.slice(colon + 1),
+        authorIdentity: payload.authorIdentity.trim(),
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+    }
+    if (method === 'GET' && url.startsWith(`${adminRoot}/api/blocklist-entries`)) {
+      return json(200, {
+        items: [
+          {
+            scope: 'chat:channel:-1001111',
+            extensionId: 'chat',
+            channelKey: 'channel:-1001111',
+            authorIdentity: 'chat:520334623',
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+    }
+    if (method === 'DELETE' && url.startsWith(`${adminRoot}/api/blocklist-entries/`)) {
+      deleteCount += 1;
+      if (deleteCount === 1) return new Response(null, { status: 204 });
+      return json(404, {
+        statusCode: 404,
+        error: 'Not Found',
+        message: 'no blocklist entry',
+      });
+    }
+    return json(404, { statusCode: 404, error: 'Not Found', message: 'not found' });
+  }) as typeof globalThis.fetch;
+
+  const run = async (argv: readonly string[]) => {
+    let stdout = '';
+    let stderr = '';
+    const code = await runCli([...argv, '--config', configPath], {
+      cwd: directory,
+      env: adminEnvironment('management-secret'),
+      fetch: fetchImpl,
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: (text) => {
+        stderr += text;
+      },
+    });
+    return { code, stdout, stderr };
+  };
+
+  const added = await run([
+    'blocklist',
+    'add',
+    'chat:channel/a b',
+    `  author/x?y  `,
+  ]);
+  assert.equal(added.code, 0, added.stderr);
+  assert.equal(added.stdout, 'added blocklist entry chat:channel/a b author/x?y\n');
+  assert.deepEqual(
+    requests.find((request) => request.method === 'POST'),
+    {
+      method: 'POST',
+      url: `http://127.0.0.1:${port}/admin/api/blocklist-entries`,
+      body: { scope: 'chat:channel/a b', authorIdentity: '  author/x?y  ' },
+    },
+  );
+
+  const listed = await run(['blocklist', 'list', 'chat:channel:-1001111']);
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.equal(listed.stdout, 'chat:channel:-1001111 chat:520334623\n');
+  assert.equal(
+    requests.filter((request) => request.method === 'GET').at(-1)?.url,
+    `http://127.0.0.1:${port}/admin/api/blocklist-entries?scope=chat%3Achannel%3A-1001111`,
+  );
+
+  const removedSpecial = await run(['blocklist', 'remove', 'chat:channel/a b', 'author/x?y']);
+  assert.equal(removedSpecial.code, 0, removedSpecial.stderr);
+  assert.equal(removedSpecial.stdout, 'removed blocklist entry chat:channel/a b author/x?y\n');
+  assert.equal(
+    requests.find((request) => request.method === 'DELETE')?.url,
+    `http://127.0.0.1:${port}/admin/api/blocklist-entries/chat/channel%2Fa%20b/author%2Fx%3Fy`,
+    'each composite-key path segment is URL-encoded',
+  );
+
+  const absent = await run(['blocklist', 'remove', 'chat:channel:-1001111', 'chat:520334623']);
+  assert.equal(absent.code, 0, absent.stderr);
+  assert.equal(absent.stderr, '');
+  assert.equal(
+    absent.stdout,
+    'no blocklist entry for chat:channel:-1001111 chat:520334623\n',
+    'DELETE 404 maps to the existing no-entry output',
   );
 });

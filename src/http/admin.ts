@@ -8,7 +8,7 @@ import type {
   BlocklistEntry,
   BlocklistEntryInput,
 } from '../core/blocklist.ts';
-import { BlocklistValidationError, formatChannelScope } from '../core/blocklist.ts';
+import { BlocklistValidationError } from '../core/blocklist.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import { adminRootPath } from '../core/opaque-id.ts';
@@ -30,7 +30,6 @@ import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
 import type { TaskDescriptor, TaskView } from '../scheduling/task-registry.ts';
 import { TaskRegistry, taskViews } from '../scheduling/task-registry.ts';
 import type { AdminAccountView } from './admin/views/accounts.ts';
-import type { BlocklistViewState } from './admin/views/blocklist.ts';
 import { adminAuthorRefreshResponse, adminAuthorView } from './admin/authors.ts';
 import type {
   AdminAuthorRefreshResponse,
@@ -39,7 +38,6 @@ import type {
 import { AdminAuthenticator } from './admin/auth.ts';
 import { AdminHttpError, AmbiguousAuthorReferenceError } from './admin/errors.ts';
 import type {
-  AdminBlocklistPageView,
   AdminExtensionView,
   AdminOAuthCallbackOutcome,
   AdminOAuthCallbackQuery,
@@ -440,48 +438,6 @@ export class AdminSurface {
   /** Remove one entry through the shared blocklist service; whether a row was removed. */
   async removeBlocklistEntry(input: BlocklistEntryInput): Promise<boolean> {
     return await this.#pipeline.blocklist.remove(input);
-  }
-
-  /**
-   * Resolve one Blocklist page render. The page lists every stored entry and
-   * distinct stored scope as filter choices; a valid scope filter narrows the
-   * rows, while an invalid filter is a page error with status 400 and the full
-   * unfiltered list. An add that failed validation keeps its submitted values
-   * and the active filter it was posted from.
-   */
-  async blocklistPage(
-    state: BlocklistViewState,
-    status = 200,
-  ): Promise<AdminBlocklistPageView> {
-    const allEntries = await this.#pipeline.blocklist.list();
-    const scopes = [...new Set(allEntries.map((entry) => formatChannelScope(entry.scope)))];
-    let entries = allEntries;
-    let filter = state.filter;
-    let error = state.error;
-    let finalStatus = status;
-    if (state.filter !== undefined) {
-      try {
-        entries = await this.#pipeline.blocklist.list(state.filter);
-      } catch (failure) {
-        if (!(failure instanceof BlocklistValidationError)) throw failure;
-        entries = allEntries;
-        filter = undefined;
-        if (error === undefined) {
-          finalStatus = 400;
-          error = failure.message;
-        }
-      }
-    }
-    const viewState: BlocklistViewState = {
-      ...(filter === undefined ? {} : { filter }),
-      ...(state.notice === undefined ? {} : { notice: state.notice }),
-      ...(error === undefined ? {} : { error }),
-      ...(state.submittedScope === undefined ? {} : { submittedScope: state.submittedScope }),
-      ...(state.submittedAuthorIdentity === undefined
-        ? {}
-        : { submittedAuthorIdentity: state.submittedAuthorIdentity }),
-    };
-    return { status: finalStatus, entries, scopes, state: viewState };
   }
 
   /** Every stored syndication mapping, as the mappings page and list API expose it. */

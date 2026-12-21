@@ -37,6 +37,7 @@ export class FakeElementNode {
   readonly tagName: string;
   readonly attributes = new Map<string, string>();
   readonly childNodes: FakeNode[] = [];
+  readonly listeners = new Map<string, ((event: { type: string; preventDefault(): void }) => void)[]>();
   parentNode: FakeElementNode | null = null;
 
   constructor(tagName: string) {
@@ -53,6 +54,23 @@ export class FakeElementNode {
 
   set className(value: string) {
     this.setAttribute('class', value);
+  }
+
+  get value(): string {
+    return this.getAttribute('value') ?? '';
+  }
+
+  set value(value: string) {
+    this.setAttribute('value', String(value));
+  }
+
+  get disabled(): boolean {
+    return this.getAttribute('disabled') !== null;
+  }
+
+  set disabled(value: boolean) {
+    if (value) this.setAttribute('disabled', '');
+    else this.removeAttribute('disabled');
   }
 
   get textContent(): string {
@@ -94,6 +112,27 @@ export class FakeElementNode {
 
   getAttribute(name: string): string | null {
     return this.attributes.get(name.toLowerCase()) ?? null;
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name.toLowerCase());
+  }
+
+  addEventListener(
+    type: string,
+    listener: (event: { type: string; preventDefault(): void }) => void,
+  ): void {
+    const listeners = this.listeners.get(type) ?? [];
+    listeners.push(listener);
+    this.listeners.set(type, listeners);
+  }
+
+  dispatchEvent(event: { type: string; preventDefault?: () => void }): void {
+    const payload = {
+      type: event.type,
+      preventDefault: event.preventDefault ?? (() => {}),
+    };
+    for (const listener of this.listeners.get(event.type) ?? []) listener(payload);
   }
 
   closest(selector: string): FakeElementNode | null {

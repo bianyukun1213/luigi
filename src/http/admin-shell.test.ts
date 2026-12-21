@@ -9,7 +9,7 @@ import type { AdminAccountView } from './admin-views.ts';
 import type { AdminExtensionView } from './admin/surface.ts';
 import {
   renderAccountsPage,
-  renderBlocklistPage,
+  renderBlocklistShell,
   renderOAuthResultPage,
   renderOwnSitesShell,
 } from './admin-views.ts';
@@ -114,7 +114,12 @@ test('the shared shell renders its document, navigation, inline style and inline
     readonly module?: string;
   }[] = [
     { html: renderAccountsPage([ACCOUNT], '/luigi/admin'), title: 'Accounts', tab: 'Accounts' },
-    { html: renderBlocklistPage([], [], {}, '/luigi/admin'), title: 'Blocklist', tab: 'Blocklist' },
+    {
+      html: renderBlocklistShell('/luigi/admin'),
+      title: 'Blocklist',
+      tab: 'Blocklist',
+      module: '/luigi/admin/client/blocklist.js',
+    },
     {
       html: renderOwnSitesShell('/luigi/admin'),
       title: 'Own sites',

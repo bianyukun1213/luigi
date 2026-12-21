@@ -11,11 +11,7 @@ export type { AccountsPageOptions } from './admin/views/accounts.ts';
 export { renderOAuthResultPage } from './admin/views/oauth-result.ts';
 export { renderMappingsPage } from './admin/views/mappings.ts';
 export { renderOwnSitesShell } from './admin/views/own-sites-shell.ts';
-export {
-  BLOCKLIST_NOTICE_TEXT,
-  renderBlocklistPage,
-} from './admin/views/blocklist.ts';
-export type { BlocklistNotice, BlocklistViewState } from './admin/views/blocklist.ts';
+export { renderBlocklistShell } from './admin/views/blocklist.ts';
 export {
   GONE_EXPLANATION,
   NO_TARGETS_EXPLANATION,
