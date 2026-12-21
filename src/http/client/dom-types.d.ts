@@ -13,11 +13,13 @@ interface AdminDomNode {
 interface AdminDomEvent {
   readonly type: string;
   readonly target: AdminDomElement | null;
+  preventDefault(): void;
 }
 
 interface AdminDomElement extends AdminDomNode {
   className: string;
   disabled: boolean;
+  checked?: boolean;
   value: string;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;

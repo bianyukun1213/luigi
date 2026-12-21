@@ -26,9 +26,10 @@ import type { TaskJson } from '../scheduling/task-registry.ts';
 import type { TargetRecord } from '../repository/interface.ts';
 
 /**
- * Ticket 02: the Tasks tab and `GET <admin root>/api/tasks`, through the
- * running service on a loopback listener. Time is a fake clock and every wait
- * is recorded by hand, so runtime state and due times are deterministic.
+ * Ticket 48: the RESTful task resources, the removed HTML form routes and the
+ * Tasks shell, through the running service on a loopback listener. Time is a
+ * fake clock and every wait is recorded by hand, so runtime state and due
+ * times are deterministic.
  */
 
 const START = '2030-01-01T00:00:00.000Z';
@@ -39,6 +40,7 @@ const TASK_KEYS = [
   'id',
   'label',
   'enabled',
+  'forceSupported',
   'kind',
   'intervalMs',
   'running',
@@ -50,6 +52,7 @@ const TASK_KEYS = [
   'lastFinishedAt',
   'lastSummary',
   'lastError',
+  'disabledReason',
 ];
 
 const LABELS: Record<string, string> = {
@@ -98,7 +101,7 @@ async function waitFor(
 }
 
 interface TasksBody {
-  readonly tasks: readonly TaskJson[];
+  readonly items: readonly TaskJson[];
 }
 
 interface StandardErrorBody {
@@ -119,7 +122,7 @@ async function getTasks(base: string): Promise<readonly TaskJson[]> {
   const text = await response.text();
   assert.equal(response.status, 200, `GET /admin/api/tasks answered ${response.status}: ${text}`);
   const body = JSON.parse(text) as TasksBody;
-  return body.tasks;
+  return body.items;
 }
 
 async function taskOf(base: string, id: string): Promise<TaskJson> {
@@ -127,23 +130,6 @@ async function taskOf(base: string, id: string): Promise<TaskJson> {
   const task = tasks.find((entry) => entry.id === id);
   assert.ok(task !== undefined, `task ${id} is listed`);
   return task;
-}
-
-function taskRows(html: string): Map<string, string> {
-  const table = /<table class="tasks">([\s\S]*?)<\/table>/.exec(html)?.[1] ?? '';
-  const rows = new Map<string, string>();
-  for (const match of table.matchAll(
-    /<tr class="task" data-task-id="([^"]+)">([\s\S]*?)<\/tr>/g,
-  )) {
-    rows.set(match[1] ?? '', match[2] ?? '');
-  }
-  return rows;
-}
-
-function cell(rowHtml: string, name: string): string {
-  const match = new RegExp(`<td class="${name}">([\\s\\S]*?)</td>`).exec(rowHtml);
-  assert.ok(match !== null, `the ${name} cell is rendered`);
-  return match[1] ?? '';
 }
 
 function plainText(html: string): string {
@@ -203,14 +189,19 @@ test('GET /admin/api/tasks returns the five-task contract with the existing auth
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
   const body = JSON.parse(raw) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(body), ['tasks']);
-  const tasks = body['tasks'] as TaskJson[];
+  assert.deepEqual(Object.keys(body), ['items']);
+  const tasks = body['items'] as TaskJson[];
   assert.deepEqual(tasks.map((task) => task.id), TASK_IDS);
 
   for (const task of tasks) {
     assert.deepEqual(Object.keys(task), TASK_KEYS, `${task.id} has exactly the agreed fields`);
     assert.equal(task.label, LABELS[task.id]);
     assert.equal(typeof task.enabled, 'boolean');
+    assert.equal(typeof task.forceSupported, 'boolean');
+    assert.ok(
+      task.disabledReason === null || typeof task.disabledReason === 'string',
+      `${task.id}.disabledReason is a string or null`,
+    );
     assert.ok(task.kind === 'due-driven' || task.kind === 'fixed');
     assert.equal(typeof task.intervalMs, 'number');
     for (const flag of ['running', 'pendingWake', 'pendingForce'] as const) {
@@ -286,6 +277,12 @@ test('GET /admin/api/tasks returns the five-task contract with the existing auth
   assert.equal(avatars.lastFinishedAt, null);
   assert.equal(avatars.lastSummary, null);
   assert.equal(avatars.lastError, null);
+  assert.equal(avatars.forceSupported, false);
+  assert.match(avatars.disabledReason ?? '', /Avatar storage is not configured/i);
+  for (const task of [poll, delivery, discovery, authorRefresh]) {
+    assert.equal(task.forceSupported, true, `${task.id} supports force`);
+    assert.equal(task.disabledReason, null, `${task.id} has no disabled reason`);
+  }
 
   // HEAD carries the same headers and no body.
   const head = await fetch(`${base}/admin/api/tasks`, {
@@ -300,7 +297,7 @@ test('GET /admin/api/tasks returns the five-task contract with the existing auth
   const cookie = await enterAdmin(base);
   const withCookie = await fetch(`${base}/admin/api/tasks`, { headers: { cookie } });
   assert.equal(withCookie.status, 200);
-  assert.equal(((await withCookie.json()) as TasksBody).tasks.length, 5);
+  assert.equal(((await withCookie.json()) as TasksBody).items.length, 5);
 
   const anonymous = await fetch(`${base}/admin/api/tasks`);
   assert.equal(anonymous.status, 401);
@@ -335,7 +332,83 @@ test('GET /admin/api/tasks returns the five-task contract with the existing auth
   }
 });
 
-test('the Tasks tab lists all five tasks, marks itself active between Mappings and Own sites, and shows placeholders and ISO time elements', async (t) => {
+test('GET /admin/api/tasks/{taskId} returns one task resource with forceSupported and disabledReason, or the standard 404/401 envelopes', async (t) => {
+  const running = runningTasks(t);
+  const waits = recordingWait();
+  const { base } = await running.start({ service: { waitUntil: waits.waitUntil } });
+  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
+
+  const listed = await getTasks(base);
+  for (const task of listed) {
+    const response = await fetch(`${base}/admin/api/tasks/${task.id}`, {
+      headers: authHeaders(),
+    });
+    const text = await response.text();
+    assert.equal(response.status, 200, `${task.id}: ${text}`);
+    assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+    const item = JSON.parse(text) as TaskJson;
+    assert.deepEqual(Object.keys(item), TASK_KEYS);
+    assert.deepEqual(item, task, `${task.id}: the item equals its collection entry`);
+    assert.equal(typeof item.forceSupported, 'boolean');
+    assert.ok(item.disabledReason === null || typeof item.disabledReason === 'string');
+  }
+
+  const avatars = (await (await fetch(`${base}/admin/api/tasks/avatars`, {
+    headers: authHeaders(),
+  })).json()) as TaskJson;
+  assert.equal(avatars.enabled, false);
+  assert.equal(avatars.forceSupported, false);
+  assert.match(avatars.disabledReason ?? '', /Avatar storage is not configured/i);
+  const poll = (await (await fetch(`${base}/admin/api/tasks/poll`, {
+    headers: authHeaders(),
+  })).json()) as TaskJson;
+  assert.equal(poll.forceSupported, true);
+  assert.equal(poll.disabledReason, null);
+
+  const head = await fetch(`${base}/admin/api/tasks/poll`, {
+    method: 'HEAD',
+    headers: authHeaders(),
+  });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
+
+  const unknown = await fetch(`${base}/admin/api/tasks/no-such-task`, {
+    headers: authHeaders(),
+  });
+  assert.equal(unknown.status, 404);
+  const unknownBody = await standardError(unknown);
+  assert.equal(unknownBody.statusCode, 404);
+  assert.equal(unknownBody.error, 'Not Found');
+  assert.ok(unknownBody.message.includes('no-such-task'));
+
+  for (const headers of [{}, { authorization: 'Bearer wrong' }]) {
+    const anonymous = await fetch(`${base}/admin/api/tasks/poll`, { headers });
+    assert.equal(anonymous.status, 401);
+    assert.deepEqual(await standardError(anonymous), {
+      statusCode: 401,
+      error: 'Unauthorized',
+      message: 'unauthorized',
+    });
+  }
+
+  const malformed = await fetch(`${base}/admin/api/tasks/%E0%A4%A`, {
+    headers: authHeaders(),
+  });
+  assert.equal(malformed.status, 400, 'a malformed path segment decodes safely');
+  assert.equal((await standardError(malformed)).statusCode, 400);
+
+  for (const method of ['POST', 'PUT', 'DELETE']) {
+    const rejected = await fetch(`${base}/admin/api/tasks/poll`, {
+      method,
+      headers: authHeaders(),
+    });
+    assert.equal(rejected.status, 404, `${method} misses the item route`);
+    assert.equal(rejected.headers.get('allow'), null);
+    assert.equal((await standardError(rejected)).statusCode, 404);
+  }
+});
+
+test('the Tasks tab marks itself active between Mappings and Own sites and returns a data-free Eta shell with the native module', async (t) => {
   const running = runningTasks(t);
   const waits = recordingWait();
   const { base } = await running.start({ service: { waitUntil: waits.waitUntil } });
@@ -348,8 +421,16 @@ test('the Tasks tab lists all five tasks, marks itself active between Mappings a
 
   assert.equal(elementsOfTag(html, 'html')[0]?.attrs.find((attr) => attr.name === 'lang')?.value, 'en');
   assert.equal(titleOf(html), 'luigi admin — Scheduled tasks');
-  assert.equal((html.match(/<script\b/gi) ?? []).length, 1, 'the Tasks page carries only the shared time-formatting script');
+  const scripts = elementsOfTag(html, 'script');
+  assert.equal(scripts.length, 2, 'the shell carries the shared inline script and one module entry');
+  const moduleScript = scripts.find((script) => script.attrs.some((attr) => attr.name === 'src'));
+  assert.ok(moduleScript !== undefined, 'the Tasks shell loads its native ES module');
+  assert.equal(moduleScript.attrs.find((attr) => attr.name === 'type')?.value, 'module');
+  assert.equal(moduleScript.attrs.find((attr) => attr.name === 'src')?.value, '/admin/client/tasks.js');
   assert.equal(html.includes(ADMIN_TOKEN), false, 'the token never appears in the markup');
+  assert.ok(html.includes('data-tasks-root'), 'the shell carries the client mount');
+  assert.equal(/<form\b|<input\b|<button\b|<textarea\b|<select\b/i.test(html), false);
+  assert.equal(html.includes('class="tasks"'), false, 'no task rows are server-rendered');
 
   const links = taskLinks(html);
   assert.deepEqual(
@@ -370,61 +451,10 @@ test('the Tasks tab lists all five tasks, marks itself active between Mappings a
   );
   assert.equal(links.find((link) => link.label === 'Tasks')?.current, true);
   assert.equal(links.filter((link) => link.current).length, 1);
-
-  const rows = taskRows(html);
-  assert.deepEqual([...rows.keys()], TASK_IDS);
-  const tasks = await getTasks(base);
-  const byId = new Map(tasks.map((task) => [task.id, task]));
-  for (const id of TASK_IDS) {
-    const row = rows.get(id) ?? '';
-    assert.ok(plainText(cell(row, 'task-name')).includes(LABELS[id] ?? ''), `${id}: readable label`);
-    assert.ok(cell(row, 'task-name').includes(`>${id}<`), `${id}: stable id`);
-  }
-
-  for (const id of ['poll', 'delivery', 'discovery', 'author-refresh'] as const) {
-    const row = rows.get(id) ?? '';
-    const task = byId.get(id);
-    assert.ok(task !== undefined);
-    assert.match(cell(row, 'task-enabled'), />enabled</, `${id} is shown enabled`);
-    assert.match(plainText(cell(row, 'task-state')), /\bidle\b/, `${id} is idle`);
-    const nextCheck = cell(row, 'next-check');
-    assert.equal(
-      nextCheck,
-      `<time datetime="${task.nextCheckAt}">${task.nextCheckAt}</time>`,
-      `${id}: next check is an ISO time element`,
-    );
-    assert.match(cell(row, 'last-started'), /^<time datetime="[^"]+">[^<]+<\/time>$/);
-    assert.match(cell(row, 'last-finished'), /^<time datetime="[^"]+">[^<]+<\/time>$/);
-    assert.ok(
-      plainText(cell(row, 'last-summary')).length > 0 &&
-        !cell(row, 'last-summary').includes('class="never"'),
-      `${id}: last result summary is shown`,
-    );
-    assert.match(cell(row, 'last-error'), /class="never"/, `${id}: absent error uses a placeholder`);
-  }
-
-  // Delivery and discovery have no persisted business due time; poll has none yet either.
-  for (const id of ['poll', 'delivery', 'discovery']) {
-    const row = rows.get(id) ?? '';
-    assert.match(cell(row, 'next-due'), /class="never"/, `${id}: absent due time uses a placeholder`);
-    assert.ok(plainText(cell(row, 'next-due')).length > 0);
-  }
-
-  const avatarsRow = rows.get('avatars') ?? '';
-  assert.match(cell(avatarsRow, 'task-enabled'), />disabled</);
-  assert.match(plainText(avatarsRow), /Avatar storage is not configured/i);
-  assert.match(plainText(cell(avatarsRow, 'task-state')), /\bidle\b/);
-  assert.match(cell(avatarsRow, 'next-check'), /class="never"/);
-  assert.match(cell(avatarsRow, 'next-due'), /class="never"/);
-  assert.match(cell(avatarsRow, 'last-started'), /class="never"/);
-  assert.match(cell(avatarsRow, 'last-finished'), /class="never"/);
-  assert.match(cell(avatarsRow, 'last-summary'), /class="never"/);
-  assert.match(cell(avatarsRow, 'last-error'), /class="never"/);
-
   assert.equal(refreshContentOf(html), undefined, 'an all-idle page does not refresh itself');
 });
 
-test('running and pending-wake states show up in the API and page, and meta refresh exists only while work is in flight', async (t) => {
+test('running and pending-wake states show up through the task resources while the shell never asks the page to reload', async (t) => {
   const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
@@ -468,9 +498,9 @@ test('running and pending-wake states show up in the API and page, and meta refr
   assert.equal(poll.pendingForce, false);
   assert.equal(poll.nextCheckAt, null, 'no timer target while a pass is running');
 
-  let html = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
-  assert.ok(html.includes('http-equiv="refresh"'), 'a running task makes the page refresh itself');
-  assert.match(plainText(cell(taskRows(html).get('poll') ?? '', 'task-state')), /\brunning\b/);
+  const shell = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
+  assert.equal(refreshContentOf(shell), undefined, 'the shell never emits a meta refresh; the client polls');
+  assert.match(shell, /<script type="module" src="\/admin\/client\/tasks\.js"><\/script>/);
 
   // A forced trigger during the in-flight pass queues exactly one more forced pass.
   const queuedResponse = await runTaskWithBody(base, 'poll', '{"force":true}');
@@ -488,13 +518,6 @@ test('running and pending-wake states show up in the API and page, and meta refr
   );
   poll = await taskOf(base, 'poll');
   assert.equal(poll.nextCheckAt, null);
-
-  html = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
-  assert.ok(html.includes('http-equiv="refresh"'), 'a pending wake keeps the refresh on');
-  const queuedState = plainText(cell(taskRows(html).get('poll') ?? '', 'task-state'));
-  assert.match(queuedState, /\brunning\b/);
-  assert.match(queuedState, /\bqueued\b/, 'the page shows the queued extra pass beside the running pass');
-  assert.match(queuedState, /forced/, 'the page shows the queued pass is forced, as the API reports');
 
   gate.resolve();
   await waitFor(
@@ -530,18 +553,8 @@ test('running and pending-wake states show up in the API and page, and meta refr
     'the wait for the reported next check is live',
   );
 
-  html = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
-  assert.equal(html.includes('http-equiv="refresh"'), false, 'no refresh once every task is idle');
-  const pollRow = taskRows(html).get('poll') ?? '';
-  assert.match(plainText(cell(pollRow, 'task-state')), /\bidle\b/);
-  assert.equal(
-    cell(pollRow, 'next-check'),
-    `<time datetime="${poll.nextCheckAt}">${poll.nextCheckAt}</time>`,
-  );
-  assert.ok(
-    plainText(cell(pollRow, 'last-summary')).includes('1 polled, 1 quiet'),
-    'the page shows the summary of the forced pass that actually ran',
-  );
+  assert.equal(poll.running, false);
+  assert.equal(poll.pendingWake, false);
 });
 
 test('poll nextDueAt is the earliest nextPollAt among enabled credential-valid accounts and nextCheckAt caps it at the idle ceiling', async (t) => {
@@ -832,7 +845,7 @@ async function runTask(
   id: string,
   headers: Record<string, string> = authHeaders(),
 ): Promise<Response> {
-  return fetch(`${base}/admin/api/tasks/${id}/run`, {
+  return fetch(`${base}/admin/api/tasks/${id}/runs`, {
     method: 'POST',
     headers,
     signal: AbortSignal.timeout(3_000),
@@ -845,7 +858,7 @@ async function runTaskWithBody(
   body: string | undefined,
   contentType = 'application/json',
 ): Promise<Response> {
-  return fetch(`${base}/admin/api/tasks/${id}/run`, {
+  return fetch(`${base}/admin/api/tasks/${id}/runs`, {
     method: 'POST',
     headers: {
       ...authHeaders(),
@@ -856,7 +869,7 @@ async function runTaskWithBody(
   });
 }
 
-test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, shows running then queued, and coalesces queued wakes into one extra ordinary pass', async (t) => {
+test('POST /admin/api/tasks/:taskId/runs answers 202 before a blocked pass finishes, shows running then queued, and coalesces queued wakes into one extra ordinary pass', async (t) => {
   const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
@@ -914,7 +927,7 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
   assert.ok((before.lastSummary ?? '').startsWith('1 polled'));
 
   // The silo fetch blocks until the gate opens; the HTTP response must not wait for it.
-  const response = await fetch(`${base}/admin/api/tasks/poll/run`, {
+  const response = await fetch(`${base}/admin/api/tasks/poll/runs`, {
     method: 'POST',
     headers: authHeaders(),
     signal: AbortSignal.timeout(3_000),
@@ -964,18 +977,6 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
   assert.equal(mid.running, true);
   assert.equal(mid.pendingWake, true);
   assert.equal(mid.nextCheckAt, null);
-  const midHtml = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
-  assert.ok(midHtml.includes('http-equiv="refresh"'), 'the page refreshes while a pass is running or queued');
-  const midStateCell = cell(taskRows(midHtml).get('poll') ?? '', 'task-state');
-  assert.match(midStateCell, /<span class="state running">running<\/span>/);
-  assert.match(
-    midStateCell,
-    /<span class="state queued">queued<\/span>/,
-    'the page shows the queued extra pass beside the running pass',
-  );
-  const midStateText = plainText(midStateCell);
-  assert.match(midStateText, /\brunning\b/);
-  assert.match(midStateText, /\bqueued\b/);
   assert.equal(mid.pendingWake, true, 'the API still reports the pending wake');
 
   gate.resolve();
@@ -1011,16 +1012,8 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
   assert.equal(maxActivePolls, 1, 'passes of one task never overlap');
   assert.equal(activePolls, 0);
 
-  const idleHtml = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
-  assert.equal(idleHtml.includes('http-equiv="refresh"'), false, 'the page stops refreshing once idle');
-  const pollRow = taskRows(idleHtml).get('poll') ?? '';
-  assert.match(plainText(cell(pollRow, 'task-state')), /\bidle\b/);
-  assert.ok(plainText(cell(pollRow, 'last-summary')).includes('0 polled'));
-  assert.equal(
-    cell(pollRow, 'next-check'),
-    `<time datetime="${expectedNextCheck}">${expectedNextCheck}</time>`,
-  );
-  assert.match(cell(pollRow, 'task-actions'), /<form\b[^>]*action="\/admin\/tasks\/poll\/run"[^>]*>/);
+  assert.equal(poll.running, false);
+  assert.equal(poll.pendingWake, false);
 
   const triggers = logger.entries.filter(
     (entry) => entry.level === 'info' && entry.message === 'task run requested',
@@ -1034,7 +1027,7 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
   }
 });
 
-test('POST /admin/api/tasks/:id/run answers standard 404/409/400/401 errors and native 404 for other methods', async (t) => {
+test('POST /admin/api/tasks/:taskId/runs answers standard 404/409/400/401 errors and native 404 for other methods', async (t) => {
   const running = runningTasks(t);
   const waits = recordingWait();
   const logger = new CollectingLogger();
@@ -1045,7 +1038,7 @@ test('POST /admin/api/tasks/:id/run answers standard 404/409/400/401 errors and 
 
   // Missing and invalid authentication keep the existing JSON 401 guard.
   for (const headers of [{}, { authorization: 'Bearer wrong' }]) {
-    const anonymous = await fetch(`${base}/admin/api/tasks/poll/run`, { method: 'POST', headers });
+    const anonymous = await fetch(`${base}/admin/api/tasks/poll/runs`, { method: 'POST', headers });
     assert.equal(anonymous.status, 401);
     assert.deepEqual(await standardError(anonymous), {
       statusCode: 401,
@@ -1076,7 +1069,7 @@ test('POST /admin/api/tasks/:id/run answers standard 404/409/400/401 errors and 
   assert.equal(typeof malformedBody.message, 'string');
 
   for (const method of ['GET', 'PUT', 'DELETE']) {
-    const rejected = await fetch(`${base}/admin/api/tasks/poll/run`, {
+    const rejected = await fetch(`${base}/admin/api/tasks/poll/runs`, {
       method,
       headers: authHeaders(),
     });
@@ -1086,7 +1079,7 @@ test('POST /admin/api/tasks/:id/run answers standard 404/409/400/401 errors and 
     assert.equal(body.statusCode, 404);
     assert.equal(body.error, 'Not Found');
   }
-  const head = await fetch(`${base}/admin/api/tasks/poll/run`, {
+  const head = await fetch(`${base}/admin/api/tasks/poll/runs`, {
     method: 'HEAD',
     headers: authHeaders(),
   });
@@ -1116,166 +1109,86 @@ test('POST /admin/api/tasks/:id/run answers standard 404/409/400/401 errors and 
   assert.deepEqual(triggers[0]?.data, { taskId: 'poll', force: false });
 });
 
-test('Run now forms and POST /admin/tasks/:id/run redirect 303 back to the Tasks tab, show a slow pass running, and answer the same error statuses', async (t) => {
+test('the old HTML task form routes and old RPC task paths are removed while a cookie-authenticated REST run is accepted', async (t) => {
   const running = runningTasks(t);
-  const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const discoveryGate = deferred();
-  let holdDiscovery = false;
-  const fetchImpl: typeof globalThis.fetch = async (input) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    const parsed = new URL(url);
-    if (parsed.hostname === 'own.example') {
-      if (holdDiscovery) await discoveryGate.promise;
-      if (parsed.pathname.startsWith('/feed')) {
-        return new Response(
-          '<!doctype html><html><body><div class="h-feed"></div></body></html>',
-          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
-        );
-      }
-      return new Response(
-        '<!doctype html><html><head><link rel="feed" href="/feed"></head><body></body></html>',
-        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
-      );
-    }
-    return new Response('', { status: 200 });
-  };
-  const { base } = await running.start({
-    service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger },
-  });
+  const { base } = await running.start({ service: { waitUntil: waits.waitUntil, logger } });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
 
   const pageResponse = await fetch(`${base}/admin/tasks`, { headers: authHeaders() });
   assert.equal(pageResponse.status, 200);
   const html = await pageResponse.text();
   assert.equal(html.includes(ADMIN_TOKEN), false);
-  for (const id of ['poll', 'delivery', 'discovery', 'author-refresh']) {
-    const actions = cell(taskRows(html).get(id) ?? '', 'task-actions');
-    assert.match(
-      actions,
-      new RegExp(`^<form class="task-run" method="post" action="/admin/tasks/${id}/run"><button type="submit">Run now</button><label class="task-force"><input type="checkbox" name="force" value="on"> Force full run</label></form>$`),
-      `${id} row renders Run now plus an unchecked Force full run checkbox inside the form`,
-    );
-    assert.equal(/\bchecked\b/.test(actions), false, 'the force checkbox is unchecked by default');
-  }
-  assert.equal(
-    (html.match(/name="force"/g) ?? []).length,
-    4,
-    'the poll, delivery, discovery and author-refresh rows have force checkboxes',
-  );
-  const avatarsRow = taskRows(html).get('avatars') ?? '';
-  assert.equal(/<form\b|<button\b|<input\b/i.test(avatarsRow), false, 'disabled avatars has no trigger control');
-  assert.equal((html.match(/<script\b/gi) ?? []).length, 1, 'only the shared time-formatting script is present');
-  assert.equal(
-    (html.match(/<input\b/g) ?? []).length,
-    4,
-    'the four force checkboxes are the only inputs on the page',
-  );
+  assert.equal(/<form\b|<button\b|<input\b/i.test(html), false, 'the shell renders no trigger form');
+  assert.match(html, /<script type="module" src="\/admin\/client\/tasks\.js"><\/script>/);
 
-  // A trigger while the discovery fetch is blocked redirects before the pass finishes.
-  holdDiscovery = true;
-  clock.advance(500);
-  const before = await taskOf(base, 'discovery');
-  const triggered = await fetch(`${base}/admin/tasks/discovery/run`, {
+  // Every old HTML form action is gone, including its credential guard:
+  // unmatched routes answer Fastify's native 404 without redirecting.
+  for (const [method, path] of [
+    ['POST', '/admin/tasks/poll/run'],
+    ['POST', '/admin/tasks/delivery/run'],
+    ['POST', '/admin/tasks/no-such-task/run'],
+    ['POST', '/admin/tasks/avatars/run'],
+    ['GET', '/admin/tasks/poll/run'],
+  ] as const) {
+    const response = await fetch(`${base}${path}`, {
+      method,
+      headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
+      ...(method === 'POST' ? { body: 'force=on' } : {}),
+      redirect: 'manual',
+    });
+    assert.equal(response.status, 404, `${method} ${path} is removed`);
+    assert.equal(response.headers.get('location'), null);
+    const body = await standardError(response);
+    assert.equal(body.statusCode, 404);
+    assert.equal(body.error, 'Not Found');
+  }
+  for (const path of [
+    '/admin/api/tasks/poll/run',
+    '/admin/api/tasks/delivery/run',
+    '/admin/api/tasks/no-such-task/run',
+  ]) {
+    const response = await fetch(`${base}${path}`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'content-type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(response.status, 404, `old RPC path ${path} is removed`);
+    assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+    assert.equal((await standardError(response)).statusCode, 404);
+  }
+  const anonymousForm = await fetch(`${base}/admin/tasks/poll/run`, { method: 'POST' });
+  assert.equal(anonymousForm.status, 404, 'the removed form route is not a protected route');
+
+  // A browser cookie from the management link authenticates the JSON API directly.
+  const cookie = await enterAdmin(base);
+  const accepted = await fetch(`${base}/admin/api/tasks/poll/runs`, {
     method: 'POST',
-    headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
-    body: '',
-    redirect: 'manual',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: '{}',
     signal: AbortSignal.timeout(3_000),
   });
-  assert.equal(triggered.status, 303);
-  assert.equal(triggered.headers.get('location'), '/admin/tasks');
-  assert.equal(await triggered.text(), '');
-  await waitFor(async () => (await taskOf(base, 'discovery')).running, 'the slow discovery pass to run');
-  const inFlight = await taskOf(base, 'discovery');
-  assert.equal(inFlight.pendingWake, false);
-  assert.equal(inFlight.nextCheckAt, null);
-  assert.equal(inFlight.lastStartedAt, clock.now().toISOString());
-  assert.equal(inFlight.lastFinishedAt, before.lastFinishedAt, 'the pass has not finished yet');
-  const runningHtml = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
-  assert.ok(runningHtml.includes('http-equiv="refresh"'), 'the redirected page refreshes while the pass is running');
-  const discoveryRow = taskRows(runningHtml).get('discovery') ?? '';
-  assert.match(plainText(cell(discoveryRow, 'task-state')), /\brunning\b/);
-  assert.match(cell(discoveryRow, 'task-actions'), /action="\/admin\/tasks\/discovery\/run"/);
-
-  // A browser cookie from the management link authenticates the form post without any token in markup.
-  const cookie = await enterAdmin(base);
-  const viaCookie = await fetch(`${base}/admin/tasks/poll/run`, {
-    method: 'POST',
-    headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
-    body: '',
-    redirect: 'manual',
-  });
-  assert.equal(viaCookie.status, 303);
-  assert.equal(viaCookie.headers.get('location'), '/admin/tasks');
-
-  discoveryGate.resolve();
+  assert.equal(accepted.status, 202);
+  const acceptedBody = (await accepted.json()) as { task: TaskJson };
+  assert.equal(acceptedBody.task.id, 'poll');
+  assert.deepEqual(Object.keys(acceptedBody.task), TASK_KEYS);
   await waitFor(async () => {
-    const task = await taskOf(base, 'discovery');
+    const task = await taskOf(base, 'poll');
     return !task.running && !task.pendingWake && task.nextCheckAt !== null;
-  }, 'the triggered discovery pass to finish and the loop to wait again');
-  const finished = await taskOf(base, 'discovery');
-  assert.equal(finished.lastStartedAt, clock.now().toISOString());
-  assert.equal(finished.lastFinishedAt, clock.now().toISOString());
-  assert.equal(finished.lastError, null);
-  assert.equal(finished.lastSummary, '2 documents fetched, 0 entries examined, 0 mappings seen');
-  const expectedNextCheck = new Date(clock.now().getTime() + 15 * 60_000).toISOString();
-  assert.equal(finished.nextCheckAt, expectedNextCheck);
-  const idleHtml = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
-  assert.equal(idleHtml.includes('http-equiv="refresh"'), false, 'the page stops refreshing when the pass ends');
-  const idleDiscoveryRow = taskRows(idleHtml).get('discovery') ?? '';
-  assert.match(plainText(cell(idleDiscoveryRow, 'task-state')), /\bidle\b/);
-  assert.ok(plainText(cell(idleDiscoveryRow, 'last-summary')).includes('2 documents fetched'));
-  assert.equal(
-    cell(idleDiscoveryRow, 'next-check'),
-    `<time datetime="${expectedNextCheck}">${expectedNextCheck}</time>`,
-  );
-
-  // Missing authentication is the shared protected-route JSON 401 envelope.
-  const anonymous = await fetch(`${base}/admin/tasks/poll/run`, { method: 'POST' });
-  assert.equal(anonymous.status, 401);
-  assert.deepEqual(await standardError(anonymous), {
-    statusCode: 401,
-    error: 'Unauthorized',
-    message: 'unauthorized',
-  });
-
-  // The HTML trigger errors use the same statuses as the API.
-  const wrongMethod = await fetch(`${base}/admin/tasks/poll/run`, { headers: authHeaders() });
-  assert.equal(wrongMethod.status, 404);
-  assert.equal(wrongMethod.headers.get('allow'), null);
-  assert.equal((await standardError(wrongMethod)).error, 'Not Found');
-  const unknown = await fetch(`${base}/admin/tasks/no-such-task/run`, {
-    method: 'POST',
-    headers: authHeaders(),
-  });
-  assert.equal(unknown.status, 404);
-  const disabled = await fetch(`${base}/admin/tasks/avatars/run`, {
-    method: 'POST',
-    headers: authHeaders(),
-  });
-  assert.equal(disabled.status, 409);
-  const malformed = await fetch(`${base}/admin/tasks/%E0%A4%A/run`, {
-    method: 'POST',
-    headers: authHeaders(),
-  });
-  assert.equal(malformed.status, 400);
+  }, 'the cookie-triggered poll pass to finish');
 
   const triggers = logger.entries.filter(
     (entry) => entry.level === 'info' && entry.message === 'task run requested',
   );
   assert.deepEqual(
     triggers.map((entry) => entry.data),
-    [
-      { taskId: 'discovery', force: false },
-      { taskId: 'poll', force: false },
-    ],
-    'HTML triggers log the same event shape as the API',
+    [{ taskId: 'poll', force: false }],
+    'the REST trigger logs the same event shape as before',
   );
 });
 
-test('a subdirectory deployment renders task run forms and redirects under the configured admin root', async (t) => {
+test('a subdirectory deployment serves the Tasks shell module and REST runs under the configured admin root', async (t) => {
   const running = runningTasks(t);
   const waits = recordingWait();
   const { base } = await running.start({
@@ -1288,14 +1201,13 @@ test('a subdirectory deployment renders task run forms and redirects under the c
   const page = await fetch(`${base}${root}/tasks`, { headers: authHeaders() });
   assert.equal(page.status, 200);
   const html = await page.text();
-  for (const id of ['poll', 'delivery', 'discovery', 'author-refresh']) {
-    assert.match(
-      cell(taskRows(html).get(id) ?? '', 'task-actions'),
-      new RegExp(`action="${root}/tasks/${id}/run"`),
-      `${id} form action carries the subdirectory admin root`,
-    );
-  }
-  assert.equal(html.includes('action="/admin/tasks/'), false, 'no unprefixed form action is rendered');
+  assert.match(
+    html,
+    new RegExp(`<script type="module" src="${root}/client/tasks\\.js"></script>`),
+    'the module entry carries the subdirectory admin root',
+  );
+  assert.equal(html.includes('src="/admin/client/tasks.js"'), false, 'no unprefixed module entry is rendered');
+  assert.equal(/<form\b|<input\b/i.test(html), false, 'the shell renders no trigger form');
 
   const login = await fetch(`${base}${root}?token=${encodeURIComponent(ADMIN_TOKEN)}`, {
     redirect: 'manual',
@@ -1303,19 +1215,22 @@ test('a subdirectory deployment renders task run forms and redirects under the c
   assert.equal(login.status, 302);
   const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
   assert.match(login.headers.get('set-cookie') ?? '', /Path=\/luigi\/admin/i);
-  const triggered = await fetch(`${base}${root}/tasks/poll/run`, {
+  const triggered = await fetch(`${base}${root}/api/tasks/poll/runs`, {
     method: 'POST',
-    headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
-    body: '',
-    redirect: 'manual',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: '{}',
   });
-  assert.equal(triggered.status, 303);
-  assert.equal(triggered.headers.get('location'), `${root}/tasks`);
-  const unknown = await fetch(`${base}${root}/tasks/no-such-task/run`, {
+  assert.equal(triggered.status, 202);
+  const list = await fetch(`${base}${root}/api/tasks`, { headers: { cookie } });
+  assert.equal(list.status, 200);
+  assert.equal(((await list.json()) as { items: TaskJson[] }).items.length, 5);
+  const oldForm = await fetch(`${base}${root}/tasks/poll/run`, {
     method: 'POST',
     headers: authHeaders(),
   });
-  assert.equal(unknown.status, 404);
+  assert.equal(oldForm.status, 404);
+  const unprefixedApi = await fetch(`${base}/admin/api/tasks`, { headers: authHeaders() });
+  assert.equal(unprefixedApi.status, 404, 'the API stays under the configured admin root');
 });
 
 test('Run now on poll wakes an ordinary pass: the due account is polled and the not-due account is left alone', async (t) => {
@@ -1464,7 +1379,7 @@ test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now 
   assert.equal((await service.repository.getTarget(target.id))?.state, 'sent');
 });
 
-test('POST /admin/api/tasks/delivery/run with force true attempts a future retry and an unsent target, leaves terminal states untouched, and writes normal bookkeeping and back-off', async (t) => {
+test('POST /admin/api/tasks/delivery/runs with force true attempts a future retry and an unsent target, leaves terminal states untouched, and writes normal bookkeeping and back-off', async (t) => {
   const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
@@ -1690,62 +1605,6 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
   assert.equal(recovered.attempts, 6);
   assert.equal(recovered.nextAttemptAt, undefined);
 
-  // The HTML form force checkbox posts the same forced pass and stays unchecked
-  // on every render. Stage the future target for one more forced attempt.
-  const htmlNow = clock.now();
-  const futureAgain = new Date(htmlNow.getTime() + 60 * 60 * 1_000);
-  await service.repository.updateTarget({
-    ...recovered,
-    ...clearOutcome,
-    state: 'error',
-    attempts: 6,
-    lastAttemptAt: new Date(htmlNow.getTime() - 5_000),
-    nextAttemptAt: futureAgain,
-    lastReason: 'rate-limited',
-    lastError: 'destination rate-limited',
-    statusCode: 429,
-  });
-  phase = 'forced';
-  clock.advance(1_000);
-  const formNow = clock.now();
-  const form = await fetch(`${base}/admin/tasks/delivery/run`, {
-    method: 'POST',
-    headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
-    body: 'force=on',
-    redirect: 'manual',
-    signal: AbortSignal.timeout(3_000),
-  });
-  assert.equal(form.status, 303);
-  assert.equal(form.headers.get('location'), '/admin/tasks');
-  assert.equal(await form.text(), '');
-  await waitFor(async () => {
-    const task = await taskOf(base, 'delivery');
-    return (
-      !task.running &&
-      !task.pendingWake &&
-      task.lastStartedAt === formNow.toISOString() &&
-      task.lastSummary === '1 attempted, 0 sent, 0 skipped, 0 failed, 1 errored' &&
-      transport.requests.length === 9
-    );
-  }, 'the HTML-forced delivery pass to finish');
-  assert.equal(transport.requests[8]?.target, ownSitePost('future'));
-  const afterHtml = await service.repository.getTarget(targetOf('future').id);
-  assert.ok(afterHtml !== undefined);
-  assert.equal(afterHtml.state, 'error');
-  assert.equal(afterHtml.attempts, 7);
-  assert.equal(afterHtml.lastAttemptAt?.toISOString(), formNow.toISOString());
-  assert.equal(
-    afterHtml.nextAttemptAt?.toISOString(),
-    new Date(formNow.getTime() + 3_840_000).toISOString(),
-    'the HTML-forced seventh attempt wrote the normal doubled back-off',
-  );
-  const page = await fetch(`${base}/admin/tasks`, { headers: authHeaders() });
-  assert.equal(page.status, 200);
-  const html = await page.text();
-  const deliveryActions = cell(taskRows(html).get('delivery') ?? '', 'task-actions');
-  assert.match(deliveryActions, /name="force"/, 'the delivery checkbox is rendered again after the redirect');
-  assert.match(deliveryActions, /Force full run/);
-  assert.equal(/\bchecked\b/.test(deliveryActions), false, 'every render resets the delivery checkbox to unchecked');
   const allTriggers = logger.entries.filter(
     (entry) => entry.level === 'info' && entry.message === 'task run requested',
   );
@@ -1755,7 +1614,6 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
       { taskId: 'delivery', force: true },
       { taskId: 'delivery', force: false },
       { taskId: 'delivery', force: false },
-      { taskId: 'delivery', force: true },
     ],
   );
 });
@@ -1884,7 +1742,7 @@ function ownSitePageWithCopy(copy: string): string {
   );
 }
 
-test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-cached own-site page and records the run time', async (t) => {
+test('POST /admin/api/tasks/discovery/runs with force true re-fetches a negative-cached own-site page and records the run time', async (t) => {
   const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
@@ -2005,98 +1863,6 @@ test('POST /admin/api/tasks/discovery/run with force true re-fetches a negative-
   assert.deepEqual((await service.repository.getDiscoveryState()).lastRunAt, ordinaryAt);
   const serialized = JSON.stringify(triggers.map((entry) => entry.data));
   assert.equal(serialized.includes(ADMIN_TOKEN), false);
-});
-
-test('the discovery row force checkbox posts a forced pass through the HTML form and is unchecked again on every render', async (t) => {
-  const running = runningTasks(t);
-  const clock = new FakeClock(START);
-  const waits = recordingWait();
-  const logger = new CollectingLogger();
-  const site = discoveryForceFixture();
-  const { service, base } = await running.start({
-    service: { clock, waitUntil: waits.waitUntil, fetch: site.fetch, logger },
-  });
-  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-  const ownSitePageRequests = (): number =>
-    site.requests.filter((url) => url === site.ownSiteUrl).length;
-  const pageHtml = async (): Promise<string> =>
-    (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
-
-  const initial = await pageHtml();
-  const initialDiscovery = cell(taskRows(initial).get('discovery') ?? '', 'task-actions');
-  assert.match(
-    initialDiscovery,
-    /^<form class="task-run" method="post" action="\/admin\/tasks\/discovery\/run"><button type="submit">Run now<\/button><label class="task-force"><input type="checkbox" name="force" value="on"> Force full run<\/label><\/form>$/,
-    'the discovery row renders Run now plus an unchecked Force full run checkbox inside the form',
-  );
-  assert.equal(/\bchecked\b/.test(initialDiscovery), false, 'the discovery checkbox starts unchecked');
-
-  const postForm = async (body: string): Promise<Response> =>
-    fetch(`${base}/admin/tasks/discovery/run`, {
-      method: 'POST',
-      headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
-      body,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(3_000),
-    });
-  const settled = async (startedAt: string): Promise<void> => {
-    await waitFor(async () => {
-      const task = await taskOf(base, 'discovery');
-      return (
-        !task.running &&
-        !task.pendingWake &&
-        task.nextCheckAt !== null &&
-        task.lastStartedAt === startedAt
-      );
-    }, 'the triggered discovery pass to finish');
-  };
-
-  // An unchecked form (an empty body) stays ordinary and keeps the negative-result cache.
-  clock.advance(1_000);
-  const ordinary = await postForm('');
-  assert.equal(ordinary.status, 303);
-  assert.equal(ordinary.headers.get('location'), '/admin/tasks');
-  assert.equal(await ordinary.text(), '');
-  await settled(clock.now().toISOString());
-  assert.equal(ownSitePageRequests(), 1, 'the ordinary form post kept the negative-result cache');
-  assert.equal(
-    (await taskOf(base, 'discovery')).lastSummary,
-    '2 documents fetched, 1 entries examined, 0 mappings seen',
-  );
-
-  // A checked force checkbox posts a forced pass that re-fetches the negative-cached own-site page.
-  clock.advance(1_000);
-  site.setPage(ownSitePageWithCopy(COPY_1));
-  const forcedAt = clock.now();
-  const forced = await postForm('force=on');
-  assert.equal(forced.status, 303);
-  assert.equal(forced.headers.get('location'), '/admin/tasks');
-  assert.equal(await forced.text(), '');
-  await settled(forcedAt.toISOString());
-  const after = await taskOf(base, 'discovery');
-  assert.equal(after.lastError, null);
-  assert.equal(after.lastSummary, '2 documents fetched, 1 entries examined, 1 mappings seen');
-  assert.equal(ownSitePageRequests(), 2);
-  assert.equal((await service.repository.listSyndicationMappings({ activeOnly: true })).length, 1);
-  const rendered = await pageHtml();
-  const discoveryActions = cell(taskRows(rendered).get('discovery') ?? '', 'task-actions');
-  assert.match(discoveryActions, /name="force"/, 'the checkbox is rendered again after the redirect');
-  assert.equal(
-    /\bchecked\b/.test(discoveryActions),
-    false,
-    'every render resets the discovery checkbox to unchecked',
-  );
-
-  const triggers = logger.entries.filter(
-    (entry) => entry.level === 'info' && entry.message === 'task run requested',
-  );
-  assert.deepEqual(
-    triggers.map((entry) => entry.data),
-    [
-      { taskId: 'discovery', force: false },
-      { taskId: 'discovery', force: true },
-    ],
-  );
 });
 
 test('Run now on author-refresh wakes an ordinary pass: a due eligible author is refreshed and a not-due author is skipped', async (t) => {
@@ -2388,14 +2154,10 @@ test('avatars force true processes a future job through the Tasks trigger with n
     nextAttemptAt: future,
   });
 
-  const pageHtml = await (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
-  const actions = cell(taskRows(pageHtml).get('avatars') ?? '', 'task-actions');
-  assert.match(
-    actions,
-    /<form\b[^>]*action="\/admin\/tasks\/avatars\/run"[^>]*>[\s\S]*<input\b[^>]*type="checkbox"[^>]*name="force"[^>]*>[\s\S]*Force full run[\s\S]*<\/form>/,
-    'the enabled avatars row has a forced-run checkbox in its Run now form',
-  );
-  assert.equal(/\bchecked\b/.test(actions), false, 'the avatars force checkbox is unchecked by default');
+  const enabledAvatars = await taskOf(base, 'avatars');
+  assert.equal(enabledAvatars.enabled, true);
+  assert.equal(enabledAvatars.forceSupported, true, 'enabled avatars supports force through the API resource');
+  assert.equal(enabledAvatars.disabledReason, null);
 
   // An ordinary trigger leaves the future job untouched.
   clock.advance(1_000);
@@ -2519,7 +2281,7 @@ test('avatars force true processes a future job through the Tasks trigger with n
   );
 });
 
-test('POST /admin/api/tasks/:id/run validates the optional force field and its task, method and auth rules', async (t) => {
+test('POST /admin/api/tasks/:taskId/runs validates the optional force field and its task, method and auth rules', async (t) => {
   const running = runningTasks(t);
   const waits = recordingWait();
   const logger = new CollectingLogger();
@@ -2660,7 +2422,7 @@ test('POST /admin/api/tasks/:id/run validates the optional force field and its t
   );
 });
 
-test('POST /admin/api/tasks/poll/run with force true polls a not-due account through the loop and writes normal cadence', async (t) => {
+test('POST /admin/api/tasks/poll/runs with force true polls a not-due account through the loop and writes normal cadence', async (t) => {
   const running = runningTasks(t);
   const clock = new FakeClock(START);
   const waits = recordingWait();
@@ -2760,143 +2522,7 @@ test('POST /admin/api/tasks/poll/run with force true polls a not-due account thr
   assert.equal(siloCalls, 2, 'the ordinary follow-up made no silo request');
 });
 
-test('the poll row force checkbox posts a forced pass through the HTML form and is unchecked again on every render', async (t) => {
-  const running = runningTasks(t);
-  const clock = new FakeClock(START);
-  const waits = recordingWait();
-  const logger = new CollectingLogger();
-  const fetchedUrl = 'https://silo.example/items';
-  let siloCalls = 0;
-  const fetchImpl: typeof globalThis.fetch = async (input) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url === fetchedUrl) siloCalls += 1;
-    return new Response('', { status: 200 });
-  };
-  const extension = fakeExtension({ id: 'fake', items: [], fetchedUrls: [fetchedUrl] });
-  const { base } = await running.start({
-    extension,
-    service: { clock, waitUntil: waits.waitUntil, fetch: fetchImpl, logger },
-  });
-  await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
-
-  const connected = await fetch(`${base}/admin/api/accounts`, {
-    method: 'POST',
-    headers: { ...authHeaders(), 'content-type': 'application/json' },
-    body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
-  });
-  assert.equal(connected.status, 200);
-  await waitFor(async () => {
-    const task = await taskOf(base, 'poll');
-    return (
-      !task.running &&
-      !task.pendingWake &&
-      (task.lastSummary ?? '').startsWith('1 polled') &&
-      siloCalls === 1
-    );
-  }, 'the connect-triggered ordinary pass to poll once');
-
-  const pageHtml = async (): Promise<string> =>
-    (await fetch(`${base}/admin/tasks`, { headers: authHeaders() })).text();
-  const initial = await pageHtml();
-  for (const id of ['poll', 'delivery', 'discovery', 'author-refresh']) {
-    const initialRow = cell(taskRows(initial).get(id) ?? '', 'task-actions');
-    assert.match(
-      initialRow,
-      new RegExp(`<form\\b[^>]*action="/admin/tasks/${id}/run"[^>]*>[\\s\\S]*<input\\b[^>]*type="checkbox"[^>]*name="force"[^>]*>[\\s\\S]*Force full run[\\s\\S]*</form>`),
-      `${id} row has a force checkbox`,
-    );
-    assert.equal(/\bchecked\b/.test(initialRow), false, `${id}: the checkbox starts unchecked`);
-  }
-
-  const postForm = async (id: string, body: string): Promise<Response> =>
-    fetch(`${base}/admin/tasks/${id}/run`, {
-      method: 'POST',
-      headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
-      body,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(3_000),
-    });
-  const settled = async (startedAt: string): Promise<void> => {
-    await waitFor(async () => {
-      const task = await taskOf(base, 'poll');
-      return (
-        !task.running &&
-        !task.pendingWake &&
-        task.nextCheckAt !== null &&
-        task.lastStartedAt === startedAt
-      );
-    }, 'the triggered poll pass to finish');
-  };
-
-  // An unchecked form (an empty body) stays ordinary and leaves the not-due account alone.
-  clock.advance(1_000);
-  const ordinary = await postForm('poll', '');
-  assert.equal(ordinary.status, 303);
-  assert.equal(ordinary.headers.get('location'), '/admin/tasks');
-  await settled(clock.now().toISOString());
-  assert.equal(siloCalls, 1, 'the ordinary form post did not poll the not-due account');
-  assert.equal((await taskOf(base, 'poll')).lastSummary, '0 polled');
-
-  // Each checked checkbox value recognised as true forces a pass on the not-due account.
-  for (const value of ['on', 'true', '1']) {
-    clock.advance(1_000);
-    const forced = await postForm('poll', `force=${value}`);
-    assert.equal(forced.status, 303, `force=${value} is accepted`);
-    assert.equal(forced.headers.get('location'), '/admin/tasks');
-    assert.equal(await forced.text(), '');
-    await settled(clock.now().toISOString());
-    const task = await taskOf(base, 'poll');
-    assert.equal(task.lastError, null);
-    assert.equal(task.lastSummary, '1 polled, 1 quiet', `force=${value} polled the not-due account`);
-    const html = await pageHtml();
-    const pollActions = cell(taskRows(html).get('poll') ?? '', 'task-actions');
-    assert.match(pollActions, /name="force"/, 'the checkbox is rendered again after the redirect');
-    assert.equal(/\bchecked\b/.test(pollActions), false, 'every render resets the checkbox to unchecked');
-  }
-  assert.equal(siloCalls, 4, 'the three forced form posts each polled the not-due account');
-
-  // An explicit false value keeps the ordinary meaning.
-  clock.advance(1_000);
-  const falsePost = await postForm('poll', 'force=false');
-  assert.equal(falsePost.status, 303);
-  await settled(clock.now().toISOString());
-  assert.equal(siloCalls, 4, 'force=false stays ordinary');
-  assert.equal((await taskOf(base, 'poll')).lastSummary, '0 polled');
-
-  // The author-refresh force checkbox posts and is accepted through the form route.
-  clock.advance(1_000);
-  const forcedAuthor = await postForm('author-refresh', 'force=on');
-  assert.equal(forcedAuthor.status, 303);
-  assert.equal(forcedAuthor.headers.get('location'), '/admin/tasks');
-  await waitFor(async () => {
-    const task = await taskOf(base, 'author-refresh');
-    return !task.running && !task.pendingWake;
-  }, 'the forced author-refresh form pass to finish');
-
-  // Disabled and unknown ids answer the same error statuses on the form route.
-  const disabled = await postForm('avatars', 'force=on');
-  assert.equal(disabled.status, 409);
-  const unknown = await postForm('no-such-task', 'force=on');
-  assert.equal(unknown.status, 404);
-
-  const triggers = logger.entries.filter(
-    (entry) => entry.level === 'info' && entry.message === 'task run requested',
-  );
-  assert.deepEqual(
-    triggers.map((entry) => entry.data),
-    [
-      { taskId: 'poll', force: false },
-      { taskId: 'poll', force: true },
-      { taskId: 'poll', force: true },
-      { taskId: 'poll', force: true },
-      { taskId: 'poll', force: false },
-      { taskId: 'author-refresh', force: true },
-    ],
-    'every accepted HTML trigger is logged with its force flag, rejected ones are not',
-  );
-});
-
-test('admin JSON and form bodies share the 1,048,576-byte limit and oversize bodies answer 413 without a trigger', async (t) => {
+test('the task run JSON body shares the 1,048,576-byte limit and oversize bodies answer 413 without a trigger', async (t) => {
   const running = runningTasks(t);
   const waits = recordingWait();
   const logger = new CollectingLogger();
@@ -2912,16 +2538,6 @@ test('admin JSON and form bodies share the 1,048,576-byte limit and oversize bod
   const acceptedJson = await runTaskWithBody(base, 'avatars', jsonAtLimit);
   assert.equal(acceptedJson.status, 409, 'a JSON body of exactly the limit is read and parsed');
 
-  const formPrefix = 'force=false&pad=';
-  const formAtLimit = formPrefix + 'x'.repeat(limit - formPrefix.length);
-  assert.equal(Buffer.byteLength(formAtLimit), limit);
-  const acceptedForm = await fetch(`${base}/admin/tasks/avatars/run`, {
-    method: 'POST',
-    headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
-    body: formAtLimit,
-  });
-  assert.equal(acceptedForm.status, 409, 'a URL-encoded body of exactly the limit is read and parsed');
-
   const jsonOver = `${jsonAtLimit} `;
   assert.equal(Buffer.byteLength(jsonOver), limit + 1);
   const overJson = await runTaskWithBody(base, 'avatars', jsonOver);
@@ -2931,19 +2547,6 @@ test('admin JSON and form bodies share the 1,048,576-byte limit and oversize bod
   assert.equal(overJsonBody.code, 'FST_ERR_CTP_BODY_TOO_LARGE');
   assert.equal(overJsonBody.error, 'Payload Too Large');
   assert.equal(typeof overJsonBody.message, 'string');
-
-  const formOver = `${formAtLimit}x`;
-  assert.equal(Buffer.byteLength(formOver), limit + 1);
-  const overForm = await fetch(`${base}/admin/tasks/avatars/run`, {
-    method: 'POST',
-    headers: { ...authHeaders(), 'content-type': 'application/x-www-form-urlencoded' },
-    body: formOver,
-  });
-  assert.equal(overForm.status, 413);
-  const overFormBody = await standardError(overForm);
-  assert.equal(overFormBody.statusCode, 413);
-  assert.equal(overFormBody.code, 'FST_ERR_CTP_BODY_TOO_LARGE');
-  assert.equal(overFormBody.error, 'Payload Too Large');
 
   const triggers = logger.entries.filter(
     (entry) => entry.level === 'info' && entry.message === 'task run requested',

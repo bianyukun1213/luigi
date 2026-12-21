@@ -1,7 +1,7 @@
 /**
  * TypeScript mirrors of the language-neutral `telegram-history-bundle/v1`
- * contract documents. They exist for the fixture renderer, the reference
- * validator and future importer tests; production code does not import them.
+ * contract documents. The fixture renderer, the reference validator, the
+ * production adapter and their tests share these shapes.
  */
 
 export type PeerKind = 'user' | 'channel' | 'chat';
