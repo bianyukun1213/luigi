@@ -169,10 +169,10 @@ _Avoid_: Telegram account, bot account, user account
 **Telegram history exporter**: The operator-run tool outside luigi that reads a channel and its linked discussion group through a Telegram exporter account and produces one Telegram history bundle.
 _Avoid_: importer, sync client, bot
 
-**Telegram history bundle**: A versioned metadata snapshot of one Telegram channel, its linked discussion group, and the relevant comment threads, produced for Telegram history import. It carries Telegram message facts.
+**Telegram history bundle**: A versioned `telegram-history-bundle/v1` ZIP metadata snapshot of one Telegram channel, its linked discussion group, and the relevant comment threads, produced by the **Telegram history exporter** for **Telegram history import**. It carries Telegram message facts, the declared range and completeness, and content-addressed avatar files.
 _Avoid_: export, backup, dump
 
-**Telegram history import**: An operator-initiated offline import of a Telegram history bundle that records missing direct comments as interactions under the same classification and recording rules as live polling. It leaves existing interactions untouched and never advances the polling cursor.
+**Telegram history import**: An operator-initiated offline import of a Telegram history bundle that records missing direct comments as interactions under the same classification and recording rules as live polling. A preview is held in process memory for ten minutes and is confirmed once by a one-shot commit bound to an existing connected Telegram **silo account**. Import is create-only: it leaves existing interactions and **operator tombstones** untouched, applies **account blocklist** admission only to new observations, and never advances the polling cursor or changes loss windows.
 _Avoid_: backfill, history sync, Telegram history fetch
 
 ## Deployment terms

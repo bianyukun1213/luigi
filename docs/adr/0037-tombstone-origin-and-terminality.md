@@ -22,8 +22,9 @@ making sure receivers learn that the interaction is gone.
 `source_pages` gains a nullable `tombstone_cause` with the closed values
 `silo-deleted` and `operator`. Existing tombstone rows are backfilled as
 `silo-deleted`; live rows keep `NULL`. The schema version increments and a
-forward migration adds the column. The public state vocabulary stays `live`
-and `tombstone`.
+forward migration from version 17 adds the column at schema version 18 with
+the live/tombstone cause consistency constraint. The public state vocabulary
+stays `live` and `tombstone`.
 
 An **automatic tombstone** (`silo-deleted`) keeps the current behavior. It is
 created when a source page refresh receives `deleted` from the extension,
@@ -38,6 +39,8 @@ for redelivery and rediscovers endpoints. It is triggered only from the Admin
 Interactions detail page (and its RESTful `DELETE /api/source-pages/{pageId}`
 soft-delete endpoint); no CLI command is added. Targetless and gone
 interactions have no source page resource and are outside this operation.
+A repeated DELETE of an existing tombstone is an idempotent `200` that queues
+no further redelivery.
 
 The operator tombstone is terminal for what the page says and for which
 targets exist: a later observation, silo edit, history import or target

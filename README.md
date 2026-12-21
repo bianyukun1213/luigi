@@ -224,6 +224,48 @@ service; a paste-token or paste-bot-token flow prints the flow's label, hint,
 and registration URL before reading the token from standard input. `disconnect`
 deletes the stored credential and stops polling that account.
 
+Those commands call the RESTful Admin JSON API under `<admin root>/api/*`
+(for example `GET /api/silo-accounts`, `POST /api/authorization-flows` and
+`DELETE /api/silo-accounts/{accountId}/credential`). The same API is the
+single management capability layer for the Admin pages and the CLI. It uses
+cookie authentication for the browser and bearer authentication for the CLI,
+returns a single resource as an object and a collection as
+`{"items": [...]}` plus metadata, sets `Location` on creation, and uses the
+standard `{"statusCode", "error", "message"}` error envelope with `code` and
+`validation` where applicable. There is no pagination and no compatibility
+layer for the removed RPC paths or HTML form actions. The full resource and
+status contract is in [`docs/admin-json-api.md`](docs/admin-json-api.md).
+The resources cover `/api/health`, `/api/extensions`, `/api/silo-accounts` and
+their `credential` subresource, `/api/authorization-flows`, `/api/authors`
+and `refreshes`, `/api/interactions` and `/api/examined-interactions`,
+`/api/source-pages/{pageId}` (`DELETE` for the operator tombstone),
+`/api/targets/{targetId}/resends`, `/api/blocklist-entries`,
+`/api/syndication-mappings` and its `imports` subresource, `/api/own-sites`,
+`/api/tasks` and `runs`, and `/api/telegram-imports` with `commits`.
+
+Other client commands are:
+
+```sh
+luigi own-sites list --config ./luigi.config.json
+luigi mappings list --config ./luigi.config.json
+luigi mappings import <file> --config ./luigi.config.json
+luigi blocklist add <scope> <author-identity> --config ./luigi.config.json
+luigi blocklist list [<scope>] --config ./luigi.config.json
+luigi blocklist remove <scope> <author-identity> --config ./luigi.config.json
+luigi telegram import <bundle.zip> [--account <id>] [--yes] --config ./luigi.config.json
+```
+
+`own-sites list` prints one normalized configured domain per line in config
+order. `mappings list` prints `N syndication mappings, M active, last
+discovery <ISO|never>`, then one line per mapping as `<active|inactive>
+<ownSiteUrl> <siloCopyUrl> manual=<yes|no> discovered=<yes|no>
+updated=<ISO>`, or `no syndication mappings` when the store is empty.
+`mappings import <file>` validates the whole local batch, sends it to the REST
+import resource and prints `imported N syndication mappings`. The `blocklist`
+commands keep their existing output and exit codes. The `authors list`,
+`authors refresh` and `import-mappings` commands are removed; `luigi help`
+lists only current commands.
+
 ### Mastodon
 
 Register an OAuth application by hand on the account's instance with read-only
@@ -303,10 +345,41 @@ for the exact grammar, localization, menu ownership and failure behavior.
 ## After connecting
 
 The link printed by `luigi link` opens the admin web UI on the configured
-listener. Its tabs show Accounts, Interactions, Mappings, Own sites, Blocklist,
-and Tasks; an interaction view explains its targets, delivery state, and resend
-controls, including a `Re-send anyway` control for a `sent` target whose
-receiver failed verification after accepting the POST. A live source page is
+listener. Its tabs, in order, are Accounts, Interactions, Authors, Blocklist,
+Mappings, Tasks and Own sites. Each existing page URL returns only an Eta HTML
+shell with the shared navigation; a native ES module client (served under
+`<admin root>/client/`, with no build step) fetches the RESTful Admin JSON API
+and renders the tables and forms. The Accounts page shows each silo account's
+identity, poll and delivery facts, current interval, and disabled, credential
+or loss-window state; it connects pasted credentials and redirect flows and
+disconnects an account by deleting its credential resource. The Interactions
+page lists recorded interactions and their targets, the examined-without-a-
+Webmention window, resend controls and the Telegram history-import area. The
+Authors page lists recorded authors in `(extensionId, authorNativeId)` order
+with an extension filter, shows their profile, avatar and refresh state, and
+offers Refresh on every row, including unavailable and page-less authors;
+refresh is addressed by the author resource id and reports `ok`, `outcome`,
+`updatedPages`, `profileChanged`, `avatar`, `reason` and the updated author.
+The Blocklist page lists, filters, adds and removes per-channel and
+extension-wide entries; the Mappings page lists mappings and imports pasted or
+locally chosen JSON; Own sites is read-only; Tasks shows enabled, running or
+queued, next check or due time, last times, results and errors, Run now, and a
+Force full run option only where `forceSupported` says so, with the
+`disabledReason` shown for a task that has no loop.
+
+Browser client behaviour is consistent across pages: loading text while a
+resource is read, disabled submit buttons during requests, the API `message`
+on errors with submitted form input preserved, a re-read of affected
+resources after success and no optimistic updates. A `401` response shows a
+session-expired notice pointing to `luigi link`; the browser modules never
+read or store the management token, and the admin cookie stays `HttpOnly` and
+`SameSite=Strict`. The Tasks page polls its task resource while any task is
+running or queued.
+
+An interaction view explains its targets, delivery state, and resend
+controls. Resend is offered for `failed` and `error` targets as `Resend`, and
+for a `sent` target whose receiver failed verification after accepting the
+POST as `Re-send anyway`; `skipped` and `unsent` targets are withheld. A live source page is
 answered immediately from its stored microformats2 snapshot with its strong
 ETag and existing 304 handling; a tombstone stays 410, and a live page never
 returns 503. After the response, a GET or HEAD may enqueue a background source
@@ -330,7 +403,10 @@ recalculations: those skip the interaction without changing its snapshot,
 page or target set. Target retries and manual resends keep following the
 ordinary delivery rules, so receivers can still be re-notified while the page
 stays `410`. Automatic tombstones from silo deletion keep their previous
-observable behavior. There is no tombstone CLI command; see
+observable behavior. Schema version 18 adds the nullable
+`source_pages.tombstone_cause` column; the forward migration from version 17
+backfills existing tombstone rows as `silo-deleted`, and live rows keep
+`NULL`. There is no tombstone CLI command; see
 [operator tombstone](docs/deployment.md#operator-tombstone).
 The Blocklist tab and the shared admin API and CLI manage per-channel
 entries and extension-wide entries such as `telegram:*`, which refuses an
@@ -347,8 +423,10 @@ The admin UI and JSON API share one Fastify HTTP boundary. Unknown paths and
 unsupported methods answer the standard JSON `404` without an `Allow` header;
 every registered protected route authenticates before body parsing; failures
 use the standard `{statusCode, error, message}` envelope (with optional `code`
-and a `validation` array on schema failures); and JSON and URL-encoded form
-bodies share the 1,048,576-byte limit. See the
+and a `validation` array on schema failures). JSON bodies use the
+1,048,576-byte limit, the Telegram history bundle upload uses its own 64 MiB
+request limit, and no management route accepts URL-encoded form bodies.
+Legacy Admin RPC paths and HTML form actions are removed. See the
 [HTTP contract](docs/deployment.md#http-contract) for the full rules.
 
 `npm run demo` runs the whole journey offline against fake applications; use
@@ -356,6 +434,78 @@ bodies share the 1,048,576-byte limit. See the
 [Local demonstration](docs/deployment.md#local-demonstration) and
 [Logs and diagnosis](docs/deployment.md#logs-and-diagnosis) for the demo,
 structured logging, rotation, and retention.
+
+## Telegram history import
+
+luigi can import direct comments from before the bot was polling from a
+versioned `telegram-history-bundle/v1` ZIP produced by the separate
+[telegram-history-exporter](tools/telegram-history-exporter/README.md).
+That README covers building and installing the exporter, its own Telegram
+application credentials, QR or phone login and two-factor authentication,
+encrypted named sessions and logout, and choosing a public channel or one of
+the exporter account's joined broadcast channels. luigi never performs an
+MTProto user login and never produces or fetches a bundle; the exporter
+account is separate from the connected Telegram bot. Telegram Desktop JSON
+exports are not a supported input.
+
+The luigi-side workflow is:
+
+1. Connect the Telegram bot that polls the channel and its linked discussion
+   group with `luigi connect telegram --config ./luigi.config.json`. Import is
+   bound to an existing connected Telegram silo account.
+2. Export a complete snapshot of the selected channel's history with the
+   exporter, for example
+   `telegram-history-exporter export --channel @username --output bundle.zip`.
+3. Preview and confirm the bundle from the Admin Interactions page's Telegram
+   history-import area (account selector, `.zip` file selector, preview
+   summary, Confirm and Cancel; an empty-state message appears when no
+   Telegram account is connected) or from the CLI:
+
+   ```sh
+   luigi telegram import bundle.zip --account <siloAccountId> --config ./luigi.config.json
+   luigi telegram import bundle.zip --yes --config ./luigi.config.json
+   ```
+
+   With one connected Telegram account that account is selected by default;
+   with several, the Admin page requires a selection and the CLI requires
+   `--account`. The CLI prints the preview and asks
+   `Commit this Telegram history import? [y/N]`; `--yes` skips the prompt.
+   Invalid, incomplete or mismatched bundles and account errors exit non-zero
+   with the API message.
+
+The preview lives in process memory for ten minutes and is one-shot. Creation
+returns `201` with a `Location` header; commit revalidates the bound account
+and current state and returns `200` with the committed resource; repeating a
+commit returns `409`, and an unknown or expired preview returns `404`. The
+upload is the raw `application/zip` bundle under a 64 MiB request limit;
+another media type returns `415`. Malformed, incomplete, inconsistent or
+unsafe bundles return `400`; an archive or declared expansion over a limit
+returns `413`. The limits are 64 MiB compressed request, 64 MiB uncompressed
+manifest, 64 MiB total avatar bytes, 1 MiB per avatar and 10,000 entries. Only
+`manifest.json` and `avatars/<sha256>.<ext>` are allowed, with no absolute
+paths, symbolic links, duplicate paths or unexpected entries.
+
+Import is create-only: an existing `(siloAccountId, siloItemId)` interaction
+is skipped before any content update or author-profile write, repeated
+imports are idempotent, and imported records carry no provenance marker. The
+blocklist admits or blocks only new observations; existing interactions,
+source pages, targets and delivery are reused, and an operator tombstone is
+never resurrected. Import leaves the polling cursor, last-polled time and
+loss windows unchanged; absence from a bundle never means deletion or a
+tombstone. Channel posts become silo-post context, only direct comments
+become `in-reply-to` interactions, nested replies, reactions and service
+events are ignored, media-only direct comments keep an empty body, and a
+channel or chat sender becomes that effective author. Text profile fields
+merge into existing author records without clearing absent fields; an
+`available` avatar is validated and content-hash deduplicated, while `none`
+or `unavailable` preserves an existing avatar. The preview reports messages,
+threads, recognised channel posts, direct comments, automatic forward roots,
+nested replies, ignored, skipped existing, blocked, source pages and targets
+to create, requested range and actual coverage, and avatar availability; the
+commit reports created, skipped existing, blocked, ignored, source pages
+created and targets queued. See
+[Telegram history import](docs/deployment.md#telegram-history-import) for the
+resource contract and operator guidance.
 
 ## Where things live
 
@@ -369,7 +519,7 @@ structured logging, rotation, and retention.
 | `src/scheduling/` | The poll cadence: the interval policy, and when each account is next asked |
 | `src/config/` | The hand-written JSON configuration validator and loader |
 | `src/service/` | The single running process: lock, store, listener, poll loop, and delivery loop |
-| `src/http/` | The HTTP listener and source-page/admin routes |
+| `src/http/` | The HTTP listener, source-page routes, RESTful Admin JSON API, Eta shells and native browser client modules |
 | `src/cli.ts` | The `luigi` command, starting with `serve` |
 | `src/fixtures/` | The fake, reference, and hostile extensions, the walkthrough harness, and test doubles |
 | `src/demo/local-demo.ts` | The repeatable offline journey behind `npm run demo` |
@@ -377,4 +527,5 @@ structured logging, rotation, and retention.
 | `docs/deployment.md` | Installation, operator reference, interaction rules, admin views, logs, and demo |
 | `docs/reverse-proxy/` | Caddy and nginx samples for root and subdirectory hosting that forward only the source-page prefix to the configured listener |
 | `docs/extension-author-guide.md` | How to add an application through the extension interface |
+| `tools/telegram-history-exporter/README.md` | Building, logging in and exporting a Telegram history bundle |
 | `archive/` | Completed and superseded feature specs and tickets, kept as historical records |

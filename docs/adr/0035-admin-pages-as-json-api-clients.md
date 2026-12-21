@@ -33,16 +33,18 @@ single resources returned as resource objects, collections as
 resource-noun subresources such as `refreshes`, `resends`, `runs`, `imports`
 and `commits`. Legacy RPC paths and response shapes are removed with no
 compatibility layer. Telegram history import (ADR-0036) and the operator
-tombstone (ADR-0037) extend the same resource set. The accepted resource and
-status contract is recorded in
+tombstone (ADR-0037) extend the same resource set; ADR-0038 supersedes
+ADR-0036 with the external-exporter bundle contract. The accepted resource
+and status contract is recorded in
 [`docs/admin-json-api.md`](../admin-json-api.md).
 
-Each Admin page keeps its existing URL and returns an Eta HTML shell with the
-navigation. Native browser ES modules, with no build step, fetch the admin
-JSON API, render the tables and forms, show loading and error states, and poll
-the task list while work is active. Server-rendered data views and HTML form
-action routes are removed. Two HTML exceptions remain: the token entry at
-`<admin root>?token=...` and the public `/oauth/callback` result page.
+Every existing Admin page keeps its URL and the new Authors page lives at
+`<admin root>/authors`; each returns an Eta HTML shell with the navigation.
+Native browser ES modules, with no build step, fetch the admin JSON API,
+render the tables and forms, show loading and error states, and poll the task
+list while work is active. Server-rendered data views and HTML form action
+routes are removed. Two HTML exceptions remain: the token entry at
+`<admin root>?token=...` and the `<admin root>/oauth/callback` result page.
 
 The JSON API is completed with the capabilities the pages still need:
 interaction list, interaction detail, the examined-without-Webmention window,

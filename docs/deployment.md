@@ -516,8 +516,9 @@ credential.
 
 ## HTTP contract
 
-One Fastify application serves the source pages, the admin pages and forms and
-the JSON administration API. Management clients share this HTTP boundary:
+One Fastify application serves the public source pages, the Eta Admin page
+shells and the RESTful Admin JSON API. Management clients share this HTTP
+boundary:
 
 - **Routing and HEAD.** Unknown paths and an unsupported method on a known path
   answer Fastify's standard JSON `404`, with no `Allow` header. Every
@@ -535,48 +536,95 @@ the JSON administration API. Management clients share this HTTP boundary:
   answers `302` to the token-free address. A bad query token leaves a valid
   cookie or bearer token in effect. The public OAuth callback at
   `<admin root>/oauth/callback` stays outside the credential hook and is
-  guarded by its unguessable flow state. Successful management form posts
-  answer `303` to the resulting page.
+  guarded by its unguessable flow state. The Admin page URLs remain HTML
+  entry points; their native browser clients call the JSON API with the
+  `HttpOnly`, `SameSite=Strict` cookie and never read or store the management
+  token. HTML form action routes are removed.
 - **Errors and logging.** Every failure uses Fastify's standard error envelope
   `{"statusCode":N,"error":"<status label>","message":"…"}`. Framework and
   plugin errors may add `code`; schema validation failures add a `validation`
   array; Luigi-originated 4xx failures keep their public message in `message`.
-  Domain responses with additional data keep those fields beside the envelope
-  (an ambiguous author reference answers `409` with its `candidates`). Any
-  unexpected failure logs the complete error once through the existing Winston
-  logger and answers only the generic envelope
+  Any unexpected failure logs the complete error once through the existing
+  Winston logger and answers only the generic envelope
   `{"statusCode":500,"error":"Internal Server Error","message":"internal server error"}`;
   internal messages never reach the client. Fastify's Pino request logger stays
   disabled. HTTP failures use the same Winston formatter, rotation and
   redaction as the rest of the service described under
   [Logs and diagnosis](#logs-and-diagnosis).
 - **Request bodies and media types.** JSON uses Fastify's built-in parser and
-  URL-encoded forms use the official form parser; `Content-Type` selects the
-  parser. An unsupported non-empty media type answers `415`, and an explicitly
+  its body limit is `1,048,576` bytes (1 MiB); one byte above answers `413`.
+  The Telegram history-import collection also accepts a raw
+  `application/zip` bundle under its own 64 MiB request limit. No management
+  route accepts URL-encoded form bodies. `Content-Type` selects the parser;
+  an unsupported non-empty media type answers `415`, and an explicitly
   JSON-typed zero-byte body answers `400`. A request with neither body nor
-  content type still reaches its handler with no body; the task trigger treats
-  that as an empty input object. JSON and URL-encoded form bodies share the
-  `1,048,576`-byte (1 MiB) limit, and one byte above it answers `413`.
-- **Schemas and forms.** JSON API schemas enforce the object shape, required
+  content type still reaches its handler with no body; the task run
+  subresource treats that as an empty input object.
+- **Schemas and validation.** JSON API schemas enforce the object shape, required
   fields, primitive types and enums with Ajv type coercion disabled, so
   booleans, numbers and strings are never converted into one another. Extra
   JSON object fields remain accepted and ignored. Trimming, non-empty checks
   after trimming, cross-field meaning and domain validation stay in
-  application code. HTML forms keep imperative validation so a rejected
-  submission re-renders its page with `400`, the explanation and the submitted
-  values where the page supports refill.
+  application code. Browser clients show the API `message` on a rejected
+  request and keep the submitted form input; there are no server-rendered
+  Admin data forms to re-render.
 - **Repeated fields and query values.** Where a management edge reads one
-  value, the first submitted value of a repeated URL-encoded form field or
-  repeated query key wins, and absent and present-but-empty stay distinct. The
-  interactions list has one narrower rule: `scope=all` selects all
-  interactions only when it is the single plain query value equal to `all`; a
-  repeated `scope`, another spelling or any other shape falls back to the
-  default scope. Task-run form checkboxes keep their spellings (`on`, `true`,
-  `1`, `yes` force; `false`, `0`, `off`, `no` do not).
+  value, the first submitted value of a repeated query key wins, and absent
+  and present-but-empty stay distinct. The interactions list is stricter:
+  only `scope=default` or `scope=all` is accepted, an absent `scope` means
+  `default`, and any other value, a repeated key, an unexpected query key or
+  an array shape answers `400`.
 
 The source-page `ETag`, `304`, `410`, Cookie, OAuth and redirect semantics are
 unchanged by this boundary; see
 [Source pages and admin views](#source-pages-and-admin-views).
+
+## Admin JSON API
+
+All management resources live under `<admin root>/api` and use the cookie or
+bearer authentication and the standard error envelope above. The Admin pages'
+native ES module clients and the CLI call the same resources. Single
+resources are returned directly and collections are `{"items": [...]}` with
+the metadata listed in the accepted contract,
+[`docs/admin-json-api.md`](admin-json-api.md). Resource ids are server-issued
+ids; blocklist entries use their encoded composite key. There is no
+pagination. Standard statuses are `200` for reads and soft deletes, `201`
+plus `Location` for creation, `202` for async acceptance, `204` for
+no-content deletion, `400` for invalid input, `401` for missing or invalid
+authentication, `404` for unknown resources, `409` for state conflicts and
+`413` for oversized input; an unsupported upload media type answers `415`.
+Legacy Admin RPC paths, HTML form actions and compatibility aliases are
+removed.
+
+The resources are:
+
+| Resource | Operations |
+| --- | --- |
+| `/api/health` | `GET` |
+| `/api/extensions`, `/api/extensions/{extensionId}` | `GET` collection and item |
+| `/api/silo-accounts`, `/api/silo-accounts/{accountId}` | `GET` collection and item; `POST /api/silo-accounts` creates (`201`, `Location`) or reconnects (`200`); `DELETE /api/silo-accounts/{accountId}/credential` removes the credential (`204`) and keeps the account record |
+| `/api/authorization-flows`, `/api/authorization-flows/{flowId}` | `POST` starts a redirect flow (`201`, `Location`); `GET` reads its `pending`, `completed` or `failed` status |
+| `/api/authors`, `/api/authors/{authorId}` | `GET` collection (optional `extensionId` filter) and item |
+| `/api/authors/{authorId}/refreshes` | `POST` runs one refresh and returns `200` with the refresh result |
+| `/api/interactions`, `/api/interactions/{interactionId}` | `GET` list (`scope=default` or `all`) and detail embedding `sourcePage` and `targets` |
+| `/api/examined-interactions` | `GET` the examined-without-a-Webmention window |
+| `/api/source-pages/{pageId}` | `DELETE` performs the operator tombstone and returns `200` with the updated source page |
+| `/api/targets/{targetId}/resends` | `POST` attempts one resend and returns `200` with the target; unknown `404`, non-resendable `409` |
+| `/api/blocklist-entries`, `/api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}` | `GET` and `POST` the collection; `DELETE` the encoded composite-key item (`204`, or `404` when absent) |
+| `/api/syndication-mappings` | `GET` collection with `activeCount` and `lastDiscoveryAt` |
+| `/api/syndication-mappings/imports` | `POST` an idempotent batch upsert returning `200` with `imported` and `items` |
+| `/api/own-sites` | `GET` the read-only configured domains |
+| `/api/tasks`, `/api/tasks/{taskId}` | `GET` collection and item |
+| `/api/tasks/{taskId}/runs` | `POST` with optional `force` returns `202` with `{"task": ...}`; unknown `404`, disabled `409`, unsupported `force` `400` |
+| `/api/telegram-imports`, `/api/telegram-imports/{importId}`, `/api/telegram-imports/{importId}/commits` | `POST` a bundle ZIP preview (`201`, `Location`), `GET` the preview or committed resource, and `POST` the one-shot commit (`200`) |
+
+The [Authors](#authors), [Account blocklist](#account-blocklist),
+[Syndication mappings](#syndication-mappings), [Scheduled
+tasks](#scheduled-tasks) and [Telegram history
+import](#telegram-history-import) sections describe the behaviour behind
+these resources. [Admin pages and browser
+clients](#admin-pages-and-browser-clients) describes the native modules that
+call them.
 
 ## Authors
 
@@ -594,26 +642,26 @@ pages keep their snapshots, and presentation changes never stage Webmention
 redelivery. An author with no live source page is skipped by automatic refresh,
 manual refresh and avatar work.
 
-All routes sit under the configured admin root and use the existing
-`Authorization: Bearer` management-token header or browser-cookie
-authentication; missing or invalid authentication answers `401` with the
-standard error envelope
-`{"statusCode":401,"error":"Unauthorized","message":"unauthorized"}`. The
-authors routes use the JSON admin API: unsupported methods and other route
-misses answer `404`, schema validation failures carry
-`statusCode`, `code`, `error`, `message` and `validation`, and Luigi-originated
-4xx failures keep their public message in the standard `statusCode`, `error`
-and `message` envelope. An unexpected failure answers a generic `500`
-`internal server error` message and logs the full error.
+The Admin Authors page is at `<admin root>/authors`, after Interactions in the
+navigation. It lists recorded authors in deterministic
+`(extensionId, authorNativeId)` order, with an extension filter built from the
+recorded extension values plus All, no pagination and no search; the selected
+filter is kept in the query string across refresh. Each row shows the
+extension, native id, identity, display name, handle, profile URL, avatar URL
+and version, refresh state, last success, next due and last error, with
+localized times. Every row has a Refresh button, including unavailable and
+page-less authors; the result notice reports `ok` or the failure outcome,
+`updatedPages`, `profileChanged`, the avatar outcome/mode/version, `reason`
+and the updated author.
 
-- `GET <admin root>/api/authors[?extension=<id>]` lists recorded authors in
-  deterministic `(extensionId, authorNativeId)` order, optionally filtered to
-  one extension. `?extensionId=<id>` is accepted as an equivalent filter name;
-  `extension` wins when both names are present and the first value of a
-  repeated query key is used. The selected value is trimmed; a blank filter
-  answers `400` with
-  `{"statusCode":400,"error":"Bad Request","message":"extension must be a non-empty string"}`.
-  The response is `{"count":N,"authors":[…]}`. Each entry has this shape:
+The JSON API resources are:
+
+- `GET <admin root>/api/authors[?extensionId=<id>]` lists recorded authors in
+  `{"items": [Author, ...]}`; filtering uses `extensionId` (the old
+  `extension` query alias is removed). The selected value is trimmed; a blank
+  filter answers `400` with
+  `{"statusCode":400,"error":"Bad Request","message":"extensionId must be a non-empty string"}`.
+  Each entry has this shape:
 
   ```json
   {
@@ -650,34 +698,17 @@ and `message` envelope. An unexpected failure answers a generic `500`
   set, otherwise `retrying` while `consecutiveFailures` is positive, `never`
   when both `nextDueAt` and `lastSuccessAt` are absent, and `scheduled`
   otherwise. An account-wide retry-after cooldown can make the effective wake
-  time later than `nextDueAt`. A `GET` route also answers `HEAD` with an empty
-  body and the matching headers; unsupported methods answer `404` in the
-  standard error envelope without an `Allow` header.
+  time later than `nextDueAt`.
 
-- `POST <admin root>/api/authors/refresh` takes the JSON body
-  `{"extensionId":"…","author":"…"}`. Both fields must be JSON strings and are
-  trimmed before use; unknown extra JSON fields are ignored. Malformed JSON,
-  a missing field and a wrong-type field answer `400` with the standard Fastify
-  validation envelope (`code: "FST_ERR_VALIDATION"` and a `validation` array).
-  A present but blank field answers `400` with the standard envelope and the
-  public message `<field> is required and must be a non-empty string`. Only
-  `POST` is accepted; unsupported methods answer `404`. An unregistered
-  extension answers `404` with the standard envelope and
-  `message: "no extension registered: <id>"`.
+- `GET <admin root>/api/authors/{authorId}` reads one author by its
+  server-issued resource id; an unknown id answers `404`.
+- `POST <admin root>/api/authors/{authorId}/refreshes` with an empty body
+  asks the silo for that author's current profile and answers `200` with the
+  refresh summary, including domain failures. Authors are addressed only by
+  resource id: the old reference lookup by native id, canonical identity or
+  handle is removed. An unknown author id answers `404`.
 
-  `author` is resolved only among the authors of that extension. It is matched
-  against the current author native id first, then the canonical author
-  identity, then the handle stored on the current author record. Historical
-  handles are never consulted. An unmatched reference answers `404` with
-  the standard envelope and `message: "no author matches …"`. A handle shared
-  by several authors answers `409` with the standard error fields plus
-  `candidates`:
-  `{"statusCode":409,"error":"Conflict","message":"author reference … is ambiguous: …","candidates":[…]}`,
-  where each candidate has the full listing entry shape above. No silo lookup
-  runs for an unknown or ambiguous reference.
-
-  A resolved request always answers `200` with the refresh summary, including
-  domain failures. The summary has these fields:
+  The summary has these fields:
 
   ```json
   {
@@ -697,7 +728,7 @@ and `message` envelope. An unexpected failure answers a generic `500`
       "version": 1
     },
     "reason": null,
-    "author": {"id": "…", "…": "the full listing entry shape"}
+    "author": {"id": "…", "…": "the full author resource shape"}
   }
   ```
 
@@ -715,35 +746,35 @@ and `message` envelope. An unexpected failure answers a generic `500`
   avatar work is durably enqueued; avatar download and upload continue in the
   background. Successful refreshes do not stage Webmention redelivery.
 
-The CLI commands are clients of the running service. `authors list` reads the
-listing route:
+The `luigi authors list` and `luigi authors refresh` commands are removed with
+no migration hint. `luigi help` names only current commands, and Authors
+management lives on the Admin page and the RESTful author resources.
 
-```sh
-node src/cli.ts authors list --config ./luigi.config.json
-node src/cli.ts authors list --extension mastodon --config ./luigi.config.json
-```
+## Accounts and authorization flows
 
-It prints one line per author as `<extensionId> <authorNativeId>
-<authorIdentity>` followed by `displayName="…"`, `handle="…"` and
-`profileUrl="…"` for whichever current values exist, in service order. An empty
-list prints `no authors`, or `no authors for <extension>` when filtered.
+The Accounts page at `<admin root>` lists silo accounts from
+`GET <admin root>/api/silo-accounts`, showing extension, identity, last
+successful poll, last delivery, current poll interval, and any disabled,
+credential or loss-window state with its reason. It offers a connect control
+for each registered extension from `GET <admin root>/api/extensions`:
+paste-credential and paste-bot-token flows submit to
+`POST <admin root>/api/silo-accounts`, and redirect flows create a flow with
+`POST <admin root>/api/authorization-flows` and navigate the browser to the
+flow's `authorizationUrl`. Each row has a Disconnect control that calls
+`DELETE <admin root>/api/silo-accounts/{accountId}/credential`, which stores
+the disconnect (`204`) while keeping the account record, its history and its
+loss-window data. Reconnecting an existing account answers `200`; creating a
+new account answers `201` with `Location`.
 
-`authors refresh <extension> <author> [--config <path>]` posts the two
-arguments to the refresh route; the author reference accepts a native id, a
-canonical author identity or a current stored handle. It prints one line:
-
-```text
-refreshed <extensionId> <authorNativeId> (<authorIdentity>) outcome=<outcome> updatedPages=<N> profileChanged=<true|false> avatar=outcome=<avatar-outcome>[:mode=<mode>][:version=<N>][ reason="<reason>"]
-```
-
-The prefix is `refreshed` and the exit status is `0` when the summary's `ok` is
-true (`outcome` is `updated` or `unchanged`). It is `refresh failed` and the
-exit status is `1` when `ok` is false (`outcome` is `unavailable`, `failed` or
-`rejected`); the failure reason is printed as `reason="…"` on stdout. An
-unknown or ambiguous reference is an HTTP error rather than a summary: the
-CLI writes the error to stderr, prints no stdout summary and exits `1` without
-running a refresh. Invalid arguments, a rejected admin token and an
-unreachable service also exit `1` with the problem on stderr.
+The OAuth callback at `<admin root>/oauth/callback` remains a server-rendered
+Eta result page. The browser client polls the flow resource at
+`GET <admin root>/api/authorization-flows/{flowId}` for its `pending`,
+`completed` or `failed` status; the CLI `luigi connect` does the same while
+waiting for a redirect flow. The CLI `luigi connect <extension>` and
+`luigi disconnect <account-id-or-identity>` keep their syntax, output and
+exit codes and call these RESTful resources. Credential values are stored
+encrypted at rest; the browser client never reads or stores the management
+token.
 
 ## Account blocklist
 
@@ -791,7 +822,8 @@ Telegram is the only built-in extension that accepts wildcard management input.
 Wildcard scopes for Mastodon and every other extension (`mastodon:*`, a
 configured alias such as `mastodon-work:*`, or any other `<extensionId>:*`) are
 rejected with the ordinary validation error (`400` through the admin API and
-CLI, an HTML `400` on the Blocklist page) and store nothing. Mastodon's
+CLI; the Blocklist page shows the API message and keeps the submitted values)
+and store nothing. Mastodon's
 account-scoped entries continue to work unchanged. Admission consults an
 extension-wide entry only for the interaction's own extension: an entry under
 one extension never matches another extension's identically named author, and
@@ -1127,6 +1159,39 @@ identity, and neither ever logs the admin token. Repeating an add for an
 existing entry or a remove for a missing entry changes nothing and emits no
 lifecycle event.
 
+## Own sites
+
+Own sites are the configured `ownSites` domains, normalized by the
+configuration loader. The Admin Own sites page at `<admin root>/own-sites` is
+read-only and renders `GET <admin root>/api/own-sites`, whose body is
+`{"items": [{"domain": "example.com"}, ...]}`. `luigi own-sites list` is a
+client of the running service and prints one normalized configured domain per
+line in config order. Own sites cannot be edited from the browser or API;
+change the configuration file and restart the service.
+
+## Scheduled tasks
+
+The service's five recurring passes are exposed as task resources: account
+polling, Webmention delivery, own-site discovery, author refresh and avatar
+work. `GET <admin root>/api/tasks` returns `{"items": [Task, ...]}` and
+`GET <admin root>/api/tasks/{taskId}` returns one task; an unknown id answers
+`404`. Each task has `id`, `label`, `enabled`, `forceSupported`, `kind`,
+`intervalMs`, `running`, `pendingWake`, `pendingForce`, `nextCheckAt`,
+`nextDueAt`, `lastStartedAt`, `lastFinishedAt`, `lastSummary`, `lastError`
+and `disabledReason` (null when there is no explanation). The Tasks page at
+`<admin root>/tasks` renders this state, offers Run now for each task and
+offers Force full run only where `forceSupported` is true, showing
+`disabledReason` for a task without a loop.
+
+`POST <admin root>/api/tasks/{taskId}/runs` accepts an optional JSON body
+`{"force": true|false}` and returns `202` with `{"task": Task}` without waiting
+for the pass. An unknown task answers `404`, a disabled task `409`, and
+`{"force": true}` for a task that does not support force answers `400`. A
+missing body or `{}` is an ordinary run, and `force` must be a real JSON
+boolean. The Tasks page polls the task resource while any task is `running`
+or `pendingWake`; there is no task CLI command and no task data is persisted
+in the browser page.
+
 ## Bind, proxy, and admin boundary
 
 The service binds the configured listener. `listen` accepts any host name or IP
@@ -1216,8 +1281,8 @@ With the example `listen` of `127.0.0.1:8731`, the admin root for this
 deployment is `http://127.0.0.1:8731/luigi/admin`. With
 `listen = 192.168.1.10:8731`, it is `http://192.168.1.10:8731/luigi/admin`; with
 a wildcard bind, `luigi link` prints `http://127.0.0.1:8731/luigi/admin` (or
-`[::1]`). The admin cookie uses `Path=/luigi/admin`, and the pages, form
-actions, redirects, and JSON API used by the CLI all keep the prefix.
+`[::1]`). The admin cookie uses `Path=/luigi/admin`, and the pages, client
+module entries, redirects and JSON API used by the CLI all keep the prefix.
 
 The OAuth callback uses the same management address:
 `http://127.0.0.1:8731/luigi/admin/oauth/callback` for loopback,
@@ -1379,9 +1444,106 @@ discontinuity after a gap longer than that, the extension records a loss window
 from the previous successful poll to the retention cutoff of the recovery poll;
 updates Telegram still retained are delivered and lie outside that window. The
 account page says interactions may have been lost in that period, and the
-window survives restarts. A missing reply parent that expired before the bot
-started is not recoverable; there is no history or back-fill request to hide
-the gap.
+window survives restarts. The Bot API exposes no history or back-fill request;
+a missing reply parent that expired before the bot started cannot be recovered
+from live updates, and operators can use [Telegram history
+import](#telegram-history-import) for comments covered by an exported bundle.
+
+## Telegram history import
+
+Telegram history import records missing direct comments from a
+`telegram-history-bundle/v1` ZIP produced by the separate
+[telegram-history-exporter](../tools/telegram-history-exporter/README.md).
+That README is the handoff for building and installing the Go exporter,
+supplying its own `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` application
+credentials, QR or phone login with optional two-factor authentication,
+encrypted named sessions (`--session`, with the passphrase from
+`TELEGRAM_SESSION_PASSPHRASE` or a no-echo prompt) and logout, channel
+selection by public `@username` or `t.me/<username>` link or the interactive
+chooser over the exporter account's joined broadcast channels, and the export
+range options. luigi never performs an MTProto user login, never creates or
+fetches a bundle, and the exporter account is separate from the connected
+Telegram bot.
+
+The luigi-side workflow is:
+
+1. Connect the Telegram bot that polls the channel and its linked discussion
+   group with `luigi connect telegram --config ./luigi.config.json`. Import is
+   bound to an existing connected Telegram silo account.
+2. Export a complete snapshot of the selected channel's history with the
+   exporter, for example
+   `telegram-history-exporter export --channel @username --output bundle.zip`.
+3. Preview and confirm the bundle from the Admin Interactions page's import
+   area (account selector, `.zip` file selection, preview summary, Confirm and
+   Cancel; the area shows an empty-state message when no Telegram account is
+   connected) or with the CLI:
+
+   ```sh
+   luigi telegram import <bundle.zip> [--account <id>] [--yes] [--config <path>]
+   ```
+
+   A single connected Telegram account is selected by default; with several
+   connected accounts the Admin page requires a selection and the CLI requires
+   `--account`. The CLI prints the preview and asks
+   `Commit this Telegram history import? [y/N]`; `--yes` skips the prompt.
+   `--account` names an existing connected Telegram silo account. An unknown,
+   disconnected or non-Telegram account, a missing account with several
+   connected ones, or a malformed or mismatched bundle exits non-zero with the
+   API message. Cancelling at the prompt prints
+   `telegram history import cancelled` and exits 0 without writing.
+
+The resource contract is also listed under [Telegram history
+imports](admin-json-api.md#telegram-history-imports) in the Admin JSON API
+contract:
+
+- `POST <admin root>/api/telegram-imports?accountId={siloAccountId}` uploads
+  the raw ZIP as `application/zip` and answers `201` with a `Location` header
+  and the preview resource `{id, accountId, status: "previewed", expiresAt,
+  summary}`. A preview lives in process memory for ten minutes and is
+  one-shot.
+- `GET <admin root>/api/telegram-imports/{importId}` reads the preview or
+  committed resource. An unknown or expired preview answers `404`.
+- `POST <admin root>/api/telegram-imports/{importId}/commits` with an empty
+  body revalidates the bound connected Telegram account and the current
+  repository state, reclassifies the bundle and answers `200` with
+  `{id, accountId, status: "committed", summary}`. Repeating a commit answers
+  `409`; a disconnected, removed or non-Telegram bound account answers `409`;
+  an unknown or expired preview answers `404`.
+- The request body must be a ZIP bundle. Another media type answers `415`.
+  Malformed, incomplete, inconsistent or unsafe bundles answer `400`. A body
+  or declared expansion over a limit answers `413`.
+
+The ZIP limits are 64 MiB compressed request, 64 MiB uncompressed manifest,
+64 MiB total avatar bytes, 1 MiB per avatar and at most 10,000 entries. Only
+`manifest.json` and `avatars/<sha256>.<ext>` are allowed; absolute paths,
+symbolic links, duplicate paths and unexpected entries are rejected before
+any database write. The bundle must be a complete visible snapshot of its
+declared range: version, completeness, range coverage, peer kinds and id
+ranges, every author and reply reference, thread-to-post mapping, avatar
+references and content hashes are validated.
+
+The preview `summary` reports messages, threads, recognised channel posts,
+direct comments, automatic forward roots, nested replies, ignored, skipped
+existing, blocked, source pages and targets to create, requested range and
+actual coverage, and avatar availability. The commit `summary` reports
+created interactions, skipped existing, blocked, ignored, source pages created
+and targets queued.
+
+Import is create-only: an existing `(siloAccountId, siloItemId)` interaction
+is skipped before any content update or author-profile write, repeated imports
+are idempotent, and imported records acquire no provenance field or UI marker.
+Blocklist admission applies only to new observations. Existing interactions,
+source pages, targets and delivery are reused, and an interaction with an
+operator tombstone is skipped so offline evidence cannot resurrect it. Import
+leaves the polling cursor, last-polled time and loss windows unchanged, and
+absence from a bundle never means deletion or stages a tombstone. Channel
+posts become silo-post context, only direct comments become `in-reply-to`
+interactions, nested or unrelated messages are ignored, media-only direct
+comments keep an empty body, reactions and service events stay excluded, and
+the effective channel or chat sender becomes the normalized author. Text
+profile fields merge into existing author records field by field without
+clearing absent values; an `available` avatar is validated and deduplicated by
+content hash, while `none` or `unavailable` preserves an existing avatar.
 
 ## Source pages and admin views
 
@@ -1476,54 +1638,52 @@ manual resend is offered and accepted for `failed`, `error` and `sent` targets
 and withheld for `skipped` and `unsent` targets; a resend re-notifies the
 receiver while the page stays `410`.
 
-The management link printed by `luigi link` opens the admin web UI on
-the configured listener. Call its management root `<admin root>`: that is
-`/admin` when `publicUrl` has no subdirectory and `/luigi/admin` when
-`publicUrl` is `https://example.com/luigi`. The first visit to
-`<admin root>?token=…` sets an `HttpOnly`, `SameSite=Strict` cookie whose path
-is `<admin root>` and redirects to `<admin root>` with the token removed from
-the address. The accounts view at `<admin root>` shows each silo account's
-extension, identity, last successful poll, last delivery, current interval, and
-any disabled or credential-re-entry state with its reason. The own-sites view
-at `<admin root>/own-sites` lists the configured `ownSites` and stays read-only
-in the browser. The Accounts tab at `<admin root>` offers a connect form for
-each registered extension: paste-token and bot-token flows accept a credential,
-while redirect flows provide a Connect button that starts OAuth. Each listed
-silo account also has a Disconnect form. These forms submit to the admin
-account and OAuth routes (`<admin root>/api/accounts`,
-`<admin root>/api/connect/redirect`, and each account's disconnect action), so
-a successful submission returns to the Accounts page or redirects to the
-authorization server. The `luigi connect` and `luigi disconnect` CLI commands
-remain available. The Blocklist tab at `<admin root>/blocklist` returns an Eta
-shell whose native browser module manages the account blocklist through the
-`api/blocklist-entries` resources. It lists and filters extension-wide entries
-such as `telegram:*` beside per-channel entries; the add and per-row remove
-forms carry the canonical wildcard scope like any other row. A submitted
-wildcard scope for another extension keeps the form values, shows the API
-`400` message and writes nothing.
+## Admin pages and browser clients
 
-`<admin root>/interactions` defaults to recorded interactions with at least one
-target row. The stateless `?scope=all` view lists every recorded interaction,
-including targetless and gone ones; the Examined without a Webmention table is
-visible in both views. A zero-target interaction shows the waiting wording
-"No own-site target yet; no source page has been created." A gone interaction
-shows its explicit deleted-before-page wording in the all-interactions list
-and its detail page. Each interaction's view shows every target with its
-delivery state, attempts, last reason or error, status code, and endpoint. The
-view distinguishes a missing
-Webmention endpoint, a rejection by the receiver, and temporary unreachability,
-and explains interactions that produced no Webmention. Interactions refused
-before a record is made are shown in a recent, process-local explanation window
-that is kept in memory and cleared on restart. A failed or errored target has a
-`Resend` button that posts to
-`POST <admin root>/api/targets/{targetId}/resends`, makes the target due
-immediately, and attempts it without an edit or a wait for its retry time. A
-`sent` target has a separately labelled `Re-send anyway` button using the same
-subresource, for when the receiver accepted the POST but verification failed
-later. `skipped` and `unsent` targets cannot be resent, and the delivery task's
-Force full run still selects only `unsent` and `error` targets. Resend uses the
-same browser cookie (or bearer token for scripts) and the client never carries
-the management token in page markup.
+Call the management root `<admin root>`: that is `/admin` when `publicUrl`
+has no subdirectory and `/luigi/admin` when `publicUrl` is
+`https://example.com/luigi`. The first visit to `<admin root>?token=…` sets an
+`HttpOnly`, `SameSite=Strict` cookie whose path is `<admin root>` and redirects
+to `<admin root>` with the token removed from the address. Every Admin page
+URL then returns an Eta HTML shell with the shared navigation and an empty
+mount; a native browser ES module (served under `<admin root>/client/*.js`
+behind the same admin authentication, with no build step) reads and changes
+state only through the RESTful Admin JSON API. Eta remains for the shells,
+layout, navigation and styles, the OAuth result page, and the public source
+page templates; the old Admin data templates and timestamp partial are
+removed.
+
+The pages are Accounts at `<admin root>`, Interactions at
+`<admin root>/interactions` (and detail at
+`<admin root>/interactions/{interactionId}`), Authors at
+`<admin root>/authors`, Blocklist at `<admin root>/blocklist`, Mappings at
+`<admin root>/mappings`, Tasks at `<admin root>/tasks`, and Own sites at
+`<admin root>/own-sites`. The Accounts page shows identity, poll and delivery
+facts, interval and disabled, credential or loss-window state, connects
+paste-token and bot-token credentials and redirect OAuth flows, and
+disconnects through the credential resource. The Interactions page defaults to
+interactions with at least one target, offers `?scope=all` for every recorded
+interaction including targetless and gone ones, and shows the
+examined-without-a-Webmention table in both views. A zero-target interaction
+shows the waiting wording "No own-site target yet; no source page has been
+created."; a gone interaction shows its deleted-before-page wording. Each
+detail shows every target's delivery state, attempts, last reason or error,
+status code and endpoint, with Resend on `failed` and `error` targets and
+Re-send anyway on `sent` targets; `skipped` and `unsent` targets offer no
+resend and answer `409` on the resends subresource. The detail page also
+offers the operator tombstone action described under [Operator
+tombstone](#operator-tombstone), and the top of the Interactions page carries
+the bundle import area described under [Telegram history
+import](#telegram-history-import). The Authors, Blocklist, Mappings, Tasks
+and Own sites pages are described under their sections.
+
+Browser client modules fetch with the admin cookie, never reading or storing
+the management token. They show loading text while a resource is read, disable
+submit buttons during requests, show the API `message` on errors while
+preserving submitted form input, re-read the affected resources after success
+and never update optimistically. A `401` shows a session-expired notice
+pointing to `luigi link`. The Tasks page polls its task resource while any
+task is running, queued or has a pending wake.
 
 ## Syndication mappings
 
@@ -1560,6 +1720,12 @@ request limit. A manually imported mapping and a discovered mapping for the same
 pair are one record; when discovery stops seeing its link the discovered claim
 is retracted and stops being used, while manual claims stay active and existing
 records are kept.
+
+`luigi mappings import <file>` prints `imported N syndication mappings` after
+the import. The Admin import form posts the pasted or locally loaded document
+to the same imports resource within the 1 MiB request limit, shows
+`Imported N mapping(s)` on success (including zero for `[]`) and keeps the
+textarea input when the API answers `400`.
 
 ## Discovery
 
@@ -1729,7 +1895,8 @@ The operational events are:
   `warn` event. A new
   target logs `target created`; a target made due again logs `target queued for
   redelivery` with `previousState`, `state: "unsent"`, target id, source page,
-  and `cause` (`interaction edited`, `subject deleted`, or `manual resend`).
+  and `cause` (`interaction edited`, `subject deleted`, `operator tombstone`
+  or `manual resend`).
   Blocklist management logs `account blocklist entry added` only when a row is
   inserted, and `account blocklist entry removed` only when a row is deleted,
   with the canonical `channelScope`, `extensionId`, `channelKey`, and
@@ -1777,7 +1944,7 @@ The operational events are:
   `mappingId`, `siloCopyUrl`, `ownSiteUrl`, and `claim`. `syndication mapping
   reading applied` records discovery's `ownSiteUrl`, `siloCopyUrls`, `claim`,
   and `state` for one own-site post. `initialized database schema` records
-  creation of the fresh version 17 schema at startup.
+  creation of the fresh version 18 schema at startup.
   Avatar work logs `avatar job enqueued`, `avatar download attempted` /
   `failed` / `recovered`, `avatar upload attempted` / `failed` / `recovered`,
   and `avatar permanently discarded`, with job, interaction, account, mode,
@@ -1832,15 +1999,19 @@ node --test src/demo/local-demo.test.ts src/service/deployment.test.ts src/servi
 
 ## Data lifetime
 
-Schema version 17 is the current schema version; version 16 remains the
+Schema version 18 is the current schema version; version 16 remains the
 migration baseline. An empty data directory is initialized directly at the
-current single-user version 17 schema, including the `silo_posts` table, the
+current single-user version 18 schema, including the `silo_posts` table, the
 `extension_registration_ledger` table that stores the per-bot language codes
-luigi registered, and the `gone_at` interaction column. A populated version 16
-database is upgraded in place inside a transaction by the explicit forward
-migration that adds `gone_at`; existing rows are preserved. A version 15
-database, any database older than the version 16 baseline, and any database
-newer than the running build (version 17) are refused without modification.
+luigi registered, the `gone_at` interaction column, and the
+`source_pages.tombstone_cause` column with its live/tombstone consistency
+constraint. A populated version 16 database is upgraded in place inside a
+transaction by the explicit forward migration that adds `gone_at` (version 17)
+and then rebuilds `source_pages` for `tombstone_cause` (version 18), backfilling
+existing tombstone rows as `silo-deleted` and keeping live rows `NULL`;
+existing rows are preserved. A version 15 database, any database older than
+the version 16 baseline, and any database newer than the running build
+(version 18) are refused without modification.
 
 Recovering such a database means stopping the service, deleting the data
 directory, starting the service again, and connecting the silo accounts again.
