@@ -395,7 +395,7 @@ test('the management link sets an HttpOnly SameSite=Strict cookie, redirects tok
   assert.equal(source.headers.get('set-cookie'), null);
 });
 
-test('rendered admin pages contain no token and load only the shared inline script plus the migrated page modules', async (t) => {
+test('rendered admin pages contain no token and load only the shared inline script plus the migrated client modules', async (t) => {
   const { base, w } = await adminFixture(t);
   const cookie = await enterAdmin(base);
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
@@ -429,14 +429,18 @@ test('rendered admin pages contain no token and load only the shared inline scri
     assert.match(script, /Intl\.DateTimeFormat/, `${path} formats times in the browser`);
     assert.equal(script.includes(ADMIN_TOKEN), false, `${path} keeps the token out of the script`);
     sharedScripts.add(script);
-    if (path === '/admin/own-sites') {
-      assert.equal(moduleScripts.length, 1, 'Own sites loads its native client module');
+    const expectedModule =
+      path === '/admin/own-sites'
+        ? '/admin/client/own-sites.js'
+        : path === '/admin/mappings'
+          ? '/admin/client/mappings.js'
+          : path === '/admin/tasks'
+            ? '/admin/client/tasks.js'
+            : undefined;
+    if (expectedModule !== undefined) {
+      assert.equal(moduleScripts.length, 1, `${path} loads its native client module`);
       assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'type'), 'module');
-      assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'src'), '/admin/client/own-sites.js');
-    } else if (path === '/admin/mappings') {
-      assert.equal(moduleScripts.length, 1, 'Mappings loads its native client module');
-      assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'type'), 'module');
-      assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'src'), '/admin/client/mappings.js');
+      assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'src'), expectedModule);
     } else {
       assert.equal(moduleScripts.length, 0, `${path} loads no external script`);
     }

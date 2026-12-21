@@ -9,14 +9,6 @@
 
 export type FakeNode = FakeElementNode | FakeTextNode;
 
-export interface FakeEvent {
-  readonly type: string;
-  target?: unknown;
-  preventDefault?: () => void;
-}
-
-export type FakeEventListener = (event: FakeEvent) => void;
-
 function matchesSelector(element: FakeElementNode, selector: string): boolean {
   const match = /^([a-z0-9-]+)?(?:\[([a-z0-9-]+)(?:="([^"]*)")?\])?$/i.exec(selector.trim());
   if (match === null) return false;
@@ -45,8 +37,10 @@ export class FakeElementNode {
   readonly tagName: string;
   readonly attributes = new Map<string, string>();
   readonly childNodes: FakeNode[] = [];
-  readonly listeners = new Map<string, FakeEventListener[]>();
   parentNode: FakeElementNode | null = null;
+  disabled = false;
+  checked = false;
+  readonly #listeners = new Map<string, Array<(event: FakeDomEvent) => void>>();
 
   constructor(tagName: string) {
     this.tagName = tagName.toLowerCase();
@@ -101,30 +95,6 @@ export class FakeElementNode {
     this.attributes.set(name.toLowerCase(), String(value));
   }
 
-  addEventListener(type: string, listener: FakeEventListener): void {
-    const listeners = this.listeners.get(type) ?? [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type: string, listener: FakeEventListener): void {
-    const listeners = this.listeners.get(type);
-    if (listeners === undefined) return;
-    const index = listeners.indexOf(listener);
-    if (index !== -1) listeners.splice(index, 1);
-  }
-
-  dispatchEvent(event: FakeEvent): boolean {
-    if (typeof event.preventDefault !== 'function') {
-      event.preventDefault = () => {};
-    }
-    if (event.target === undefined) event.target = this;
-    for (const listener of [...(this.listeners.get(event.type) ?? [])]) {
-      listener(event);
-    }
-    return true;
-  }
-
   getAttribute(name: string): string | null {
     return this.attributes.get(name.toLowerCase()) ?? null;
   }
@@ -156,6 +126,32 @@ export class FakeElementNode {
     }
     return found;
   }
+
+  addEventListener(type: string, listener: (event: FakeDomEvent) => void): void {
+    const listeners = this.#listeners.get(type) ?? [];
+    listeners.push(listener);
+    this.#listeners.set(type, listeners);
+  }
+
+  dispatchEvent(event: { readonly type: string; preventDefault?: () => void }): boolean {
+    let defaultPrevented = false;
+    const dispatched: FakeDomEvent = {
+      type: event.type,
+      target: this,
+      preventDefault() {
+        defaultPrevented = true;
+        event.preventDefault?.();
+      },
+    };
+    for (const listener of this.#listeners.get(event.type) ?? []) listener(dispatched);
+    return !defaultPrevented;
+  }
+}
+
+export interface FakeDomEvent {
+  readonly type: string;
+  readonly target: FakeElementNode;
+  preventDefault(): void;
 }
 
 export class FakeDocument {

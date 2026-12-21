@@ -26,6 +26,7 @@ interface AdminDomElement extends AdminDomNode {
   readonly children: AdminDomElement[];
   value: string;
   disabled: boolean;
+  checked?: boolean;
   placeholder: string;
   accept: string;
   type: string;
