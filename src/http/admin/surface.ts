@@ -1,4 +1,8 @@
 import type { CredentialFlow } from '../../extension/interface.ts';
+import type {
+  DiscoveryStateRecord,
+  SyndicationMappingRecord,
+} from '../../repository/interface.ts';
 import type { AdminAuthorRefreshResponse, AdminAuthorView } from './authors.ts';
 import type { AdminAuthenticator } from './auth.ts';
 import type { AdminAccountView } from './views/accounts.ts';
@@ -41,4 +45,14 @@ export interface AdminRouteSurface {
     extensionId: string,
     reference: string,
   ): Promise<AdminAuthorRefreshResponse>;
+  /** Every stored syndication mapping, as the mappings page and list API expose it. */
+  listSyndicationMappings(): Promise<SyndicationMappingRecord[]>;
+  /** The discovery state, including the time of the last completed run. */
+  getDiscoveryState(): Promise<DiscoveryStateRecord>;
+  /**
+   * Parse one mapping import document with the existing domain parser and
+   * persist its entries through the pipeline. A malformed document throws the
+   * domain `MappingImportError` for the route to map to Luigi's public 400.
+   */
+  importSyndicationMappings(document: unknown): Promise<SyndicationMappingRecord[]>;
 }

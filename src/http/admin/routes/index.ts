@@ -5,6 +5,7 @@ import { registerAuthorsRoutes } from './authors.ts';
 import type { AdminRouteContext } from './context.ts';
 import { registerExtensionsRoutes } from './extensions.ts';
 import { registerHealthRoutes } from './health.ts';
+import { registerMappingsRoutes } from './mappings.ts';
 import { registerOwnSitesRoutes } from './own-sites.ts';
 
 /**
@@ -23,4 +24,5 @@ export function registerProtectedAdminRoutes(
   registerOwnSitesRoutes(plugin, context);
   registerHealthRoutes(plugin, context);
   registerExtensionsRoutes(plugin, context);
+  registerMappingsRoutes(plugin, context);
 }

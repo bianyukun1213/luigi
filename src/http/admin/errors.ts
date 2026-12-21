@@ -1,19 +1,16 @@
 import type { AdminAuthorView } from './authors.ts';
 
 /**
- * Luigi-originated administration failures that the central Fastify error
- * handler may answer with a public message. The status is restricted to 4xx
- * so an unexpected 5xx keeps the generic logged-only treatment.
+ * An intentional Luigi administration failure with a public 4xx status and
+ * message. The central HTTP error policy renders it in Fastify's standard
+ * error envelope and never logs it as an unexpected server failure.
  */
-export class AdminRequestError extends Error {
+export class AdminHttpError extends Error {
   readonly statusCode: number;
 
   constructor(statusCode: number, message: string) {
-    if (!Number.isInteger(statusCode) || statusCode < 400 || statusCode > 499) {
-      throw new RangeError(`an admin request error must carry a 4xx status, got ${statusCode}`);
-    }
     super(message);
-    this.name = 'AdminRequestError';
+    this.name = 'AdminHttpError';
     this.statusCode = statusCode;
   }
 }
@@ -24,7 +21,7 @@ export class AdminRequestError extends Error {
  * beside the standard error fields. The central handler includes `candidates`
  * for this exact class and for no other error.
  */
-export class AmbiguousAuthorReferenceError extends AdminRequestError {
+export class AmbiguousAuthorReferenceError extends AdminHttpError {
   readonly candidates: readonly AdminAuthorView[];
 
   constructor(message: string, candidates: readonly AdminAuthorView[]) {

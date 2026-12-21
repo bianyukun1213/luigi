@@ -172,6 +172,15 @@ test('one temporary raw fallback hands administration requests to the old handle
     async refreshAuthorByReference() {
       throw new Error('the legacy fallback test does not refresh authors');
     },
+    async listSyndicationMappings() {
+      return [];
+    },
+    async getDiscoveryState() {
+      return {};
+    },
+    async importSyndicationMappings() {
+      return [];
+    },
     async handle(request, response) {
       const url = request.url ?? '';
       if (!(url === '/admin' || url.startsWith('/admin/') || url.startsWith('/admin?'))) return false;
