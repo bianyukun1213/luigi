@@ -11,6 +11,7 @@ import { registerInteractionsRoutes } from './interactions.ts';
 import { registerMappingsRoutes } from './mappings.ts';
 import { registerOwnSitesRoutes } from './own-sites.ts';
 import { registerTasksRoutes } from './tasks.ts';
+import { registerHistoryImportRoutes } from './history-imports.ts';
 
 export { registerPublicAdminRoutes } from './oauth.ts';
 
@@ -35,4 +36,5 @@ export function registerProtectedAdminRoutes(
   registerBlocklistRoutes(plugin, context);
   registerMappingsRoutes(plugin, context);
   registerTasksRoutes(plugin, context);
+  registerHistoryImportRoutes(plugin, context);
 }

@@ -18,6 +18,12 @@ import { formatLogLine } from './core/log-line.ts';
 import type { Logger } from './core/logger.ts';
 import { adminRootPath, publicBasePath } from './core/opaque-id.ts';
 import { parseMappingImportText } from './core/syndication-mappings.ts';
+import {
+  HISTORY_IMPORT_COLLECTION,
+  HISTORY_IMPORT_COMMAND,
+  HISTORY_IMPORT_EXTENSION_ID,
+  HISTORY_IMPORT_LABEL,
+} from './extensions/history-import-names.ts';
 import type { ServeLogger } from './service/serve-logger.ts';
 import { createServeLogger } from './service/serve-logger.ts';
 import type { ConfiguredServiceOptions } from './service/service.ts';
@@ -103,6 +109,9 @@ const HELP = [
   '                                      one channel scope',
   '  own-sites list [--config <path>]    list the configured own sites, one',
   '                                      normalized domain per line',
+  `  ${HISTORY_IMPORT_COMMAND} import <bundle.zip> [--account <id>] [--yes] [--config <path>]`,
+  `                                      preview and commit a ${HISTORY_IMPORT_LABEL} history`,
+  '                                      bundle ZIP into a connected account',
   '',
   `  --config, -c defaults to ./${DEFAULT_CONFIG_PATH}`,
   `Required environment variables for serve: ${ADMIN_TOKEN_ENV} and ${ENCRYPTION_KEY_ENV}.`,
@@ -119,11 +128,14 @@ const VALUE_OPTIONS = new Set([
   '--identity',
 ]);
 
+const BOOLEAN_OPTIONS = new Set(['--yes']);
+
 interface ParsedArgs {
   readonly command: string | undefined;
   readonly configPath: string;
   readonly positionals: readonly string[];
   readonly values: ReadonlyMap<string, string>;
+  readonly flags: ReadonlySet<string>;
   readonly help: boolean;
 }
 
@@ -133,11 +145,16 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   let help = false;
   const positionals: string[] = [];
   const values = new Map<string, string>();
+  const flags = new Set<string>();
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] as string;
     if (arg === '--help' || arg === '-h') {
       help = true;
+      continue;
+    }
+    if (BOOLEAN_OPTIONS.has(arg)) {
+      flags.add(arg.slice(2));
       continue;
     }
     if (arg.startsWith('-')) {
@@ -175,7 +192,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     }
   }
 
-  return { command, configPath, positionals, values, help };
+  return { command, configPath, positionals, values, flags, help };
 }
 
 /**
@@ -255,6 +272,20 @@ export async function runCli(
     }
     if (command === 'own-sites') {
       return await runOwnSitesList(positionals, configPath, stdout, dependencies);
+    }
+    if (command === HISTORY_IMPORT_COMMAND) {
+      const subcommand = positionals.shift();
+      if (subcommand === 'import') {
+        return await runHistoryImport(
+          positionals,
+          parsed,
+          configPath,
+          cwd,
+          stdout,
+          dependencies,
+        );
+      }
+      throw new CliUsageError(`${HISTORY_IMPORT_COMMAND} requires a subcommand: import`);
     }
 
     throw new CliUsageError(`unknown command: ${command}\n\n${HELP}`);
@@ -384,15 +415,47 @@ class AdminClient {
 
   /** Every request carries the management token in the Authorization header. */
   async request(method: string, path: string, body?: unknown): Promise<unknown> {
+    return this.#send(
+      method,
+      path,
+      {
+        authorization: `Bearer ${this.#token}`,
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      body === undefined ? undefined : JSON.stringify(body),
+    );
+  }
+
+  /** Upload one raw body, such as an `application/zip` history bundle. */
+  async requestBytes(
+    method: string,
+    path: string,
+    contentType: string,
+    body: Uint8Array,
+  ): Promise<unknown> {
+    return this.#send(
+      method,
+      path,
+      {
+        authorization: `Bearer ${this.#token}`,
+        'content-type': contentType,
+      },
+      body,
+    );
+  }
+
+  async #send(
+    method: string,
+    path: string,
+    headers: Record<string, string>,
+    body: string | Uint8Array | undefined,
+  ): Promise<unknown> {
     let response: Response;
     try {
       response = await this.#fetch(`${this.#baseUrl}${path}`, {
         method,
-        headers: {
-          authorization: `Bearer ${this.#token}`,
-          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        headers,
+        ...(body === undefined ? {} : { body }),
       });
     } catch (error) {
       throw new ServiceUnreachableError(errorMessage(error));
@@ -693,6 +756,353 @@ async function runOwnSitesList(
   return 0;
 }
 
+interface AdminHistoryImportRangeRequested {
+  readonly since: number | null;
+  readonly until: number | null;
+  readonly minPostId: number | null;
+  readonly maxPostId: number | null;
+}
+
+interface AdminHistoryImportRangeCoverageValues {
+  readonly complete: boolean;
+  readonly oldestPostId: number | null;
+  readonly newestPostId: number | null;
+  readonly oldestPostAt: number | null;
+  readonly newestPostAt: number | null;
+}
+
+interface AdminHistoryImportPreviewSummary {
+  readonly messages: number;
+  readonly threads: number;
+  readonly recognizedPosts: number;
+  readonly directComments: number;
+  readonly automaticForwardRoots: number;
+  readonly nestedReplies: number;
+  readonly ignored: number;
+  readonly skippedExisting: number;
+  readonly blocked: number;
+  readonly sourcePagesToCreate: number;
+  readonly targetsToCreate: number;
+  readonly rangeCoverage: {
+    readonly requested: AdminHistoryImportRangeRequested;
+    readonly coverage: AdminHistoryImportRangeCoverageValues;
+  };
+  readonly avatarAvailability: {
+    readonly available: number;
+    readonly none: number;
+    readonly unavailable: number;
+    readonly files: number;
+  };
+}
+
+interface AdminHistoryImportPreview {
+  readonly id: string;
+  readonly accountId: string;
+  readonly status: 'previewed';
+  readonly expiresAt: string;
+  readonly summary: AdminHistoryImportPreviewSummary;
+}
+
+interface AdminHistoryImportCommitSummary {
+  readonly created: number;
+  readonly skippedExisting: number;
+  readonly blocked: number;
+  readonly ignored: number;
+  readonly sourcePagesCreated: number;
+  readonly targetsQueued: number;
+}
+
+interface AdminHistoryImportCommitted {
+  readonly id: string;
+  readonly accountId: string;
+  readonly status: 'committed';
+  readonly summary: AdminHistoryImportCommitSummary;
+}
+
+function invalidHistoryImportResponse(): Error {
+  return new Error('the service returned an invalid history import response');
+}
+
+function historyImportCount(record: Record<string, unknown>, key: string): number {
+  const value = record[key];
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw invalidHistoryImportResponse();
+  return value;
+}
+
+function historyImportNullableCount(
+  record: Record<string, unknown>,
+  key: string,
+): number | null {
+  const value = record[key];
+  if (value === null) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw invalidHistoryImportResponse();
+  }
+  return value;
+}
+
+function readHistoryImportPreview(payload: unknown): AdminHistoryImportPreview {
+  if (
+    !isRecord(payload) ||
+    typeof payload['id'] !== 'string' ||
+    typeof payload['accountId'] !== 'string' ||
+    payload['status'] !== 'previewed' ||
+    typeof payload['expiresAt'] !== 'string' ||
+    !isRecord(payload['summary'])
+  ) {
+    throw invalidHistoryImportResponse();
+  }
+  const summary = payload['summary'];
+  const rangeCoverage = summary['rangeCoverage'];
+  if (!isRecord(rangeCoverage)) throw invalidHistoryImportResponse();
+  const requested = rangeCoverage['requested'];
+  const coverage = rangeCoverage['coverage'];
+  const avatars = summary['avatarAvailability'];
+  if (!isRecord(requested) || !isRecord(coverage) || !isRecord(avatars)) {
+    throw invalidHistoryImportResponse();
+  }
+  if (typeof coverage['complete'] !== 'boolean') throw invalidHistoryImportResponse();
+  return {
+    id: payload['id'],
+    accountId: payload['accountId'],
+    status: 'previewed',
+    expiresAt: payload['expiresAt'],
+    summary: {
+      messages: historyImportCount(summary, 'messages'),
+      threads: historyImportCount(summary, 'threads'),
+      recognizedPosts: historyImportCount(summary, 'recognizedPosts'),
+      directComments: historyImportCount(summary, 'directComments'),
+      automaticForwardRoots: historyImportCount(summary, 'automaticForwardRoots'),
+      nestedReplies: historyImportCount(summary, 'nestedReplies'),
+      ignored: historyImportCount(summary, 'ignored'),
+      skippedExisting: historyImportCount(summary, 'skippedExisting'),
+      blocked: historyImportCount(summary, 'blocked'),
+      sourcePagesToCreate: historyImportCount(summary, 'sourcePagesToCreate'),
+      targetsToCreate: historyImportCount(summary, 'targetsToCreate'),
+      rangeCoverage: {
+        requested: {
+          since: historyImportNullableCount(requested, 'since'),
+          until: historyImportNullableCount(requested, 'until'),
+          minPostId: historyImportNullableCount(requested, 'minPostId'),
+          maxPostId: historyImportNullableCount(requested, 'maxPostId'),
+        },
+        coverage: {
+          complete: coverage['complete'],
+          oldestPostId: historyImportNullableCount(coverage, 'oldestPostId'),
+          newestPostId: historyImportNullableCount(coverage, 'newestPostId'),
+          oldestPostAt: historyImportNullableCount(coverage, 'oldestPostAt'),
+          newestPostAt: historyImportNullableCount(coverage, 'newestPostAt'),
+        },
+      },
+      avatarAvailability: {
+        available: historyImportCount(avatars, 'available'),
+        none: historyImportCount(avatars, 'none'),
+        unavailable: historyImportCount(avatars, 'unavailable'),
+        files: historyImportCount(avatars, 'files'),
+      },
+    },
+  };
+}
+
+function readHistoryImportCommitted(payload: unknown): AdminHistoryImportCommitted {
+  if (
+    !isRecord(payload) ||
+    typeof payload['id'] !== 'string' ||
+    typeof payload['accountId'] !== 'string' ||
+    payload['status'] !== 'committed' ||
+    !isRecord(payload['summary'])
+  ) {
+    throw invalidHistoryImportResponse();
+  }
+  const summary = payload['summary'];
+  return {
+    id: payload['id'],
+    accountId: payload['accountId'],
+    status: 'committed',
+    summary: {
+      created: historyImportCount(summary, 'created'),
+      skippedExisting: historyImportCount(summary, 'skippedExisting'),
+      blocked: historyImportCount(summary, 'blocked'),
+      ignored: historyImportCount(summary, 'ignored'),
+      sourcePagesCreated: historyImportCount(summary, 'sourcePagesCreated'),
+      targetsQueued: historyImportCount(summary, 'targetsQueued'),
+    },
+  };
+}
+
+function formatHistoryImportRangeValue(value: number | null): string {
+  return value === null ? 'none' : String(value);
+}
+
+function selectHistoryImportAccount(
+  accounts: readonly AdminAccount[],
+  explicitAccount: string | undefined,
+): AdminAccount {
+  if (explicitAccount !== undefined) {
+    const account = accounts.find((candidate) => candidate.id === explicitAccount);
+    if (account === undefined) throw new Error(`no such silo account: ${explicitAccount}`);
+    if (account.extensionId !== HISTORY_IMPORT_EXTENSION_ID) {
+      throw new Error(
+        `silo account ${explicitAccount} is not a ${HISTORY_IMPORT_LABEL} account`,
+      );
+    }
+    if (!account.connected) {
+      throw new Error(`silo account ${explicitAccount} is not connected`);
+    }
+    return account;
+  }
+  const connected = accounts.filter(
+    (account) => account.extensionId === HISTORY_IMPORT_EXTENSION_ID && account.connected,
+  );
+  if (connected.length === 0) {
+    throw new Error(
+      `no connected ${HISTORY_IMPORT_LABEL} account; connect one with \`luigi connect ${HISTORY_IMPORT_COMMAND}\``,
+    );
+  }
+  if (connected.length > 1) {
+    throw new Error(
+      `multiple connected ${HISTORY_IMPORT_LABEL} accounts; choose one with --account: ` +
+        connected.map((account) => account.id).join(', '),
+    );
+  }
+  return connected[0] as AdminAccount;
+}
+
+function printHistoryImportPreview(
+  stdout: (text: string) => void,
+  account: AdminAccount,
+  preview: AdminHistoryImportPreview,
+): void {
+  const summary = preview.summary;
+  stdout(
+    `${HISTORY_IMPORT_COMMAND} history import preview ${preview.id} for account ${account.id} ` +
+      `(${HISTORY_IMPORT_COMMAND} ${account.identity.accountId})\n`,
+  );
+  stdout(`messages: ${summary.messages}\n`);
+  stdout(`threads: ${summary.threads}\n`);
+  stdout(`recognized channel posts: ${summary.recognizedPosts}\n`);
+  stdout(`direct comments: ${summary.directComments}\n`);
+  stdout(`automatic forward roots: ${summary.automaticForwardRoots}\n`);
+  stdout(`nested replies: ${summary.nestedReplies}\n`);
+  stdout(`skipped existing: ${summary.skippedExisting}\n`);
+  stdout(`ignored: ${summary.ignored}\n`);
+  stdout(`blocked: ${summary.blocked}\n`);
+  stdout(`source pages to create: ${summary.sourcePagesToCreate}\n`);
+  stdout(`targets to create: ${summary.targetsToCreate}\n`);
+  const requested = summary.rangeCoverage.requested;
+  const coverage = summary.rangeCoverage.coverage;
+  stdout(
+    `requested range: since=${formatHistoryImportRangeValue(requested.since)} ` +
+      `until=${formatHistoryImportRangeValue(requested.until)} ` +
+      `minPostId=${formatHistoryImportRangeValue(requested.minPostId)} ` +
+      `maxPostId=${formatHistoryImportRangeValue(requested.maxPostId)}\n`,
+  );
+  stdout(
+    `coverage: complete=${coverage.complete ? 'yes' : 'no'} ` +
+      `oldestPostId=${formatHistoryImportRangeValue(coverage.oldestPostId)} ` +
+      `newestPostId=${formatHistoryImportRangeValue(coverage.newestPostId)} ` +
+      `oldestPostAt=${formatHistoryImportRangeValue(coverage.oldestPostAt)} ` +
+      `newestPostAt=${formatHistoryImportRangeValue(coverage.newestPostAt)}\n`,
+  );
+  const avatars = summary.avatarAvailability;
+  stdout(
+    `avatars: available=${avatars.available} none=${avatars.none} ` +
+      `unavailable=${avatars.unavailable} files=${avatars.files}\n`,
+  );
+}
+
+function printHistoryImportCommitted(
+  stdout: (text: string) => void,
+  account: AdminAccount,
+  committed: AdminHistoryImportCommitted,
+): void {
+  const summary = committed.summary;
+  stdout(
+    `${HISTORY_IMPORT_COMMAND} history import committed ${committed.id} for account ${account.id} ` +
+      `(${HISTORY_IMPORT_COMMAND} ${account.identity.accountId})\n`,
+  );
+  stdout(`created: ${summary.created}\n`);
+  stdout(`skipped existing: ${summary.skippedExisting}\n`);
+  stdout(`blocked: ${summary.blocked}\n`);
+  stdout(`ignored: ${summary.ignored}\n`);
+  stdout(`source pages created: ${summary.sourcePagesCreated}\n`);
+  stdout(`targets queued: ${summary.targetsQueued}\n`);
+}
+
+async function runHistoryImport(
+  positionals: readonly string[],
+  parsed: ParsedArgs,
+  configPath: string,
+  cwd: string,
+  stdout: (text: string) => void,
+  dependencies: CliDependencies,
+): Promise<number> {
+  const file = positionals[0];
+  if (file === undefined || file === '') {
+    throw new CliUsageError(
+      `${HISTORY_IMPORT_COMMAND} import requires a bundle ZIP file: luigi ${HISTORY_IMPORT_COMMAND} import <bundle.zip> [--account <id>]`,
+    );
+  }
+  if (positionals.length > 1) {
+    throw new CliUsageError(
+      `unexpected argument for ${HISTORY_IMPORT_COMMAND} import: ${positionals[1]}`,
+    );
+  }
+  const filePath = resolve(cwd, file);
+  let zipBytes: Buffer;
+  try {
+    zipBytes = readFileSync(filePath);
+  } catch (error) {
+    throw new Error(
+      `cannot read ${HISTORY_IMPORT_LABEL} history bundle ${filePath}: ${errorMessage(error)}`,
+    );
+  }
+
+  const context = adminContext(configPath, stdout, dependencies);
+  await requireService(context);
+  const listed = (await context.client.request('GET', '/api/silo-accounts')) as {
+    items?: unknown;
+  };
+  if (!Array.isArray(listed?.items)) {
+    throw new Error('the service returned an invalid silo account list');
+  }
+  const account = selectHistoryImportAccount(
+    listed.items as AdminAccount[],
+    parsed.values.get('account'),
+  );
+
+  const collectionPath = `/api/${HISTORY_IMPORT_COLLECTION}`;
+  const previewPayload = await context.client.requestBytes(
+    'POST',
+    `${collectionPath}?accountId=${encodeURIComponent(account.id)}`,
+    'application/zip',
+    zipBytes,
+  );
+  const preview = readHistoryImportPreview(previewPayload);
+  printHistoryImportPreview(stdout, account, preview);
+
+  if (!parsed.flags.has('yes')) {
+    const answer = await readInputLine(
+      `Commit this ${HISTORY_IMPORT_LABEL} history import? [y/N] `,
+      context.stdin,
+      context.stdout,
+      'no confirmation was provided on stdin; pass --yes to commit the import without prompting',
+    );
+    const confirmation = answer.trim().toLowerCase();
+    if (confirmation !== 'y' && confirmation !== 'yes') {
+      stdout(`${HISTORY_IMPORT_COMMAND} history import cancelled\n`);
+      return 0;
+    }
+  }
+
+  const committedPayload = await context.client.request(
+    'POST',
+    `${collectionPath}/${encodeURIComponent(preview.id)}/commits`,
+  );
+  printHistoryImportCommitted(stdout, account, readHistoryImportCommitted(committedPayload));
+  return 0;
+}
+
 async function runConnect(
   parsed: ParsedArgs,
   positionals: readonly string[],
@@ -908,17 +1318,26 @@ function readCredentialLine(
   stdin: NodeJS.ReadableStream | string | undefined,
   stdout: (text: string) => void,
 ): Promise<string> {
+  return readInputLine(prompt, stdin, stdout, 'no credential was provided on stdin');
+}
+
+function readInputLine(
+  prompt: string,
+  stdin: NodeJS.ReadableStream | string | undefined,
+  stdout: (text: string) => void,
+  emptyMessage: string,
+): Promise<string> {
   stdout(prompt);
   if (typeof stdin === 'string') {
     const newline = stdin.indexOf('\n');
     const line = (newline === -1 ? stdin : stdin.slice(0, newline)).replace(/\r$/, '');
     if (line === '') {
-      return Promise.reject(new Error('no credential was provided on stdin'));
+      return Promise.reject(new Error(emptyMessage));
     }
     return Promise.resolve(line);
   }
   if (stdin !== undefined && 'readableEnded' in stdin && stdin.readableEnded) {
-    return Promise.reject(new Error('no credential was provided on stdin'));
+    return Promise.reject(new Error(emptyMessage));
   }
   const input = stdin ?? process.stdin;
   return new Promise<string>((resolveLine, reject) => {
@@ -957,7 +1376,7 @@ function readCredentialLine(
     };
     const onEnd = (): void => {
       if (buffer.length > 0) finish(buffer.replace(/\r$/, ''));
-      else finish(undefined, new Error('no credential was provided on stdin'));
+      else finish(undefined, new Error(emptyMessage));
     };
     const onError = (error: Error): void => finish(undefined, error);
     input.on('data', onData);
