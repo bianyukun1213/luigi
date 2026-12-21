@@ -1,0 +1,3 @@
+<% layout('layout') %>
+<h1>Interaction</h1>
+<div id="interaction-detail-root" data-interaction-detail-root></div>

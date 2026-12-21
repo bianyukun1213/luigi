@@ -6,19 +6,18 @@ import type {
   SourcePageRecord,
   TargetRecord,
 } from '../../../repository/interface.ts';
-import { renderTemplate } from '../../template-engine.ts';
-import type { AdminTimestampView } from '../format.ts';
-import { timestampView } from '../format.ts';
-import { adminPageShell } from '../shell.ts';
 
 /**
- * The Interactions family (ticket 36): the interaction list, the examined
- * window and one interaction's detail with its target delivery rows and
- * resend forms. Pure view wrappers hand finished view data to the shared Eta
- * templates; every external or request-derived value is escaped by Eta.
+ * The Interactions family (ticket 49): the JSON resource shapes the
+ * Interactions browser clients read from the RESTful admin API.
+ *
+ * Every resource embeds read-only snapshots built from the administration
+ * surface's interaction views. Optional facts are serialized as `null` so the
+ * clients always see the same keys, and the Resend / Re-send anyway action is
+ * derived from the one delivery state policy the core resend gate uses.
  */
 
-/** One recorded interaction as an interaction view shows it. */
+/** One recorded interaction as the administration surface exposes it. */
 export interface AdminInteractionView {
   readonly interaction: InteractionRecord;
   readonly extensionId?: string;
@@ -36,6 +35,7 @@ export type InteractionScope = 'default' | 'all';
 /** One examined item that produced no Webmention, with the account it came from. */
 export interface AdminExaminedView {
   readonly item: ExaminedItem;
+  readonly extensionId?: string;
   readonly extensionName?: string;
   readonly accountIdentity?: SiloIdentity;
 }
@@ -99,264 +99,222 @@ export function describeTargetReason(target: TargetRecord): string {
   }
 }
 
-interface AdminIdentityView {
-  readonly accountId: string;
-  readonly displayName?: string;
+/** The account labels embedded in an interaction or examined resource. */
+export interface AdminInteractionAccountResource {
+  readonly extensionId: string | null;
+  readonly extensionName: string | null;
+  readonly accountId: string | null;
+  readonly displayName: string | null;
 }
 
-interface AdminAccountLabelView {
-  readonly unknown: boolean;
-  readonly extensionName?: string;
-  readonly extensionId?: string;
-  readonly identity?: AdminIdentityView;
-}
-
-interface AdminScopeLinkView {
-  readonly label: string;
-  readonly href: string;
-  readonly current: boolean;
-}
-
-interface AdminInteractionRowView {
+/** One target's summary row inside an interaction summary. */
+export interface AdminTargetSummaryResource {
   readonly id: string;
-  readonly href: string;
-  readonly type: string;
-  readonly excerpt: string;
-  readonly siloItemId: string;
-  readonly authorIdentity: string;
-  readonly account: AdminAccountLabelView;
-  readonly targets: readonly { readonly state: string; readonly reasonCode?: string }[];
-  readonly gone: boolean;
+  readonly state: string;
+  readonly lastReason: string | null;
 }
 
-interface AdminExaminedRowView {
-  readonly siloItemId: string;
-  readonly type: string;
-  readonly excerpt?: string;
-  readonly authorIdentity?: string;
-  readonly reason: string;
-  readonly account: AdminAccountLabelView;
-}
-
-interface AdminTargetRowView {
+/** The read-only source page resource embedded in an interaction detail. */
+export interface AdminSourcePageResource {
   readonly id: string;
+  readonly interactionId: string;
+  readonly opaqueId: string;
+  readonly state: string;
+  /** The internal site-relative source page path (`/i/<opaqueId>`). */
+  readonly localPath: string;
+  /** The public source page URL, when the service can address one. */
+  readonly publicUrl: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** The complete target resource embedded in an interaction detail or returned from resend. */
+export interface AdminTargetResource {
+  readonly id: string;
+  readonly sourcePageId: string;
   readonly targetUrl: string;
   readonly state: string;
   readonly attempts: number;
-  readonly reasonCode?: string;
+  readonly lastAttemptAt: string | null;
+  readonly nextAttemptAt: string | null;
+  readonly endpoint: string | null;
+  readonly statusCode: number | null;
+  readonly statusUrl: string | null;
+  readonly lastReason: string | null;
+  readonly lastError: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
   readonly reasonText: string;
-  readonly lastError?: string;
-  readonly statusCode?: number;
-  readonly endpoint?: string;
-  readonly lastAttemptAt: AdminTimestampView;
-  readonly nextAttemptAt: AdminTimestampView;
-  readonly resend?: { readonly action: string; readonly label: string };
+  readonly resendable: boolean;
+  /** `Resend` for failed/error targets, `Re-send anyway` for sent targets, else null. */
+  readonly resendLabel: string | null;
 }
 
-interface AdminLinkView {
-  readonly url: string;
-  readonly role: string;
+/** One interaction row in the Interactions list collection. */
+export interface AdminInteractionSummaryResource {
+  readonly id: string;
+  readonly type: string;
+  readonly authorIdentity: string;
+  readonly siloItemId: string;
+  readonly body: string;
+  readonly excerpt: string;
+  readonly siloPermalink: string | null;
+  readonly publishedAt: string;
+  readonly gone: boolean;
+  readonly goneAt: string | null;
+  readonly account: AdminInteractionAccountResource | null;
+  readonly targets: readonly AdminTargetSummaryResource[];
 }
 
-interface AdminSourcePageView {
-  readonly present: boolean;
-  readonly localPath?: string;
-  readonly state?: string;
-  readonly publicUrl?: string;
+/** One interaction's detail resource, embedding its read-only page and targets. */
+export interface AdminInteractionDetailResource
+  extends Omit<AdminInteractionSummaryResource, 'targets'> {
+  readonly links: readonly { readonly url: string; readonly role: string }[];
+  readonly sourcePage: AdminSourcePageResource | null;
+  readonly targets: readonly AdminTargetResource[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
 }
 
-/**
- * The read-only list of recorded interactions, plus examined items that sent
- * nothing. The scope decides which rows and navigation link are shown.
- */
-export function renderInteractionsPage(
-  interactions: readonly AdminInteractionView[],
-  examined: readonly AdminExaminedView[],
-  adminRoot = '/admin',
-  scope: InteractionScope = 'default',
-): string {
-  const scopeLinks: readonly AdminScopeLinkView[] = [
-    {
-      label: 'Own-site interactions',
-      href: `${adminRoot}/interactions`,
-      current: scope === 'default',
-    },
-    {
-      label: 'All interactions',
-      href: `${adminRoot}/interactions?scope=all`,
-      current: scope === 'all',
-    },
-  ];
-  return renderTemplate('admin/interactions', {
-    ...adminPageShell({ title: 'Interactions', adminRoot, activeTab: 'interactions' }),
-    scopeLinks,
-    interactions: interactions.map((view) => interactionRowView(view, adminRoot)),
-    examined: examined.map(examinedRowView),
-    emptyMessage:
-      scope === 'all'
-        ? 'No interactions have been recorded yet.'
-        : 'No own-site interactions have been recorded yet.',
-    goneExplanation: GONE_EXPLANATION,
-    noTargetsExplanation: NO_TARGETS_EXPLANATION,
-  });
+/** One examined-without-a-Webmention resource. */
+export interface AdminExaminedInteractionResource {
+  readonly siloAccountId: string;
+  readonly siloItemId: string;
+  readonly type: string;
+  readonly authorIdentity: string | null;
+  readonly channelScope: string | null;
+  readonly body: string | null;
+  readonly excerpt: string | null;
+  readonly reason: string;
+  readonly examinedAt: string;
+  readonly account: AdminInteractionAccountResource | null;
 }
 
-/** One interaction's view: its content, source page, and every target's delivery state. */
-export function renderInteractionPage(
-  view: AdminInteractionView,
-  adminRoot = '/admin',
-): string {
-  const interaction = view.interaction;
-  const gone = interaction.goneAt !== undefined;
-  let sourcePage: AdminSourcePageView;
-  if (view.sourcePage === undefined) {
-    sourcePage = { present: false };
-  } else {
-    sourcePage = {
-      present: true,
-      localPath: `/i/${encodeURIComponent(view.sourcePage.opaqueId)}`,
-      state: view.sourcePage.state,
-      ...(view.sourceUrl === undefined ? {} : { publicUrl: view.sourceUrl }),
-    };
-  }
-  return renderTemplate('admin/interaction-detail', {
-    ...adminPageShell({ title: 'Interaction', adminRoot, activeTab: 'interactions' }),
-    type: interaction.type,
-    authorIdentity: interaction.authorIdentity,
-    account: detailAccountView(view),
-    siloItemId: interaction.siloItemId,
-    publishedAt: timestampView(interaction.publishedAt, 'unknown'),
-    ...(interaction.siloPermalink === undefined
-      ? {}
-      : { siloPermalink: interaction.siloPermalink }),
-    body: interaction.body,
-    links: interaction.links.map(
-      (link): AdminLinkView => ({ url: link.url, role: link.role }),
-    ),
-    gone,
-    sourcePage,
-    targets: view.targets.map((target) => targetRowView(target, adminRoot)),
-    ...(view.targets.length === 0
-      ? { noTargetsExplanation: gone ? GONE_EXPLANATION : NO_TARGETS_EXPLANATION }
-      : {}),
-    goneExplanation: GONE_EXPLANATION,
-  });
-}
-
-function identityView(identity: SiloIdentity | undefined): AdminIdentityView | undefined {
-  if (identity === undefined) return undefined;
+function accountResource(
+  extensionId: string | undefined,
+  extensionName: string | undefined,
+  identity: SiloIdentity | undefined,
+): AdminInteractionAccountResource | null {
+  const id = extensionId ?? null;
+  const name =
+    extensionName !== undefined && extensionName !== extensionId ? extensionName : null;
+  const accountId = identity === undefined ? null : identity.accountId;
   const displayName =
-    identity.displayName !== '' && identity.displayName !== identity.accountId
+    identity !== undefined &&
+    identity.displayName !== '' &&
+    identity.displayName !== identity.accountId
       ? identity.displayName
-      : undefined;
-  return {
-    accountId: identity.accountId,
-    ...(displayName === undefined ? {} : { displayName }),
-  };
-}
-
-function detailAccountView(view: AdminInteractionView): AdminAccountLabelView {
-  const extensionName =
-    view.extensionName !== undefined && view.extensionName !== view.extensionId
-      ? view.extensionName
-      : undefined;
-  const identity = identityView(view.accountIdentity);
-  const unknown =
-    extensionName === undefined && view.extensionId === undefined && identity === undefined;
-  return {
-    unknown,
-    ...(extensionName === undefined ? {} : { extensionName }),
-    ...(view.extensionId === undefined ? {} : { extensionId: view.extensionId }),
-    ...(identity === undefined ? {} : { identity }),
-  };
-}
-
-function listAccountView(view: AdminInteractionView): AdminAccountLabelView {
-  if (view.extensionName === undefined && view.extensionId === undefined) {
-    return { unknown: true };
+      : null;
+  if (id === null && name === null && accountId === null && displayName === null) {
+    return null;
   }
-  const extensionName =
-    view.extensionName !== undefined && view.extensionName !== view.extensionId
-      ? view.extensionName
-      : undefined;
-  const identity = identityView(view.accountIdentity);
-  return {
-    unknown: false,
-    ...(extensionName === undefined ? {} : { extensionName }),
-    ...(view.extensionId === undefined ? {} : { extensionId: view.extensionId }),
-    ...(identity === undefined ? {} : { identity }),
-  };
-}
-
-function examinedAccountView(view: AdminExaminedView): AdminAccountLabelView {
-  if (view.extensionName === undefined) return { unknown: true };
-  const identity = identityView(view.accountIdentity);
-  return {
-    unknown: false,
-    extensionName: view.extensionName,
-    ...(identity === undefined ? {} : { identity }),
-  };
-}
-
-function interactionRowView(
-  view: AdminInteractionView,
-  adminRoot: string,
-): AdminInteractionRowView {
-  const interaction = view.interaction;
-  return {
-    id: interaction.id,
-    href: interactionPath(interaction.id, adminRoot),
-    type: interaction.type,
-    excerpt: excerpt(interaction.body),
-    siloItemId: interaction.siloItemId,
-    authorIdentity: interaction.authorIdentity,
-    account: listAccountView(view),
-    targets: view.targets.map((target) => ({
-      state: target.state,
-      ...(target.lastReason === undefined ? {} : { reasonCode: target.lastReason }),
-    })),
-    gone: interaction.goneAt !== undefined,
-  };
-}
-
-function examinedRowView(view: AdminExaminedView): AdminExaminedRowView {
-  const item = view.item;
-  return {
-    siloItemId: item.siloItemId,
-    type: item.type,
-    ...(item.body === undefined || item.body === '' ? {} : { excerpt: excerpt(item.body) }),
-    ...(item.authorIdentity === undefined ? {} : { authorIdentity: item.authorIdentity }),
-    reason: item.reason,
-    account: examinedAccountView(view),
-  };
-}
-
-function targetRowView(target: TargetRecord, adminRoot: string): AdminTargetRowView {
-  const resendable = isResendableTargetState(target.state);
-  return {
-    id: target.id,
-    targetUrl: target.targetUrl,
-    state: target.state,
-    attempts: target.attempts,
-    ...(target.lastReason === undefined ? {} : { reasonCode: target.lastReason }),
-    reasonText: describeTargetReason(target),
-    ...(target.lastError === undefined ? {} : { lastError: target.lastError }),
-    ...(target.statusCode === undefined ? {} : { statusCode: target.statusCode }),
-    ...(target.endpoint === undefined ? {} : { endpoint: target.endpoint }),
-    lastAttemptAt: timestampView(target.lastAttemptAt, 'never'),
-    nextAttemptAt: timestampView(target.nextAttemptAt, 'none'),
-    ...(resendable
-      ? {
-          resend: {
-            action: `${adminRoot}/targets/${encodeURIComponent(target.id)}/resend`,
-            label: target.state === 'sent' ? 'Re-send anyway' : 'Resend',
-          },
-        }
-      : {}),
-  };
+  return { extensionId: id, extensionName: name, accountId, displayName };
 }
 
 function excerpt(text: string): string {
   const flat = text.replace(/\s+/g, ' ').trim();
   return flat.length <= 160 ? flat : `${flat.slice(0, 157)}…`;
+}
+
+/** Serialize one target as the complete read-only target resource. */
+export function targetResource(target: TargetRecord): AdminTargetResource {
+  const resendable = isResendableTargetState(target.state);
+  return {
+    id: target.id,
+    sourcePageId: target.sourcePageId,
+    targetUrl: target.targetUrl,
+    state: target.state,
+    attempts: target.attempts,
+    lastAttemptAt: target.lastAttemptAt?.toISOString() ?? null,
+    nextAttemptAt: target.nextAttemptAt?.toISOString() ?? null,
+    endpoint: target.endpoint ?? null,
+    statusCode: target.statusCode ?? null,
+    statusUrl: target.statusUrl ?? null,
+    lastReason: target.lastReason ?? null,
+    lastError: target.lastError ?? null,
+    createdAt: target.createdAt.toISOString(),
+    updatedAt: target.updatedAt.toISOString(),
+    reasonText: describeTargetReason(target),
+    resendable,
+    resendLabel: resendable ? (target.state === 'sent' ? 'Re-send anyway' : 'Resend') : null,
+  };
+}
+
+/** Serialize the embedded read-only source page resource, or null when none exists. */
+export function sourcePageResource(
+  page: SourcePageRecord | undefined,
+  publicUrl: string | undefined,
+): AdminSourcePageResource | null {
+  if (page === undefined) return null;
+  return {
+    id: page.id,
+    interactionId: page.interactionId,
+    opaqueId: page.opaqueId,
+    state: page.state,
+    localPath: `/i/${encodeURIComponent(page.opaqueId)}`,
+    publicUrl: publicUrl ?? null,
+    createdAt: page.createdAt.toISOString(),
+    updatedAt: page.updatedAt.toISOString(),
+  };
+}
+
+/** Serialize one interaction as the summary row the Interactions list reads. */
+export function interactionSummaryResource(
+  view: AdminInteractionView,
+): AdminInteractionSummaryResource {
+  const interaction = view.interaction;
+  return {
+    id: interaction.id,
+    type: interaction.type,
+    authorIdentity: interaction.authorIdentity,
+    siloItemId: interaction.siloItemId,
+    body: interaction.body,
+    excerpt: excerpt(interaction.body),
+    siloPermalink: interaction.siloPermalink ?? null,
+    publishedAt: interaction.publishedAt.toISOString(),
+    gone: interaction.goneAt !== undefined,
+    goneAt: interaction.goneAt?.toISOString() ?? null,
+    account: accountResource(view.extensionId, view.extensionName, view.accountIdentity),
+    targets: view.targets.map((target) => ({
+      id: target.id,
+      state: target.state,
+      lastReason: target.lastReason ?? null,
+    })),
+  };
+}
+
+/** Serialize one interaction's full detail resource. */
+export function interactionDetailResource(
+  view: AdminInteractionView,
+): AdminInteractionDetailResource {
+  const interaction = view.interaction;
+  const { targets: _targetSummaries, ...summary } = interactionSummaryResource(view);
+  void _targetSummaries;
+  return {
+    ...summary,
+    links: interaction.links.map((link) => ({ url: link.url, role: link.role })),
+    sourcePage: sourcePageResource(view.sourcePage, view.sourceUrl),
+    targets: view.targets.map(targetResource),
+    createdAt: interaction.createdAt.toISOString(),
+    updatedAt: interaction.updatedAt.toISOString(),
+  };
+}
+
+/** Serialize one examined-without-a-Webmention item. */
+export function examinedInteractionResource(
+  view: AdminExaminedView,
+): AdminExaminedInteractionResource {
+  const item = view.item;
+  return {
+    siloAccountId: item.siloAccountId,
+    siloItemId: item.siloItemId,
+    type: item.type,
+    authorIdentity: item.authorIdentity ?? null,
+    channelScope: item.channelScope ?? null,
+    body: item.body ?? null,
+    excerpt: item.body === undefined || item.body === '' ? null : excerpt(item.body),
+    reason: item.reason,
+    examinedAt: item.examinedAt.toISOString(),
+    account: accountResource(view.extensionId, view.extensionName, view.accountIdentity),
+  };
 }

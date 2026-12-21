@@ -37,6 +37,7 @@ export class FakeElementNode {
   readonly tagName: string;
   readonly attributes = new Map<string, string>();
   readonly childNodes: FakeNode[] = [];
+  readonly listeners = new Map<string, Array<(event: unknown) => unknown>>();
   parentNode: FakeElementNode | null = null;
 
   constructor(tagName: string) {
@@ -94,6 +95,23 @@ export class FakeElementNode {
 
   getAttribute(name: string): string | null {
     return this.attributes.get(name.toLowerCase()) ?? null;
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name.toLowerCase());
+  }
+
+  addEventListener(type: string, listener: (event: unknown) => unknown): void {
+    const existing = this.listeners.get(type) ?? [];
+    existing.push(listener);
+    this.listeners.set(type, existing);
+  }
+
+  /** Dispatch a click and await every listener's returned thenable. */
+  async click(): Promise<void> {
+    for (const listener of [...(this.listeners.get('click') ?? [])]) {
+      await listener({ type: 'click', target: this });
+    }
   }
 
   closest(selector: string): FakeElementNode | null {

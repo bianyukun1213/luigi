@@ -5,6 +5,7 @@ import type {
   AddBlocklistEntryResult,
   DiscoveryStateRecord,
   SyndicationMappingRecord,
+  TargetRecord,
 } from '../../repository/interface.ts';
 import type { ScheduledLoopWakeOptions } from '../../scheduling/scheduled-loop.ts';
 import type { TaskDescriptor, TaskView } from '../../scheduling/task-registry.ts';
@@ -71,9 +72,9 @@ export interface AdminBlocklistPageView {
   readonly state: BlocklistViewState;
 }
 
-/** What a resend response should do: redirect, report a missing target or refuse. */
+/** What a resend response should carry: the attempted target, a missing target or a refusal. */
 export type AdminResendOutcome =
-  | { readonly kind: 'resent'; readonly location: string }
+  | { readonly kind: 'resent'; readonly target: TargetRecord }
   | { readonly kind: 'not-found' }
   | { readonly kind: 'not-resendable'; readonly message: string };
 
@@ -133,7 +134,7 @@ export interface AdminRouteSurface {
   getInteractionView(interactionId: string): Promise<AdminInteractionView | undefined>;
   /** The process-local examined-without-a-Webmention window, with account labels. */
   listExaminedViews(): Promise<AdminExaminedView[]>;
-  /** Stage one target through the delivery pipeline and resolve the redirect destination. */
+  /** Stage one target through the delivery pipeline and return the attempted target. */
   resendTarget(targetId: string): Promise<AdminResendOutcome>;
   /** Every stored syndication mapping, as the mappings page and list API expose it. */
   listSyndicationMappings(): Promise<SyndicationMappingRecord[]>;

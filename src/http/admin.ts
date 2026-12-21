@@ -24,7 +24,6 @@ import type {
   Repository,
   SiloAccountRecord,
   SyndicationMappingRecord,
-  TargetRecord,
 } from '../repository/interface.ts';
 import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
 import type { TaskDescriptor, TaskView } from '../scheduling/task-registry.ts';
@@ -47,7 +46,6 @@ import type {
   AdminRedirectStatus,
   AdminResendOutcome,
 } from './admin/surface.ts';
-import { interactionPath } from './admin/views/interactions.ts';
 import type {
   AdminExaminedView,
   AdminInteractionView,
@@ -573,29 +571,21 @@ export class AdminSurface {
   }
 
   /**
-   * Stage one target through the delivery pipeline and resolve where the
-   * browser returns. Domain refusals stay explicit so the route maps them to
-   * the standard HTTP envelope.
+   * Stage one target through the delivery pipeline and return the target
+   * after its immediate delivery attempt. Domain refusals stay explicit so
+   * the route maps them to the standard HTTP envelope.
    */
   async resendTarget(targetId: string): Promise<AdminResendOutcome> {
-    let target: TargetRecord | undefined;
     try {
-      target = await this.#pipeline.resendTarget(targetId);
+      const target = await this.#pipeline.resendTarget(targetId);
+      if (target === undefined) return { kind: 'not-found' };
+      return { kind: 'resent', target };
     } catch (error) {
       if (error instanceof TargetNotResendableError) {
         return { kind: 'not-resendable', message: error.message };
       }
       throw error;
     }
-    if (target === undefined) return { kind: 'not-found' };
-    const page = await this.#repository.getSourcePage(target.sourcePageId);
-    const interaction =
-      page === undefined ? undefined : await this.#repository.getInteraction(page.interactionId);
-    const location =
-      interaction === undefined
-        ? `${this.#adminRoot}/interactions`
-        : interactionPath(interaction.id, this.#adminRoot);
-    return { kind: 'resent', location };
   }
 
   async #interactionView(
@@ -629,6 +619,7 @@ export class AdminSurface {
       const account = accounts.get(item.siloAccountId);
       return {
         item,
+        extensionId: account?.extensionId,
         extensionName:
           account === undefined ? undefined : this.#registry.get(account.extensionId)?.displayName,
         accountIdentity: account?.identity,

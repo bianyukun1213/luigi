@@ -2,11 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { AuthorProfile } from '../extension/interface.ts';
-import {
-  attributeOf,
-  elementsWithClass,
-  textOf,
-} from '../fixtures/html-dom.ts';
 import { countingIds, item } from '../fixtures/harness.ts';
 import { authHeaders, runningService } from '../fixtures/running-service.ts';
 
@@ -95,28 +90,35 @@ test('the real admin mapping import route promotes a targetless interaction, del
   const servedHtml = await served.text();
   assert.ok(servedHtml.includes(OWN_POST));
 
-  const listResponse = await fetch(`${started.base}/admin/interactions`, {
+  const listResponse = await fetch(`${started.base}/admin/api/interactions`, {
     headers: { cookie: started.cookie },
   });
   assert.equal(listResponse.status, 200);
-  const listHtml = await listResponse.text();
-  const row = elementsWithClass(listHtml, 'interaction').find(
-    (element) => attributeOf(element, 'data-interaction-id') === interaction.id,
-  );
+  assert.match(listResponse.headers.get('content-type') ?? '', /^application\/json/);
+  const list = (await listResponse.json()) as {
+    readonly items: readonly {
+      readonly id: string;
+      readonly targets: readonly { readonly state: string }[];
+    }[];
+  };
+  const row = list.items.find((entry) => entry.id === interaction.id);
   assert.ok(row !== undefined, 'the promoted interaction appears in the Interactions admin view');
-  const rowText = textOf(row);
-  assert.ok(rowText.includes('1 target'));
-  assert.ok(rowText.includes('sent'));
+  assert.equal(row.targets.length, 1);
+  assert.equal(row.targets[0]?.state, 'sent');
 
   const detailResponse = await fetch(
-    `${started.base}/admin/interactions/${encodeURIComponent(interaction.id)}`,
+    `${started.base}/admin/api/interactions/${encodeURIComponent(interaction.id)}`,
     { headers: { cookie: started.cookie } },
   );
   assert.equal(detailResponse.status, 200);
-  const detailHtml = await detailResponse.text();
-  assert.ok(detailHtml.includes(`/i/${page.opaqueId}`));
-  assert.ok(detailHtml.includes(OWN_POST));
-  assert.match(detailHtml, /\bsent\b/);
+  assert.match(detailResponse.headers.get('content-type') ?? '', /^application\/json/);
+  const detail = (await detailResponse.json()) as {
+    readonly sourcePage: { readonly localPath: string } | null;
+    readonly targets: readonly { readonly targetUrl: string; readonly state: string }[];
+  };
+  assert.equal(detail.sourcePage?.localPath, `/i/${page.opaqueId}`);
+  assert.equal(detail.targets[0]?.targetUrl, OWN_POST);
+  assert.equal(detail.targets[0]?.state, 'sent');
 
   // Importing the same mapping again changes nothing and sends nothing new.
   const repeated = await fetch(route, {

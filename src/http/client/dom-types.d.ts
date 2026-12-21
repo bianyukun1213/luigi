@@ -14,8 +14,10 @@ interface AdminDomElement extends AdminDomNode {
   className: string;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
+  removeAttribute(name: string): void;
   appendChild(node: AdminDomNode): AdminDomNode;
   replaceChildren(...nodes: AdminDomNode[]): void;
+  addEventListener(type: string, listener: (event: unknown) => unknown): void;
   closest(selector: string): AdminDomElement | null;
   querySelector(selector: string): AdminDomElement | null;
 }

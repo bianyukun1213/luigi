@@ -274,8 +274,9 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   );
   assert.equal(detail.status, 200);
   const detailHtml = await detail.text();
-  assert.ok(detailHtml.includes(sourceUrl), 'the admin view shows the public subdirectory URL');
-  assert.ok(detailHtml.includes(`href="/i/${page.opaqueId}"`));
+  assert.match(detailHtml, /data-interaction-detail-root/);
+  assert.match(detailHtml, /<script type="module" src="\/luigi\/admin\/client\/interactions\.js"><\/script>/);
+  assert.match(detailHtml, /data-admin-root="\/luigi\/admin"/);
   assert.ok(detailHtml.includes('href="/luigi/admin/interactions"'));
   assert.ok(detailHtml.includes('href="/luigi/admin/mappings"'));
   assert.ok(detailHtml.includes('href="/luigi/admin/own-sites"'));
@@ -283,31 +284,75 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   const detailRoot = /<a\b([^>]*aria-current="page"[^>]*)>([^<]*)<\/a>/.exec(detailHtml);
   assert.equal(detailRoot?.[2], 'Interactions', 'the detail page keeps Interactions active');
   assert.match(detailRoot?.[1] ?? '', /href="\/luigi\/admin\/interactions"/);
-  assert.ok(
-    detailHtml.includes(
-      `action="/luigi/admin/targets/${encodeURIComponent(target.id)}/resend"`,
-    ),
+  assert.equal(detailHtml.includes('data-target-id='), false, 'the detail shell bakes no target data');
+
+  const detailResource = await fetch(
+    `${base}/luigi/admin/api/interactions/${encodeURIComponent(interaction.id)}`,
+    { headers: { cookie } },
   );
+  assert.equal(detailResource.status, 200);
+  const detailBody = (await detailResource.json()) as {
+    readonly sourcePage: { readonly localPath: string; readonly publicUrl: string | null } | null;
+    readonly targets: readonly { readonly id: string; readonly resendable: boolean }[];
+  };
+  assert.equal(detailBody.sourcePage?.publicUrl, sourceUrl, 'the detail resource embeds the public subdirectory URL');
+  assert.equal(detailBody.sourcePage?.localPath, `/i/${page.opaqueId}`);
+  assert.equal(detailBody.targets[0]?.id, target.id);
+  assert.equal(detailBody.targets[0]?.resendable, true);
+
   const allInteractions = await fetch(`${base}/luigi/admin/interactions?scope=all`, {
     headers: { cookie },
   });
   assert.equal(allInteractions.status, 200);
   const allInteractionsHtml = await allInteractions.text();
-  assert.ok(allInteractionsHtml.includes('href="/luigi/admin/interactions?scope=all"'));
-  assert.ok(allInteractionsHtml.includes('href="/luigi/admin/interactions"'));
+  assert.match(allInteractionsHtml, /data-interactions-root/);
+  assert.match(allInteractionsHtml, /<script type="module" src="\/luigi\/admin\/client\/interactions\.js"><\/script>/);
+  assert.equal(allInteractionsHtml.includes('href="/admin/'), false, 'shell links keep the subdirectory prefix');
   assert.equal(
-    allInteractionsHtml.includes('href="/admin/interactions'),
+    allInteractionsHtml.includes('data-interaction-id='),
     false,
-    'scope links keep the subdirectory prefix',
+    'the list shell bakes no interaction rows',
+  );
+  const allResource = await fetch(`${base}/luigi/admin/api/interactions?scope=all`, {
+    headers: { cookie },
+  });
+  assert.equal(allResource.status, 200);
+  const allBody = (await allResource.json()) as {
+    readonly scope: string;
+    readonly items: readonly { readonly id: string }[];
+  };
+  assert.equal(allBody.scope, 'all');
+  assert.ok(allBody.items.some((entry) => entry.id === interaction.id));
+  assert.equal(
+    (await fetch(`${base}/admin/api/interactions`, { headers: { cookie } })).status,
+    404,
+    'the interaction JSON API keeps the configured prefix',
+  );
+  const interactionModule = await fetch(`${base}/luigi/admin/client/interactions.js`, {
+    headers: { cookie },
+  });
+  assert.equal(interactionModule.status, 200);
+  assert.match(interactionModule.headers.get('content-type') ?? '', /^text\/javascript/);
+  assert.equal(
+    (await fetch(`${base}/admin/client/interactions.js`, { headers: { cookie } })).status,
+    404,
+    'the interaction module keeps the configured prefix',
   );
 
   const resend = await fetch(
-    `${base}/luigi/admin/targets/${encodeURIComponent(target.id)}/resend`,
-    { method: 'POST', headers: { cookie }, redirect: 'manual' },
+    `${base}/luigi/admin/api/targets/${encodeURIComponent(target.id)}/resends`,
+    { method: 'POST', headers: { cookie } },
   );
-  assert.equal(resend.status, 303);
+  assert.equal(resend.status, 200);
+  const resent = (await resend.json()) as { readonly id: string; readonly state: string };
+  assert.equal(resent.id, target.id);
+  assert.equal(resent.state, 'sent');
   assert.equal(
-    resend.headers.get('location'),
-    `/luigi/admin/interactions/${encodeURIComponent(interaction.id)}`,
+    (await fetch(`${base}/admin/api/targets/${encodeURIComponent(target.id)}/resends`, {
+      method: 'POST',
+      headers: { cookie },
+    })).status,
+    404,
+    'the resend subresource keeps the configured prefix',
   );
 });

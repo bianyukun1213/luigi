@@ -21,8 +21,6 @@ export {
   NO_TARGETS_EXPLANATION,
   describeTargetReason,
   interactionPath,
-  renderInteractionPage,
-  renderInteractionsPage,
 } from './admin/views/interactions.ts';
 export type {
   AdminExaminedView,

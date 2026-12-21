@@ -5,20 +5,16 @@ import type { ItemAvailability } from '../extension/interface.ts';
 import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { countingIds, item, link } from '../fixtures/harness.ts';
-import { interactionRow } from '../fixtures/html-dom.ts';
 import { authHeaders, runningService } from '../fixtures/running-service.ts';
 import { stubFetch } from '../fixtures/test-doubles.ts';
-import {
-  GONE_EXPLANATION,
-  NO_TARGETS_EXPLANATION,
-} from '../http/admin-views.ts';
 
 /**
- * Ticket 23 at the running-service seam: real loopback HTTP, fresh SQLite, a
- * fixture extension with scripted item availability and the scripted transport.
- * Mapping and startup promotions check the single item before minting a page;
- * a deleted subject becomes a persisted gone interaction with explicit admin
- * wording, visible only in the all-interactions view.
+ * Ticket 23 and ticket 49 at the running-service seam: real loopback HTTP,
+ * fresh SQLite, a fixture extension with scripted item availability and the
+ * scripted transport. Mapping and startup promotions check the single item
+ * before minting a page; a deleted subject becomes a persisted gone
+ * interaction, visible only in the all-interactions collection and reported
+ * with `gone`, no source page and no targets on its detail resource.
  */
 
 const COPY = 'https://fake.example/@alice/copy-1';
@@ -43,14 +39,36 @@ function fetchItemCalls(extension: FakeExtension): number {
   return extension.log.calls.filter((call) => call.method === 'fetchItem').length;
 }
 
-async function adminHtml(base: string, cookie: string, path: string): Promise<string> {
-  const response = await fetch(`${base}${path}`, { headers: { cookie } });
-  assert.equal(response.status, 200, `${path} is served with the admin cookie`);
-  assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
-  return await response.text();
+interface InteractionSummaryResource {
+  readonly id: string;
+  readonly gone: boolean;
+  readonly goneAt: string | null;
+  readonly targets: readonly { readonly state: string }[];
 }
 
-test('a mapping-triggered promotion whose single-item fetch reports deleted persists gone across restart, sends nothing, lists only in the all-interactions view and shows explicit gone wording in detail', async (t) => {
+interface InteractionDetailResource {
+  readonly id: string;
+  readonly siloItemId: string;
+  readonly gone: boolean;
+  readonly goneAt: string | null;
+  readonly sourcePage: unknown;
+  readonly targets: readonly unknown[];
+  readonly links: readonly unknown[];
+}
+
+interface InteractionListResource {
+  readonly scope: string;
+  readonly items: readonly InteractionSummaryResource[];
+}
+
+async function adminJson<T>(base: string, cookie: string, path: string): Promise<T> {
+  const response = await fetch(`${base}${path}`, { headers: { cookie } });
+  assert.equal(response.status, 200, `${path} is served with the admin cookie`);
+  assert.match(response.headers.get('content-type') ?? '', /^application\/json/);
+  return (await response.json()) as T;
+}
+
+test('a mapping-triggered promotion whose single-item fetch reports deleted persists gone across restart, sends nothing, lists only in the all-interactions resource and reports a page-less detail', async (t) => {
   const like = item({
     id: 'gone-like',
     classified: 'like-of',
@@ -105,38 +123,37 @@ test('a mapping-triggered promotion whose single-item fetch reports deleted pers
   assert.equal(first.transport.requests.length, 0, 'a gone interaction sends no Webmention');
   const goneAt = interaction.goneAt;
 
-  const defaultHtml = await adminHtml(first.base, first.cookie, '/admin/interactions');
-  assert.equal(defaultHtml.includes(`data-interaction-id="${interaction.id}"`), false);
-  assert.ok(
-    defaultHtml.includes('No own-site interactions have been recorded yet.'),
-    'the empty default view says no own-site interactions are recorded',
+  const defaultList = await adminJson<InteractionListResource>(
+    first.base,
+    first.cookie,
+    '/admin/api/interactions',
   );
-  assert.equal(
-    defaultHtml.includes('No interactions have been recorded yet.'),
-    false,
-    'the empty default view does not claim that no interactions were recorded at all',
+  assert.equal(defaultList.scope, 'default');
+  assert.deepEqual(defaultList.items, [], 'the default collection omits the gone targetless interaction');
+
+  const all = await adminJson<InteractionListResource>(
+    first.base,
+    first.cookie,
+    '/admin/api/interactions?scope=all',
   );
-  assert.match(defaultHtml, /<h2>Examined without a Webmention<\/h2>/);
-  assert.equal(defaultHtml.includes(GONE_EXPLANATION), false);
+  assert.equal(all.scope, 'all');
+  const goneRow = all.items.find((entry) => entry.id === interaction.id);
+  assert.ok(goneRow !== undefined, 'the all-interactions collection includes the gone interaction');
+  assert.equal(goneRow.gone, true);
+  assert.equal(goneRow.goneAt, goneAt.toISOString());
+  assert.deepEqual(goneRow.targets, []);
 
-  const allHtml = await adminHtml(first.base, first.cookie, '/admin/interactions?scope=all');
-  const row = interactionRow(allHtml, interaction.id);
-  assert.ok(row.includes(GONE_EXPLANATION), 'the all-interactions row uses explicit gone wording');
-  assert.equal(row.includes(NO_TARGETS_EXPLANATION), false, 'the gone row never uses the waiting wording');
-  assert.match(allHtml, /<h2>Examined without a Webmention<\/h2>/);
-  const detailLink = new RegExp(
-    `data-interaction-id="${interaction.id}">[\\s\\S]*?<a href="([^"]+)"`,
-  ).exec(allHtml);
-  assert.ok(detailLink !== null);
-  const detailPath = detailLink[1] ?? '';
-  assert.equal(detailPath, `/admin/interactions/${interaction.id}`);
-
-  const detailHtml = await adminHtml(first.base, first.cookie, detailPath);
-  assert.ok(detailHtml.includes(GONE_EXPLANATION), 'the detail shows the explicit gone state');
-  assert.equal(detailHtml.includes(NO_TARGETS_EXPLANATION), false, 'gone detail never uses the waiting wording');
-  assert.ok(detailHtml.includes('No source page has been minted for this item.'));
-  assert.equal(detailHtml.includes('Source page:'), false);
-  assert.ok(detailHtml.includes('gone-like'));
+  const detail = await adminJson<InteractionDetailResource>(
+    first.base,
+    first.cookie,
+    `/admin/api/interactions/${encodeURIComponent(interaction.id)}`,
+  );
+  assert.equal(detail.id, interaction.id);
+  assert.equal(detail.siloItemId, 'gone-like');
+  assert.equal(detail.gone, true);
+  assert.equal(detail.sourcePage, null);
+  assert.deepEqual(detail.targets, []);
+  assert.deepEqual(detail.links, []);
   assert.equal((await fetch(`${first.base}/i/opaque-1`)).status, 404, 'no public URL was ever minted');
 
   await first.service.stop();
@@ -153,10 +170,20 @@ test('a mapping-triggered promotion whose single-item fetch reports deleted pers
     1,
     'startup recalculation skips the gone interaction without another availability fetch',
   );
-  const allAfterRestart = await adminHtml(second.base, second.cookie, '/admin/interactions?scope=all');
-  assert.ok(interactionRow(allAfterRestart, interaction.id).includes(GONE_EXPLANATION));
-  const defaultAfterRestart = await adminHtml(second.base, second.cookie, '/admin/interactions');
-  assert.equal(defaultAfterRestart.includes(`data-interaction-id="${interaction.id}"`), false);
+  const allAfterRestart = await adminJson<InteractionListResource>(
+    second.base,
+    second.cookie,
+    '/admin/api/interactions?scope=all',
+  );
+  const reopenedRow = allAfterRestart.items.find((entry) => entry.id === interaction.id);
+  assert.equal(reopenedRow?.gone, true);
+  assert.equal(reopenedRow?.goneAt, goneAt.toISOString());
+  const defaultAfterRestart = await adminJson<InteractionListResource>(
+    second.base,
+    second.cookie,
+    '/admin/api/interactions',
+  );
+  assert.equal(defaultAfterRestart.items.some((entry) => entry.id === interaction.id), false);
 });
 
 test('a startup-triggered promotion calls the single item, defers on temporary unavailability, promotes and delivers on the next recalculation, and keeps the existing tombstone behavior for an existing page', async (t) => {
@@ -216,12 +243,22 @@ test('a startup-triggered promotion calls the single item, defers on temporary u
   assert.equal(await secondRepository.findSourcePageByInteraction(waiting.id), undefined);
   assert.deepEqual(await secondRepository.listPendingDeliveryTargets(), []);
   assert.equal(second.transport.requests.length, 0);
-  const waitingAll = await adminHtml(second.base, second.cookie, '/admin/interactions?scope=all');
-  const waitingRow = interactionRow(waitingAll, waiting.id);
-  assert.ok(waitingRow.includes(NO_TARGETS_EXPLANATION), 'the deferred interaction stays waiting');
-  assert.equal(waitingRow.includes(GONE_EXPLANATION), false);
-  const waitingDefault = await adminHtml(second.base, second.cookie, '/admin/interactions');
-  assert.equal(waitingDefault.includes(`data-interaction-id="${waiting.id}"`), false);
+  const waitingAll = await adminJson<InteractionListResource>(
+    second.base,
+    second.cookie,
+    '/admin/api/interactions?scope=all',
+  );
+  const waitingRow = waitingAll.items.find((entry) => entry.id === waiting.id);
+  assert.ok(waitingRow !== undefined);
+  assert.equal(waitingRow.gone, false, 'the deferred interaction stays waiting');
+  assert.equal(waitingRow.goneAt, null);
+  assert.deepEqual(waitingRow.targets, []);
+  const waitingDefault = await adminJson<InteractionListResource>(
+    second.base,
+    second.cookie,
+    '/admin/api/interactions',
+  );
+  assert.equal(waitingDefault.items.some((entry) => entry.id === waiting.id), false);
 
   // The next recalculation may promote it.
   mode = 'ok';
@@ -266,9 +303,19 @@ test('a startup-triggered promotion calls the single item, defers on temporary u
     () => second.logger.entries.some((entry) => entry.message === 'source page refresh finished'),
     'the first source page refresh to finish',
   );
-  const promotedDefault = await adminHtml(second.base, second.cookie, '/admin/interactions');
-  assert.match(interactionRow(promotedDefault, promoted.id), /<span class="target-count">1 target<\/span>/);
-  assert.equal(promotedDefault.includes(GONE_EXPLANATION), false);
+  const promotedDefault = await adminJson<InteractionListResource>(
+    second.base,
+    second.cookie,
+    '/admin/api/interactions',
+  );
+  const promotedRow = promotedDefault.items.find((entry) => entry.id === promoted.id);
+  assert.ok(promotedRow !== undefined);
+  assert.equal(promotedRow.gone, false);
+  assert.equal(promotedRow.goneAt, null);
+  assert.deepEqual(
+    promotedRow.targets.map((target) => target.state),
+    ['sent'],
+  );
 
   // Once a page exists, deleting its subject still tombstones it and
   // re-notifies every target that was ever attempted.
@@ -338,8 +385,14 @@ test('a startup-triggered promotion whose single-item fetch reports deleted beco
   assert.equal(await secondRepository.findSourcePageByOpaqueId('opaque-1'), undefined);
   assert.deepEqual(await secondRepository.listPendingDeliveryTargets(), []);
   assert.equal(second.transport.requests.length, 0);
-  const allHtml = await adminHtml(second.base, second.cookie, '/admin/interactions?scope=all');
-  assert.ok(interactionRow(allHtml, interaction.id).includes(GONE_EXPLANATION));
+  const all = await adminJson<InteractionListResource>(
+    second.base,
+    second.cookie,
+    '/admin/api/interactions?scope=all',
+  );
+  const row = all.items.find((entry) => entry.id === interaction.id);
+  assert.equal(row?.gone, true);
+  assert.equal(row?.goneAt, goneAt.toISOString());
   await second.service.stop();
 
   const third = await fixture.start({

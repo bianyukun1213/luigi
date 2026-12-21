@@ -537,13 +537,15 @@ test('304 conditional requests, HEAD requests and following the admin source-pag
   assert.equal(fetchItemCalls(extension), 3, 'a HEAD still enqueues a refresh');
 
   const detail = await fetch(
-    `${started.base}/admin/interactions/${encodeURIComponent(interaction.id)}`,
+    `${started.base}/admin/api/interactions/${encodeURIComponent(interaction.id)}`,
     { headers: { cookie: started.cookie } },
   );
   assert.equal(detail.status, 200);
-  const detailHtml = await detail.text();
+  const detailResource = (await detail.json()) as {
+    readonly sourcePage: { readonly localPath: string } | null;
+  };
   assert.equal(fetchItemCalls(extension), 3, 'rendering the admin detail itself enqueues nothing');
-  const href = /<p class="source-page">[\s\S]*?<a href="([^"]+)"/.exec(detailHtml)?.[1];
+  const href = detailResource.sourcePage?.localPath;
   assert.ok(href !== undefined, 'the admin detail links to the source page');
   started.clock.advance(TEN_MINUTES_MS);
   const visited = await fetch(`${started.base}${href}`);
@@ -721,13 +723,15 @@ test('refreshes add no admin state or task row', async (t) => {
   await waitForFinished(started, 1);
 
   const detail = await fetch(
-    `${started.base}/admin/interactions/${encodeURIComponent(interaction.id)}`,
+    `${started.base}/admin/api/interactions/${encodeURIComponent(interaction.id)}`,
     { headers: { cookie: started.cookie } },
   );
   assert.equal(detail.status, 200);
-  const detailHtml = await detail.text();
-  assert.equal(detailHtml.toLowerCase().includes('source page refresh'), false);
-  assert.ok(detailHtml.includes('/i/'));
+  const detailResource = (await detail.json()) as {
+    readonly sourcePage: { readonly localPath: string } | null;
+  };
+  assert.equal(JSON.stringify(detailResource).toLowerCase().includes('source page refresh'), false);
+  assert.ok(detailResource.sourcePage?.localPath.startsWith('/i/'));
 
   const tasks = await fetch(`${started.base}/admin/api/tasks`, {
     headers: { authorization: 'Bearer management-secret' },
