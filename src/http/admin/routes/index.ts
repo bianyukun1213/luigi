@@ -6,6 +6,8 @@ import { registerExtensionsRoutes } from './extensions.ts';
 import { registerHealthRoutes } from './health.ts';
 import { registerOwnSitesRoutes } from './own-sites.ts';
 
+export { registerPublicAdminRoutes } from './oauth.ts';
+
 /**
  * The protected administration route families, in one composition list.
  *

@@ -14,6 +14,39 @@ export interface AdminExtensionView {
   readonly credentialFlow: CredentialFlow;
 }
 
+/** The outcome of starting one OAuth redirect flow. */
+export interface AdminRedirectStart {
+  readonly flowId: string;
+  readonly state: string;
+  readonly redirectUri: string;
+  readonly authorizationUrl: string;
+}
+
+/** One OAuth redirect flow's current status as the API exposes it. */
+export interface AdminRedirectStatus {
+  readonly flowId: string;
+  readonly status: 'pending' | 'completed' | 'failed';
+  readonly account?: AdminAccountView;
+  readonly error?: string;
+}
+
+/** The query values the public OAuth callback reads. */
+export interface AdminOAuthCallbackQuery {
+  readonly state: string | null;
+  readonly code: string | null;
+  readonly error: string | null;
+}
+
+/** The public OAuth callback's outcome: a result page or the bare 401. */
+export type AdminOAuthCallbackOutcome =
+  | { readonly kind: 'unauthorized' }
+  | {
+      readonly kind: 'result';
+      readonly statusCode: 200 | 400;
+      readonly title: string;
+      readonly detail: string;
+    };
+
 export interface AdminRouteSurface {
   readonly adminRoot: string;
   /** The canonical own-site domains from configuration, shown read-only. */
@@ -26,4 +59,17 @@ export interface AdminRouteSurface {
   listAccountPageViews(): Promise<AdminAccountView[]>;
   /** The registered extensions as the JSON API exposes them. */
   listExtensionViews(): AdminExtensionView[];
+  /** Connect one account and wake the account work. */
+  connectAccount(input: {
+    readonly extensionId: string;
+    readonly credential: string;
+  }): Promise<{ readonly account: AdminAccountView }>;
+  /** Disconnect one account, keeping its record and history, and wake work. */
+  disconnectAccount(id: string): Promise<{ readonly account: AdminAccountView }>;
+  /** Start one OAuth redirect flow for a redirect-credential extension. */
+  startRedirectFlow(extensionId: string): AdminRedirectStart;
+  /** Read one OAuth redirect flow's pending, completed or failed status. */
+  getRedirectFlow(flowId: string): AdminRedirectStatus;
+  /** Complete the public OAuth callback from its state, code and error query. */
+  completeOAuthCallback(query: AdminOAuthCallbackQuery): Promise<AdminOAuthCallbackOutcome>;
 }

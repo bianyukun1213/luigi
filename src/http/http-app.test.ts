@@ -166,6 +166,21 @@ test('one temporary raw fallback hands administration requests to the old handle
     listExtensionViews() {
       return [];
     },
+    async connectAccount() {
+      throw new Error('unexpected connect in the route-surface stub');
+    },
+    async disconnectAccount() {
+      throw new Error('unexpected disconnect in the route-surface stub');
+    },
+    startRedirectFlow() {
+      throw new Error('unexpected redirect start in the route-surface stub');
+    },
+    getRedirectFlow() {
+      throw new Error('unexpected redirect status in the route-surface stub');
+    },
+    async completeOAuthCallback() {
+      throw new Error('unexpected callback in the route-surface stub');
+    },
     async handle(request, response) {
       const url = request.url ?? '';
       if (!(url === '/admin' || url.startsWith('/admin/') || url.startsWith('/admin?'))) return false;

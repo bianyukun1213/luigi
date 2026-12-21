@@ -4,12 +4,13 @@ import { renderTemplate } from '../../template-engine.ts';
 import type { AdminTimestampView } from '../format.ts';
 import { formatInterval, timestampView } from '../format.ts';
 import { adminPageShell } from '../shell.ts';
+import type { AdminExtensionView } from '../surface.ts';
 
 /**
- * The read-only Accounts family (ticket 34): the view types and the pure
- * wrapper over the shared Eta templates. Account connection and OAuth write
- * controls arrive with their routes in ticket 35 through this same module and
- * template family.
+ * The Accounts family: the view types and the pure wrapper over the shared
+ * Eta templates. The page keeps the account information and adds the browser
+ * connect and disconnect forms introduced with the Fastify account routes in
+ * ticket 35.
  */
 
 /** One silo account as the admin views and API expose it. */
@@ -55,24 +56,60 @@ interface AdminAccountRowView {
   };
   readonly interval?: string;
   readonly stateParts: readonly AccountStatePartView[];
+  readonly disconnectAction: string;
+}
+
+type AccountConnectView =
+  | {
+      readonly kind: 'credential';
+      readonly id: string;
+      readonly displayName: string;
+      readonly headingId: string;
+      readonly fieldId: string;
+      readonly label: string;
+      readonly hint?: string;
+      readonly registrationUrl?: string;
+      readonly action: string;
+      readonly invalid: boolean;
+    }
+  | {
+      readonly kind: 'redirect';
+      readonly id: string;
+      readonly displayName: string;
+      readonly headingId: string;
+      readonly action: string;
+    };
+
+/** The optional Accounts page state that a browser form submission supplies. */
+export interface AccountsPageOptions {
+  /** The registered extensions whose credential flows become connect forms. */
+  readonly extensions?: readonly AdminExtensionView[];
+  /** A validation or domain error to show above the page. */
+  readonly error?: string;
+  /** The extension a rejected form was submitted for, to mark its fields. */
+  readonly submittedExtensionId?: string;
 }
 
 /**
- * The read-only list of silo accounts and their state: the whole Accounts tab.
- * Each tab owns its content, so interaction rows, the examined window, and the
- * mappings summary live on their own tabs. This table is not a form.
+ * The silo accounts and their state, plus the connect and disconnect controls
+ * of the whole Accounts tab. Each tab owns its content, so interaction rows,
+ * the examined window, and the mappings summary live on their own tabs.
  */
 export function renderAccountsPage(
   accounts: readonly AdminAccountView[],
   adminRoot = '/admin',
+  options: AccountsPageOptions = {},
 ): string {
   return renderTemplate('admin/accounts', {
     ...adminPageShell({ title: 'Accounts', adminRoot, activeTab: 'accounts' }),
-    accounts: accounts.map(accountRowView),
+    accounts: accounts.map((account) => accountRowView(account, adminRoot)),
+    extensions: connectViews(options.extensions ?? [], adminRoot, options.submittedExtensionId),
+    connectAction: `${adminRoot}/api/accounts`,
+    ...(options.error === undefined ? {} : { error: options.error }),
   });
 }
 
-function accountRowView(account: AdminAccountView): AdminAccountRowView {
+function accountRowView(account: AdminAccountView, adminRoot: string): AdminAccountRowView {
   const extensionName =
     account.extensionName !== undefined && account.extensionName !== account.extensionId
       ? account.extensionName
@@ -104,7 +141,45 @@ function accountRowView(account: AdminAccountView): AdminAccountRowView {
       ? {}
       : { interval: formatInterval(account.pollIntervalMs) }),
     stateParts: accountStateParts(account),
+    disconnectAction: `${adminRoot}/api/accounts/${encodeURIComponent(account.id)}/disconnect`,
   };
+}
+
+function connectViews(
+  extensions: readonly AdminExtensionView[],
+  adminRoot: string,
+  submittedExtensionId: string | undefined,
+): AccountConnectView[] {
+  const views: AccountConnectView[] = [];
+  for (const [index, extension] of extensions.entries()) {
+    const displayName =
+      extension.displayName === extension.id ? extension.id : `${extension.displayName} (${extension.id})`;
+    const headingId = `connect-extension-${index}-heading`;
+    const flow = extension.credentialFlow;
+    if (flow.kind === 'redirect') {
+      views.push({
+        kind: 'redirect',
+        id: extension.id,
+        displayName,
+        headingId,
+        action: `${adminRoot}/api/connect/redirect`,
+      });
+      continue;
+    }
+    views.push({
+      kind: 'credential',
+      id: extension.id,
+      displayName,
+      headingId,
+      fieldId: `connect-extension-${index}-credential`,
+      label: flow.label,
+      ...(flow.hint === undefined ? {} : { hint: flow.hint }),
+      ...(flow.kind === 'pasteBotToken' ? { registrationUrl: flow.registrationUrl } : {}),
+      action: `${adminRoot}/api/accounts`,
+      invalid: submittedExtensionId === extension.id,
+    });
+  }
+  return views;
 }
 
 function accountStateParts(account: AdminAccountView): AccountStatePartView[] {

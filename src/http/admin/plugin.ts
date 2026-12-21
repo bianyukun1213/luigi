@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 
 import { createAdminOnRequestHook } from './auth.ts';
-import { registerProtectedAdminRoutes } from './routes/index.ts';
+import { registerProtectedAdminRoutes, registerPublicAdminRoutes } from './routes/index.ts';
 import type { AdminRouteSurface } from './surface.ts';
 
 /**
@@ -15,10 +15,20 @@ import type { AdminRouteSurface } from './surface.ts';
  * guard.
  */
 export function registerAdminRoutes(app: FastifyInstance, admin: AdminRouteSurface): void {
+  const context = { admin, adminRoot: admin.adminRoot };
+  // The public OAuth callback shares the configured administration root but
+  // stays outside the protected plugin's `onRequest` credential hook; its
+  // unguessable flow state is the guard.
+  app.register(
+    async (publicApp) => {
+      registerPublicAdminRoutes(publicApp, context);
+    },
+    { prefix: admin.adminRoot },
+  );
   app.register(
     async (protectedApp) => {
       protectedApp.addHook('onRequest', createAdminOnRequestHook(admin.auth));
-      registerProtectedAdminRoutes(protectedApp, { admin, adminRoot: admin.adminRoot });
+      registerProtectedAdminRoutes(protectedApp, context);
     },
     { prefix: admin.adminRoot },
   );

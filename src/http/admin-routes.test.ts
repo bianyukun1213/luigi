@@ -72,6 +72,21 @@ function adminStub(adminRoot = ADMIN_ROOT): AdminStub {
         },
       ];
     },
+    async connectAccount() {
+      throw new Error('unexpected connect in the route-surface stub');
+    },
+    async disconnectAccount() {
+      throw new Error('unexpected disconnect in the route-surface stub');
+    },
+    startRedirectFlow() {
+      throw new Error('unexpected redirect start in the route-surface stub');
+    },
+    getRedirectFlow() {
+      throw new Error('unexpected redirect status in the route-surface stub');
+    },
+    async completeOAuthCallback() {
+      throw new Error('unexpected callback in the route-surface stub');
+    },
     async handle(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
       const url = request.url ?? '';
       if (

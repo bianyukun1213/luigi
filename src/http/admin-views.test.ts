@@ -358,14 +358,17 @@ test('rendered admin pages contain the token in no link, form action, or script 
   const interaction = (await w.repo.listInteractions(w.account.id))[0];
   assert.ok(interaction !== undefined);
   const readOnlyPages = [
-    '/admin',
     '/admin/own-sites',
     '/admin/mappings',
     '/admin/interactions',
     '/admin/interactions?scope=all',
     '/admin/tasks',
   ];
-  const pages = [...readOnlyPages, `/admin/interactions/${encodeURIComponent(interaction.id)}`];
+  const pages = [
+    ...readOnlyPages,
+    '/admin',
+    `/admin/interactions/${encodeURIComponent(interaction.id)}`,
+  ];
   const sharedScripts = new Set<string>();
 
   for (const path of pages) {
@@ -409,6 +412,24 @@ test('rendered admin pages contain the token in no link, form action, or script 
     }
   }
   assert.equal(sharedScripts.size, 1, 'every admin page serves the same shared script');
+
+  const accountsHtml = await viewHtml(base, '/admin', cookie);
+  const accountsForms = elementsOfTag(accountsHtml, 'form');
+  assert.ok(accountsForms.length >= 2, 'the accounts page offers connect and disconnect forms');
+  for (const form of accountsForms) {
+    assert.equal(attributeOf(form, 'method')?.toLowerCase(), 'post');
+    const action = attributeOf(form, 'action') ?? '';
+    assert.equal(action.startsWith('/admin/api/'), true, `accounts form action: ${action}`);
+  }
+  assert.equal(
+    accountsForms.some(
+      (form) =>
+        attributeOf(form, 'action') ===
+        `/admin/api/accounts/${encodeURIComponent(w.account.id)}/disconnect`,
+    ),
+    true,
+    'the connected account carries its disconnect form',
+  );
 });
 
 test('the account list shows each account with extension, identity, last successful poll, last delivery, and current interval', async (t) => {
