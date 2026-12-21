@@ -44,6 +44,12 @@ export interface DeliveryRunSummary {
 export interface DeliveryRunOptions {
   /** Attempt every `unsent` or `error` target regardless of its next attempt time. */
   readonly force?: boolean;
+  /**
+   * When present, select only these target rows from the ordinary/forced
+   * candidate set. A targeted pass still honours the candidate rules, so an
+   * id whose row is absent, terminal, or not yet due is never attempted.
+   */
+  readonly targetIds?: ReadonlySet<string>;
 }
 
 export interface DeliveryServiceOptions extends CoreServices {
@@ -90,10 +96,14 @@ export class DeliveryService {
    * Terminal `sent`, `skipped` and `failed` targets are never selected.
    */
   async run(options: DeliveryRunOptions = {}): Promise<DeliveryRunSummary> {
-    const targets =
+    const candidates =
       options.force === true
         ? await this.#repo.listPendingDeliveryTargets()
         : await this.#repo.listTargetsAwaitingDelivery(this.#clock.now());
+    const targets =
+      options.targetIds === undefined
+        ? candidates
+        : candidates.filter((target) => options.targetIds?.has(target.id) === true);
 
     const summary = { attempted: 0, sent: 0, skipped: 0, failed: 0, errored: 0 };
     for (const target of targets) {
