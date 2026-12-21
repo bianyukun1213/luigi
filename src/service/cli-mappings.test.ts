@@ -79,6 +79,20 @@ async function startConfigured(
   return { service, clientConfigPath, directory };
 }
 
+/**
+ * The discovery loop starts with an immediate pass. Let that pass record its
+ * real run time before a test writes a fixed discovery timestamp, so the
+ * startup pass cannot overwrite the fixed value while the test is reading it.
+ */
+async function waitForStartupDiscovery(service: ConfiguredService): Promise<void> {
+  const deadline = Date.now() + 8_000;
+  for (;;) {
+    if ((await service.repository.getDiscoveryState()).lastRunAt !== undefined) return;
+    if (Date.now() > deadline) throw new Error('timed out waiting for the startup discovery run');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 interface CliResult {
   readonly code: number;
   readonly stdout: string;
@@ -267,6 +281,7 @@ test('the mappings admin API returns siloCopyUrl and rejects the retired mapping
   assert.equal(imported.status, 200);
 
   const discoveryAt = new Date('2026-02-03T04:05:06.000Z');
+  await waitForStartupDiscovery(service);
   await service.repository.recordDiscoveryRun(discoveryAt);
   const listed = await fetch(`${base}/admin/api/mappings`, {
     headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
