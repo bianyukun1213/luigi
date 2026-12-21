@@ -89,6 +89,9 @@ function adminStub(adminRoot = '/admin'): AdminStub {
     async listAccountViews() {
       return [];
     },
+    async getAccountView() {
+      return undefined;
+    },
     async listAccountPageViews() {
       return [];
     },

@@ -2494,15 +2494,15 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
   assert.equal(account.identity.accountId, `mastodon:${host}:1`);
   assert.equal(testCredentialCipher().decrypt(account.credential), fake.state.token);
   const listedResponse = await fetch(
-    `http://127.0.0.1:${service.address.port}/admin/api/accounts`,
+    `http://127.0.0.1:${service.address.port}/admin/api/silo-accounts`,
     { headers: { authorization: `Bearer ${adminToken}` } },
   );
   assert.equal(listedResponse.status, 200);
   const listed = (await listedResponse.json()) as {
-    accounts: { extensionId: string; identity: { accountId: string } }[];
+    items: { extensionId: string; identity: { accountId: string } }[];
   };
-  assert.equal(listed.accounts[0]?.extensionId, 'mastodon');
-  assert.equal(listed.accounts[0]?.identity.accountId, `mastodon:${host}:1`);
+  assert.equal(listed.items[0]?.extensionId, 'mastodon');
+  assert.equal(listed.items[0]?.identity.accountId, `mastodon:${host}:1`);
 
   for (let attempt = 0; attempt < 200; attempt += 1) {
     const stored = await service.repository.getSiloAccount(account.id);

@@ -381,19 +381,19 @@ test('the reference fixture connects through the redirect flow it declares and u
   const headers = { authorization: `Bearer ${ADMIN_TOKEN}` };
   const listed = (await (
     await fetch(`${localBaseUrl}/admin/api/extensions`, { headers })
-  ).json()) as { extensions: { id: string; credentialFlow: unknown }[] };
-  const advertised = listed.extensions.find((entry) => entry.id === 'reference');
+  ).json()) as { items: { id: string; credentialFlow: unknown }[] };
+  const advertised = listed.items.find((entry) => entry.id === 'reference');
   assert.ok(advertised !== undefined);
   assert.deepEqual(advertised.credentialFlow, world.extension.credentialFlow);
 
-  const startedResponse = await fetch(`${localBaseUrl}/admin/api/connect/redirect`, {
+  const startedResponse = await fetch(`${localBaseUrl}/admin/api/authorization-flows`, {
     method: 'POST',
     headers: { ...headers, 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'reference' }),
   });
-  assert.equal(startedResponse.status, 200);
+  assert.equal(startedResponse.status, 201);
   const started = (await startedResponse.json()) as {
-    flowId: string;
+    id: string;
     authorizationUrl: string;
   };
   const authorizationUrl = new URL(started.authorizationUrl);
@@ -417,7 +417,7 @@ test('the reference fixture connects through the redirect flow it declares and u
   assert.match(await callback.text(), /Account connected/);
 
   const status = (await (
-    await fetch(`${localBaseUrl}/admin/api/connect/redirect/${encodeURIComponent(started.flowId)}`, {
+    await fetch(`${localBaseUrl}/admin/api/authorization-flows/${encodeURIComponent(started.id)}`, {
       headers,
     })
   ).json()) as { status: string; account?: { identity: { accountId: string } } };

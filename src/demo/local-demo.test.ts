@@ -39,7 +39,9 @@ test('the local demo connects, polls, serves, delivers, and shows the result in 
   assert.ok(result.sourcePageHtml.includes(result.targetUrl));
   assert.ok(hasElementWithClass(result.sourcePageHtml, 'u-like-of'));
   assert.ok(result.adminLink.includes('token='));
-  assert.ok(result.accountsPageHtml.includes(result.identity));
+  assert.ok(result.accountsPageHtml.includes('data-accounts-root'));
+  assert.ok(result.accountsPageHtml.includes('/client/accounts.js'));
+  assert.equal(result.accountsPageHtml.includes(result.identity), false);
   assert.ok(result.interactionPageHtml.includes(result.targetUrl));
   assert.match(result.interactionPageHtml, /sent/i);
 

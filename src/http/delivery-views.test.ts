@@ -752,8 +752,12 @@ test('a sent target offers Re-send anyway, skipped targets stay non-resendable, 
   const accountsHtml = await getHtml(base, '/admin', cookie);
   assert.equal(accountsHtml.includes(ADMIN_TOKEN), false, '/admin');
   assert.ok(
-    elementsOfTag(accountsHtml, 'form').length > 0,
-    '/admin offers the ticket 35 account controls',
+    accountsHtml.includes('data-accounts-root'),
+    '/admin offers the Accounts client mount',
+  );
+  assert.ok(
+    accountsHtml.includes('/admin/client/accounts.js'),
+    '/admin loads the Accounts client module',
   );
   for (const attribute of detail.matchAll(/\b(?:href|action)\s*=\s*"([^"]*)"/gi)) {
     const value = attribute[1] ?? '';

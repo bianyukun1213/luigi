@@ -198,13 +198,13 @@ test('admin routes require the management token from the Authorization header al
   const { service, clientConfigPath, directory } = await startConfigured(t, extension);
   const base = `http://127.0.0.1:${service.address.port}`;
 
-  const unauthenticated = await fetch(`${base}/admin/api/accounts`);
+  const unauthenticated = await fetch(`${base}/admin/api/silo-accounts`);
   assert.equal(unauthenticated.status, 401);
-  const wrong = await fetch(`${base}/admin/api/accounts`, {
+  const wrong = await fetch(`${base}/admin/api/silo-accounts`, {
     headers: { authorization: 'Bearer not-the-token' },
   });
   assert.equal(wrong.status, 401);
-  const rawHeader = await fetch(`${base}/admin/api/accounts`, {
+  const rawHeader = await fetch(`${base}/admin/api/silo-accounts`, {
     headers: { authorization: ADMIN_TOKEN },
   });
   assert.equal(rawHeader.status, 200);
@@ -213,7 +213,7 @@ test('admin routes require the management token from the Authorization header al
   });
   assert.equal(bearer.status, 200);
   assert.equal(
-    ((await bearer.json()) as { extensions: { id: string }[] }).extensions[0]?.id,
+    ((await bearer.json()) as { items: { id: string }[] }).items[0]?.id,
     'fake',
   );
   const source = await fetch(`${base}/i/unknown`);
@@ -298,7 +298,7 @@ test('every admin request the CLI makes carries the management token in its Auth
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(
         JSON.stringify({
-          extensions: [
+          items: [
             {
               id: 'fake',
               displayName: 'Fake',
@@ -313,17 +313,18 @@ test('every admin request the CLI makes carries the management token in its Auth
       );
       return;
     }
-    if (request.path === '/admin/api/accounts' && request.method === 'POST') {
-      response.writeHead(200, { 'content-type': 'application/json' });
+    if (request.path === '/admin/api/silo-accounts' && request.method === 'POST') {
+      response.writeHead(201, {
+        'content-type': 'application/json',
+        location: '/admin/api/silo-accounts/rec-1',
+      });
       response.end(
         JSON.stringify({
-          account: {
-            id: 'rec-1',
-            extensionId: 'fake',
-            identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
-            createdAt: new Date().toISOString(),
-            connected: true,
-          },
+          id: 'rec-1',
+          extensionId: 'fake',
+          identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
+          createdAt: new Date().toISOString(),
+          connected: true,
         }),
       );
       return;
@@ -352,6 +353,18 @@ test('every admin request the CLI makes carries the management token in its Auth
   });
   assert.equal(result.code, 0, result.stderr);
   assert.ok(requests.length >= 3, 'health, extension list, and connect were requested');
+  assert.equal(
+    requests.some(
+      (request) => request.path === '/admin/api/silo-accounts' && request.method === 'POST',
+    ),
+    true,
+    'connect posts the RESTful silo-account collection',
+  );
+  assert.equal(
+    requests.some((request) => request.path.startsWith('/admin/api/accounts')),
+    false,
+    'the legacy accounts RPC path is never requested',
+  );
   for (const request of requests) {
     assert.equal(
       request.headers.authorization,
@@ -786,7 +799,7 @@ test('an admin request without a management token cannot complete a redirect or 
   const callbackWithoutState = await fetch(`${base}/admin/oauth/callback`);
   assert.equal(callbackWithoutState.status, 401);
   const disconnectWithoutToken = await fetch(
-    `${base}/admin/api/accounts/${encodeURIComponent(seeded.id)}`,
+    `${base}/admin/api/silo-accounts/${encodeURIComponent(seeded.id)}/credential`,
     { method: 'DELETE' },
   );
   assert.equal(disconnectWithoutToken.status, 401);
@@ -794,4 +807,190 @@ test('an admin request without a management token cannot complete a redirect or 
   assert.notEqual(stillThere?.credential, '');
   assert.ok(seeded.id.length > 0);
   void directory;
+});
+
+test('redirect connect uses the authorization-flow resource, polls its item URL and preserves its prompt, URL and connected output', async (t) => {
+  const directory = tempDir(t);
+  const requests: RecordedRequest[] = [];
+  let postedBody: unknown;
+  let polls = 0;
+  const flow = {
+    id: 'flow-1',
+    extensionId: 'oauth',
+    status: 'pending',
+    authorizationUrl: 'https://auth.example/authorize?state=state-1',
+    redirectUri: 'http://127.0.0.1/admin/oauth/callback',
+    state: 'state-1',
+  };
+  const server = await startServer((request, response) => {
+    requests.push(request);
+    if (request.path === '/admin/api/health') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ status: 'ok' }));
+      return;
+    }
+    if (request.path === '/admin/api/extensions') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(
+        JSON.stringify({
+          items: [
+            {
+              id: 'oauth',
+              displayName: 'OAuth',
+              credentialFlow: {
+                kind: 'redirect',
+                startUrl: 'https://auth.example/authorize',
+                scopes: ['read'],
+              },
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (request.path === '/admin/api/authorization-flows' && request.method === 'POST') {
+      postedBody = JSON.parse(request.body ?? 'null') as unknown;
+      response.writeHead(201, {
+        'content-type': 'application/json',
+        location: '/admin/api/authorization-flows/flow-1',
+      });
+      response.end(JSON.stringify(flow));
+      return;
+    }
+    if (request.path === '/admin/api/authorization-flows/flow-1' && request.method === 'GET') {
+      polls += 1;
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(
+        JSON.stringify(
+          polls === 1
+            ? flow
+            : {
+                ...flow,
+                status: 'completed',
+                account: {
+                  id: 'rec-1',
+                  extensionId: 'oauth',
+                  identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
+                  createdAt: new Date().toISOString(),
+                  connected: true,
+                },
+              },
+        ),
+      );
+      return;
+    }
+    response.writeHead(404, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ statusCode: 404, error: 'Not Found', message: 'not found' }));
+  });
+  t.after(() => server.close());
+  const port = Number(new URL(server.origin).port);
+  const configPath = join(directory, 'client.json');
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      ownSites: ['own.example'],
+      publicUrl: 'https://public.example',
+      dataDir: join(directory, 'data'),
+      listen: `127.0.0.1:${port}`,
+      extensions: REQUIRED_EXTENSIONS,
+    }),
+    'utf8',
+  );
+
+  const result = await cli(['connect', 'oauth', '--config', configPath], { cwd: directory });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(
+    result.stdout,
+    'Open this URL to authorize OAuth:\n' +
+      'https://auth.example/authorize?state=state-1\n' +
+      'connected oauth @alice@fake.example (Alice, account rec-1)\n',
+  );
+  assert.deepEqual(postedBody, { extensionId: 'oauth' });
+  assert.equal(polls, 2, 'the CLI polls the flow item until completion');
+  assert.equal(
+    requests.some((request) => request.path.includes('/api/connect/redirect')),
+    false,
+    'the legacy redirect route is never requested',
+  );
+  for (const request of requests) {
+    assert.equal(request.headers.authorization, `Bearer ${ADMIN_TOKEN}`);
+  }
+});
+
+test('disconnect lists the silo-account collection and deletes the credential resource with its preserved output', async (t) => {
+  const directory = tempDir(t);
+  const requests: RecordedRequest[] = [];
+  const server = await startServer((request, response) => {
+    requests.push(request);
+    if (request.path === '/admin/api/health') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ status: 'ok' }));
+      return;
+    }
+    if (request.path === '/admin/api/silo-accounts' && request.method === 'GET') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(
+        JSON.stringify({
+          items: [
+            {
+              id: 'rec-1',
+              extensionId: 'fake',
+              identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
+              createdAt: new Date().toISOString(),
+              connected: true,
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (
+      request.path === '/admin/api/silo-accounts/rec-1/credential' &&
+      request.method === 'DELETE'
+    ) {
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    response.writeHead(404, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ statusCode: 404, error: 'Not Found', message: 'not found' }));
+  });
+  t.after(() => server.close());
+  const port = Number(new URL(server.origin).port);
+  const configPath = join(directory, 'client.json');
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      ownSites: ['own.example'],
+      publicUrl: 'https://public.example',
+      dataDir: join(directory, 'data'),
+      listen: `127.0.0.1:${port}`,
+      extensions: REQUIRED_EXTENSIONS,
+    }),
+    'utf8',
+  );
+
+  const result = await cli(
+    ['disconnect', '@alice@fake.example', '--config', configPath],
+    { cwd: directory },
+  );
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout, 'disconnected fake @alice@fake.example (Alice, account rec-1)\n');
+  assert.equal(
+    requests.some(
+      (request) =>
+        request.path === '/admin/api/silo-accounts/rec-1/credential' &&
+        request.method === 'DELETE',
+    ),
+    true,
+    'disconnect deletes the credential subresource',
+  );
+  assert.equal(
+    requests.some((request) => request.path.startsWith('/admin/api/accounts')),
+    false,
+    'the legacy account deletion path is never requested',
+  );
+  for (const request of requests) {
+    assert.equal(request.headers.authorization, `Bearer ${ADMIN_TOKEN}`);
+  }
 });

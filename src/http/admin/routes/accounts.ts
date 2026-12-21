@@ -1,25 +1,16 @@
 import { STATUS_CODES } from 'node:http';
 
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 
 import { AdminHttpError } from '../errors.ts';
-import { renderAccountsPage } from '../views/accounts.ts';
+import { renderAccountsShell } from '../views/accounts-shell.ts';
 import type { AdminRouteContext } from './context.ts';
-import { firstRequestFormValues } from './request-values.ts';
 
 /**
- * The Accounts family: the Eta accounts page, the JSON account API and the
- * OAuth redirect routes. They are Fastify routes inside the protected plugin,
- * so authentication runs in `onRequest` before body parsing, schema validation
- * or a handler.
- *
- * The browser's connect, redirect-start and disconnect forms reuse these same
- * existing paths with `application/x-www-form-urlencoded` bodies. The media
- * type is the only branch: JSON keeps the strict schemas and JSON responses,
- * while a URL-encoded form is validated imperatively, answers 303 on success
- * and renders the Accounts page with 400 feedback and its preserved extension
- * choice on a rejected submission. No new feature path or content negotiation
- * is introduced.
+ * The Accounts family: the Eta shell for the browser client and the
+ * RESTful silo-account and authorization-flow resources. They are Fastify
+ * routes inside the protected plugin, so authentication runs in `onRequest`
+ * before body parsing, schema validation or a handler.
  */
 export function registerAccountsRoutes(
   plugin: FastifyInstance,
@@ -27,24 +18,27 @@ export function registerAccountsRoutes(
 ): void {
   const { admin, adminRoot } = context;
 
-  plugin.get('/', async (_request, reply) => {
-    const accounts = await admin.listAccountPageViews();
-    const extensions = admin.listExtensionViews();
-    return reply
-      .type('text/html; charset=utf-8')
-      .send(renderAccountsPage(accounts, adminRoot, { extensions }));
-  });
+  plugin.get('/', async (_request, reply) =>
+    reply.type('text/html; charset=utf-8').send(renderAccountsShell(adminRoot)),
+  );
 
-  plugin.get('/api/accounts', async () => ({ accounts: await admin.listAccountViews() }));
+  plugin.get('/api/silo-accounts', async () => ({ items: await admin.listAccountViews() }));
+
+  plugin.get<{ Params: { accountId: string } }>(
+    '/api/silo-accounts/:accountId',
+    async (request) => {
+      const account = await admin.getAccountView(request.params.accountId);
+      if (account === undefined) {
+        throw new AdminHttpError(404, `no such silo account: ${request.params.accountId}`);
+      }
+      return account;
+    },
+  );
 
   plugin.post<{ Body: ConnectBody }>(
-    '/api/accounts',
-    {
-      schema: { body: connectBodySchema },
-      preValidation: normalizeFormWhenUrlEncoded(['extensionId', 'credential']),
-    },
+    '/api/silo-accounts',
+    { schema: { body: connectBodySchema } },
     async (request, reply) => {
-      const form = isUrlEncodedForm(request);
       const { extensionId, credential } = request.body;
       try {
         if (extensionId.trim() === '') {
@@ -57,29 +51,35 @@ export function registerAccountsRoutes(
           throw new AdminHttpError(400, 'credential is required and must be a non-empty string');
         }
         const connected = await admin.connectAccount({ extensionId, credential });
-        if (form) return reply.redirect(adminRoot, 303);
-        return connected;
+        if (connected.created) {
+          reply.code(201);
+          reply.header(
+            'location',
+            `${adminRoot}/api/silo-accounts/${encodeURIComponent(connected.account.id)}`,
+          );
+        }
+        return connected.account;
       } catch (error) {
         if (!(error instanceof AdminHttpError)) throw error;
-        if (form) {
-          if (error.statusCode === 500) throw error;
-          return replyAccountsError(admin, adminRoot, reply, error, extensionId);
-        }
         if (error.statusCode === 502) return sendExplicitRouteError(reply, error);
         throw error;
       }
     },
   );
 
-  plugin.post<{ Body: RedirectStartBody }>(
-    '/api/connect/redirect',
-    {
-      schema: { body: redirectStartBodySchema },
-      preValidation: normalizeFormWhenUrlEncoded(['extensionId']),
-    },
+  plugin.delete<{ Params: { accountId: string } }>(
+    '/api/silo-accounts/:accountId/credential',
     async (request, reply) => {
-      const form = isUrlEncodedForm(request);
-      const extensionId = request.body.extensionId;
+      await admin.disconnectAccount(request.params.accountId);
+      return reply.code(204).send();
+    },
+  );
+
+  plugin.post<{ Body: RedirectStartBody }>(
+    '/api/authorization-flows',
+    { schema: { body: redirectStartBodySchema } },
+    async (request, reply) => {
+      const { extensionId } = request.body;
       try {
         if (extensionId.trim() === '') {
           throw new AdminHttpError(
@@ -87,44 +87,25 @@ export function registerAccountsRoutes(
             'extensionId is required and must be a non-empty string',
           );
         }
-        const started = admin.startRedirectFlow(extensionId);
-        if (form) return reply.redirect(started.authorizationUrl, 303);
-        return started;
+        const flow = admin.startRedirectFlow(extensionId);
+        reply.code(201);
+        reply.header(
+          'location',
+          `${adminRoot}/api/authorization-flows/${encodeURIComponent(flow.id)}`,
+        );
+        return flow;
       } catch (error) {
         if (!(error instanceof AdminHttpError)) throw error;
-        if (form) {
-          if (error.statusCode === 500) throw error;
-          return replyAccountsError(admin, adminRoot, reply, error, extensionId);
-        }
+        if (error.statusCode === 502) return sendExplicitRouteError(reply, error);
         throw error;
       }
     },
   );
 
-  plugin.get<{ Params: { flowId: string } }>('/api/connect/redirect/:flowId', async (request) =>
-    admin.getRedirectFlow(request.params.flowId),
+  plugin.get<{ Params: { flowId: string } }>(
+    '/api/authorization-flows/:flowId',
+    async (request) => admin.getRedirectFlow(request.params.flowId),
   );
-
-  plugin.delete<{ Params: { id: string } }>('/api/accounts/:id', async (request) =>
-    admin.disconnectAccount(request.params.id),
-  );
-
-  plugin.post<{ Params: { id: string } }>('/api/accounts/:id/disconnect', async (request, reply) => {
-    const form = isUrlEncodedForm(request);
-    try {
-      const disconnected = await admin.disconnectAccount(request.params.id);
-      if (form) return reply.redirect(adminRoot, 303);
-      return disconnected;
-    } catch (error) {
-      if (!(error instanceof AdminHttpError)) throw error;
-      if (form) {
-        if (error.statusCode === 500) throw error;
-        return replyAccountsError(admin, adminRoot, reply, error);
-      }
-      if (error.statusCode === 502) return sendExplicitRouteError(reply, error);
-      throw error;
-    }
-  });
 }
 
 interface ConnectBody {
@@ -153,52 +134,7 @@ const redirectStartBodySchema = {
   },
 };
 
-/** Whether the request body is an explicit URL-encoded HTML form submission. */
-function isUrlEncodedForm(request: FastifyRequest): boolean {
-  const header = request.headers['content-type'];
-  if (typeof header !== 'string') return false;
-  return (
-    header.split(';', 1)[0]?.trim().toLowerCase() === 'application/x-www-form-urlencoded'
-  );
-}
-
-/**
- * The official form plugin repeats a key as an array. Normalize only
- * URL-encoded submissions so JSON keeps its strict schema. An absent form
- * field stays an empty string so the imperative check reports it as 400 HTML.
- */
-function normalizeFormWhenUrlEncoded(
-  names: readonly string[],
-): (request: FastifyRequest) => Promise<void> {
-  return async (request) => {
-    if (!isUrlEncodedForm(request)) return;
-    request.body = firstRequestFormValues(request.body, names);
-  };
-}
-
-/** Render the Accounts page with a browser form's validation or domain error. */
-async function replyAccountsError(
-  admin: AdminRouteContext['admin'],
-  adminRoot: string,
-  reply: FastifyReply,
-  error: AdminHttpError,
-  submittedExtensionId?: string,
-): Promise<FastifyReply> {
-  const accounts = await admin.listAccountPageViews();
-  const extensions = admin.listExtensionViews();
-  return reply
-    .code(error.statusCode)
-    .type('text/html; charset=utf-8')
-    .send(
-      renderAccountsPage(accounts, adminRoot, {
-        extensions,
-        error: error.message,
-        ...(submittedExtensionId === undefined ? {} : { submittedExtensionId }),
-      }),
-    );
-}
-
-/** The explicit public 502 mapping for the JSON connect route. */
+/** The explicit public 502 mapping for the JSON connect and flow routes. */
 function sendExplicitRouteError(reply: FastifyReply, error: AdminHttpError): FastifyReply {
   const statusCode = error.statusCode;
   return reply.code(statusCode).send({

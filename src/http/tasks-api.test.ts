@@ -453,12 +453,12 @@ test('running and pending-wake states show up in the API and page, and meta refr
   assert.equal((await taskOf(base, 'poll')).nextCheckAt, '2030-01-01T00:00:45.000Z');
 
   // Connect an account through the real admin API; this wakes poll, whose pass blocks on the silo.
-  const connected = await fetch(`${base}/admin/api/accounts`, {
+  const connected = await fetch(`${base}/admin/api/silo-accounts`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
   });
-  assert.equal(connected.status, 200);
+  assert.equal(connected.status, 201);
   await waitFor(async () => (await taskOf(base, 'poll')).running, 'the poll pass to be in flight');
 
   let poll = await taskOf(base, 'poll');
@@ -888,12 +888,12 @@ test('POST /admin/api/tasks/:id/run answers 202 before a blocked pass finishes, 
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
 
   // Connect through the real admin API: this wakes poll once, which polls the new unscheduled account.
-  const connected = await fetch(`${base}/admin/api/accounts`, {
+  const connected = await fetch(`${base}/admin/api/silo-accounts`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
   });
-  assert.equal(connected.status, 200);
+  assert.equal(connected.status, 201);
   await waitFor(async () => {
     const task = await taskOf(base, 'poll');
     return (
@@ -1335,12 +1335,12 @@ test('Run now on poll wakes an ordinary pass: the due account is polled and the 
   });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
 
-  const connected = await fetch(`${base}/admin/api/accounts`, {
+  const connected = await fetch(`${base}/admin/api/silo-accounts`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
   });
-  assert.equal(connected.status, 200);
+  assert.equal(connected.status, 201);
   await waitFor(async () => {
     const task = await taskOf(base, 'poll');
     return (
@@ -1399,12 +1399,12 @@ test('Run now on delivery wakes an ordinary pass: targets awaiting delivery now 
   });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
 
-  const connected = await fetch(`${base}/admin/api/accounts`, {
+  const connected = await fetch(`${base}/admin/api/silo-accounts`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
   });
-  assert.equal(connected.status, 200);
+  assert.equal(connected.status, 201);
   await waitFor(() => transport.requests.length === 1, 'the poll pass to deliver its target once');
   await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
   assert.equal(transport.requests[0]?.target, ownSitePost);
@@ -1494,12 +1494,12 @@ test('POST /admin/api/tasks/delivery/run with force true attempts a future retry
   });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
 
-  const connected = await fetch(`${base}/admin/api/accounts`, {
+  const connected = await fetch(`${base}/admin/api/silo-accounts`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
   });
-  assert.equal(connected.status, 200);
+  assert.equal(connected.status, 201);
   await waitFor(() => transport.requests.length === 5, 'the poll pass to deliver its five targets once');
   await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
   assert.deepEqual(
@@ -2131,12 +2131,12 @@ test('Run now on author-refresh wakes an ordinary pass: a due eligible author is
   });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
 
-  const connected = await fetch(`${base}/admin/api/accounts`, {
+  const connected = await fetch(`${base}/admin/api/silo-accounts`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
   });
-  assert.equal(connected.status, 200);
+  assert.equal(connected.status, 201);
   await waitFor(async () => (await service.repository.listAuthors()).length === 1, 'the author to be recorded');
   await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
   const author = (await service.repository.listAuthors())[0];
@@ -2256,12 +2256,12 @@ test('Run now on avatars wakes an ordinary pass: a future job is skipped and a d
   });
   await waitFor(() => waits.calls.length >= 5, 'all five loops to wait');
 
-  const connected = await fetch(`${base}/admin/api/accounts`, {
+  const connected = await fetch(`${base}/admin/api/silo-accounts`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
   });
-  assert.equal(connected.status, 200);
+  assert.equal(connected.status, 201);
   await waitFor(async () => (await service.repository.listAuthors()).length === 1, 'the author to be recorded');
   await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
   const author = (await service.repository.listAuthors())[0];
@@ -2367,12 +2367,12 @@ test('avatars force true processes a future job through the Tasks trigger with n
   });
   await waitFor(() => waits.calls.length >= 5, 'all five loops to wait');
 
-  const connected = await fetch(`${base}/admin/api/accounts`, {
+  const connected = await fetch(`${base}/admin/api/silo-accounts`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
   });
-  assert.equal(connected.status, 200);
+  assert.equal(connected.status, 201);
   await waitFor(async () => (await service.repository.listAuthors()).length === 1, 'the author to be recorded');
   await waitFor(async () => !(await taskOf(base, 'poll')).running, 'the poll pass to settle');
   const author = (await service.repository.listAuthors())[0];
@@ -2678,12 +2678,12 @@ test('POST /admin/api/tasks/poll/run with force true polls a not-due account thr
   });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
 
-  const connected = await fetch(`${base}/admin/api/accounts`, {
+  const connected = await fetch(`${base}/admin/api/silo-accounts`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
   });
-  assert.equal(connected.status, 200);
+  assert.equal(connected.status, 201);
   await waitFor(async () => {
     const task = await taskOf(base, 'poll');
     return (
@@ -2778,12 +2778,12 @@ test('the poll row force checkbox posts a forced pass through the HTML form and 
   });
   await waitFor(() => waits.calls.length >= 4, 'startup passes to complete');
 
-  const connected = await fetch(`${base}/admin/api/accounts`, {
+  const connected = await fetch(`${base}/admin/api/silo-accounts`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'fake', credential: 'silo-token' }),
   });
-  assert.equal(connected.status, 200);
+  assert.equal(connected.status, 201);
   await waitFor(async () => {
     const task = await taskOf(base, 'poll');
     return (

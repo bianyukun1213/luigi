@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import type { TestContext } from 'node:test';
 
 import type { CredentialFlow, SiloIdentity } from '../extension/interface.ts';
@@ -9,7 +10,6 @@ import { walkthrough } from '../fixtures/harness.ts';
 import type { Walkthrough } from '../fixtures/harness.ts';
 import {
   attributeOf,
-  descendantElements,
   elementsOf,
   elementsOfTag,
   elementsWithClass,
@@ -23,11 +23,10 @@ import { LuigiHttpServer } from './http-server.ts';
 import type { SiloAccountRecord } from '../repository/interface.ts';
 
 /**
- * Ticket 35: the silo-account and OAuth journey over the real loopback
- * listener. The JSON API keeps its strict schemas and envelope, the accounts
- * page's Eta forms reach the same routes with URL-encoded bodies, and the
- * public OAuth callback renders through Eta while every protected route stays
- * behind Luigi's token check.
+ * Ticket 44: the silo-account, extension and authorization-flow resources on
+ * the RESTful Admin API, the data-free Accounts browser shell and the public
+ * OAuth result page. The legacy account RPC routes and HTML form submissions
+ * are gone with no compatibility alias.
  */
 
 const TOKEN = 'management-secret';
@@ -100,7 +99,6 @@ async function accountsFixture(
 function identityExtension(options: {
   readonly id?: string;
   readonly flow?: CredentialFlow;
-  readonly registrationUrl?: string;
 } = {}): FakeExtension {
   const base = fakeExtension({
     id: options.id ?? 'fake',
@@ -111,26 +109,99 @@ function identityExtension(options: {
         hint: 'Find one under Settings > Access tokens.',
       },
   });
-  const extension: FakeExtension = {
+  return {
     ...base,
     async deriveIdentity(_ctx, credential): Promise<SiloIdentity> {
       return { accountId: `@${credential}@fake.example`, displayName: credential };
     },
   };
-  return options.registrationUrl === undefined
-    ? extension
-    : {
-        ...extension,
-        credentialFlow: {
-          kind: 'pasteBotToken',
-          label: 'Bot token',
-          hint: 'Make the bot an administrator of your channel.',
-          registrationUrl: options.registrationUrl,
-        },
-      };
 }
 
-test('JSON account connect and disconnect routes validate strictly, return the account view and wake account work', async (t) => {
+test('extension resources are a RESTful collection and item behind admin auth', async (t) => {
+  const paste = identityExtension({ id: 'paste' });
+  const redirect = identityExtension({
+    id: 'oauth',
+    flow: {
+      kind: 'redirect',
+      startUrl: 'https://auth.example/authorize',
+      scopes: ['read:accounts'],
+    },
+  });
+  const fixture = await accountsFixture(t, { extension: paste, extraExtensions: [redirect] });
+  const { origin, adminRoot } = fixture;
+  const url = (path: string): string => `${origin}${adminRoot}${path}`;
+
+  const anonymous = await fetch(url('/api/extensions'));
+  assert.equal(anonymous.status, 401);
+  const anonymousItem = await fetch(url('/api/extensions/paste'));
+  assert.equal(anonymousItem.status, 401);
+
+  const listed = await fetch(url('/api/extensions'), { headers: AUTH });
+  assert.equal(listed.status, 200);
+  assert.match(listed.headers.get('content-type') ?? '', /^application\/json/);
+  assert.deepEqual(await listed.json(), {
+    items: [
+      {
+        id: 'paste',
+        displayName: 'Fake Application',
+        credentialFlow: {
+          kind: 'pasteToken',
+          label: 'Paste the access token',
+          hint: 'Find one under Settings > Access tokens.',
+        },
+      },
+      {
+        id: 'oauth',
+        displayName: 'Fake Application',
+        credentialFlow: {
+          kind: 'redirect',
+          startUrl: 'https://auth.example/authorize',
+          scopes: ['read:accounts'],
+        },
+      },
+    ],
+  });
+
+  const single = await fetch(url('/api/extensions/paste'), { headers: AUTH });
+  assert.equal(single.status, 200);
+  assert.deepEqual((await single.json() as { id: string }).id, 'paste');
+
+  const missing = await fetch(url('/api/extensions/missing'), { headers: AUTH });
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'no extension registered: missing',
+  });
+
+  for (const [method, path] of [
+    ['PUT', '/api/extensions'],
+    ['DELETE', '/api/extensions/paste'],
+    ['GET', '/api/extensions/paste/extra'],
+    ['GET', '/api/accounts'],
+    ['POST', '/api/accounts'],
+    ['GET', '/api/connect/redirect/flow-1'],
+    ['POST', '/api/connect/redirect'],
+    ['DELETE', `/api/accounts/${encodeURIComponent(fixture.w.account.id)}`],
+    ['POST', `/api/accounts/${encodeURIComponent(fixture.w.account.id)}/disconnect`],
+  ] as const) {
+    const gone = await fetch(url(path), {
+      method,
+      headers:
+        method === 'POST'
+          ? { ...AUTH, 'content-type': 'application/json' }
+          : AUTH,
+      ...(method === 'POST' ? { body: JSON.stringify({ extensionId: 'paste', credential: 'x' }) } : {}),
+    });
+    assert.equal(gone.status, 404, `${method} ${path} is removed`);
+    const body = (await gone.json()) as Record<string, unknown>;
+    assert.equal(body['statusCode'], 404);
+    assert.equal(body['error'], 'Not Found');
+    assert.equal(typeof body['message'], 'string');
+  }
+});
+
+test('silo-account resources list, read, create with 201 and Location, reconnect with 200 and delete only the credential with 204', async (t) => {
   const failingBase = fakeExtension({
     id: 'failing',
     credentialFlow: { kind: 'pasteToken', label: 'Token' },
@@ -141,14 +212,36 @@ test('JSON account connect and disconnect routes validate strictly, return the a
       throw new Error('the silo refused the token');
     },
   };
-  const fixture = await accountsFixture(t, { extraExtensions: [failing] });
+  const fixture = await accountsFixture(t, {
+    extension: identityExtension(),
+    extraExtensions: [failing],
+  });
   const { origin, adminRoot, w } = fixture;
   const url = (path: string): string => `${origin}${adminRoot}${path}`;
   const seeded = w.account;
   const wakesBefore = fixture.wakeCount();
 
-  // Extra JSON fields stay accepted and ignored; successful connect wakes work.
-  const connected = await fetch(url('/api/accounts'), {
+  const listed = await fetch(url('/api/silo-accounts'), { headers: AUTH });
+  assert.equal(listed.status, 200);
+  const listedBody = (await listed.json()) as { items: Record<string, unknown>[] };
+  assert.equal(listedBody.items.length, 1);
+  assert.equal(listedBody.items[0]?.['id'], seeded.id);
+  assert.equal(listedBody.items[0]?.['extensionId'], 'fake');
+  assert.equal(
+    (listedBody.items[0]?.['identity'] as { accountId: string }).accountId,
+    seeded.identity.accountId,
+  );
+  assert.equal(listedBody.items[0]?.['connected'], true);
+  assert.equal('accounts' in listedBody, false, 'the legacy wrapper is gone');
+
+  const single = await fetch(url(`/api/silo-accounts/${encodeURIComponent(seeded.id)}`), {
+    headers: AUTH,
+  });
+  assert.equal(single.status, 200);
+  assert.deepEqual(await single.json(), listedBody.items[0]);
+
+  // A new account answers 201 plus the item Location and the account resource.
+  const connected = await fetch(url('/api/silo-accounts'), {
     method: 'POST',
     headers: { ...AUTH, 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -157,18 +250,38 @@ test('JSON account connect and disconnect routes validate strictly, return the a
       ignored: { nested: true },
     }),
   });
-  assert.equal(connected.status, 200);
+  assert.equal(connected.status, 201);
   assert.match(connected.headers.get('content-type') ?? '', /^application\/json/);
   const connectedBody = (await connected.json()) as {
-    account: { id: string; extensionId: string; connected: boolean; identity: { accountId: string } };
+    id: string;
+    extensionId: string;
+    connected: boolean;
+    identity: { accountId: string };
   };
-  assert.equal(connectedBody.account.id, seeded.id);
-  assert.equal(connectedBody.account.extensionId, 'fake');
-  assert.equal(connectedBody.account.connected, true);
-  assert.equal(connectedBody.account.identity.accountId, '@alice@fake.example');
+  assert.equal(connectedBody.extensionId, 'fake');
+  assert.equal(connectedBody.connected, true);
+  assert.equal(connectedBody.identity.accountId, '@second-token@fake.example');
+  assert.notEqual(connectedBody.id, seeded.id);
+  assert.equal(
+    connected.headers.get('location'),
+    `${adminRoot}/api/silo-accounts/${encodeURIComponent(connectedBody.id)}`,
+  );
+  assert.equal('account' in connectedBody, false, 'the body is the account resource');
   assert.equal(fixture.wakeCount(), wakesBefore + 1, 'connect wakes account work');
-  const storedAfterConnect = await w.repo.getSiloAccount(seeded.id);
+  const storedAfterConnect = await w.repo.getSiloAccount(connectedBody.id);
   assert.equal(w.credentialCipher.decrypt(storedAfterConnect?.credential ?? ''), 'second-token');
+
+  // A reconnect keeps the account id and answers 200 without a Location.
+  const reconnected = await fetch(url('/api/silo-accounts'), {
+    method: 'POST',
+    headers: { ...AUTH, 'content-type': 'application/json' },
+    body: JSON.stringify({ extensionId: 'fake', credential: 'second-token' }),
+  });
+  assert.equal(reconnected.status, 200);
+  assert.equal(reconnected.headers.get('location'), null);
+  const reconnectedBody = (await reconnected.json()) as { id: string };
+  assert.equal(reconnectedBody.id, connectedBody.id);
+  assert.equal(fixture.wakeCount(), wakesBefore + 2);
 
   for (const invalid of [
     { extensionId: 'fake' },
@@ -176,7 +289,7 @@ test('JSON account connect and disconnect routes validate strictly, return the a
     { extensionId: 5, credential: 'x' },
     { extensionId: 'fake', credential: true },
   ]) {
-    const rejected = await fetch(url('/api/accounts'), {
+    const rejected = await fetch(url('/api/silo-accounts'), {
       method: 'POST',
       headers: { ...AUTH, 'content-type': 'application/json' },
       body: JSON.stringify(invalid),
@@ -195,23 +308,28 @@ test('JSON account connect and disconnect routes validate strictly, return the a
     assert.ok(Array.isArray(body.validation) && body.validation.length > 0);
   }
 
-  // Blank strings pass the schema and fail the application check with Luigi's message.
-  const blankExtension = await fetch(url('/api/accounts'), {
+  const blankExtension = await fetch(url('/api/silo-accounts'), {
     method: 'POST',
     headers: { ...AUTH, 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: '   ', credential: 'x' }),
   });
   assert.equal(blankExtension.status, 400);
-  assert.equal(((await blankExtension.json()) as { message: string }).message, 'extensionId is required and must be a non-empty string');
-  const blankCredential = await fetch(url('/api/accounts'), {
+  assert.equal(
+    ((await blankExtension.json()) as { message: string }).message,
+    'extensionId is required and must be a non-empty string',
+  );
+  const blankCredential = await fetch(url('/api/silo-accounts'), {
     method: 'POST',
     headers: { ...AUTH, 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'fake', credential: '   ' }),
   });
   assert.equal(blankCredential.status, 400);
-  assert.equal(((await blankCredential.json()) as { message: string }).message, 'credential is required and must be a non-empty string');
+  assert.equal(
+    ((await blankCredential.json()) as { message: string }).message,
+    'credential is required and must be a non-empty string',
+  );
 
-  const unknownExtension = await fetch(url('/api/accounts'), {
+  const unknownExtension = await fetch(url('/api/silo-accounts'), {
     method: 'POST',
     headers: { ...AUTH, 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'missing', credential: 'x' }),
@@ -223,7 +341,7 @@ test('JSON account connect and disconnect routes validate strictly, return the a
     message: 'no extension registered: missing',
   });
 
-  const upstreamFailure = await fetch(url('/api/accounts'), {
+  const upstreamFailure = await fetch(url('/api/silo-accounts'), {
     method: 'POST',
     headers: { ...AUTH, 'content-type': 'application/json' },
     body: JSON.stringify({ extensionId: 'failing', credential: 'x' }),
@@ -235,59 +353,57 @@ test('JSON account connect and disconnect routes validate strictly, return the a
     message: 'the silo refused the token',
   });
 
-  // Canonical disconnect, reconnect, and the POST alias all update the view.
-  const disconnected = await fetch(url(`/api/accounts/${encodeURIComponent(seeded.id)}`), {
+  const missingAccount = await fetch(url('/api/silo-accounts/no-such-account'), {
+    headers: AUTH,
+  });
+  assert.equal(missingAccount.status, 404);
+  assert.deepEqual(await missingAccount.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'no such silo account: no-such-account',
+  });
+
+  // DELETE removes only the credential, keeps the record and wakes work.
+  const disconnected = await fetch(
+    url(`/api/silo-accounts/${encodeURIComponent(seeded.id)}/credential`),
+    { method: 'DELETE', headers: AUTH },
+  );
+  assert.equal(disconnected.status, 204);
+  assert.equal(await disconnected.text(), '');
+  assert.equal(fixture.wakeCount(), wakesBefore + 3, 'disconnect wakes account work');
+  const afterDisconnect = await w.repo.getSiloAccount(seeded.id);
+  assert.equal(afterDisconnect?.credential, '');
+  assert.ok(afterDisconnect?.disabledAt instanceof Date);
+  const afterDisconnectView = await fetch(
+    url(`/api/silo-accounts/${encodeURIComponent(seeded.id)}`),
+    { headers: AUTH },
+  );
+  const afterBody = (await afterDisconnectView.json()) as {
+    connected: boolean;
+    disabledAt?: string;
+  };
+  assert.equal(afterBody.connected, false);
+  assert.ok(typeof afterBody.disabledAt === 'string');
+
+  const missingDisconnect = await fetch(url('/api/silo-accounts/no-such-account/credential'), {
     method: 'DELETE',
     headers: AUTH,
   });
-  assert.equal(disconnected.status, 200);
-  const disconnectedBody = (await disconnected.json()) as {
-    account: { connected: boolean; disabledAt?: string };
-  };
-  assert.equal(disconnectedBody.account.connected, false);
-  assert.ok(disconnectedBody.account.disabledAt !== undefined);
-  assert.equal(fixture.wakeCount(), wakesBefore + 2, 'disconnect wakes account work');
-  assert.equal((await w.repo.getSiloAccount(seeded.id))?.credential, '');
-
-  const reconnected = await fetch(url('/api/accounts'), {
-    method: 'POST',
-    headers: { ...AUTH, 'content-type': 'application/json' },
-    body: JSON.stringify({ extensionId: 'fake', credential: 'third-token' }),
+  assert.equal(missingDisconnect.status, 404);
+  assert.deepEqual(await missingDisconnect.json(), {
+    statusCode: 404,
+    error: 'Not Found',
+    message: 'no such silo account: no-such-account',
   });
-  assert.equal(reconnected.status, 200);
-  const alias = await fetch(
-    url(`/api/accounts/${encodeURIComponent(seeded.id)}/disconnect`),
-    {
-      method: 'POST',
-      headers: { ...AUTH, 'content-type': 'application/json' },
-      body: '{}',
-    },
-  );
-  assert.equal(alias.status, 200);
-  assert.equal(((await alias.json()) as { account: { connected: boolean } }).account.connected, false);
-  assert.equal(fixture.wakeCount(), wakesBefore + 4);
-
-  for (const [method, path] of [
-    ['DELETE', '/api/accounts/no-such-account'],
-    ['POST', '/api/accounts/no-such-account/disconnect'],
-  ] as const) {
-    const missing = await fetch(url(path), { method, headers: AUTH });
-    assert.equal(missing.status, 404);
-    assert.deepEqual(await missing.json(), {
-      statusCode: 404,
-      error: 'Not Found',
-      message: 'no such silo account: no-such-account',
-    });
-  }
 });
 
-test('OAuth redirect JSON routes validate strictly and keep Luigi public messages and the explicit 502', async (t) => {
+test('authorization-flow resources start with 201 and Location and report pending, completed and failed states', async (t) => {
   const redirect = identityExtension({
     id: 'oauth',
     flow: {
       kind: 'redirect',
       startUrl: 'https://auth.example/authorize',
-      scopes: ['read:accounts'],
+      scopes: ['read:accounts', 'read:statuses'],
     },
   });
   const paste = identityExtension({ id: 'paste' });
@@ -302,7 +418,7 @@ test('OAuth redirect JSON routes validate strictly and keep Luigi public message
   const { origin, adminRoot, w } = fixture;
   const url = (path: string): string => `${origin}${adminRoot}${path}`;
   const post = (body: unknown): Promise<Response> =>
-    fetch(url('/api/connect/redirect'), {
+    fetch(url('/api/authorization-flows'), {
       method: 'POST',
       headers: { ...AUTH, 'content-type': 'application/json' },
       body: JSON.stringify(body),
@@ -359,24 +475,33 @@ test('OAuth redirect JSON routes validate strictly and keep Luigi public message
   assert.match(JSON.stringify(failures[0] ?? {}), /invalid startUrl/);
 
   const started = await post({ extensionId: 'oauth' });
-  assert.equal(started.status, 200);
+  assert.equal(started.status, 201);
+  assert.match(started.headers.get('content-type') ?? '', /^application\/json/);
   const start = (await started.json()) as {
-    flowId: string;
+    id: string;
+    extensionId: string;
+    status: string;
     state: string;
     redirectUri: string;
     authorizationUrl: string;
   };
+  assert.equal(
+    started.headers.get('location'),
+    `${adminRoot}/api/authorization-flows/${encodeURIComponent(start.id)}`,
+  );
+  assert.equal(start.extensionId, 'oauth');
+  assert.equal(start.status, 'pending');
   assert.equal(start.redirectUri, `${origin}${adminRoot}/oauth/callback`);
   assert.ok(start.state.length >= 24, 'the OAuth state is unguessable');
-  assert.notEqual(start.state, start.flowId);
+  assert.notEqual(start.state, start.id);
   const authorization = new URL(start.authorizationUrl);
   assert.equal(authorization.origin + authorization.pathname, 'https://auth.example/authorize');
   assert.equal(authorization.searchParams.get('response_type'), 'code');
   assert.equal(authorization.searchParams.get('redirect_uri'), start.redirectUri);
-  assert.equal(authorization.searchParams.get('scope'), 'read:accounts');
+  assert.equal(authorization.searchParams.get('scope'), 'read:accounts read:statuses');
   assert.equal(authorization.searchParams.get('state'), start.state);
 
-  const missingFlow = await fetch(url('/api/connect/redirect/no-such-flow'), { headers: AUTH });
+  const missingFlow = await fetch(url('/api/authorization-flows/no-such-flow'), { headers: AUTH });
   assert.equal(missingFlow.status, 404);
   assert.deepEqual(await missingFlow.json(), {
     statusCode: 404,
@@ -384,22 +509,72 @@ test('OAuth redirect JSON routes validate strictly and keep Luigi public message
     message: 'no such authorization flow',
   });
 
-  const status = await fetch(url(`/api/connect/redirect/${encodeURIComponent(start.flowId)}`), {
-    headers: AUTH,
-  });
+  const status = await fetch(
+    url(`/api/authorization-flows/${encodeURIComponent(start.id)}`),
+    { headers: AUTH },
+  );
   assert.equal(status.status, 200);
-  assert.deepEqual(await status.json(), { flowId: start.flowId, status: 'pending' });
-  const statusHead = await fetch(url(`/api/connect/redirect/${encodeURIComponent(start.flowId)}`), {
-    method: 'HEAD',
-    headers: AUTH,
-  });
+  assert.deepEqual(await status.json(), start);
+  const statusHead = await fetch(
+    url(`/api/authorization-flows/${encodeURIComponent(start.id)}`),
+    { method: 'HEAD', headers: AUTH },
+  );
   assert.equal(statusHead.status, 200);
   assert.equal(statusHead.headers.get('content-type'), 'application/json; charset=utf-8');
   assert.equal(await statusHead.text(), '');
+
+  // Denying the callback marks the flow failed with its public message.
+  const deniedCallback = await fetch(
+    url(
+      `/oauth/callback?state=${encodeURIComponent(start.state)}&error=${encodeURIComponent('access_denied')}`,
+    ),
+  );
+  assert.equal(deniedCallback.status, 400);
+  const failed = (await (
+    await fetch(url(`/api/authorization-flows/${encodeURIComponent(start.id)}`), { headers: AUTH })
+  ).json()) as {
+    id: string;
+    extensionId: string;
+    status: string;
+    error?: string;
+    account?: unknown;
+    authorizationUrl: string;
+  };
+  assert.equal(failed.id, start.id);
+  assert.equal(failed.extensionId, 'oauth');
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error, 'authorization failed: access_denied');
+  assert.equal(failed.account, undefined);
+  assert.equal(failed.authorizationUrl, start.authorizationUrl);
+
+  // Completing a fresh flow marks it completed and embeds the account resource.
+  const second = (await (await post({ extensionId: 'oauth' })).json()) as typeof start;
+  const callback = await fetch(
+    url(
+      `/oauth/callback?state=${encodeURIComponent(second.state)}&code=${encodeURIComponent('code-1')}`,
+    ),
+  );
+  assert.equal(callback.status, 200);
+  assert.match(await callback.text(), /Account connected/);
+  const completed = (await (
+    await fetch(url(`/api/authorization-flows/${encodeURIComponent(second.id)}`), { headers: AUTH })
+  ).json()) as {
+    id: string;
+    extensionId: string;
+    status: string;
+    account?: { extensionId: string; identity: { accountId: string } };
+    error?: string;
+  };
+  assert.equal(completed.id, second.id);
+  assert.equal(completed.extensionId, 'oauth');
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.error, undefined);
+  assert.equal(completed.account?.extensionId, 'oauth');
+  assert.equal(completed.account?.identity.accountId, '@code-1@fake.example');
 });
 
 for (const stage of ['exchange', 'connect'] as const) {
-  test(`an unexpected OAuth ${stage} failure returns a generic 500, fails the flow safely and logs the full error once`, async (t) => {
+  test(`an unexpected OAuth ${stage} failure fails the flow safely and logs the full error once`, async (t) => {
     const internalMessage = `${stage} failed: internal upstream detail with a secret-looking value`;
     const redirect = identityExtension({
       id: 'oauth',
@@ -430,13 +605,13 @@ for (const stage of ['exchange', 'connect'] as const) {
     const { origin, adminRoot, w } = fixture;
     const url = (path: string): string => `${origin}${adminRoot}${path}`;
 
-    const started = await fetch(url('/api/connect/redirect'), {
+    const started = await fetch(url('/api/authorization-flows'), {
       method: 'POST',
       headers: { ...AUTH, 'content-type': 'application/json' },
       body: JSON.stringify({ extensionId: 'oauth' }),
     });
-    assert.equal(started.status, 200);
-    const flow = (await started.json()) as { flowId: string; state: string };
+    assert.equal(started.status, 201);
+    const flow = (await started.json()) as { id: string; state: string };
     const wakesBefore = fixture.wakeCount();
 
     const callback = await fetch(
@@ -457,7 +632,7 @@ for (const stage of ['exchange', 'connect'] as const) {
     });
 
     const statusResponse = await fetch(
-      url(`/api/connect/redirect/${encodeURIComponent(flow.flowId)}`),
+      url(`/api/authorization-flows/${encodeURIComponent(flow.id)}`),
       { headers: AUTH },
     );
     assert.equal(statusResponse.status, 200);
@@ -465,13 +640,12 @@ for (const stage of ['exchange', 'connect'] as const) {
     assert.equal(
       statusText.includes(internalMessage),
       false,
-      'the flow status keeps only the generic public failure',
+      'the flow resource keeps only the generic public failure',
     );
-    assert.deepEqual(JSON.parse(statusText), {
-      flowId: flow.flowId,
-      status: 'failed',
-      error: OAUTH_COMPLETION_FAILED,
-    });
+    const statusBody = JSON.parse(statusText) as Record<string, unknown>;
+    assert.equal(statusBody['id'], flow.id);
+    assert.equal(statusBody['status'], 'failed');
+    assert.equal(statusBody['error'], OAUTH_COMPLETION_FAILED);
 
     const failureLogs = w.logger.entries.filter(
       (entry) => entry.message === 'http request failed',
@@ -513,33 +687,45 @@ for (const basePath of [undefined, '/luigi'] as const) {
     const callbackUrl = (query: string): string =>
       `${origin}${adminRoot}/oauth/callback${query === '' ? '' : `?${query}`}`;
     const startFlow = async (): Promise<{
-      flowId: string;
+      id: string;
       state: string;
       redirectUri: string;
       authorizationUrl: string;
+      status: string;
+      extensionId: string;
     }> => {
-      const response = await fetch(url('/api/connect/redirect'), {
+      const response = await fetch(url('/api/authorization-flows'), {
         method: 'POST',
         headers: { ...AUTH, 'content-type': 'application/json' },
         body: JSON.stringify({ extensionId: 'oauth' }),
       });
-      assert.equal(response.status, 200);
+      assert.equal(response.status, 201);
       return (await response.json()) as {
-        flowId: string;
+        id: string;
         state: string;
         redirectUri: string;
         authorizationUrl: string;
+        status: string;
+        extensionId: string;
       };
     };
     const flowStatus = async (
       flowId: string,
-    ): Promise<{ flowId: string; status: string; account?: { identity: { accountId: string } }; error?: string }> => {
-      const response = await fetch(url(`/api/connect/redirect/${encodeURIComponent(flowId)}`), {
-        headers: AUTH,
-      });
+    ): Promise<{
+      id: string;
+      extensionId: string;
+      status: string;
+      account?: { identity: { accountId: string } };
+      error?: string;
+    }> => {
+      const response = await fetch(
+        url(`/api/authorization-flows/${encodeURIComponent(flowId)}`),
+        { headers: AUTH },
+      );
       assert.equal(response.status, 200);
       return (await response.json()) as {
-        flowId: string;
+        id: string;
+        extensionId: string;
         status: string;
         account?: { identity: { accountId: string } };
         error?: string;
@@ -564,10 +750,12 @@ for (const basePath of [undefined, '/luigi'] as const) {
     // without its matching state fails with the escaped result page.
     const errorFlow = await startFlow();
     assert.equal(errorFlow.redirectUri, `${origin}${adminRoot}/oauth/callback`);
-    assert.deepEqual(await flowStatus(errorFlow.flowId), {
-      flowId: errorFlow.flowId,
-      status: 'pending',
-    });
+    const pendingBody = await flowStatus(errorFlow.id);
+    assert.equal(pendingBody.id, errorFlow.id);
+    assert.equal(pendingBody.extensionId, 'oauth');
+    assert.equal(pendingBody.status, 'pending');
+    assert.equal(pendingBody.error, undefined);
+    assert.equal(pendingBody.account, undefined);
 
     const unknownState = await fetch(callbackUrl('state=not-a-real-state'));
     assert.equal(unknownState.status, 400);
@@ -576,13 +764,16 @@ for (const basePath of [undefined, '/luigi'] as const) {
 
     // Anonymous callers never reach a parser or handler on protected routes.
     for (const [method, path, init] of [
-      ['GET', '/api/accounts', {}],
-      ['POST', '/api/accounts', { body: '{not json', contentType: 'application/json' }],
-      ['POST', '/api/accounts', { body: 'x'.repeat(1_048_577), contentType: 'application/json' }],
-      ['GET', `/api/connect/redirect/${encodeURIComponent(errorFlow.flowId)}`, {}],
-      ['POST', '/api/connect/redirect', { body: '{not json', contentType: 'application/json' }],
-      ['DELETE', `/api/accounts/${encodeURIComponent(w.account.id)}`, {}],
-      ['POST', `/api/accounts/${encodeURIComponent(w.account.id)}/disconnect`, {}],
+      ['GET', '/api/extensions', {}],
+      ['GET', '/api/extensions/oauth', {}],
+      ['GET', '/api/silo-accounts', {}],
+      ['GET', `/api/silo-accounts/${encodeURIComponent(w.account.id)}`, {}],
+      ['POST', '/api/silo-accounts', { body: '{not json', contentType: 'application/json' }],
+      ['POST', '/api/silo-accounts', { body: 'x'.repeat(1_048_577), contentType: 'application/json' }],
+      ['DELETE', `/api/silo-accounts/${encodeURIComponent(w.account.id)}/credential`, {}],
+      ['POST', '/api/authorization-flows', { body: '{not json', contentType: 'application/json' }],
+      ['POST', '/api/authorization-flows', { body: 'x'.repeat(1_048_577), contentType: 'application/json' }],
+      ['GET', `/api/authorization-flows/${encodeURIComponent(errorFlow.id)}`, {}],
       ['GET', '', {}],
     ] as const) {
       const initWithBody = 'body' in init && init.body !== undefined
@@ -602,8 +793,13 @@ for (const basePath of [undefined, '/luigi'] as const) {
     for (const [method, path] of [
       ['GET', '/not-registered'],
       ['POST', '/oauth/callback'],
-      ['PUT', '/api/accounts'],
-      ['GET', '/api/accounts/extra/path'],
+      ['PUT', '/api/silo-accounts'],
+      ['GET', '/api/silo-accounts/extra/path'],
+      ['GET', '/api/authorization-flows/flow-1/extra'],
+      ['GET', '/api/accounts'],
+      ['POST', '/api/accounts'],
+      ['POST', '/api/connect/redirect'],
+      ['GET', `/api/connect/redirect/${encodeURIComponent(errorFlow.id)}`],
     ] as const) {
       const missing = await fetch(`${origin}${adminRoot}${path}`, { method });
       assert.equal(missing.status, 404, `${method} ${path} is a 404 miss`);
@@ -613,12 +809,13 @@ for (const basePath of [undefined, '/luigi'] as const) {
       assert.equal(typeof body['message'], 'string');
     }
     if (basePath !== undefined) {
-      assert.equal((await fetch(`${origin}/admin/api/accounts`, { headers: AUTH })).status, 404);
+      assert.equal((await fetch(`${origin}/admin/api/silo-accounts`, { headers: AUTH })).status, 404);
+      assert.equal((await fetch(`${origin}/admin/api/extensions`, { headers: AUTH })).status, 404);
       assert.equal((await fetch(`${origin}/admin/oauth/callback?state=x`)).status, 404);
     }
 
     // The authorization server's error parameter reaches the escaped Eta page,
-    // and the flow's status reports failed with the public message.
+    // and the flow resource reports failed with the public message.
     const denied = await fetch(
       callbackUrl(
         `state=${encodeURIComponent(errorFlow.state)}&error=${encodeURIComponent('access_denied')}`,
@@ -627,11 +824,10 @@ for (const basePath of [undefined, '/luigi'] as const) {
     assert.equal(denied.status, 400);
     assert.match(denied.headers.get('content-type') ?? '', /^text\/html/);
     assertResultPage(await denied.text(), 'Authorization failed', 'authorization failed: access_denied');
-    assert.deepEqual(await flowStatus(errorFlow.flowId), {
-      flowId: errorFlow.flowId,
-      status: 'failed',
-      error: 'authorization failed: access_denied',
-    });
+    const deniedStatus = await flowStatus(errorFlow.id);
+    assert.equal(deniedStatus.status, 'failed');
+    assert.equal(deniedStatus.error, 'authorization failed: access_denied');
+    assert.equal(deniedStatus.account, undefined);
 
     // A consumed state is no longer accepted.
     const replay = await fetch(
@@ -655,11 +851,9 @@ for (const basePath of [undefined, '/luigi'] as const) {
       'Authorization failed',
       'the authorization callback carried no code',
     );
-    assert.deepEqual(await flowStatus(noCodeFlow.flowId), {
-      flowId: noCodeFlow.flowId,
-      status: 'failed',
-      error: 'the authorization callback carried no code',
-    });
+    const noCodeStatus = await flowStatus(noCodeFlow.id);
+    assert.equal(noCodeStatus.status, 'failed');
+    assert.equal(noCodeStatus.error, 'the authorization callback carried no code');
 
     // Hostile authorization-server error text stays text in title content,
     // body content and attributes.
@@ -684,11 +878,13 @@ for (const basePath of [undefined, '/luigi'] as const) {
     const hostileDetail = elementsWithClass(hostileHtml, 'oauth-detail')[0];
     assert.ok(hostileDetail !== undefined);
     assert.equal(textOf(hostileDetail), `authorization failed: ${attack}`);
-    assert.deepEqual(await flowStatus(hostileFlow.flowId), {
-      flowId: hostileFlow.flowId,
-      status: 'failed',
-      error: `authorization failed: ${attack}`,
-    });
+    assert.deepEqual(
+      {
+        status: (await flowStatus(hostileFlow.id)).status,
+        error: (await flowStatus(hostileFlow.id)).error,
+      },
+      { status: 'failed', error: `authorization failed: ${attack}` },
+    );
 
     // Success through the public callback creates the account, wakes work,
     // completes the flow and renders the escaped Eta result page.
@@ -705,7 +901,7 @@ for (const basePath of [undefined, '/luigi'] as const) {
       'Connected oauth @code-1@fake.example. You can return to the terminal.',
     );
     assert.equal(fixture.wakeCount(), wakesBefore + 1, 'completing the callback wakes account work');
-    const completed = await flowStatus(successFlow.flowId);
+    const completed = await flowStatus(successFlow.id);
     assert.equal(completed.status, 'completed');
     assert.equal(completed.account?.identity.accountId, '@code-1@fake.example');
     assert.equal(completed.error, undefined);
@@ -725,7 +921,7 @@ for (const basePath of [undefined, '/luigi'] as const) {
       'Account connected',
       'Connected oauth @code-2@fake.example. You can return to the terminal.',
     );
-    assert.equal((await flowStatus(singleFlow.flowId)).status, 'completed');
+    assert.equal((await flowStatus(singleFlow.id)).status, 'completed');
 
     const first = await startFlow();
     const second = await startFlow();
@@ -736,13 +932,13 @@ for (const basePath of [undefined, '/luigi'] as const) {
       'Authorization failed',
       'the callback did not carry a state',
     );
-    assert.equal((await flowStatus(first.flowId)).status, 'pending');
-    assert.equal((await flowStatus(second.flowId)).status, 'pending');
+    assert.equal((await flowStatus(first.id)).status, 'pending');
+    assert.equal((await flowStatus(second.id)).status, 'pending');
 
     // Complete both pending flows so the no-state refusal sees none pending.
     for (const flow of [first, second]) {
       const finish = await fetch(
-        callbackUrl(`state=${encodeURIComponent(flow.state)}&code=code-${flow.flowId}`),
+        callbackUrl(`state=${encodeURIComponent(flow.state)}&code=code-${flow.id}`),
       );
       assert.equal(finish.status, 200);
     }
@@ -752,37 +948,9 @@ for (const basePath of [undefined, '/luigi'] as const) {
   });
 }
 
-function findConnectForm(
-  html: string,
-  action: string,
-  extensionId: string,
-): HtmlElement {
-  const form = elementsOfTag(html, 'form').find(
-    (candidate) =>
-      attributeOf(candidate, 'action') === action &&
-      descendantElements(candidate).some(
-        (element) =>
-          element.tagName === 'input' &&
-          attributeOf(element, 'name') === 'extensionId' &&
-          attributeOf(element, 'value') === extensionId,
-      ),
-  );
-  assert.ok(form !== undefined, `the connect form for ${extensionId} posts to ${action}`);
-  return form;
-}
-
-function disconnectFormFor(html: string, accountId: string, adminRoot: string): HtmlElement {
-  const action = `${adminRoot}/api/accounts/${encodeURIComponent(accountId)}/disconnect`;
-  const form = elementsOfTag(html, 'form').find(
-    (candidate) => attributeOf(candidate, 'action') === action,
-  );
-  assert.ok(form !== undefined, `the disconnect form for ${accountId} is present`);
-  return form;
-}
-
 for (const basePath of [undefined, '/luigi'] as const) {
   const deployment = basePath === undefined ? 'root deployment' : 'prefixed deployment';
-  test(`the Eta accounts forms connect, start OAuth and disconnect through the existing routes in the ${deployment}`, async (t) => {
+  test(`the Accounts page is an Eta shell whose native module is served behind admin auth in the ${deployment}`, async (t) => {
     const paste = identityExtension();
     const redirect = identityExtension({
       id: 'oauth',
@@ -811,241 +979,89 @@ for (const basePath of [undefined, '/luigi'] as const) {
     assert.equal(pageResponse.status, 200);
     assert.match(pageResponse.headers.get('content-type') ?? '', /^text\/html; charset=utf-8$/);
     const page = await pageResponse.text();
-    for (const form of elementsOfTag(page, 'form')) {
-      assert.equal(attributeOf(form, 'method')?.toLowerCase(), 'post');
-      const action = attributeOf(form, 'action') ?? '';
-      assert.equal(
-        action.startsWith(`${adminRoot}/api/`),
-        true,
-        `form action keeps the configured root: ${action}`,
-      );
+    assert.equal(titleOf(page), 'luigi admin — Accounts');
+    assert.deepEqual(
+      elementsOfTag(page, 'h1').map((element) => textOf(element)),
+      ['Silo accounts'],
+    );
+    assert.match(visibleBodyTextOf(page), /luigi CLI/);
+    assert.equal(page.includes(w.account.identity.accountId), false, 'the shell carries no account data');
+    assert.equal(page.includes('@alice@fake.example'), false);
+    assert.equal(page.includes('Fake Application'), false, 'the shell carries no extension data');
+    for (const tag of ['form', 'input', 'button', 'table', 'textarea', 'select']) {
+      assert.equal(elementsOfTag(page, tag).length, 0, `the shell carries no server ${tag}`);
     }
-    const pasteForm = findConnectForm(page, `${adminRoot}/api/accounts`, 'fake');
-    assert.match(textOf(pasteForm), /Paste the access token/);
-    assert.match(textOf(pasteForm), /Find one under Settings > Access tokens\./);
-    const redirectForm = findConnectForm(
-      page,
-      `${adminRoot}/api/connect/redirect`,
-      'oauth',
+    assert.equal(page.includes('/api/accounts'), false, 'no legacy account action is rendered');
+    const mounts = elementsOf(page).filter(
+      (element) => attributeOf(element, 'data-accounts-root') !== undefined,
     );
-    assert.ok(redirectForm !== undefined);
+    assert.equal(mounts.length, 1, 'one client mount is present');
+    const mount = mounts[0] as HtmlElement;
+    assert.equal(textOf(mount), '', 'the mount starts empty');
+    const moduleScripts = elementsOfTag(page, 'script').filter(
+      (element) => attributeOf(element, 'src') !== undefined,
+    );
+    assert.equal(moduleScripts.length, 1);
+    assert.equal(attributeOf(moduleScripts[0] as HtmlElement, 'type'), 'module');
+    assert.equal(
+      attributeOf(moduleScripts[0] as HtmlElement, 'src'),
+      `${adminRoot}/client/accounts.js`,
+    );
+    assert.equal(page.includes(TOKEN), false);
 
-    // Blank credential: 400 HTML, validation feedback, the submitted extension
-    // choice kept and a credential value never echoed.
-    const invalid = await fetch(`${origin}${adminRoot}/api/accounts`, {
-      method: 'POST',
+    // The authenticated module source uses the new resources and keeps the
+    // management token out of client storage or headers.
+    const anonymousModule = await fetch(`${origin}${adminRoot}/client/accounts.js`);
+    assert.equal(anonymousModule.status, 401);
+    const moduleResponse = await fetch(`${origin}${adminRoot}/client/accounts.js`, {
       headers: { cookie },
-      body: new URLSearchParams({ extensionId: 'fake', credential: '   ' }),
-      redirect: 'manual',
     });
-    assert.equal(invalid.status, 400);
-    assert.match(invalid.headers.get('content-type') ?? '', /^text\/html; charset=utf-8$/);
-    const invalidHtml = await invalid.text();
-    const formError = elementsWithClass(invalidHtml, 'form-error')[0];
-    assert.ok(formError !== undefined, 'the validation error is rendered');
-    assert.equal(attributeOf(formError, 'role'), 'alert');
-    assert.match(textOf(formError), /credential is required and must be a non-empty string/);
-    const rejectedPaste = findConnectForm(invalidHtml, `${adminRoot}/api/accounts`, 'fake');
-    const rejectedInput = descendantElements(rejectedPaste).find(
-      (element) => element.tagName === 'input' && attributeOf(element, 'name') === 'credential',
-    );
-    assert.ok(rejectedInput !== undefined);
-    assert.equal(attributeOf(rejectedInput, 'aria-invalid'), 'true');
-    assert.match(visibleBodyTextOf(invalidHtml), /@a-credential@fake\.example/);
+    assert.equal(moduleResponse.status, 200);
+    assert.equal(moduleResponse.headers.get('content-type'), 'text/javascript; charset=utf-8');
+    const source = await moduleResponse.text();
+    assert.match(source, /from '\.\/shared\.js'/);
+    assert.match(source, /\/api\/silo-accounts/);
+    assert.match(source, /\/api\/extensions/);
+    assert.match(source, /\/api\/authorization-flows/);
+    assert.match(source, /\/credential/);
+    assert.equal(source.includes('/api/accounts'), false);
+    assert.equal(source.includes('/api/connect/redirect'), false);
+    assert.equal(source.includes('localStorage'), false);
+    assert.equal(source.includes('sessionStorage'), false);
+    assert.equal(source.includes('document.cookie'), false);
+    assert.equal(source.includes('innerHTML'), false);
+    assert.equal(source.includes(TOKEN), false);
+    const diskSource = readFileSync(new URL('./client/accounts.js', import.meta.url), 'utf8');
+    assert.equal(diskSource.includes('localStorage'), false);
 
-    // Missing extension: 400 HTML with its own feedback; the submitted
-    // credential stays out of the page.
-    const missingExtension = await fetch(`${origin}${adminRoot}/api/accounts`, {
-      method: 'POST',
+    // The authenticated cookie reaches the new account and extension resources.
+    const accounts = await fetch(`${origin}${adminRoot}/api/silo-accounts`, {
       headers: { cookie },
-      body: new URLSearchParams({ credential: 'do-not-echo-this' }),
-      redirect: 'manual',
     });
-    assert.equal(missingExtension.status, 400);
-    const missingHtml = await missingExtension.text();
-    assert.match(
-      textOf(elementsWithClass(missingHtml, 'form-error')[0] as HtmlElement),
-      /extensionId is required and must be a non-empty string/,
+    assert.equal(accounts.status, 200);
+    assert.equal(
+      ((await accounts.json()) as { items: { id: string }[] }).items[0]?.id,
+      w.account.id,
     );
-    assert.equal(missingHtml.includes('do-not-echo-this'), false);
-
-    // Repeated fields keep their first value.
-    const repeated = await fetch(`${origin}${adminRoot}/api/accounts`, {
-      method: 'POST',
+    const extensions = await fetch(`${origin}${adminRoot}/api/extensions`, {
       headers: { cookie },
-      body: new URLSearchParams([
-        ['extensionId', 'fake'],
-        ['extensionId', 'oauth'],
-        ['credential', 'first-secret'],
-        ['credential', 'second-secret'],
-      ]),
-      redirect: 'manual',
     });
-    assert.equal(repeated.status, 303);
-    assert.equal(repeated.headers.get('location'), adminRoot);
-    const firstStored = (await fixture.collectAccounts()).find(
-      (account) => account.identity.accountId === '@first-secret@fake.example',
+    assert.equal(extensions.status, 200);
+    assert.deepEqual(
+      ((await extensions.json()) as { items: { id: string }[] }).items.map((item) => item.id),
+      ['fake', 'oauth'],
     );
-    assert.ok(firstStored !== undefined, 'the first extension and credential values were used');
-    assert.equal(w.credentialCipher.decrypt(firstStored.credential), 'first-secret');
 
-    // A valid browser connect answers 303 to the accounts page and wakes work.
-    const wakesBeforeConnect = fixture.wakeCount();
-    const connected = await fetch(`${origin}${adminRoot}/api/accounts`, {
-      method: 'POST',
-      headers: { cookie },
-      body: new URLSearchParams({ extensionId: 'fake', credential: 'form-token' }),
-      redirect: 'manual',
-    });
-    assert.equal(connected.status, 303);
-    assert.equal(connected.headers.get('location'), adminRoot);
-    assert.equal(await connected.text(), '');
-    assert.equal(fixture.wakeCount(), wakesBeforeConnect + 1);
-    const formAccount = (await fixture.collectAccounts()).find(
-      (account) => account.identity.accountId === '@form-token@fake.example',
-    );
-    assert.ok(formAccount !== undefined);
-    assert.equal(w.credentialCipher.decrypt(formAccount.credential), 'form-token');
-    const afterConnect = await (await fetch(`${origin}${adminRoot}`, { headers: { cookie } })).text();
-    assert.ok(afterConnect.includes('@form-token@fake.example'));
-
-    // The disconnect form uses the POST alias of the account route and 303s.
-    const disconnectForm = disconnectFormFor(afterConnect, formAccount.id, adminRoot);
-    assert.equal(attributeOf(disconnectForm, 'method')?.toLowerCase(), 'post');
-    const wakesBeforeDisconnect = fixture.wakeCount();
-    const disconnected = await fetch(
-      `${origin}${attributeOf(disconnectForm, 'action') ?? ''}`,
-      {
+    // The removed HTML form action, URL-encoded and JSON, has no route.
+    for (const path of ['/api/accounts', '/api/connect/redirect']) {
+      const legacyForm = await fetch(`${origin}${adminRoot}${path}`, {
         method: 'POST',
         headers: { cookie },
-        body: new URLSearchParams(),
+        body: new URLSearchParams({ extensionId: 'fake', credential: 'token' }),
         redirect: 'manual',
-      },
-    );
-    assert.equal(disconnected.status, 303);
-    assert.equal(disconnected.headers.get('location'), adminRoot);
-    assert.equal(fixture.wakeCount(), wakesBeforeDisconnect + 1);
-    const afterDisconnect = (await fixture.collectAccounts()).find(
-      (account) => account.id === formAccount.id,
-    );
-    assert.equal(afterDisconnect?.credential, '');
-    assert.ok(afterDisconnect?.disabledAt instanceof Date);
-    const disconnectedPage = await (await fetch(`${origin}${adminRoot}`, { headers: { cookie } })).text();
-    assert.ok(disconnectedPage.includes('@form-token@fake.example'));
-    assert.match(visibleBodyTextOf(disconnectedPage), /Disabled/);
-
-    // Unknown disconnect targets keep Luigi's 404 message as a 404 HTML page
-    // for browser submissions and as the standard envelope for JSON callers.
-    const unknownDisconnect = await fetch(
-      `${origin}${adminRoot}/api/accounts/no-such-account/disconnect`,
-      {
-        method: 'POST',
-        headers: { cookie },
-        body: new URLSearchParams(),
-        redirect: 'manual',
-      },
-    );
-    assert.equal(unknownDisconnect.status, 404);
-    assert.match(unknownDisconnect.headers.get('content-type') ?? '', /^text\/html/);
-    assert.match(
-      textOf(elementsWithClass(await unknownDisconnect.text(), 'form-error')[0] as HtmlElement),
-      /no such silo account: no-such-account/,
-    );
-
-    // Starting an OAuth flow from the browser form 303s to the authorization
-    // server, whose redirect back to the public callback completes the flow.
-    const wakesBeforeOAuth = fixture.wakeCount();
-    const started = await fetch(`${origin}${adminRoot}/api/connect/redirect`, {
-      method: 'POST',
-      headers: { cookie },
-      body: new URLSearchParams({ extensionId: 'oauth' }),
-      redirect: 'manual',
-    });
-    assert.equal(started.status, 303);
-    const authorizationLocation = started.headers.get('location');
-    assert.ok(authorizationLocation !== null);
-    const authorizationUrl = new URL(authorizationLocation);
-    assert.equal(authorizationUrl.origin + authorizationUrl.pathname, 'https://auth.example/authorize');
-    assert.equal(authorizationUrl.searchParams.get('response_type'), 'code');
-    assert.equal(
-      authorizationUrl.searchParams.get('redirect_uri'),
-      `${origin}${adminRoot}/oauth/callback`,
-    );
-    assert.equal(authorizationUrl.searchParams.get('scope'), 'read:accounts');
-    const state = authorizationUrl.searchParams.get('state');
-    assert.ok(state !== null && state.length >= 24);
-    const returnUrl = new URL(authorizationUrl.searchParams.get('redirect_uri') ?? '');
-    returnUrl.searchParams.set('code', 'browser-code');
-    returnUrl.searchParams.set('state', state);
-    const completed = await fetch(returnUrl, { redirect: 'manual' });
-    assert.equal(completed.status, 200);
-    assert.match(await completed.text(), /Account connected/);
-    assert.equal(fixture.wakeCount(), wakesBeforeOAuth + 1);
-    const browserAccount = (await fixture.collectAccounts()).find(
-      (account) => account.identity.accountId === '@browser-code@fake.example',
-    );
-    assert.ok(browserAccount !== undefined);
-    assert.equal(w.credentialCipher.decrypt(browserAccount.credential), 'browser-code');
-    const oauthPage = await (await fetch(`${origin}${adminRoot}`, { headers: { cookie } })).text();
-    assert.ok(oauthPage.includes('@browser-code@fake.example'));
-
-    // Invalid redirect-start forms render 400 HTML feedback; unknown
-    // extensions keep their 404 status and public message.
-    const blankRedirect = await fetch(`${origin}${adminRoot}/api/connect/redirect`, {
-      method: 'POST',
-      headers: { cookie },
-      body: new URLSearchParams({ extensionId: '   ' }),
-      redirect: 'manual',
-    });
-    assert.equal(blankRedirect.status, 400);
-    assert.match(blankRedirect.headers.get('content-type') ?? '', /^text\/html/);
-    assert.match(
-      textOf(elementsWithClass(await blankRedirect.text(), 'form-error')[0] as HtmlElement),
-      /extensionId is required and must be a non-empty string/,
-    );
-    const wrongFlow = await fetch(`${origin}${adminRoot}/api/connect/redirect`, {
-      method: 'POST',
-      headers: { cookie },
-      body: new URLSearchParams({ extensionId: 'fake' }),
-      redirect: 'manual',
-    });
-    assert.equal(wrongFlow.status, 400);
-    assert.match(
-      textOf(elementsWithClass(await wrongFlow.text(), 'form-error')[0] as HtmlElement),
-      /extension fake does not use a redirect credential flow/,
-    );
-    const missingRedirect = await fetch(`${origin}${adminRoot}/api/connect/redirect`, {
-      method: 'POST',
-      headers: { cookie },
-      body: new URLSearchParams({ extensionId: 'missing' }),
-      redirect: 'manual',
-    });
-    assert.equal(missingRedirect.status, 404);
-    assert.match(
-      textOf(elementsWithClass(await missingRedirect.text(), 'form-error')[0] as HtmlElement),
-      /no extension registered: missing/,
-    );
-
-    // JSON stays JSON even when the client asks for HTML: only the explicit
-    // URL-encoded media type selects the browser-form branch.
-    const json = await fetch(`${origin}${adminRoot}/api/accounts`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${TOKEN}`,
-        'content-type': 'application/json',
-        accept: 'text/html',
-      },
-      body: JSON.stringify({ extensionId: 'fake', credential: 'json-token' }),
-      redirect: 'manual',
-    });
-    assert.equal(json.status, 200);
-    assert.match(json.headers.get('content-type') ?? '', /^application\/json/);
-    assert.equal(json.headers.get('location'), null);
-    assert.equal(
-      ((await json.json()) as { account: { connected: boolean } }).account.connected,
-      true,
-    );
-
+      });
+      assert.equal(legacyForm.status, 404, `${path} no longer accepts HTML form posts`);
+    }
     if (basePath !== undefined) {
       const unprefixed = await fetch(`${origin}/admin/api/accounts`, {
         method: 'POST',
@@ -1054,6 +1070,8 @@ for (const basePath of [undefined, '/luigi'] as const) {
         redirect: 'manual',
       });
       assert.equal(unprefixed.status, 404, 'unprefixed account routes stay absent');
+      const unprefixedPage = await fetch(`${origin}/admin`, { headers: { cookie } });
+      assert.equal(unprefixedPage.status, 404);
     }
   });
 }

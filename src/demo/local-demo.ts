@@ -451,11 +451,20 @@ async function startLocalDemo(options: LocalDemoOptions = {}): Promise<StartedLo
       headers: { cookie },
     });
     const accountsPageHtml = await accountsResponse.text();
+    const accountsApiResponse = await fetch(`${service.localUrl}${adminRoot}/api/silo-accounts`, {
+      headers: { cookie },
+    });
+    const accountsApi = (await accountsApiResponse.json()) as {
+      items: { identity: { accountId: string } }[];
+    };
     if (
       accountsResponse.status !== 200 ||
-      !accountsPageHtml.includes(account.identity.accountId)
+      !accountsPageHtml.includes('data-accounts-root') ||
+      !accountsPageHtml.includes('/client/accounts.js') ||
+      accountsApiResponse.status !== 200 ||
+      !accountsApi.items.some((entry) => entry.identity.accountId === account.identity.accountId)
     ) {
-      throw new Error('the demo admin account page did not show the connected account');
+      throw new Error('the demo admin accounts shell or resource did not show the connected account');
     }
     const interactionPath = `${adminRoot}/interactions/${encodeURIComponent(interaction.id)}`;
     const interactionResponse = await fetch(`${service.localUrl}${interactionPath}`, {
