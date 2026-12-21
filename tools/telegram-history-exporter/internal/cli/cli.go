@@ -74,7 +74,7 @@ const rootUsage = `Usage: telegram-history-exporter <command> [options]
 
 Commands:
   login     Authorize a Telegram exporter account
-  export    Export a complete public-channel history bundle
+  export    Export a complete broadcast-channel history bundle
   logout    Revoke a saved login and remove its encrypted session file
   help      Show this help
 
