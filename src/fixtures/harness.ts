@@ -21,6 +21,7 @@ import type { FakeExtension, FakeItem } from './fake-extension.ts';
 import { fakeExtension } from './fake-extension.ts';
 import type { RecordingLog } from './recording-log.ts';
 import { CollectingLogger, FakeClock, ScriptedTransport, stubFetch } from './test-doubles.ts';
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 
 /**
  * The whole pipeline, in process, with no network: a supplied own-site set, a
@@ -205,6 +206,7 @@ export async function walkthrough(options: WalkthroughOptions = {}): Promise<Wal
     mintOpaqueId: options.mintOpaqueId ?? countingIds('opaque'),
     fetch: options.fetch ?? stubFetch(),
     credentialCipher,
+    sourcePageRenderer: renderSourcePageHtml,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
     ...(options.avatarStorage === undefined ? {} : { avatarStorage: options.avatarStorage }),
     ...(options.onAvatarWork === undefined ? {} : { onAvatarWork: options.onAvatarWork }),

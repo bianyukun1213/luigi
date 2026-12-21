@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { mf2 } from 'microformats-parser';
 
 import type { InteractionType } from './interaction-types.ts';
-import { INTERACTION_TYPES } from './interaction-types.ts';
-import {
-  renderSourcePage,
-  sourcePageEtag,
-} from './source-page.ts';
+import { INTERACTION_TYPES, MF2_PROPERTY } from './interaction-types.ts';
+import type { SourcePageView } from './source-page.ts';
+import { sourcePageEtag, sourcePagePresentation } from './source-page.ts';
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { SOURCE_URL, sourcePageView as view } from '../fixtures/source-page.ts';
 import {
   attributeOf,
+  attributesOf,
   attributesOfTag,
   canonicalOf,
   elementsOf,
@@ -23,7 +23,25 @@ import {
   refreshDestinationOf,
   textOf,
   titleOf,
+  visibleBodyTextOf,
 } from '../fixtures/html-dom.ts';
+
+/** The shared runtime path: core builds the model, the web layer renders it. */
+function renderSourcePage(page: SourcePageView): string {
+  return renderSourcePageHtml(sourcePagePresentation(page));
+}
+
+function hasRobotsNoindex(html: string): boolean {
+  return attributesOfTag(html, 'meta').some(
+    (meta) => (meta['name'] ?? '').toLowerCase() === 'robots' && meta['content'] === 'noindex',
+  );
+}
+
+function linkHrefsOf(html: string): string[] {
+  return attributesOfTag(html, 'a').flatMap((anchor) =>
+    anchor['href'] === undefined ? [] : [anchor['href']],
+  );
+}
 
 function propertiesOf(html: string): Record<string, unknown> {
   const parsed = mf2(html, { baseUrl: SOURCE_URL });
@@ -32,6 +50,79 @@ function propertiesOf(html: string): Record<string, unknown> {
   assert.deepEqual(item.type, ['h-entry']);
   return item.properties;
 }
+
+test('core settles every source-page presentation decision before rendering', () => {
+  const model = sourcePagePresentation(
+    view({
+      type: 'like-of',
+      authorDisplayName: '  Bob  ',
+      authorHandle: '  @bob@fake.example  ',
+      authorProfileUrl: 'https://fake.example/@bob',
+      authorAvatarUrl: 'https://avatars.example.com/a.jpg',
+      siloPermalink: 'https://fake.example/@bob/123',
+      body: 'Body',
+      targetUrls: ['https://own.example/liked', 'https://own.example/mentioned'],
+    }),
+  );
+  assert.deepEqual(model, {
+    sourceUrl: SOURCE_URL,
+    title: 'Interaction from Bob',
+    state: 'live',
+    statusCode: 200,
+    destinationUrl: 'https://fake.example/@bob/123',
+    destinationHost: 'fake.example',
+    refresh: true,
+    publishedAt: '2026-02-03T04:05:06.000Z',
+    author: {
+      name: 'Bob',
+      nickname: '@bob@fake.example',
+      profileUrl: 'https://fake.example/@bob',
+      avatarUrl: 'https://avatars.example.com/a.jpg',
+    },
+    body: 'Body',
+    targets: [
+      { url: 'https://own.example/liked', property: 'u-like-of', host: 'own.example' },
+      { url: 'https://own.example/mentioned', property: 'u-mention-of', host: 'own.example' },
+    ],
+  });
+
+  const tombstone = sourcePagePresentation(
+    view({
+      state: 'tombstone',
+      siloPermalink: 'https://fake.example/@bob/123',
+      targetUrls: ['https://own.example/post/1'],
+    }),
+  );
+  assert.equal(tombstone.title, 'Interaction from @bob@fake.example (deleted)');
+  assert.equal(tombstone.state, 'tombstone');
+  assert.equal(tombstone.statusCode, 410);
+  assert.equal(tombstone.destinationUrl, SOURCE_URL);
+  assert.equal(tombstone.destinationHost, 'luigi.example');
+  assert.equal(tombstone.refresh, false);
+  assert.equal(tombstone.body, '');
+  assert.deepEqual(tombstone.targets, []);
+
+  const fallback = sourcePagePresentation(view());
+  assert.equal(fallback.title, 'Interaction from @bob@fake.example');
+  assert.equal(fallback.statusCode, 200);
+  assert.equal(fallback.destinationUrl, SOURCE_URL);
+  assert.equal(fallback.destinationHost, 'luigi.example');
+  assert.equal(fallback.refresh, false);
+  assert.deepEqual(fallback.author, { name: '@bob@fake.example' });
+  assert.deepEqual(fallback.targets, [
+    { url: 'https://own.example/post/1', property: 'u-in-reply-to', host: 'own.example' },
+  ]);
+
+  const unusableProfiles = sourcePagePresentation(
+    view({
+      authorDisplayName: '   ',
+      authorHandle: '   ',
+      authorProfileUrl: 'javascript:alert(1)',
+      authorAvatarUrl: '/relative.jpg',
+    }),
+  );
+  assert.deepEqual(unusableProfiles.author, { name: '@bob@fake.example' });
+});
 
 test('each interaction type renders as its matching microformats2 property', () => {
   const expected: Readonly<Record<InteractionType, string>> = {
@@ -85,19 +176,30 @@ test('a target URL reaches the page exactly as it was computed', () => {
 
   for (const target of awkward) {
     const html = renderSourcePage(view({ targetUrls: [target] }));
-    // Twice over: the attribute reads as the URL, and a parser resolves it to
-    // the same URL.
-    assert.ok(html.includes(`href="${target.replace(/&/g, '&amp;')}"`), `raw href for ${target}`);
+    // Twice over: the parsed attribute reads as the URL, and the microformats
+    // property resolves to the same URL.
+    assert.deepEqual(
+      elementsWithClass(html, MF2_PROPERTY['in-reply-to']).map((anchor) =>
+        attributeOf(anchor, 'href'),
+      ),
+      [target],
+      `parsed href for ${target}`,
+    );
     assert.deepEqual(propertiesOf(html)['in-reply-to'], [target], `parsed href for ${target}`);
   }
 });
 
 test('the body is text, so nothing a silo sends becomes markup on the page', () => {
-  const html = renderSourcePage(view({ body: '<script>alert(1)</script> <b>bold</b>' }));
+  const body = '<script>alert(1)</script> <b>bold</b> & "quoted"';
+  const html = renderSourcePage(view({ body }));
 
-  assert.ok(!html.includes('<script>'));
-  assert.ok(html.includes('&lt;script&gt;'));
-  assert.ok(html.includes('&lt;b&gt;bold&lt;/b&gt;'));
+  assert.deepEqual(elementsOfTag(html, 'script'), []);
+  assert.deepEqual(elementsOfTag(html, 'b'), []);
+  assert.deepEqual(
+    elementsWithClass(html, 'e-content').map((element) => textOf(element)),
+    [body],
+  );
+  assert.ok(visibleBodyTextOf(html).includes(body), 'the body text parses back verbatim');
 });
 
 test('an interaction with no target still renders, naming no page', () => {
@@ -112,8 +214,9 @@ test('a tombstoned page reports gone and links no target', () => {
   const properties = propertiesOf(html);
 
   assert.equal(properties['in-reply-to'], undefined);
-  assert.match(html, /deleted on the application/);
-  assert.ok(!html.includes('href="https://own.example/post/1"'));
+  assert.match(visibleBodyTextOf(html), /deleted on the application/);
+  assert.deepEqual(linkHrefsOf(html), [SOURCE_URL]);
+  assert.equal(hasRobotsNoindex(html), true);
 });
 
 test('a live page with a usable silo permalink identifies and refreshes to it', () => {
@@ -128,7 +231,7 @@ test('a live page with a usable silo permalink identifies and refreshes to it', 
   assert.deepEqual(entryUrlAnchors(html), [
     { href: siloPermalink, rel: 'nofollow', text: 'fake.example' },
   ]);
-  assert.ok(html.includes('<meta name="robots" content="noindex">'));
+  assert.equal(hasRobotsNoindex(html), true);
 });
 
 test('a usable silo permalink may be HTTP or HTTPS, is trimmed, and keeps its path, query, and fragment verbatim', () => {
@@ -241,19 +344,19 @@ test('a same-host destination on another port or scheme is usable when its path 
 
 test('a silo permalink is escaped in link, canonical, and refresh contexts without changing the value a parser reads back', () => {
   const siloPermalink = 'https://fake.example/@bob/1?q="><script>alert(1)</script>&x=1';
-  const escaped = siloPermalink
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
   const html = renderSourcePage(view({ siloPermalink }));
 
-  assert.equal(html.includes('<script>'), false, 'no silo-controlled string becomes markup');
+  assert.deepEqual(elementsOfTag(html, 'script'), [], 'no silo-controlled string becomes markup');
   assert.equal(canonicalOf(html), siloPermalink);
   assert.equal(refreshDestinationOf(html), siloPermalink);
-  assert.ok(html.includes(`<link rel="canonical" href="${escaped}">`));
-  assert.ok(html.includes(`<meta http-equiv="refresh" content="0;url=${escaped}">`));
-  assert.ok(html.includes(`href="${escaped}" rel="nofollow">fake.example</a>`));
+  assert.deepEqual(
+    attributesOfTag(html, 'link').filter((link) => link['rel'] === 'canonical'),
+    [{ rel: 'canonical', href: siloPermalink }],
+  );
+  assert.deepEqual(
+    attributesOfTag(html, 'meta').filter((meta) => meta['http-equiv'] === 'refresh'),
+    [{ 'http-equiv': 'refresh', content: `0;url=${siloPermalink}` }],
+  );
   assert.deepEqual(entryUrlAnchors(html), [
     { href: siloPermalink, rel: 'nofollow', text: 'fake.example' },
   ]);
@@ -294,7 +397,11 @@ test('a missing or unusable stored silo address falls back to the self-identifyi
       [{ href: SOURCE_URL, rel: undefined, text: 'luigi.example' }],
       JSON.stringify(siloPermalink),
     );
-    assert.equal(html.includes('Happened on'), false, JSON.stringify(siloPermalink));
+    assert.equal(
+      visibleBodyTextOf(html).includes('Happened on'),
+      false,
+      JSON.stringify(siloPermalink),
+    );
   }
 });
 
@@ -313,7 +420,10 @@ test('every interaction type and a targetless live page identify and refresh to 
     assert.equal(refreshDestinationOf(html), siloPermalink, type);
     if (targetUrls.length === 0) {
       assert.equal(properties['in-reply-to'], undefined, type);
-      assert.ok(html.includes('This interaction names no page on your own sites.'), type);
+      assert.ok(
+        visibleBodyTextOf(html).includes('This interaction names no page on your own sites.'),
+        type,
+      );
     }
   }
 });
@@ -330,14 +440,18 @@ test('a tombstone never refreshes to or links a usable stored silo permalink', (
   assert.equal(refreshContentOf(tombstone), undefined);
   assert.equal(canonicalOf(tombstone), SOURCE_URL);
   assert.deepEqual(propertiesOf(tombstone).url, [SOURCE_URL]);
-  assert.equal(tombstone.includes(siloPermalink), false, 'no silo link or host text appears');
-  assert.equal(tombstone.includes('@bob/123'), false);
+  assert.equal(
+    linkHrefsOf(tombstone).includes(siloPermalink),
+    false,
+    'no silo link or host text appears',
+  );
+  assert.equal(visibleBodyTextOf(tombstone).includes('@bob/123'), false);
   assert.deepEqual(entryUrlAnchors(tombstone), [
     { href: SOURCE_URL, rel: undefined, text: 'luigi.example' },
   ]);
-  assert.equal(tombstone.includes('Happened on'), false);
-  assert.equal(tombstone.includes('href="https://own.example/post/1"'), false);
-  assert.match(tombstone, /deleted on the application/);
+  assert.equal(visibleBodyTextOf(tombstone).includes('Happened on'), false);
+  assert.equal(linkHrefsOf(tombstone).includes('https://own.example/post/1'), false);
+  assert.match(visibleBodyTextOf(tombstone), /deleted on the application/);
 });
 
 /** The nested h-card the microformats parser finds in the author property. */
@@ -418,7 +532,10 @@ test('only an absolute http(s) profile URL makes the name a link', () => {
     const author = authorPropertiesOf(html);
     assert.deepEqual(author.name, ['Bob']);
     assert.equal(author.url, undefined, `${profileUrl} is ignored`);
-    assert.equal(html.includes('href="javascript:'), false);
+    assert.equal(
+      linkHrefsOf(html).some((href) => href.startsWith('javascript:')),
+      false,
+    );
     assert.equal(linkedNameAnchors(html).length, 0, 'the plain name is not a link');
   }
 
@@ -442,11 +559,13 @@ test('profile values are escaped as text and attributes and never become markup'
     }),
   );
 
-  assert.equal(html.includes('<script>'), false);
-  assert.equal(html.includes('<b>@bob</b>'), false);
-  assert.ok(html.includes('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;friends&#39;'));
-  assert.ok(html.includes('&lt;b&gt;@bob&lt;/b&gt; &amp; &quot;co&quot;'));
-  assert.ok(html.includes('href="https://fake.example/@bob?x=1&amp;y=2"'));
+  assert.deepEqual(elementsOfTag(html, 'script'), []);
+  assert.deepEqual(elementsOfTag(html, 'b'), []);
+  assert.deepEqual(
+    elementsOfTag(html, 'a').filter((anchor) => hasClass(anchor, 'p-name')).map((anchor) => attributeOf(anchor, 'href')),
+    [profileUrl],
+    'the profile URL parses back verbatim from the attribute',
+  );
   assert.equal(
     titleOf(html),
     `Interaction from ${name}`,
@@ -480,8 +599,8 @@ test('live and tombstoned titles use the same visible-name fallback', () => {
   );
   assert.equal(titleOf(tombstone), 'Interaction from Bob (deleted)');
   assert.deepEqual(authorPropertiesOf(tombstone).name, ['Bob']);
-  assert.ok(tombstone.includes('was deleted on the application'));
-  assert.equal(tombstone.includes('href="https://own.example/post/1"'), false);
+  assert.match(visibleBodyTextOf(tombstone), /was deleted on the application/);
+  assert.equal(linkHrefsOf(tombstone).includes('https://own.example/post/1'), false);
 });
 
 test('a profile change produces a different ETag over the exact rendered bytes', () => {
@@ -518,12 +637,17 @@ test('exact target links and existing h-entry properties survive a profile', () 
   assert.deepEqual(properties.published, ['2026-02-03T04:05:06.000Z']);
   assert.deepEqual(authorPropertiesOf(html).url, ['https://fake.example/@bob']);
   assert.equal(titleOf(html), 'Interaction from Bob');
-  assert.ok(html.includes('<meta name="robots" content="noindex">'));
+  assert.equal(hasRobotsNoindex(html), true);
   assert.deepEqual(
     elementsWithClass(html, 'e-content').map((element) => textOf(element)),
     ['What a lovely post.'],
   );
-  assert.ok(html.includes(`href="${awkward.replace(/&/g, '&amp;')}"`));
+  assert.deepEqual(
+    elementsWithClass(html, MF2_PROPERTY['in-reply-to']).map((anchor) =>
+      attributeOf(anchor, 'href'),
+    ),
+    [awkward],
+  );
 });
 
 test('the ETag follows the final bytes when the stored silo address changes the page form', () => {
@@ -620,14 +744,14 @@ test('a linked avatar and name are escaped as text and attributes and still pars
     }),
   );
 
-  assert.equal(html.includes('<img src=x'), false);
-  assert.equal(html.includes('onerror=alert(1)>'), false);
-  assert.ok(html.includes('href="https://fake.example/@bob?x=1&amp;y=2"'));
-  assert.ok(html.includes('src="https://avatars.example.com/a.jpg?x=1&amp;y=&quot;quoted&quot;"'));
+  assert.deepEqual(elementsOfTag(html, 'script'), []);
+  assert.deepEqual(elementsOfTag(html, 'img').map(attributesOf), [
+    { class: 'u-photo', src: avatarUrl, alt: '' },
+  ], 'the only image is the avatar with the exact source URL');
   assert.deepEqual(
-    attributesOfTag(html, 'img').map((image) => image['src']),
-    [avatarUrl],
-    'the avatar source parses back to the exact URL',
+    linkedNameAnchors(html).map((anchor) => attributeOf(anchor, 'href')),
+    [profileUrl],
+    'the profile link parses back to the exact URL',
   );
 
   const author = authorPropertiesOf(html);
@@ -654,15 +778,12 @@ test('avatar URLs are escaped as attribute values and survive a tombstone with t
   const html = renderSourcePage(
     view({ authorDisplayName: 'Bob', authorAvatarUrl: awkward, state: 'tombstone' }),
   );
-  assert.ok(html.includes('src="https://avatars.example.com/a.jpg?x=1&amp;y=&quot;quoted&quot;"'));
-  assert.equal(html.includes('src="https://avatars.example.com/a.jpg?x=1&y="quoted""'), false);
-  assert.deepEqual(
-    attributesOfTag(html, 'img').map((image) => image['src']),
-    [awkward],
-  );
+  assert.deepEqual(elementsOfTag(html, 'img').map(attributesOf), [
+    { class: 'u-photo', src: awkward, alt: '' },
+  ]);
   assert.deepEqual(authorPropertiesOf(html)['photo'], [awkward]);
   assert.equal(titleOf(html), 'Interaction from Bob (deleted)');
-  assert.ok(html.includes('was deleted on the application'));
+  assert.match(visibleBodyTextOf(html), /was deleted on the application/);
 });
 
 test('adding an avatar changes the ETag over the exact rendered bytes', () => {

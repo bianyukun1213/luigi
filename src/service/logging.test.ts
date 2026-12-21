@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { runCli } from '../cli.ts';
 import { parseConfiguration } from '../config/configuration.ts';
 import { Pipeline } from '../core/pipeline.ts';
@@ -165,6 +166,7 @@ async function seedAccount(dataDirectory: string): Promise<void> {
       baseUrl: 'https://public.example',
       ownSites: ['own.example'],
       credentialCipher: testCredentialCipher(),
+      sourcePageRenderer: renderSourcePageHtml,
       mintOpaqueId: countingIds('seed-page'),
       fetch: stubFetch(),
     });

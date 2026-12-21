@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mf2 } from 'microformats-parser';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { parseConfiguration } from '../config/configuration.ts';
 import type { Configuration } from '../config/configuration.ts';
 import { isLoopbackAddress } from '../core/address-guard.ts';
@@ -175,6 +176,7 @@ async function seedAccount(dataDirectory: string): Promise<void> {
       baseUrl: 'https://public.example',
       ownSites: ['own.example'],
       credentialCipher: testCredentialCipher(),
+      sourcePageRenderer: renderSourcePageHtml,
       mintOpaqueId: countingIds('seed-page'),
       fetch: stubFetch(),
     });
@@ -583,6 +585,7 @@ test('a due avatar job persisted in SQLite resumes on service start without a ne
       baseUrl: 'https://public.example',
       ownSites: ['own.example'],
       credentialCipher: testCredentialCipher(),
+      sourcePageRenderer: renderSourcePageHtml,
       clock,
       mintOpaqueId: countingIds('seed-page'),
       fetch: stubFetch(),

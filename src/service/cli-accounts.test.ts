@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { parseConfiguration } from '../config/configuration.ts';
 import type { Configuration } from '../config/configuration.ts';
 import { runCli } from '../cli.ts';
@@ -738,6 +739,7 @@ test('an admin request without a management token cannot complete a redirect or 
     baseUrl: 'https://public.example',
     ownSites: ['own.example'],
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
   }).connectAccount({ extensionId: 'fake', credential: 'a-token' });
 
   const callbackWithoutState = await fetch(`${base}/admin/oauth/callback`);

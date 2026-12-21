@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { renderSourcePage } from './source-page.ts';
+import type { SourcePageView } from './source-page.ts';
+import { sourcePagePresentation } from './source-page.ts';
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { sourcePageView as view } from '../fixtures/source-page.ts';
 import {
   attributeOf,
@@ -12,6 +14,11 @@ import {
   viewportContentOf,
   visibleBodyTextOf,
 } from '../fixtures/html-dom.ts';
+
+/** The shared runtime path: core builds the model, the web layer renders it. */
+function renderSourcePage(page: SourcePageView): string {
+  return renderSourcePageHtml(sourcePagePresentation(page));
+}
 
 interface StyleRule {
   readonly selectors: readonly string[];

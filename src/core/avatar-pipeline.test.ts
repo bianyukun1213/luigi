@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mf2 } from 'microformats-parser';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import type { AvatarUploader, AvatarUploadInput } from './avatar-storage.ts';
 import { AvatarUploadError } from './avatar-storage.ts';
 import { AVATAR_MAX_BYTES, inspectAvatarImage } from './avatar.ts';
@@ -1168,6 +1169,7 @@ test('with avatar storage unconfigured an observation makes no avatar request an
     registry: w.registry,
     transport: w.transport,
     credentialCipher: w.credentialCipher,
+    sourcePageRenderer: renderSourcePageHtml,
     baseUrl: w.baseUrl,
     ownSites: DEFAULT_OWN_DOMAINS,
     clock: w.clock,

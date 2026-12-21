@@ -25,6 +25,7 @@ import { createExtensionRegistry } from '../extensions/index.ts';
 import type { BoundAddress } from '../http/http-server.ts';
 import { LuigiHttpServer } from '../http/http-server.ts';
 import { AdminSurface } from '../http/admin.ts';
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
 import { DEFAULT_POLL_IDLE_SLEEP_MS, PollScheduler } from '../scheduling/poll-scheduler.ts';
 import { ScheduledLoop } from '../scheduling/scheduled-loop.ts';
@@ -305,6 +306,7 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       transport,
       credentialCipher: options.credentialCipher,
       baseUrl: config.publicUrl,
+      sourcePageRenderer: renderSourcePageHtml,
       ownSites: config.ownSites,
       clock,
       logger,

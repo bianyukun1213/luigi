@@ -7,6 +7,7 @@ import { ScriptedTransport, settle } from '../fixtures/test-doubles.ts';
 import { sourcePageEtag } from '../core/source-page.ts';
 import {
   attributeOf,
+  attributesOfTag,
   canonicalOf,
   elementsWithClass,
   entryUrlAnchors,
@@ -275,7 +276,12 @@ test('a live page with a usable stored silo permalink serves its refresh and fin
     elementsWithClass(html, 'e-content').map((element) => textOf(element)),
     ['stored body'],
   );
-  assert.ok(html.includes('<meta name="robots" content="noindex">'));
+  assert.ok(
+    attributesOfTag(html, 'meta').some(
+      (meta) => meta['name'] === 'robots' && meta['content'] === 'noindex',
+    ),
+    'the page asks robots not to index it',
+  );
   assert.equal(transport.requests.length, requestsBefore, 'rendering makes no delivery attempt');
   assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
 

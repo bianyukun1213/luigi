@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import type { ServerResponse } from 'node:http';
 
+import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { InvalidClassificationError } from '../core/errors.ts';
 import { Pipeline } from '../core/pipeline.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
@@ -215,6 +216,7 @@ async function referenceWorld(
     mintOpaqueId: countingIds('opaque'),
     fetch: globalThis.fetch,
     credentialCipher: testCredentialCipher(),
+    sourcePageRenderer: renderSourcePageHtml,
   });
   return { server, state, extension, repo, registry, transport, pipeline, clock, logger };
 }
