@@ -86,7 +86,7 @@ _Avoid_: sub-comment, child mention
 **normalization**: An extension's pure, network-free transformation of one silo-native item into the normalized values of an **interaction** or a **silo post**. The same input always yields the same output.
 _Avoid_: conversion, mapping, adaptation
 
-**author native id**: A silo's stable identifier for one author, supplied by the extension: a Mastodon account's `<instance host>:<account.id>` or a Telegram user's numeric id. It survives changes to the author's handle, display name and avatar.
+**author native id**: A silo's stable identifier for one author, supplied by the extension. Mastodon uses `<instance host>:<account.id>`; Telegram uses `private:<user id>`, `group:<dialog id>`, `supergroup:<dialog id>` or `channel:<dialog id>`. It survives changes to the author's handle, display name and avatar.
 _Avoid_: username, handle, author identity
 
 **author**: A person or sender identity observed as the author of a recorded **interaction**. `luigi` keeps one author record per native id, holding the latest **author profile**; each interaction keeps the profile snapshot its source page renders.
@@ -169,8 +169,11 @@ _Avoid_: Telegram account, bot account, user account
 **Telegram history exporter**: The operator-run tool outside luigi that reads a channel and its linked discussion group through a Telegram exporter account and produces one Telegram history bundle.
 _Avoid_: importer, sync client, bot
 
-**Telegram history bundle**: A versioned `telegram-history-bundle/v1` ZIP metadata snapshot of one Telegram channel, its linked discussion group, and the relevant comment threads, produced by the **Telegram history exporter** for **Telegram history import**. It carries Telegram message facts, the declared range and completeness, and content-addressed avatar files.
+**Telegram history bundle**: A versioned `telegram-history-bundle/v2` ZIP metadata snapshot of one Telegram channel, its linked discussion group, and the relevant comment threads, produced by the **Telegram history exporter** for **Telegram history import**. It carries Telegram message facts, the declared range and completeness, and content-addressed avatar files.
 _Avoid_: export, backup, dump
+
+**Telegram typed peer id**: A Telegram history bundle reference to one raw MTProto peer: `user:<raw user id>`, `chat:<raw basic group id>`, `channel:megagroup:<raw channel id>` or `channel:broadcast:<raw channel id>`.
+_Avoid_: author native id, author identity
 
 **Telegram history import**: An operator-initiated offline import of a Telegram history bundle that records missing direct comments as interactions under the same classification and recording rules as live polling. A preview is held in process memory for ten minutes and is confirmed once by a one-shot commit bound to an existing connected Telegram **silo account**. Import is create-only: it leaves existing interactions and **operator tombstones** untouched, applies **account blocklist** admission only to new observations, and never advances the polling cursor or changes loss windows.
 _Avoid_: backfill, history sync, Telegram history fetch

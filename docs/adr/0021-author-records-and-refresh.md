@@ -15,6 +15,11 @@ Amended by ADR-0026: schema version 14 is the migration baseline. The fresh-data
 policy now applies only to databases from before that baseline; later schema
 changes ship forward migrations.
 
+Amended by ADR-0039: Telegram assigns stable native ids to chat sender
+identities as well as users, so channels, supergroups and basic groups also
+have shared authors and participate in refresh. Telegram's author identity is
+now `telegram:` plus that typed native id.
+
 ## Context
 
 ADR-0019 made a profile a per-interaction snapshot. Observing an interaction

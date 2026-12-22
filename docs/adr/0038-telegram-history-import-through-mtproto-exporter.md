@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted. Supersedes ADR-0036.
+Accepted. Supersedes ADR-0036. Amended by ADR-0039: version 2 changes the typed
+peer ids and gives all effective Telegram sender kinds shared author keys;
+the exporter architecture and import responsibilities remain.
 
 ## Context
 
