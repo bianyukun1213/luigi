@@ -74,6 +74,11 @@ const BOT: TelegramUser = {
   first_name: 'Luigi',
   username: 'luigi_test_bot',
 };
+/** The silo account identity `deriveIdentity` returns for `BOT`. */
+const BOT_IDENTITY: SiloIdentity = {
+  accountId: 'telegram:private:900',
+  displayName: '@luigi_test_bot',
+};
 const BOB: TelegramUser = {
   id: 501,
   is_bot: false,
@@ -930,6 +935,8 @@ test('a malformed or non-positive bot id fails the bot identity and stores no ac
     { name: 'a negative bot id', me: { ...BOT, id: -900 } },
     { name: 'a non-integer bot id', me: { ...BOT, id: 900.5 } },
     { name: 'a non-numeric bot id', me: { ...BOT, id: '900' as unknown as number } },
+    { name: 'a missing bot id', me: { ...BOT, id: undefined as unknown as number } },
+    { name: 'a non-object bot result', me: null as unknown as TelegramUser },
   ];
   for (const scenario of scenarios) {
     const fake = await startFakeTelegram(t, { me: scenario.me });
@@ -2293,7 +2300,7 @@ test('Telegram URLs canonicalize only t.me post links, in public and private spe
 
 test('Telegram Instant View links expand to the decoded destination on every recognized web host and scheme', () => {
   const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
-  const identity: SiloIdentity = { accountId: 'telegram:private:900', displayName: '@luigi_test_bot' };
+  const identity: SiloIdentity = BOT_IDENTITY;
   const expandLinkUrl = extension.expandLinkUrl;
   assert.ok(expandLinkUrl !== undefined, 'Telegram exposes the optional link wrapper expansion');
   const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
@@ -2311,7 +2318,7 @@ test('Telegram Instant View links expand to the decoded destination on every rec
 
 test('Telegram Instant View expansion ignores rhash and unrelated parameters, trims the decoded destination and unwraps one layer only', () => {
   const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
-  const identity: SiloIdentity = { accountId: 'telegram:private:900', displayName: '@luigi_test_bot' };
+  const identity: SiloIdentity = BOT_IDENTITY;
   const expandLinkUrl = extension.expandLinkUrl;
   assert.ok(expandLinkUrl !== undefined);
   const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
@@ -2338,7 +2345,7 @@ test('Telegram Instant View expansion ignores rhash and unrelated parameters, tr
 
 test('Telegram Instant View expansion returns null for malformed wrappers and non-http(s) destinations', () => {
   const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
-  const identity: SiloIdentity = { accountId: 'telegram:private:900', displayName: '@luigi_test_bot' };
+  const identity: SiloIdentity = BOT_IDENTITY;
   const expandLinkUrl = extension.expandLinkUrl;
   assert.ok(expandLinkUrl !== undefined);
   const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
@@ -2378,7 +2385,7 @@ test('Telegram Instant View expansion returns null for malformed wrappers and no
 
 test('Telegram Instant View expansion percent-decodes the url query value and preserves a literal plus', () => {
   const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
-  const identity: SiloIdentity = { accountId: 'telegram:private:900', displayName: '@luigi_test_bot' };
+  const identity: SiloIdentity = BOT_IDENTITY;
   const expandLinkUrl = extension.expandLinkUrl;
   assert.ok(expandLinkUrl !== undefined);
   const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
@@ -3761,7 +3768,7 @@ async function waitUntil(
 }
 
 test('Telegram comment authors map display name, @username handle and t.me profile URL purely, with absent missing fields and sender_chat precedence', () => {
-  const identity: SiloIdentity = { accountId: 'telegram:private:900', displayName: '@luigi_test_bot' };
+  const identity: SiloIdentity = BOT_IDENTITY;
   const subject = {
     channelChatId: -1001111,
     channelMessageId: 10,
@@ -4697,7 +4704,7 @@ test('Telegram considers photo sizes largest to smallest, skips oversized and in
     });
     addUserPhoto(fake, 801, scenario.files);
     const extension = localExtension(fake);
-    const identity: SiloIdentity = { accountId: 'telegram:private:900', displayName: '@luigi_test_bot' };
+    const identity: SiloIdentity = BOT_IDENTITY;
     const { ctx, warns } = recordingContext();
     const fetched = await extension.fetchItems(ctx, identity, TOKEN);
     const entry = fetched.items.find((candidate) => candidate.item.kind === 'comment');

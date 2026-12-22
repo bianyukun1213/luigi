@@ -1047,7 +1047,7 @@ blocklist.
   administrators), and `telegram:channel:<dialog id>` for broadcast channels.
   Each is `telegram:` plus the shared author native id. Older bare numeric
   identities such as `telegram:900` name no author and select no account; they
-  have no compatibility alias. The connected bot's **silo-account identity** is
+  have no compatibility alias. The connected bot's **silo account identity** is
   its canonical author identity, `telegram:private:<bot user id>`, used for
   account binding and credentials. Your personal account is
   a different author, `telegram:private:<personal user id>`; blocking one never
