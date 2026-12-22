@@ -14,6 +14,9 @@ The five canonical triage roles use their default label strings. See `docs/agent
 
 Single-context: one `GLOSSARY.md` plus `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
-## Admin JSON API contract
+## Repository layout
 
-An Admin JSON API change runs `npm run openapi` and then `npm test`. Never hand-edit `contracts/admin-json-api/generated/openapi.json`, `contracts/admin-json-api/generated/reference.md` or any other generated file: edit the TypeBox route schemas or the generator and regenerate. Non-schema behavior rules live in `contracts/admin-json-api/behavior.md`. See `docs/adr/0041-admin-json-api-contract-from-route-schemas.md`.
+- Contracts start at `contracts/README.md`; tests live under `src/`.
+- Application-specific code and names belong under `src/extensions/`; `src/extension/boundary.test.ts` scans the rest of `src/`, including tests.
+- Extension work: `src/extension/interface.ts` is authoritative; `docs/extension-author-guide.md` is the worked guide.
+- Run `npm test` before finishing; targeted test runs skip cross-tree checks such as the boundary and contract link checks.

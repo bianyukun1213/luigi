@@ -332,13 +332,13 @@ export interface LossWindow {
  * dormant targetless interaction before its first page is promoted.
  *
  * On a live source-page render, `deleted` triggers a 410 and a re-send to every
- * previously sent target; `unavailable` renders an error page and retries
- * later. On a dormant promotion before any page exists, `deleted` records a
- * gone interaction with no page, target, tombstone or notification; it never
- * tombstones a page or notifies a target there. `unavailable` defers promotion
- * to a later recalculation. Conflating the two would send a spurious re-send
- * during a silo outage, omit a required one after a real deletion, or publish
- * a deleted subject from stale stored data.
+ * previously sent target; `unavailable` keeps the stored snapshot in place and
+ * a later eligible refresh retries it. On a dormant promotion before any page
+ * exists, `deleted` records a gone interaction with no page, target, tombstone
+ * or notification; it never tombstones a page or notifies a target there.
+ * `unavailable` defers promotion to a later recalculation. Conflating the two
+ * would send a spurious re-send during a silo outage, omit a required one after
+ * a real deletion, or publish a deleted subject from stale stored data.
  */
 export type ItemAvailability<Item> =
   | { readonly kind: 'ok'; readonly item: Item }
