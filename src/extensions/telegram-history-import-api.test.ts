@@ -345,7 +345,7 @@ test('account selection defaults one connected Telegram account and requires an 
   assert.equal(defaulted.statusCode, 201);
   assert.equal((defaulted.json() as { accountId: string }).accountId, f.accountId);
 
-  const second = await seedAccount(f, { identityAccountId: 'telegram:900000001' });
+  const second = await seedAccount(f, { identityAccountId: 'telegram:private:900000001' });
   const ambiguous = await postBundle(f.app, bytes);
   assert.equal(ambiguous.statusCode, 400);
   const ambiguousBody = ambiguous.json() as { statusCode: number; error: string; message: string };
@@ -372,7 +372,7 @@ test('account selection defaults one connected Telegram account and requires an 
   });
 
   const disconnected = await seedAccount(f, {
-    identityAccountId: 'telegram:900000002',
+    identityAccountId: 'telegram:private:900000002',
     connected: false,
   });
   const disconnectedResult = await postBundle(f.app, bytes, { accountId: disconnected.id });

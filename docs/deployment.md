@@ -369,7 +369,7 @@ Webmention delivery.
 
 luigi keeps a durable per-bot ledger in the repository of the dedicated
 two-letter language codes it has actually registered. The ledger is keyed by
-the bot's stable Telegram identity (for example `telegram:900`), independent of
+the bot's stable Telegram identity (for example `telegram:private:900`), independent of
 the account row's polling cursor and credential, so it survives restart,
 disconnect, reconnect and token replacement. A language is recorded only after
 its `setMyCommands` call succeeds. `default` is always reasserted by the
@@ -1046,10 +1046,10 @@ blocklist.
   `telegram:supergroup:<dialog id>` for supergroups (including anonymous
   administrators), and `telegram:channel:<dialog id>` for broadcast channels.
   Each is `telegram:` plus the shared author native id. Older bare numeric
-  author identities such as `telegram:900` name no author and have no
-  compatibility alias. The connected bot's **silo-account identity** stays
-  `telegram:<bot user id>` for account binding and credentials, while its
-  author identity is `telegram:private:<bot user id>`. Your personal account is
+  identities such as `telegram:900` name no author and select no account; they
+  have no compatibility alias. The connected bot's **silo-account identity** is
+  its canonical author identity, `telegram:private:<bot user id>`, used for
+  account binding and credentials. Your personal account is
   a different author, `telegram:private:<personal user id>`; blocking one never
   blocks the other. The scope is per channel,
   `telegram:channel:<channelChatId>` (for example `telegram:channel:-1001111`),

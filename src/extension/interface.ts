@@ -86,9 +86,20 @@ export type { Classification };
 // Identity and credentials
 // ---------------------------------------------------------------------------
 
-/** What the extension knows about the authenticated account, derived once. */
+/**
+ * What the extension knows about one authenticated silo account, derived once.
+ *
+ * When the connected account can appear as an author on its silo, `accountId`
+ * equals that account's canonical author identity. An extension whose
+ * connected accounts never author items keeps a stable account identity of its
+ * own choosing. Equality concerns the string value only; an author record
+ * still arises only when an interaction is recorded.
+ */
 export interface SiloIdentity {
-  /** e.g. "@user@instance". A component of the interaction dedup key. */
+  /**
+   * The stable silo account identity. When the account can appear as an
+   * author, this equals its canonical author identity.
+   */
   readonly accountId: string;
   readonly displayName: string;
   readonly avatarUrl?: string;
