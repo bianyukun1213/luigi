@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { AdminAuthenticator } from './admin/auth.ts';
 import { AdminHttpError } from './admin/errors.ts';
+import { isStandardValidationError } from '../fixtures/standard-validation-error.ts';
 import type {
   AdminResendOutcome,
   AdminRouteSurface,
@@ -338,19 +339,6 @@ function apiStub(
 
 function json(response: { json(): unknown }): unknown {
   return JSON.parse(JSON.stringify(response.json())) as unknown;
-}
-
-function isStandardValidationError(body: unknown): boolean {
-  if (typeof body !== 'object' || body === null) return false;
-  const record = body as Record<string, unknown>;
-  return (
-    record['statusCode'] === 400 &&
-    record['error'] === 'Bad Request' &&
-    record['code'] === 'FST_ERR_VALIDATION' &&
-    typeof record['message'] === 'string' &&
-    Array.isArray(record['validation']) &&
-    record['validation'].length > 0
-  );
 }
 
 test('interaction API resources require admin credentials before reading, resending or tombstoning', async (t) => {

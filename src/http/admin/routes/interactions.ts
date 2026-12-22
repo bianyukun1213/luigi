@@ -161,6 +161,8 @@ export function registerInteractionsRoutes(
           401: ErrorEnvelopeRef,
           404: ErrorEnvelopeRef,
           409: ErrorEnvelopeRef,
+          413: ErrorEnvelopeRef,
+          415: ErrorEnvelopeRef,
           default: ErrorEnvelopeRef,
         },
       },

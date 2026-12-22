@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { stubAdminSurface } from '../fixtures/admin-surface.ts';
+import { stubAdminSurface } from './admin/surface-double.ts';
 import { CollectingLogger } from '../fixtures/test-doubles.ts';
+import { isStandardValidationError } from '../fixtures/standard-validation-error.ts';
 import { AdminHttpError } from './admin/errors.ts';
 import type { AdminAuthorRefreshResponse, AdminAuthorView } from './admin/authors.ts';
 import type { AdminExtensionView } from './admin/surface.ts';
@@ -121,19 +122,6 @@ const extensions: AdminExtensionView[] = [
     },
   },
 ];
-
-function isStandardValidationError(body: unknown): boolean {
-  if (typeof body !== 'object' || body === null) return false;
-  const record = body as Record<string, unknown>;
-  return (
-    record['statusCode'] === 400 &&
-    record['error'] === 'Bad Request' &&
-    record['code'] === 'FST_ERR_VALIDATION' &&
-    typeof record['message'] === 'string' &&
-    Array.isArray(record['validation']) &&
-    record['validation'].length > 0
-  );
-}
 
 test('extension, own-site and author responses serialize only declared fields with explicit nullable and optional values', async (t) => {
   const fullAuthor = authorView();

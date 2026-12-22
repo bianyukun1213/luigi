@@ -3,10 +3,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildHttpApp } from '../app.ts';
-import { AdminAuthenticator } from './auth.ts';
 import { adminOpenApiSwaggerOptions } from './openapi-config.ts';
 import { renderAdminApiReference } from './openapi-markdown.ts';
 import type { OpenApiDocument } from './openapi-types.ts';
+import { createAdminSurfaceDouble } from './surface-double.ts';
 import type { AdminRouteSurface } from './surface.ts';
 
 /**
@@ -26,95 +26,15 @@ const repositoryRoot = new URL('../../../', import.meta.url);
 
 /** A route-surface stub used only to register every admin route for generation. */
 export function documentationAdminSurface(adminRoot = '/admin'): AdminRouteSurface {
-  const unavailable = (operation: string): never => {
-    throw new Error(`openapi generation must not call AdminRouteSurface.${operation}`);
-  };
-  return {
-    adminRoot,
-    ownSites: [],
-    auth: new AdminAuthenticator('openapi-generation', adminRoot),
-    async listAccountViews() {
-      return unavailable('listAccountViews');
+  return createAdminSurfaceDouble(
+    {},
+    {
+      adminRoot,
+      secret: 'openapi-generation',
+      unavailableMessage: (operation) =>
+        `openapi generation must not call AdminRouteSurface.${operation}`,
     },
-    async getAccountView() {
-      return unavailable('getAccountView');
-    },
-    listExtensionViews() {
-      return unavailable('listExtensionViews');
-    },
-    async listAuthorViews() {
-      return unavailable('listAuthorViews');
-    },
-    async getAuthorView() {
-      return unavailable('getAuthorView');
-    },
-    async refreshAuthor() {
-      return unavailable('refreshAuthor');
-    },
-    async connectAccount() {
-      return unavailable('connectAccount');
-    },
-    async disconnectAccount() {
-      return unavailable('disconnectAccount');
-    },
-    startRedirectFlow() {
-      return unavailable('startRedirectFlow');
-    },
-    getRedirectFlow() {
-      return unavailable('getRedirectFlow');
-    },
-    async completeOAuthCallback() {
-      return unavailable('completeOAuthCallback');
-    },
-    async listBlocklistEntries() {
-      return unavailable('listBlocklistEntries');
-    },
-    async addBlocklistEntry() {
-      return unavailable('addBlocklistEntry');
-    },
-    async removeBlocklistEntry() {
-      return unavailable('removeBlocklistEntry');
-    },
-    async listInteractionViews() {
-      return unavailable('listInteractionViews');
-    },
-    async getInteractionView() {
-      return unavailable('getInteractionView');
-    },
-    async listExaminedViews() {
-      return unavailable('listExaminedViews');
-    },
-    async resendTarget() {
-      return unavailable('resendTarget');
-    },
-    async tombstoneSourcePage() {
-      return unavailable('tombstoneSourcePage');
-    },
-    async listSyndicationMappings() {
-      return unavailable('listSyndicationMappings');
-    },
-    async getDiscoveryState() {
-      return unavailable('getDiscoveryState');
-    },
-    async importSyndicationMappings() {
-      return unavailable('importSyndicationMappings');
-    },
-    async listTaskViews() {
-      return unavailable('listTaskViews');
-    },
-    triggerTask() {
-      return unavailable('triggerTask');
-    },
-    async createHistoryImport() {
-      return unavailable('createHistoryImport');
-    },
-    getHistoryImport() {
-      return unavailable('getHistoryImport');
-    },
-    async commitHistoryImport() {
-      return unavailable('commitHistoryImport');
-    },
-  };
+  );
 }
 
 /** Build the app through the shared builder and read its OpenAPI document. */

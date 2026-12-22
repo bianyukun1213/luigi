@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 
 import { Type } from '@sinclair/typebox';
 
-import { stubAdminSurface } from '../fixtures/admin-surface.ts';
+import { HISTORY_IMPORT_COLLECTION } from '../extensions/history-import-names.ts';
+import { stubAdminSurface } from './admin/surface-double.ts';
 import { CollectingLogger } from '../fixtures/test-doubles.ts';
+import { isStandardValidationError } from '../fixtures/standard-validation-error.ts';
 import type { TaskDescriptor, TaskView } from '../scheduling/task-registry.ts';
 import { AdminHttpError } from './admin/errors.ts';
 import { buildHttpApp } from './app.ts';
@@ -90,19 +92,6 @@ function taskDescriptor(overrides: Partial<TaskDescriptor> = {}): TaskDescriptor
     },
     ...overrides,
   };
-}
-
-function isStandardValidationError(body: unknown): boolean {
-  if (typeof body !== 'object' || body === null) return false;
-  const record = body as Record<string, unknown>;
-  return (
-    record['statusCode'] === 400 &&
-    record['error'] === 'Bad Request' &&
-    record['code'] === 'FST_ERR_VALIDATION' &&
-    typeof record['message'] === 'string' &&
-    Array.isArray(record['validation']) &&
-    record['validation'].length > 0
-  );
 }
 
 test('Tasks routes serialize only the declared task resource fields with the declared statuses', async (t) => {
@@ -402,4 +391,60 @@ test('Tasks trigger keeps its domain outcomes and accepts an absent body, an emp
     error: 'Unauthorized',
     message: 'unauthorized',
   });
+});
+
+test('every JSON-body POST answers its declared 413 and 415 parser outcomes with the shared ErrorEnvelope', async (t) => {
+  const app = buildHttpApp({ pipeline: missingPages, admin: stubAdminSurface() });
+  t.after(() => app.close());
+  await app.ready();
+  const limit = 1_048_576;
+  const operations = [
+    '/admin/api/tasks/poll/runs',
+    '/admin/api/silo-accounts',
+    '/admin/api/authorization-flows',
+    '/admin/api/authors/author-1/refreshes',
+    '/admin/api/blocklist-entries',
+    '/admin/api/syndication-mappings/imports',
+    '/admin/api/targets/target-1/resends',
+    `/admin/api/${HISTORY_IMPORT_COLLECTION}/import-1/commits`,
+  ];
+  for (const url of operations) {
+    const unsupported = await app.inject({
+      method: 'POST',
+      url,
+      headers: { ...AUTHORIZATION, 'content-type': 'application/xml' },
+      payload: '<request/>',
+    });
+    assert.equal(unsupported.statusCode, 415, `${url} rejects an unsupported media type`);
+    const unsupportedBody = unsupported.json() as Record<string, unknown>;
+    assert.deepEqual(Object.keys(unsupportedBody).sort(), [
+      'code',
+      'error',
+      'message',
+      'statusCode',
+    ]);
+    assert.equal(unsupportedBody['statusCode'], 415);
+    assert.equal(unsupportedBody['error'], 'Unsupported Media Type');
+    assert.equal(unsupportedBody['code'], 'FST_ERR_CTP_INVALID_MEDIA_TYPE');
+    assert.equal(typeof unsupportedBody['message'], 'string');
+
+    const oversized = await app.inject({
+      method: 'POST',
+      url,
+      headers: { ...AUTHORIZATION, 'content-type': 'application/json' },
+      payload: `${' '.repeat(limit)}{}`,
+    });
+    assert.equal(oversized.statusCode, 413, `${url} rejects an oversized JSON body`);
+    const oversizedBody = oversized.json() as Record<string, unknown>;
+    assert.deepEqual(Object.keys(oversizedBody).sort(), [
+      'code',
+      'error',
+      'message',
+      'statusCode',
+    ]);
+    assert.equal(oversizedBody['statusCode'], 413);
+    assert.equal(oversizedBody['error'], 'Payload Too Large');
+    assert.equal(oversizedBody['code'], 'FST_ERR_CTP_BODY_TOO_LARGE');
+    assert.equal(typeof oversizedBody['message'], 'string');
+  }
 });

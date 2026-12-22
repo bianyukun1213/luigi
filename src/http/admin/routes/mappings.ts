@@ -81,6 +81,7 @@ export function registerMappingsRoutes(
           400: ErrorEnvelopeRef,
           401: ErrorEnvelopeRef,
           413: ErrorEnvelopeRef,
+          415: ErrorEnvelopeRef,
           default: ErrorEnvelopeRef,
         },
       },

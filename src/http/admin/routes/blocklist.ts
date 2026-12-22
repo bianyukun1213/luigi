@@ -87,6 +87,8 @@ export function registerBlocklistRoutes(
           201: BlocklistEntryCreatedResponseSchema,
           400: ErrorEnvelopeRef,
           401: ErrorEnvelopeRef,
+          413: ErrorEnvelopeRef,
+          415: ErrorEnvelopeRef,
           default: ErrorEnvelopeRef,
         },
       },

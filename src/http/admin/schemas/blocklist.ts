@@ -1,6 +1,10 @@
 import { Type, type Static } from '@sinclair/typebox';
 
-import { EmptyQuerySchema, NonBlankStringSchema } from './common.ts';
+import {
+  EmptyQuerySchema,
+  LocationHeaderSchema,
+  NonBlankStringSchema,
+} from './common.ts';
 
 /**
  * The Blocklist-entry family route schemas (ADR-0041).
@@ -75,15 +79,10 @@ export const BlocklistEntryParamsSchema = Type.Object(
 /** Shared closed query shape for the add and remove operations. */
 export const BlocklistMutationQuerySchema = EmptyQuerySchema;
 
-const locationHeaderSchema = {
-  type: 'string',
-  description: 'The admin-root-prefixed `Location` URL of the newly created resource.',
-} as const;
-
 /** The 201 add response: the entry resource and its `Location` header. */
 export const BlocklistEntryCreatedResponseSchema = {
   ...BlocklistEntryResourceRef,
-  headers: { location: locationHeaderSchema },
+  headers: { location: LocationHeaderSchema },
 };
 
 export type BlocklistEntryResource = Static<typeof BlocklistEntryResourceSchema>;

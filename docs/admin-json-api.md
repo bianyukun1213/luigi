@@ -1,6 +1,6 @@
 # Admin JSON API behavior rules
 
-The generated [Admin JSON API reference](reference/admin-json-api.md) is the single field-level lookup. It is produced from the Admin JSON API route schemas by `npm run openapi` and owns methods, paths, fields, types, optionality, status codes, error shape and request media types; do not edit it by hand. This document keeps only behavior rules that schemas cannot express and the validation ownership boundaries recorded in [ADR-0041](adr/0041-admin-json-api-contract-from-route-schemas.md).
+The generated [Admin JSON API reference](reference/admin-json-api.md) is the single field-level lookup. It is produced from the Admin JSON API route schemas by `npm run openapi` and owns methods, paths, fields, types, optionality, status codes, error shape, constraints, examples and request media types; do not edit it by hand. This document keeps only behavior rules that schemas cannot express and the validation ownership boundaries recorded in [ADR-0041](adr/0041-admin-json-api-contract-from-route-schemas.md).
 
 Every rule below is a top-level bullet followed by a `Tests:` line. Each link text is the exact test title in the linked test file, and the link destination is relative to this document. A rule without a test link, a missing or duplicated test title, or a broken relative file link fails `src/http/admin-doc-links.test.ts` as part of `npm test`.
 
@@ -29,7 +29,7 @@ Every rule below is a top-level bullet followed by a `Tests:` line. Each link te
   Tests: [`the generator stays admin-root-relative for a subdirectory deployment`](../src/http/admin-openapi.test.ts)
 - Static generation is the only documentation path: `npm run openapi` builds the shared application, writes deterministic committed OpenAPI and Markdown artifacts, and the running service registers no documentation JSON route or Swagger UI.
   Tests: [`the generated OpenAPI document and Markdown reference match the committed artifacts`](../src/http/admin-openapi.test.ts); [`OpenAPI generation is deterministic and the running service registers no documentation route or Swagger UI`](../src/http/admin-openapi.test.ts)
-- Every protected `/api/*` operation declares its applicable request schemas and a meaningful response schema for every contractual status, including its 401 and default error responses.
+- Every protected `/api/*` operation declares its applicable request schemas and a meaningful response schema for every contractual status, including its 401 and default error responses and, for JSON-body mutations, its 413 and 415 request-parser outcomes.
   Tests: [`every protected /api operation on the assembled app is contracted`](../src/http/admin-route-coverage.test.ts)
 
 ## Accounts and authorization flows

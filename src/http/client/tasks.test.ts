@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { FakeDocument } from '../../fixtures/fake-dom.ts';
 import type { FakeElementNode } from '../../fixtures/fake-dom.ts';
-import type { TaskJson } from '../../scheduling/task-registry.ts';
+import type { TaskJson } from '../admin/schemas/tasks.ts';
 import {
   TASKS_POLL_MS,
   mountTasksPage,

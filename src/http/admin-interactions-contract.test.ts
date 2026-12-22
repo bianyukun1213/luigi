@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { stubAdminSurface } from '../fixtures/admin-surface.ts';
+import { stubAdminSurface } from './admin/surface-double.ts';
 import { CollectingLogger } from '../fixtures/test-doubles.ts';
+import { isStandardValidationError } from '../fixtures/standard-validation-error.ts';
 import type {
   AdminResendOutcome,
   AdminSourcePageTombstoneOutcome,
@@ -465,19 +466,6 @@ const expectedTombstoneWithoutPublicUrl = {
   createdAt: '2026-01-03T00:00:00.000Z',
   updatedAt: '2026-01-03T00:10:00.000Z',
 };
-
-function isStandardValidationError(body: unknown): boolean {
-  if (typeof body !== 'object' || body === null) return false;
-  const record = body as Record<string, unknown>;
-  return (
-    record['statusCode'] === 400 &&
-    record['error'] === 'Bad Request' &&
-    record['code'] === 'FST_ERR_VALIDATION' &&
-    typeof record['message'] === 'string' &&
-    Array.isArray(record['validation']) &&
-    record['validation'].length > 0
-  );
-}
 
 function isDomainError(
   body: unknown,

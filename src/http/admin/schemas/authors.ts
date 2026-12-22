@@ -1,6 +1,11 @@
 import { Type, type Static } from '@sinclair/typebox';
 
-import { EmptyBodySchema, EmptyQuerySchema, NonBlankStringSchema } from './common.ts';
+import {
+  EmptyBodySchema,
+  EmptyQuerySchema,
+  NonBlankStringSchema,
+  NullableStringSchema,
+} from './common.ts';
 
 /**
  * The Authors family route schemas (ADR-0041).
@@ -10,8 +15,6 @@ import { EmptyBodySchema, EmptyQuerySchema, NonBlankStringSchema } from './commo
  * explicit nulls for its absent timestamps and error, and the avatar
  * observation keeps only its declared optional facts.
  */
-
-const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
 
 /** The persisted refresh bookkeeping one author resource exposes. */
 export const AuthorRefreshStateSchema = Type.Object(

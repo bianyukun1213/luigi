@@ -22,7 +22,7 @@ import {
   stubFetch,
 } from '../fixtures/test-doubles.ts';
 import type { WaitCall } from '../fixtures/test-doubles.ts';
-import type { TaskJson } from '../scheduling/task-registry.ts';
+import type { TaskJson } from './admin/schemas/tasks.ts';
 import type { TargetRecord } from '../repository/interface.ts';
 
 /**

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { stubAdminSurface } from '../fixtures/admin-surface.ts';
+import { stubAdminSurface } from './admin/surface-double.ts';
 import { buildHttpApp } from './app.ts';
 import type { SourcePageRenderer } from './app.ts';
 

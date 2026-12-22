@@ -15,291 +15,822 @@ Every operation accepts one of these credentials:
 
 ### `Author`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | yes |  |
-| `extensionId` | `string` | yes |  |
-| `authorNativeId` | `string` | yes |  |
-| `authorIdentity` | `string` | yes |  |
-| `displayName` | `string \| null` | yes |  |
-| `handle` | `string \| null` | yes |  |
-| `profileUrl` | `string \| null` | yes |  |
-| `avatarUrl` | `string \| null` | yes |  |
-| `avatarVersion` | `integer` | yes |  |
-| `refresh` | `{ state: "never" \| "scheduled" \| "retrying" \| "unavailable"; lastAttemptAt: string \| null; lastSuccessAt: string \| null; nextDueAt: string \| null; consecutiveFailures: integer; lastError: string \| null; unavailableAt: string \| null }` | yes |  |
-| `createdAt` | `string` | yes |  |
-| `updatedAt` | `string` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | yes |  |  |
+| `extensionId` | `string` | yes |  |  |
+| `authorNativeId` | `string` | yes |  |  |
+| `authorIdentity` | `string` | yes |  |  |
+| `displayName` | `string \| null` | yes |  |  |
+| `handle` | `string \| null` | yes |  |  |
+| `profileUrl` | `string \| null` | yes |  |  |
+| `avatarUrl` | `string \| null` | yes |  |  |
+| `avatarVersion` | `integer` | yes |  |  |
+| `refresh` | `{ state: "never" \| "scheduled" \| "retrying" \| "unavailable"; lastAttemptAt: string \| null; lastSuccessAt: string \| null; nextDueAt: string \| null; consecutiveFailures: integer; lastError: string \| null; unavailableAt: string \| null }` | yes |  |  |
+| `createdAt` | `string` | yes |  |  |
+| `updatedAt` | `string` | yes |  |  |
+
+Example:
+
+```json
+{
+  "id": "string",
+  "extensionId": "string",
+  "authorNativeId": "string",
+  "authorIdentity": "string",
+  "displayName": "string",
+  "handle": "string",
+  "profileUrl": "string",
+  "avatarUrl": "string",
+  "avatarVersion": 1,
+  "refresh": {
+    "state": "never",
+    "lastAttemptAt": "string",
+    "lastSuccessAt": "string",
+    "nextDueAt": "string",
+    "consecutiveFailures": 1,
+    "lastError": "string",
+    "unavailableAt": "string"
+  },
+  "createdAt": "string",
+  "updatedAt": "string"
+}
+```
 
 ### `AuthorizationFlow`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | yes |  |
-| `extensionId` | `string` | yes |  |
-| `status` | `"pending" \| "completed" \| "failed"` | yes |  |
-| `state` | `string` | yes |  |
-| `redirectUri` | `string` | yes |  |
-| `authorizationUrl` | `string` | yes |  |
-| `account` | `SiloAccount` | no |  |
-| `error` | `string` | no |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | yes |  |  |
+| `extensionId` | `string` | yes |  |  |
+| `status` | `"pending" \| "completed" \| "failed"` | yes |  |  |
+| `state` | `string` | yes |  |  |
+| `redirectUri` | `string` | yes |  |  |
+| `authorizationUrl` | `string` | yes |  |  |
+| `account` | `SiloAccount` | no |  |  |
+| `error` | `string` | no |  |  |
+
+Example:
+
+```json
+{
+  "id": "string",
+  "extensionId": "string",
+  "status": "pending",
+  "state": "string",
+  "redirectUri": "string",
+  "authorizationUrl": "string",
+  "account": {
+    "id": "string",
+    "extensionId": "string",
+    "identity": {
+      "accountId": "string",
+      "displayName": "string",
+      "avatarUrl": "string",
+      "profileUrl": "string"
+    },
+    "lastPolledAt": "string",
+    "lastDeliveryAt": "string",
+    "lastDeliveryState": "unsent",
+    "nextPollAt": "string",
+    "pollIntervalMs": 1,
+    "disabledAt": "string",
+    "disabledReason": "string",
+    "credentialError": "string",
+    "lossWindows": [
+      {
+        "from": "string",
+        "to": "string",
+        "reason": "string"
+      }
+    ],
+    "createdAt": "string",
+    "connected": true
+  },
+  "error": "string"
+}
+```
 
 ### `AuthorRefreshResult`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `ok` | `boolean` | yes |  |
-| `outcome` | `"updated" \| "unchanged" \| "unavailable" \| "failed" \| "rejected"` | yes |  |
-| `trigger` | `"manual" \| "scheduled"` | yes |  |
-| `extensionId` | `string` | yes |  |
-| `authorId` | `string` | yes |  |
-| `authorNativeId` | `string` | yes |  |
-| `authorIdentity` | `string` | yes |  |
-| `updatedPages` | `integer` | yes |  |
-| `profileChanged` | `boolean` | yes |  |
-| `avatar` | `{ outcome: "enqueued" \| "kept" \| "cancelled" \| "discarded" \| "none" \| "skipped"; mode?: "download" \| "upload"; jobId?: string; version?: integer; reason?: string }` | yes |  |
-| `reason` | `string \| null` | yes |  |
-| `author` | `Author` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `ok` | `boolean` | yes |  |  |
+| `outcome` | `"updated" \| "unchanged" \| "unavailable" \| "failed" \| "rejected"` | yes |  |  |
+| `trigger` | `"manual" \| "scheduled"` | yes |  |  |
+| `extensionId` | `string` | yes |  |  |
+| `authorId` | `string` | yes |  |  |
+| `authorNativeId` | `string` | yes |  |  |
+| `authorIdentity` | `string` | yes |  |  |
+| `updatedPages` | `integer` | yes |  |  |
+| `profileChanged` | `boolean` | yes |  |  |
+| `avatar` | `{ outcome: "enqueued" \| "kept" \| "cancelled" \| "discarded" \| "none" \| "skipped"; mode?: "download" \| "upload"; jobId?: string; version?: integer; reason?: string }` | yes |  |  |
+| `reason` | `string \| null` | yes |  |  |
+| `author` | `Author` | yes |  |  |
+
+Example:
+
+```json
+{
+  "ok": true,
+  "outcome": "updated",
+  "trigger": "manual",
+  "extensionId": "string",
+  "authorId": "string",
+  "authorNativeId": "string",
+  "authorIdentity": "string",
+  "updatedPages": 1,
+  "profileChanged": true,
+  "avatar": {
+    "outcome": "enqueued",
+    "mode": "download",
+    "jobId": "string",
+    "version": 1,
+    "reason": "string"
+  },
+  "reason": "string",
+  "author": {
+    "id": "string",
+    "extensionId": "string",
+    "authorNativeId": "string",
+    "authorIdentity": "string",
+    "displayName": "string",
+    "handle": "string",
+    "profileUrl": "string",
+    "avatarUrl": "string",
+    "avatarVersion": 1,
+    "refresh": {
+      "state": "never",
+      "lastAttemptAt": "string",
+      "lastSuccessAt": "string",
+      "nextDueAt": "string",
+      "consecutiveFailures": 1,
+      "lastError": "string",
+      "unavailableAt": "string"
+    },
+    "createdAt": "string",
+    "updatedAt": "string"
+  }
+}
+```
 
 ### `BlocklistEntry`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `scope` | `string` | yes |  |
-| `extensionId` | `string` | yes |  |
-| `channelKey` | `string` | yes |  |
-| `authorIdentity` | `string` | yes |  |
-| `createdAt` | `string` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `scope` | `string` | yes |  |  |
+| `extensionId` | `string` | yes |  |  |
+| `channelKey` | `string` | yes |  |  |
+| `authorIdentity` | `string` | yes |  |  |
+| `createdAt` | `string` | yes |  |  |
+
+Example:
+
+```json
+{
+  "scope": "string",
+  "extensionId": "string",
+  "channelKey": "string",
+  "authorIdentity": "string",
+  "createdAt": "string"
+}
+```
 
 ### `ErrorEnvelope`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `statusCode` | `integer` | yes |  |
-| `error` | `string` | yes |  |
-| `message` | `string` | yes |  |
-| `code` | `string` | no |  |
-| `validation` | `Array<{ instancePath: string; schemaPath: string; keyword: string; params: unknown; message?: string }>` | no |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `statusCode` | `integer` | yes |  |  |
+| `error` | `string` | yes |  |  |
+| `message` | `string` | yes |  |  |
+| `code` | `string` | no |  |  |
+| `validation` | `Array<{ instancePath: string; schemaPath: string; keyword: string; params: unknown; message?: string }>` | no |  |  |
+
+Example:
+
+```json
+{
+  "statusCode": 1,
+  "error": "string",
+  "message": "string",
+  "code": "string",
+  "validation": [
+    {
+      "instancePath": "string",
+      "schemaPath": "string",
+      "keyword": "string",
+      "params": {},
+      "message": "string"
+    }
+  ]
+}
+```
 
 ### `ExaminedInteraction`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `siloAccountId` | `string` | yes |  |
-| `siloItemId` | `string` | yes |  |
-| `type` | `"in-reply-to" \| "like-of" \| "repost-of" \| "bookmark-of" \| "mention-of" \| "rsvp"` | yes |  |
-| `authorIdentity` | `string \| null` | yes |  |
-| `channelScope` | `string \| null` | yes |  |
-| `body` | `string \| null` | yes |  |
-| `excerpt` | `string \| null` | yes |  |
-| `reason` | `string` | yes |  |
-| `examinedAt` | `string` | yes |  |
-| `account` | `InteractionAccount \| null` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `siloAccountId` | `string` | yes |  |  |
+| `siloItemId` | `string` | yes |  |  |
+| `type` | `"in-reply-to" \| "like-of" \| "repost-of" \| "bookmark-of" \| "mention-of" \| "rsvp"` | yes |  |  |
+| `authorIdentity` | `string \| null` | yes |  |  |
+| `channelScope` | `string \| null` | yes |  |  |
+| `body` | `string \| null` | yes |  |  |
+| `excerpt` | `string \| null` | yes |  |  |
+| `reason` | `string` | yes |  |  |
+| `examinedAt` | `string` | yes |  |  |
+| `account` | `InteractionAccount \| null` | yes |  |  |
+
+Example:
+
+```json
+{
+  "siloAccountId": "string",
+  "siloItemId": "string",
+  "type": "in-reply-to",
+  "authorIdentity": "string",
+  "channelScope": "string",
+  "body": "string",
+  "excerpt": "string",
+  "reason": "string",
+  "examinedAt": "string",
+  "account": {
+    "extensionId": "string",
+    "extensionName": "string",
+    "accountId": "string",
+    "displayName": "string"
+  }
+}
+```
 
 ### `Extension`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | yes |  |
-| `displayName` | `string` | yes |  |
-| `credentialFlow` | `{ kind: "redirect"; startUrl: string; scopes: Array<string> } \| { kind: "pasteToken"; label: string; hint?: string } \| { kind: "pasteBotToken"; label: string; hint?: string; registrationUrl: string }` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | yes |  |  |
+| `displayName` | `string` | yes |  |  |
+| `credentialFlow` | `{ kind: "redirect"; startUrl: string; scopes: Array<string> } \| { kind: "pasteToken"; label: string; hint?: string } \| { kind: "pasteBotToken"; label: string; hint?: string; registrationUrl: string }` | yes |  |  |
+
+Example:
+
+```json
+{
+  "id": "string",
+  "displayName": "string",
+  "credentialFlow": {
+    "kind": "redirect",
+    "startUrl": "string",
+    "scopes": [
+      "string"
+    ]
+  }
+}
+```
 
 ### `HistoryImportCommitSummary`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `created` | `integer` | yes |  |
-| `skippedExisting` | `integer` | yes |  |
-| `blocked` | `integer` | yes |  |
-| `ignored` | `integer` | yes |  |
-| `sourcePagesCreated` | `integer` | yes |  |
-| `targetsQueued` | `integer` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `created` | `integer` | yes |  |  |
+| `skippedExisting` | `integer` | yes |  |  |
+| `blocked` | `integer` | yes |  |  |
+| `ignored` | `integer` | yes |  |  |
+| `sourcePagesCreated` | `integer` | yes |  |  |
+| `targetsQueued` | `integer` | yes |  |  |
+
+Example:
+
+```json
+{
+  "created": 1,
+  "skippedExisting": 1,
+  "blocked": 1,
+  "ignored": 1,
+  "sourcePagesCreated": 1,
+  "targetsQueued": 1
+}
+```
 
 ### `HistoryImportCommitted`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | yes |  |
-| `accountId` | `string` | yes |  |
-| `status` | `"committed"` | yes |  |
-| `summary` | `HistoryImportCommitSummary` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | yes |  |  |
+| `accountId` | `string` | yes |  |  |
+| `status` | `"committed"` | yes |  |  |
+| `summary` | `HistoryImportCommitSummary` | yes |  |  |
+
+Example:
+
+```json
+{
+  "id": "string",
+  "accountId": "string",
+  "status": "committed",
+  "summary": {
+    "created": 1,
+    "skippedExisting": 1,
+    "blocked": 1,
+    "ignored": 1,
+    "sourcePagesCreated": 1,
+    "targetsQueued": 1
+  }
+}
+```
 
 ### `HistoryImportPreview`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | yes |  |
-| `accountId` | `string` | yes |  |
-| `status` | `"previewed"` | yes |  |
-| `expiresAt` | `string` | yes |  |
-| `summary` | `HistoryImportPreviewSummary` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | yes |  |  |
+| `accountId` | `string` | yes |  |  |
+| `status` | `"previewed"` | yes |  |  |
+| `expiresAt` | `string` | yes |  |  |
+| `summary` | `HistoryImportPreviewSummary` | yes |  |  |
+
+Example:
+
+```json
+{
+  "id": "string",
+  "accountId": "string",
+  "status": "previewed",
+  "expiresAt": "string",
+  "summary": {
+    "messages": 1,
+    "threads": 1,
+    "recognizedPosts": 1,
+    "directComments": 1,
+    "automaticForwardRoots": 1,
+    "nestedReplies": 1,
+    "ignored": 1,
+    "skippedExisting": 1,
+    "blocked": 1,
+    "sourcePagesToCreate": 1,
+    "targetsToCreate": 1,
+    "rangeCoverage": {
+      "requested": {
+        "since": 1,
+        "until": 1,
+        "minPostId": 1,
+        "maxPostId": 1
+      },
+      "coverage": {
+        "complete": true,
+        "oldestPostId": 1,
+        "newestPostId": 1,
+        "oldestPostAt": 1,
+        "newestPostAt": 1
+      }
+    },
+    "avatarAvailability": {
+      "available": 1,
+      "none": 1,
+      "unavailable": 1,
+      "files": 1
+    }
+  }
+}
+```
 
 ### `HistoryImportPreviewSummary`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `messages` | `integer` | yes |  |
-| `threads` | `integer` | yes |  |
-| `recognizedPosts` | `integer` | yes |  |
-| `directComments` | `integer` | yes |  |
-| `automaticForwardRoots` | `integer` | yes |  |
-| `nestedReplies` | `integer` | yes |  |
-| `ignored` | `integer` | yes |  |
-| `skippedExisting` | `integer` | yes |  |
-| `blocked` | `integer` | yes |  |
-| `sourcePagesToCreate` | `integer` | yes |  |
-| `targetsToCreate` | `integer` | yes |  |
-| `rangeCoverage` | `{ requested: { since: integer \| null; until: integer \| null; minPostId: integer \| null; maxPostId: integer \| null }; coverage: { complete: boolean; oldestPostId: integer \| null; newestPostId: integer \| null; oldestPostAt: integer \| null; newestPostAt: integer \| null } }` | yes |  |
-| `avatarAvailability` | `{ available: integer; none: integer; unavailable: integer; files: integer }` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `messages` | `integer` | yes |  |  |
+| `threads` | `integer` | yes |  |  |
+| `recognizedPosts` | `integer` | yes |  |  |
+| `directComments` | `integer` | yes |  |  |
+| `automaticForwardRoots` | `integer` | yes |  |  |
+| `nestedReplies` | `integer` | yes |  |  |
+| `ignored` | `integer` | yes |  |  |
+| `skippedExisting` | `integer` | yes |  |  |
+| `blocked` | `integer` | yes |  |  |
+| `sourcePagesToCreate` | `integer` | yes |  |  |
+| `targetsToCreate` | `integer` | yes |  |  |
+| `rangeCoverage` | `{ requested: { since: integer \| null; until: integer \| null; minPostId: integer \| null; maxPostId: integer \| null }; coverage: { complete: boolean; oldestPostId: integer \| null; newestPostId: integer \| null; oldestPostAt: integer \| null; newestPostAt: integer \| null } }` | yes |  |  |
+| `avatarAvailability` | `{ available: integer; none: integer; unavailable: integer; files: integer }` | yes |  |  |
+
+Example:
+
+```json
+{
+  "messages": 1,
+  "threads": 1,
+  "recognizedPosts": 1,
+  "directComments": 1,
+  "automaticForwardRoots": 1,
+  "nestedReplies": 1,
+  "ignored": 1,
+  "skippedExisting": 1,
+  "blocked": 1,
+  "sourcePagesToCreate": 1,
+  "targetsToCreate": 1,
+  "rangeCoverage": {
+    "requested": {
+      "since": 1,
+      "until": 1,
+      "minPostId": 1,
+      "maxPostId": 1
+    },
+    "coverage": {
+      "complete": true,
+      "oldestPostId": 1,
+      "newestPostId": 1,
+      "oldestPostAt": 1,
+      "newestPostAt": 1
+    }
+  },
+  "avatarAvailability": {
+    "available": 1,
+    "none": 1,
+    "unavailable": 1,
+    "files": 1
+  }
+}
+```
 
 ### `InteractionAccount`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `extensionId` | `string \| null` | yes |  |
-| `extensionName` | `string \| null` | yes |  |
-| `accountId` | `string \| null` | yes |  |
-| `displayName` | `string \| null` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `extensionId` | `string \| null` | yes |  |  |
+| `extensionName` | `string \| null` | yes |  |  |
+| `accountId` | `string \| null` | yes |  |  |
+| `displayName` | `string \| null` | yes |  |  |
+
+Example:
+
+```json
+{
+  "extensionId": "string",
+  "extensionName": "string",
+  "accountId": "string",
+  "displayName": "string"
+}
+```
 
 ### `InteractionDetail`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | yes |  |
-| `type` | `"in-reply-to" \| "like-of" \| "repost-of" \| "bookmark-of" \| "mention-of" \| "rsvp"` | yes |  |
-| `authorIdentity` | `string` | yes |  |
-| `siloItemId` | `string` | yes |  |
-| `body` | `string` | yes |  |
-| `excerpt` | `string` | yes |  |
-| `siloPermalink` | `string \| null` | yes |  |
-| `publishedAt` | `string` | yes |  |
-| `gone` | `boolean` | yes |  |
-| `goneAt` | `string \| null` | yes |  |
-| `account` | `InteractionAccount \| null` | yes |  |
-| `links` | `Array<{ url: string; role: string }>` | yes |  |
-| `sourcePage` | `SourcePage \| null` | yes |  |
-| `targets` | `Array<Target>` | yes |  |
-| `createdAt` | `string` | yes |  |
-| `updatedAt` | `string` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | yes |  |  |
+| `type` | `"in-reply-to" \| "like-of" \| "repost-of" \| "bookmark-of" \| "mention-of" \| "rsvp"` | yes |  |  |
+| `authorIdentity` | `string` | yes |  |  |
+| `siloItemId` | `string` | yes |  |  |
+| `body` | `string` | yes |  |  |
+| `excerpt` | `string` | yes |  |  |
+| `siloPermalink` | `string \| null` | yes |  |  |
+| `publishedAt` | `string` | yes |  |  |
+| `gone` | `boolean` | yes |  |  |
+| `goneAt` | `string \| null` | yes |  |  |
+| `account` | `InteractionAccount \| null` | yes |  |  |
+| `links` | `Array<{ url: string; role: string }>` | yes |  |  |
+| `sourcePage` | `SourcePage \| null` | yes |  |  |
+| `targets` | `Array<Target>` | yes |  |  |
+| `createdAt` | `string` | yes |  |  |
+| `updatedAt` | `string` | yes |  |  |
+
+Example:
+
+```json
+{
+  "id": "string",
+  "type": "in-reply-to",
+  "authorIdentity": "string",
+  "siloItemId": "string",
+  "body": "string",
+  "excerpt": "string",
+  "siloPermalink": "string",
+  "publishedAt": "string",
+  "gone": true,
+  "goneAt": "string",
+  "account": {
+    "extensionId": "string",
+    "extensionName": "string",
+    "accountId": "string",
+    "displayName": "string"
+  },
+  "links": [
+    {
+      "url": "string",
+      "role": "string"
+    }
+  ],
+  "sourcePage": {
+    "id": "string",
+    "interactionId": "string",
+    "opaqueId": "string",
+    "state": "live",
+    "tombstoneCause": "silo-deleted",
+    "localPath": "string",
+    "publicUrl": "string",
+    "createdAt": "string",
+    "updatedAt": "string"
+  },
+  "targets": [
+    {
+      "id": "string",
+      "sourcePageId": "string",
+      "targetUrl": "string",
+      "state": "unsent",
+      "attempts": 1,
+      "lastAttemptAt": "string",
+      "nextAttemptAt": "string",
+      "endpoint": "string",
+      "statusCode": 1,
+      "statusUrl": "string",
+      "lastReason": "string",
+      "lastError": "string",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "reasonText": "string",
+      "resendable": true,
+      "resendLabel": "string"
+    }
+  ],
+  "createdAt": "string",
+  "updatedAt": "string"
+}
+```
 
 ### `InteractionSummary`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | yes |  |
-| `type` | `"in-reply-to" \| "like-of" \| "repost-of" \| "bookmark-of" \| "mention-of" \| "rsvp"` | yes |  |
-| `authorIdentity` | `string` | yes |  |
-| `siloItemId` | `string` | yes |  |
-| `body` | `string` | yes |  |
-| `excerpt` | `string` | yes |  |
-| `siloPermalink` | `string \| null` | yes |  |
-| `publishedAt` | `string` | yes |  |
-| `gone` | `boolean` | yes |  |
-| `goneAt` | `string \| null` | yes |  |
-| `account` | `InteractionAccount \| null` | yes |  |
-| `targets` | `Array<TargetSummary>` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | yes |  |  |
+| `type` | `"in-reply-to" \| "like-of" \| "repost-of" \| "bookmark-of" \| "mention-of" \| "rsvp"` | yes |  |  |
+| `authorIdentity` | `string` | yes |  |  |
+| `siloItemId` | `string` | yes |  |  |
+| `body` | `string` | yes |  |  |
+| `excerpt` | `string` | yes |  |  |
+| `siloPermalink` | `string \| null` | yes |  |  |
+| `publishedAt` | `string` | yes |  |  |
+| `gone` | `boolean` | yes |  |  |
+| `goneAt` | `string \| null` | yes |  |  |
+| `account` | `InteractionAccount \| null` | yes |  |  |
+| `targets` | `Array<TargetSummary>` | yes |  |  |
+
+Example:
+
+```json
+{
+  "id": "string",
+  "type": "in-reply-to",
+  "authorIdentity": "string",
+  "siloItemId": "string",
+  "body": "string",
+  "excerpt": "string",
+  "siloPermalink": "string",
+  "publishedAt": "string",
+  "gone": true,
+  "goneAt": "string",
+  "account": {
+    "extensionId": "string",
+    "extensionName": "string",
+    "accountId": "string",
+    "displayName": "string"
+  },
+  "targets": [
+    {
+      "id": "string",
+      "state": "unsent",
+      "lastReason": "string"
+    }
+  ]
+}
+```
 
 ### `OwnSite`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `domain` | `string` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `domain` | `string` | yes |  |  |
+
+Example:
+
+```json
+{
+  "domain": "string"
+}
+```
 
 ### `SiloAccount`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | yes |  |
-| `extensionId` | `string` | yes |  |
-| `identity` | `{ accountId: string; displayName: string; avatarUrl?: string \| null; profileUrl?: string \| null }` | yes |  |
-| `lastPolledAt` | `string \| null` | no |  |
-| `lastDeliveryAt` | `string \| null` | no |  |
-| `lastDeliveryState` | `"unsent" \| "sent" \| "skipped" \| "failed" \| "error" \| null` | no |  |
-| `nextPollAt` | `string \| null` | no |  |
-| `pollIntervalMs` | `number \| null` | no |  |
-| `disabledAt` | `string \| null` | no |  |
-| `disabledReason` | `string \| null` | no |  |
-| `credentialError` | `string \| null` | no |  |
-| `lossWindows` | `Array<{ from: string; to: string; reason: string }> \| null` | no |  |
-| `createdAt` | `string` | yes |  |
-| `connected` | `boolean` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | yes |  |  |
+| `extensionId` | `string` | yes |  |  |
+| `identity` | `{ accountId: string; displayName: string; avatarUrl?: string \| null; profileUrl?: string \| null }` | yes |  |  |
+| `lastPolledAt` | `string \| null` | no |  |  |
+| `lastDeliveryAt` | `string \| null` | no |  |  |
+| `lastDeliveryState` | `"unsent" \| "sent" \| "skipped" \| "failed" \| "error" \| null` | no |  |  |
+| `nextPollAt` | `string \| null` | no |  |  |
+| `pollIntervalMs` | `number \| null` | no |  |  |
+| `disabledAt` | `string \| null` | no |  |  |
+| `disabledReason` | `string \| null` | no |  |  |
+| `credentialError` | `string \| null` | no |  |  |
+| `lossWindows` | `Array<{ from: string; to: string; reason: string }> \| null` | no |  |  |
+| `createdAt` | `string` | yes |  |  |
+| `connected` | `boolean` | yes |  |  |
+
+Example:
+
+```json
+{
+  "id": "string",
+  "extensionId": "string",
+  "identity": {
+    "accountId": "string",
+    "displayName": "string",
+    "avatarUrl": "string",
+    "profileUrl": "string"
+  },
+  "lastPolledAt": "string",
+  "lastDeliveryAt": "string",
+  "lastDeliveryState": "unsent",
+  "nextPollAt": "string",
+  "pollIntervalMs": 1,
+  "disabledAt": "string",
+  "disabledReason": "string",
+  "credentialError": "string",
+  "lossWindows": [
+    {
+      "from": "string",
+      "to": "string",
+      "reason": "string"
+    }
+  ],
+  "createdAt": "string",
+  "connected": true
+}
+```
 
 ### `SourcePage`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | yes |  |
-| `interactionId` | `string` | yes |  |
-| `opaqueId` | `string` | yes |  |
-| `state` | `"live" \| "tombstone"` | yes |  |
-| `tombstoneCause` | `"silo-deleted" \| "operator" \| null` | yes |  |
-| `localPath` | `string` | yes |  |
-| `publicUrl` | `string \| null` | yes |  |
-| `createdAt` | `string` | yes |  |
-| `updatedAt` | `string` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | yes |  |  |
+| `interactionId` | `string` | yes |  |  |
+| `opaqueId` | `string` | yes |  |  |
+| `state` | `"live" \| "tombstone"` | yes |  |  |
+| `tombstoneCause` | `"silo-deleted" \| "operator" \| null` | yes |  |  |
+| `localPath` | `string` | yes |  |  |
+| `publicUrl` | `string \| null` | yes |  |  |
+| `createdAt` | `string` | yes |  |  |
+| `updatedAt` | `string` | yes |  |  |
+
+Example:
+
+```json
+{
+  "id": "string",
+  "interactionId": "string",
+  "opaqueId": "string",
+  "state": "live",
+  "tombstoneCause": "silo-deleted",
+  "localPath": "string",
+  "publicUrl": "string",
+  "createdAt": "string",
+  "updatedAt": "string"
+}
+```
 
 ### `SyndicationMapping`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | yes |  |
-| `siloCopyUrl` | `string` | yes |  |
-| `ownSiteUrl` | `string` | yes |  |
-| `manual` | `boolean` | yes |  |
-| `discovered` | `boolean` | yes |  |
-| `active` | `boolean` | yes |  |
-| `createdAt` | `string` | yes |  |
-| `updatedAt` | `string` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | yes |  |  |
+| `siloCopyUrl` | `string` | yes |  |  |
+| `ownSiteUrl` | `string` | yes |  |  |
+| `manual` | `boolean` | yes |  |  |
+| `discovered` | `boolean` | yes |  |  |
+| `active` | `boolean` | yes |  |  |
+| `createdAt` | `string` | yes |  |  |
+| `updatedAt` | `string` | yes |  |  |
+
+Example:
+
+```json
+{
+  "id": "string",
+  "siloCopyUrl": "string",
+  "ownSiteUrl": "string",
+  "manual": true,
+  "discovered": true,
+  "active": true,
+  "createdAt": "string",
+  "updatedAt": "string"
+}
+```
 
 ### `Target`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | yes |  |
-| `sourcePageId` | `string` | yes |  |
-| `targetUrl` | `string` | yes |  |
-| `state` | `"unsent" \| "sent" \| "skipped" \| "failed" \| "error"` | yes |  |
-| `attempts` | `integer` | yes |  |
-| `lastAttemptAt` | `string \| null` | yes |  |
-| `nextAttemptAt` | `string \| null` | yes |  |
-| `endpoint` | `string \| null` | yes |  |
-| `statusCode` | `integer \| null` | yes |  |
-| `statusUrl` | `string \| null` | yes |  |
-| `lastReason` | `string \| null` | yes |  |
-| `lastError` | `string \| null` | yes |  |
-| `createdAt` | `string` | yes |  |
-| `updatedAt` | `string` | yes |  |
-| `reasonText` | `string` | yes |  |
-| `resendable` | `boolean` | yes |  |
-| `resendLabel` | `string \| null` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | yes |  |  |
+| `sourcePageId` | `string` | yes |  |  |
+| `targetUrl` | `string` | yes |  |  |
+| `state` | `"unsent" \| "sent" \| "skipped" \| "failed" \| "error"` | yes |  |  |
+| `attempts` | `integer` | yes |  |  |
+| `lastAttemptAt` | `string \| null` | yes |  |  |
+| `nextAttemptAt` | `string \| null` | yes |  |  |
+| `endpoint` | `string \| null` | yes |  |  |
+| `statusCode` | `integer \| null` | yes |  |  |
+| `statusUrl` | `string \| null` | yes |  |  |
+| `lastReason` | `string \| null` | yes |  |  |
+| `lastError` | `string \| null` | yes |  |  |
+| `createdAt` | `string` | yes |  |  |
+| `updatedAt` | `string` | yes |  |  |
+| `reasonText` | `string` | yes |  |  |
+| `resendable` | `boolean` | yes |  |  |
+| `resendLabel` | `string \| null` | yes |  |  |
+
+Example:
+
+```json
+{
+  "id": "string",
+  "sourcePageId": "string",
+  "targetUrl": "string",
+  "state": "unsent",
+  "attempts": 1,
+  "lastAttemptAt": "string",
+  "nextAttemptAt": "string",
+  "endpoint": "string",
+  "statusCode": 1,
+  "statusUrl": "string",
+  "lastReason": "string",
+  "lastError": "string",
+  "createdAt": "string",
+  "updatedAt": "string",
+  "reasonText": "string",
+  "resendable": true,
+  "resendLabel": "string"
+}
+```
 
 ### `TargetSummary`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | yes |  |
-| `state` | `"unsent" \| "sent" \| "skipped" \| "failed" \| "error"` | yes |  |
-| `lastReason` | `string \| null` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `string` | yes |  |  |
+| `state` | `"unsent" \| "sent" \| "skipped" \| "failed" \| "error"` | yes |  |  |
+| `lastReason` | `string \| null` | yes |  |  |
+
+Example:
+
+```json
+{
+  "id": "string",
+  "state": "unsent",
+  "lastReason": "string"
+}
+```
 
 ### `Task`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `"poll" \| "delivery" \| "discovery" \| "author-refresh" \| "avatars"` | yes |  |
-| `label` | `string` | yes |  |
-| `enabled` | `boolean` | yes |  |
-| `forceSupported` | `boolean` | yes |  |
-| `kind` | `"due-driven" \| "fixed"` | yes |  |
-| `intervalMs` | `number` | yes |  |
-| `running` | `boolean` | yes |  |
-| `pendingWake` | `boolean` | yes |  |
-| `pendingForce` | `boolean` | yes |  |
-| `nextCheckAt` | `string \| null` | yes |  |
-| `nextDueAt` | `string \| null` | yes |  |
-| `lastStartedAt` | `string \| null` | yes |  |
-| `lastFinishedAt` | `string \| null` | yes |  |
-| `lastSummary` | `string \| null` | yes |  |
-| `lastError` | `string \| null` | yes |  |
-| `disabledReason` | `string \| null` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `"poll" \| "delivery" \| "discovery" \| "author-refresh" \| "avatars"` | yes |  |  |
+| `label` | `string` | yes |  |  |
+| `enabled` | `boolean` | yes |  |  |
+| `forceSupported` | `boolean` | yes |  |  |
+| `kind` | `"due-driven" \| "fixed"` | yes |  |  |
+| `intervalMs` | `number` | yes |  |  |
+| `running` | `boolean` | yes |  |  |
+| `pendingWake` | `boolean` | yes |  |  |
+| `pendingForce` | `boolean` | yes |  |  |
+| `nextCheckAt` | `string \| null` | yes |  |  |
+| `nextDueAt` | `string \| null` | yes |  |  |
+| `lastStartedAt` | `string \| null` | yes |  |  |
+| `lastFinishedAt` | `string \| null` | yes |  |  |
+| `lastSummary` | `string \| null` | yes |  |  |
+| `lastError` | `string \| null` | yes |  |  |
+| `disabledReason` | `string \| null` | yes |  |  |
+
+Example:
+
+```json
+{
+  "id": "poll",
+  "label": "string",
+  "enabled": true,
+  "forceSupported": true,
+  "kind": "due-driven",
+  "intervalMs": 1,
+  "running": true,
+  "pendingWake": true,
+  "pendingForce": true,
+  "nextCheckAt": "string",
+  "nextDueAt": "string",
+  "lastStartedAt": "string",
+  "lastFinishedAt": "string",
+  "lastSummary": "string",
+  "lastError": "string",
+  "disabledReason": "string"
+}
+```
 
 ## Operations
 
@@ -317,9 +848,17 @@ Required.
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `extensionId` | `string` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `extensionId` | `string` | yes | pattern: `\S` |  |
+
+Example:
+
+```json
+{
+  "extensionId": "string"
+}
+```
 
 #### Responses
 
@@ -353,6 +892,18 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
+##### `413` Payload Too Large
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `415` Unsupported Media Type
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
 ##### `502` Bad Gateway
 
 `application/json`
@@ -375,9 +926,9 @@ Operation ID: `getAuthorizationFlow` · Tags: `Authorization flows`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `flowId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `flowId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Responses
 
@@ -421,9 +972,9 @@ Operation ID: `listAuthors` · Tags: `Authors`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `extensionId` | query | no | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `extensionId` | query | no | `string` | pattern: `\S` |  |
 
 #### Responses
 
@@ -431,9 +982,40 @@ Operation ID: `listAuthors` · Tags: `Authors`
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `items` | `Array<Author>` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `items` | `Array<Author>` | yes |  |  |
+
+Example:
+
+```json
+{
+  "items": [
+    {
+      "id": "string",
+      "extensionId": "string",
+      "authorNativeId": "string",
+      "authorIdentity": "string",
+      "displayName": "string",
+      "handle": "string",
+      "profileUrl": "string",
+      "avatarUrl": "string",
+      "avatarVersion": 1,
+      "refresh": {
+        "state": "never",
+        "lastAttemptAt": "string",
+        "lastSuccessAt": "string",
+        "nextDueAt": "string",
+        "consecutiveFailures": 1,
+        "lastError": "string",
+        "unavailableAt": "string"
+      },
+      "createdAt": "string",
+      "updatedAt": "string"
+    }
+  ]
+}
+```
 
 ##### `400` Bad Request
 
@@ -463,9 +1045,9 @@ Operation ID: `getAuthor` · Tags: `Authors`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `authorId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `authorId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Responses
 
@@ -509,9 +1091,9 @@ Operation ID: `refreshAuthor` · Tags: `Authors`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `authorId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `authorId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Request body
 
@@ -520,6 +1102,12 @@ Optional.
 `application/json`
 
 Type: `object`.
+
+Example:
+
+```json
+{}
+```
 
 #### Responses
 
@@ -547,6 +1135,18 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
+##### `413` Payload Too Large
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `415` Unsupported Media Type
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
 ##### `default` Unexpected server error
 
 `application/json`
@@ -563,9 +1163,9 @@ Operation ID: `listBlocklistEntries` · Tags: `Blocklist entries`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `scope` | query | no | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `scope` | query | no | `string` | pattern: `\S` |  |
 
 #### Responses
 
@@ -573,9 +1173,25 @@ Operation ID: `listBlocklistEntries` · Tags: `Blocklist entries`
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `items` | `Array<BlocklistEntry>` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `items` | `Array<BlocklistEntry>` | yes |  |  |
+
+Example:
+
+```json
+{
+  "items": [
+    {
+      "scope": "string",
+      "extensionId": "string",
+      "channelKey": "string",
+      "authorIdentity": "string",
+      "createdAt": "string"
+    }
+  ]
+}
+```
 
 ##### `400` Bad Request
 
@@ -609,10 +1225,19 @@ Required.
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `scope` | `string` | yes |  |
-| `authorIdentity` | `string` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `scope` | `string` | yes | pattern: `\S` |  |
+| `authorIdentity` | `string` | yes | pattern: `\S` |  |
+
+Example:
+
+```json
+{
+  "scope": "string",
+  "authorIdentity": "string"
+}
+```
 
 #### Responses
 
@@ -646,6 +1271,18 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
+##### `413` Payload Too Large
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `415` Unsupported Media Type
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
 ##### `default` Unexpected server error
 
 `application/json`
@@ -662,11 +1299,11 @@ Operation ID: `removeBlocklistEntry` · Tags: `Blocklist entries`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `extensionId` | path | yes | `string` |  |
-| `channelKey` | path | yes | `string` |  |
-| `authorIdentity` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `extensionId` | path | yes | `string` | pattern: `\S` |  |
+| `channelKey` | path | yes | `string` | pattern: `\S` |  |
+| `authorIdentity` | path | yes | `string` | pattern: `\S` |  |
 
 #### Responses
 
@@ -711,9 +1348,35 @@ Operation ID: `listExaminedInteractions` · Tags: `Interactions`
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `items` | `Array<ExaminedInteraction>` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `items` | `Array<ExaminedInteraction>` | yes |  |  |
+
+Example:
+
+```json
+{
+  "items": [
+    {
+      "siloAccountId": "string",
+      "siloItemId": "string",
+      "type": "in-reply-to",
+      "authorIdentity": "string",
+      "channelScope": "string",
+      "body": "string",
+      "excerpt": "string",
+      "reason": "string",
+      "examinedAt": "string",
+      "account": {
+        "extensionId": "string",
+        "extensionName": "string",
+        "accountId": "string",
+        "displayName": "string"
+      }
+    }
+  ]
+}
+```
 
 ##### `400` Bad Request
 
@@ -747,9 +1410,29 @@ Operation ID: `listExtensions` · Tags: `Extensions`
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `items` | `Array<Extension>` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `items` | `Array<Extension>` | yes |  |  |
+
+Example:
+
+```json
+{
+  "items": [
+    {
+      "id": "string",
+      "displayName": "string",
+      "credentialFlow": {
+        "kind": "redirect",
+        "startUrl": "string",
+        "scopes": [
+          "string"
+        ]
+      }
+    }
+  ]
+}
+```
 
 ##### `400` Bad Request
 
@@ -779,9 +1462,9 @@ Operation ID: `getExtension` · Tags: `Extensions`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `extensionId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `extensionId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Responses
 
@@ -829,9 +1512,17 @@ Operation ID: `getHealth` · Tags: `Health`
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `status` | `"ok"` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `status` | `"ok"` | yes |  |  |
+
+Example:
+
+```json
+{
+  "status": "ok"
+}
+```
 
 ##### `400` Bad Request
 
@@ -861,9 +1552,9 @@ Operation ID: `listInteractions` · Tags: `Interactions`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `scope` | query | no | `"default" \| "all"` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `scope` | query | no | `"default" \| "all"` |  |  |
 
 #### Responses
 
@@ -871,10 +1562,45 @@ Operation ID: `listInteractions` · Tags: `Interactions`
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `items` | `Array<InteractionSummary>` | yes |  |
-| `scope` | `"default" \| "all"` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `items` | `Array<InteractionSummary>` | yes |  |  |
+| `scope` | `"default" \| "all"` | yes |  |  |
+
+Example:
+
+```json
+{
+  "items": [
+    {
+      "id": "string",
+      "type": "in-reply-to",
+      "authorIdentity": "string",
+      "siloItemId": "string",
+      "body": "string",
+      "excerpt": "string",
+      "siloPermalink": "string",
+      "publishedAt": "string",
+      "gone": true,
+      "goneAt": "string",
+      "account": {
+        "extensionId": "string",
+        "extensionName": "string",
+        "accountId": "string",
+        "displayName": "string"
+      },
+      "targets": [
+        {
+          "id": "string",
+          "state": "unsent",
+          "lastReason": "string"
+        }
+      ]
+    }
+  ],
+  "scope": "default"
+}
+```
 
 ##### `400` Bad Request
 
@@ -904,9 +1630,9 @@ Operation ID: `getInteraction` · Tags: `Interactions`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `interactionId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `interactionId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Responses
 
@@ -954,9 +1680,21 @@ Operation ID: `listOwnSites` · Tags: `Own sites`
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `items` | `Array<OwnSite>` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `items` | `Array<OwnSite>` | yes |  |  |
+
+Example:
+
+```json
+{
+  "items": [
+    {
+      "domain": "string"
+    }
+  ]
+}
+```
 
 ##### `400` Bad Request
 
@@ -990,9 +1728,45 @@ Operation ID: `listSiloAccounts` · Tags: `Accounts`
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `items` | `Array<SiloAccount>` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `items` | `Array<SiloAccount>` | yes |  |  |
+
+Example:
+
+```json
+{
+  "items": [
+    {
+      "id": "string",
+      "extensionId": "string",
+      "identity": {
+        "accountId": "string",
+        "displayName": "string",
+        "avatarUrl": "string",
+        "profileUrl": "string"
+      },
+      "lastPolledAt": "string",
+      "lastDeliveryAt": "string",
+      "lastDeliveryState": "unsent",
+      "nextPollAt": "string",
+      "pollIntervalMs": 1,
+      "disabledAt": "string",
+      "disabledReason": "string",
+      "credentialError": "string",
+      "lossWindows": [
+        {
+          "from": "string",
+          "to": "string",
+          "reason": "string"
+        }
+      ],
+      "createdAt": "string",
+      "connected": true
+    }
+  ]
+}
+```
 
 ##### `400` Bad Request
 
@@ -1026,10 +1800,19 @@ Required.
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `extensionId` | `string` | yes |  |
-| `credential` | `string` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `extensionId` | `string` | yes | pattern: `\S` |  |
+| `credential` | `string` | yes | pattern: `\S` |  |
+
+Example:
+
+```json
+{
+  "extensionId": "string",
+  "credential": "string"
+}
+```
 
 #### Responses
 
@@ -1069,6 +1852,18 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
+##### `413` Payload Too Large
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `415` Unsupported Media Type
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
 ##### `502` Bad Gateway
 
 `application/json`
@@ -1091,9 +1886,9 @@ Operation ID: `getSiloAccount` · Tags: `Accounts`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `accountId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `accountId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Responses
 
@@ -1137,9 +1932,9 @@ Operation ID: `disconnectSiloAccount` · Tags: `Accounts`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `accountId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `accountId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Responses
 
@@ -1180,9 +1975,9 @@ Operation ID: `tombstoneSourcePage` · Tags: `Interactions`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `pageId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `pageId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Responses
 
@@ -1230,11 +2025,32 @@ Operation ID: `listSyndicationMappings` · Tags: `Syndication mappings`
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `items` | `Array<SyndicationMapping>` | yes |  |
-| `activeCount` | `integer` | yes |  |
-| `lastDiscoveryAt` | `string \| null` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `items` | `Array<SyndicationMapping>` | yes |  |  |
+| `activeCount` | `integer` | yes |  |  |
+| `lastDiscoveryAt` | `string \| null` | yes |  |  |
+
+Example:
+
+```json
+{
+  "items": [
+    {
+      "id": "string",
+      "siloCopyUrl": "string",
+      "ownSiteUrl": "string",
+      "manual": true,
+      "discovered": true,
+      "active": true,
+      "createdAt": "string",
+      "updatedAt": "string"
+    }
+  ],
+  "activeCount": 1,
+  "lastDiscoveryAt": "string"
+}
+```
 
 ##### `400` Bad Request
 
@@ -1270,16 +2086,49 @@ Required.
 
 Type: `{ mappings: Array<{ siloCopyUrl: string; ownSiteUrl: string }> } | Array<{ siloCopyUrl: string; ownSiteUrl: string }>`.
 
+Example:
+
+```json
+{
+  "mappings": [
+    {
+      "siloCopyUrl": "string",
+      "ownSiteUrl": "string"
+    }
+  ]
+}
+```
+
 #### Responses
 
 ##### `200` OK
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `imported` | `integer` | yes |  |
-| `items` | `Array<SyndicationMapping>` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `imported` | `integer` | yes |  |  |
+| `items` | `Array<SyndicationMapping>` | yes |  |  |
+
+Example:
+
+```json
+{
+  "imported": 1,
+  "items": [
+    {
+      "id": "string",
+      "siloCopyUrl": "string",
+      "ownSiteUrl": "string",
+      "manual": true,
+      "discovered": true,
+      "active": true,
+      "createdAt": "string",
+      "updatedAt": "string"
+    }
+  ]
+}
+```
 
 ##### `400` Bad Request
 
@@ -1294,6 +2143,12 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 ##### `413` Payload Too Large
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `415` Unsupported Media Type
 
 `application/json`
 
@@ -1315,9 +2170,9 @@ Operation ID: `resendTarget` · Tags: `Interactions`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `targetId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `targetId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Request body
 
@@ -1326,6 +2181,12 @@ Optional.
 `application/json`
 
 Type: `object`.
+
+Example:
+
+```json
+{}
+```
 
 #### Responses
 
@@ -1359,6 +2220,18 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
+##### `413` Payload Too Large
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `415` Unsupported Media Type
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
 ##### `default` Unexpected server error
 
 `application/json`
@@ -1379,9 +2252,36 @@ Operation ID: `listTasks` · Tags: `Tasks`
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `items` | `Array<Task>` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `items` | `Array<Task>` | yes |  |  |
+
+Example:
+
+```json
+{
+  "items": [
+    {
+      "id": "poll",
+      "label": "string",
+      "enabled": true,
+      "forceSupported": true,
+      "kind": "due-driven",
+      "intervalMs": 1,
+      "running": true,
+      "pendingWake": true,
+      "pendingForce": true,
+      "nextCheckAt": "string",
+      "nextDueAt": "string",
+      "lastStartedAt": "string",
+      "lastFinishedAt": "string",
+      "lastSummary": "string",
+      "lastError": "string",
+      "disabledReason": "string"
+    }
+  ]
+}
+```
 
 ##### `400` Bad Request
 
@@ -1411,9 +2311,9 @@ Operation ID: `getTask` · Tags: `Tasks`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `taskId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `taskId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Responses
 
@@ -1457,9 +2357,9 @@ Operation ID: `runTask` · Tags: `Tasks`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `taskId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `taskId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Request body
 
@@ -1467,9 +2367,17 @@ Optional.
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `force` | `boolean` | no |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `force` | `boolean` | no |  |  |
+
+Example:
+
+```json
+{
+  "force": true
+}
+```
 
 #### Responses
 
@@ -1477,9 +2385,34 @@ Optional.
 
 `application/json`
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `task` | `Task` | yes |  |
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `task` | `Task` | yes |  |  |
+
+Example:
+
+```json
+{
+  "task": {
+    "id": "poll",
+    "label": "string",
+    "enabled": true,
+    "forceSupported": true,
+    "kind": "due-driven",
+    "intervalMs": 1,
+    "running": true,
+    "pendingWake": true,
+    "pendingForce": true,
+    "nextCheckAt": "string",
+    "nextDueAt": "string",
+    "lastStartedAt": "string",
+    "lastFinishedAt": "string",
+    "lastSummary": "string",
+    "lastError": "string",
+    "disabledReason": "string"
+  }
+}
+```
 
 ##### `400` Bad Request
 
@@ -1505,6 +2438,18 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
+##### `413` Payload Too Large
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `415` Unsupported Media Type
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
 ##### `default` Unexpected server error
 
 `application/json`
@@ -1521,9 +2466,9 @@ Operation ID: `createHistoryImport` · Tags: `History imports`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `accountId` | query | no | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `accountId` | query | no | `string` |  |  |
 
 #### Request body
 
@@ -1531,7 +2476,13 @@ Required.
 
 `application/zip`
 
-Type: `string`.
+Type: `string`. Constraints: format: `binary`.
+
+Example:
+
+```json
+"<binary>"
+```
 
 #### Responses
 
@@ -1593,9 +2544,9 @@ Operation ID: `getHistoryImport` · Tags: `History imports`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `importId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `importId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Responses
 
@@ -1604,6 +2555,51 @@ Operation ID: `getHistoryImport` · Tags: `History imports`
 `application/json`
 
 Type: `HistoryImportPreview | HistoryImportCommitted`.
+
+Example:
+
+```json
+{
+  "id": "string",
+  "accountId": "string",
+  "status": "previewed",
+  "expiresAt": "string",
+  "summary": {
+    "messages": 1,
+    "threads": 1,
+    "recognizedPosts": 1,
+    "directComments": 1,
+    "automaticForwardRoots": 1,
+    "nestedReplies": 1,
+    "ignored": 1,
+    "skippedExisting": 1,
+    "blocked": 1,
+    "sourcePagesToCreate": 1,
+    "targetsToCreate": 1,
+    "rangeCoverage": {
+      "requested": {
+        "since": 1,
+        "until": 1,
+        "minPostId": 1,
+        "maxPostId": 1
+      },
+      "coverage": {
+        "complete": true,
+        "oldestPostId": 1,
+        "newestPostId": 1,
+        "oldestPostAt": 1,
+        "newestPostAt": 1
+      }
+    },
+    "avatarAvailability": {
+      "available": 1,
+      "none": 1,
+      "unavailable": 1,
+      "files": 1
+    }
+  }
+}
+```
 
 ##### `400` Bad Request
 
@@ -1639,9 +2635,9 @@ Operation ID: `commitHistoryImport` · Tags: `History imports`
 
 #### Parameters
 
-| Name | In | Required | Type | Description |
-| --- | --- | --- | --- | --- |
-| `importId` | path | yes | `string` |  |
+| Name | In | Required | Type | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `importId` | path | yes | `string` | pattern: `\S` |  |
 
 #### Request body
 
@@ -1650,6 +2646,12 @@ Optional.
 `application/json`
 
 Type: `object`.
+
+Example:
+
+```json
+{}
+```
 
 #### Responses
 
@@ -1678,6 +2680,18 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 ##### `409` Conflict
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `413` Payload Too Large
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `415` Unsupported Media Type
 
 `application/json`
 

@@ -1,6 +1,6 @@
 import { Type, type Static } from '@sinclair/typebox';
 
-import { EmptyQuerySchema } from './common.ts';
+import { EmptyQuerySchema, NullableStringSchema } from './common.ts';
 
 /**
  * The Syndication mapping family route schemas (ADR-0041).
@@ -11,8 +11,6 @@ import { EmptyQuerySchema } from './common.ts';
  * domain mapping parser owns the absolute http(s) grammar, trimming and its
  * one-based entry-indexed messages.
  */
-
-const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
 
 /** One stored syndication mapping resource with its derived active state. */
 export const SyndicationMappingResourceSchema = Type.Object(

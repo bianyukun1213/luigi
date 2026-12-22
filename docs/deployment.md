@@ -657,101 +657,50 @@ filter is kept in the query string across refresh. Each row shows the
 extension, native id, identity, display name, handle, profile URL, avatar URL
 and version, refresh state, last success, next due and last error, with
 localized times. Every row has a Refresh button, including unavailable and
-page-less authors; the result notice reports `ok` or the failure outcome,
-`updatedPages`, `profileChanged`, the avatar outcome/mode/version, `reason`
-and the updated author.
+page-less authors; the result notice reports the refresh outcome and the
+updated author.
 
-The JSON API resources are:
+The RESTful author resources, their fields, types, optionality, statuses and
+examples are owned by the [generated Admin JSON API
+reference](reference/admin-json-api.md). The behavior behind them is:
 
 - `GET <admin root>/api/authors[?extensionId=<id>]` lists recorded authors in
-  `{"items": [Author, ...]}`; filtering uses `extensionId` (the old
-  `extension` query alias is removed). The selected value is trimmed by the
-  application; a blank or whitespace-only filter fails the non-blank query
-  schema with the standard Fastify validation error envelope. Each entry has
-  this shape:
-
-  ```json
-  {
-    "id": "…",
-    "extensionId": "mastodon",
-    "authorNativeId": "instance.example:123",
-    "authorIdentity": "mastodon:instance.example:123",
-    "displayName": "Bob",
-    "handle": "@bob@instance.example",
-    "profileUrl": "https://instance.example/@bob",
-    "avatarUrl": "https://avatars.example/avatars/….jpg",
-    "avatarVersion": 1,
-    "refresh": {
-      "state": "scheduled",
-      "lastAttemptAt": "2026-01-01T00:00:00.000Z",
-      "lastSuccessAt": "2026-01-01T00:00:00.000Z",
-      "nextDueAt": "2026-01-02T00:00:00.000Z",
-      "consecutiveFailures": 0,
-      "lastError": null,
-      "unavailableAt": null
-    },
-    "createdAt": "2026-01-01T00:00:00.000Z",
-    "updatedAt": "2026-01-01T00:00:00.000Z"
-  }
-  ```
-
-  Optional strings and timestamps are `null` when absent. `avatarUrl` is the
-  last successfully uploaded public URL and stays in place when a later
-  observation omits an avatar candidate; `avatarVersion` advances only for new
-  avatar work. `refresh.nextDueAt` is the persisted next automatic refresh
-  time, and the other refresh fields are the last attempt, last success,
-  consecutive temporary-failure count, scrubbed last error and permanent
-  unavailable mark. `refresh.state` is `unavailable` when `unavailableAt` is
-  set, otherwise `retrying` while `consecutiveFailures` is positive, `never`
-  when both `nextDueAt` and `lastSuccessAt` are absent, and `scheduled`
-  otherwise. An account-wide retry-after cooldown can make the effective wake
-  time later than `nextDueAt`.
+  deterministic `(extensionId, authorNativeId)` order; filtering uses
+  `extensionId` (the old `extension` query alias is removed). The selected
+  value is trimmed by the application; a blank or whitespace-only filter fails
+  the non-blank query schema with the standard Fastify validation error
+  envelope. `avatarUrl` is the last successfully uploaded public URL and stays
+  in place when a later observation omits an avatar candidate; `avatarVersion`
+  advances only for new avatar work. `refresh.nextDueAt` is the persisted next
+  automatic refresh time, and the other refresh fields are the last attempt,
+  last success, consecutive temporary-failure count, scrubbed last error and
+  permanent unavailable mark. `refresh.state` is `unavailable` when
+  `unavailableAt` is set, otherwise `retrying` while `consecutiveFailures` is
+  positive, `never` when both `nextDueAt` and `lastSuccessAt` are absent, and
+  `scheduled` otherwise. An account-wide retry-after cooldown can make the
+  effective wake time later than `nextDueAt`.
 
 - `GET <admin root>/api/authors/{authorId}` reads one author by its
   server-issued resource id; an unknown id answers `404`.
 - `POST <admin root>/api/authors/{authorId}/refreshes` with an empty body
   asks the silo for that author's current profile and answers `200` with the
-  refresh summary, including domain failures. Authors are addressed only by
+  refresh result, including domain failures. Authors are addressed only by
   resource id: the old reference lookup by native id, canonical identity or
   handle is removed. An unknown author id answers `404`.
 
-  The summary has these fields:
-
-  ```json
-  {
-    "ok": true,
-    "outcome": "updated",
-    "trigger": "manual",
-    "extensionId": "mastodon",
-    "authorId": "…",
-    "authorNativeId": "instance.example:123",
-    "authorIdentity": "mastodon:instance.example:123",
-    "updatedPages": 2,
-    "profileChanged": true,
-    "avatar": {
-      "outcome": "enqueued",
-      "mode": "upload",
-      "jobId": "…",
-      "version": 1
-    },
-    "reason": null,
-    "author": {"id": "…", "…": "the full author resource shape"}
-  }
-  ```
-
   `updatedPages` is the number of live interaction snapshots rewritten by text
   profile fan-out; `profileChanged` reports whether the author's stored text
-  profile or a live snapshot needed that write. `avatar` is the author-level
-  avatar observation with `outcome` one of `enqueued`, `kept`, `cancelled`,
+  profile or a live snapshot needed that write. The author-level avatar
+  observation has an `outcome` of `enqueued`, `kept`, `cancelled`,
   `discarded`, `none` or `skipped`, plus optional `mode`, `jobId`, `version`
-  and `reason`. `reason` is a string or `null`. `outcome` is `updated` or
-  `unchanged` with `ok:true`. An unavailable author, a temporary failure and a
-  rejected request (for example, an author with no live source page, no usable
-  silo account or no `fetchAuthorProfile` capability) return `200` with
-  `ok:false`, `outcome` respectively `unavailable`, `failed` or `rejected`,
-  and a `reason`. The request returns after profile text is written and author
-  avatar work is durably enqueued; avatar download and upload continue in the
-  background. Successful refreshes do not stage Webmention redelivery.
+  and `reason`. `outcome` is `updated` or `unchanged` with `ok:true`. An
+  unavailable author, a temporary failure and a rejected request (for example,
+  an author with no live source page, no usable silo account or no
+  `fetchAuthorProfile` capability) return `200` with `ok:false`, `outcome`
+  respectively `unavailable`, `failed` or `rejected`, and a `reason`. The
+  request returns after profile text is written and author avatar work is
+  durably enqueued; avatar download and upload continue in the background.
+  Successful refreshes do not stage Webmention redelivery.
 
 The `luigi authors list` and `luigi authors refresh` commands are removed with
 no migration hint. `luigi help` names only current commands, and Authors
@@ -1187,33 +1136,35 @@ lifecycle event.
 
 Own sites are the configured `ownSites` domains, normalized by the
 configuration loader. The Admin Own sites page at `<admin root>/own-sites` is
-read-only and renders `GET <admin root>/api/own-sites`, whose body is
-`{"items": [{"domain": "example.com"}, ...]}`. `luigi own-sites list` is a
-client of the running service and prints one normalized configured domain per
-line in config order. Own sites cannot be edited from the browser or API;
-change the configuration file and restart the service.
+read-only and renders the configured own sites from
+`GET <admin root>/api/own-sites`; the [generated Admin JSON API
+reference](reference/admin-json-api.md) owns the collection and resource
+shapes. `luigi own-sites list` is a client of the running service and prints
+one normalized configured domain per line in config order. Own sites cannot be
+edited from the browser or API; change the configuration file and restart the
+service.
 
 ## Scheduled tasks
 
 The service's five recurring passes are exposed as task resources: account
 polling, Webmention delivery, own-site discovery, author refresh and avatar
-work. `GET <admin root>/api/tasks` returns `{"items": [Task, ...]}` and
+work. `GET <admin root>/api/tasks` lists the task resources and
 `GET <admin root>/api/tasks/{taskId}` returns one task; an unknown id answers
-`404`. Each task has `id`, `label`, `enabled`, `forceSupported`, `kind`,
-`intervalMs`, `running`, `pendingWake`, `pendingForce`, `nextCheckAt`,
-`nextDueAt`, `lastStartedAt`, `lastFinishedAt`, `lastSummary`, `lastError`
-and `disabledReason` (null when there is no explanation). The Tasks page at
+`404`. The [generated Admin JSON API reference](reference/admin-json-api.md)
+owns the task resource fields, types and nullability. The Tasks page at
 `<admin root>/tasks` renders this state, offers Run now for each task and
 offers Force full run only where `forceSupported` is true, showing
 `disabledReason` for a task without a loop.
 
-`POST <admin root>/api/tasks/{taskId}/runs` accepts an optional JSON body
-`{"force": true|false}` and returns `202` with `{"task": Task}` without waiting
-for the pass. An unknown task answers `404`, a disabled task `409`, and
-`{"force": true}` for a task that does not support force answers `400`. A
-missing body or `{}` is an ordinary run, and `force` must be a real JSON
-boolean. The Tasks page polls the task resource while any task is `running`
-or `pendingWake`; there is no task CLI command and no task data is persisted
+`POST <admin root>/api/tasks/{taskId}/runs` accepts an optional JSON body as
+declared in the [generated Admin JSON API
+reference](reference/admin-json-api.md) and returns `202` with the task
+resource without waiting for the pass. An unknown task answers `404`, a
+disabled task `409`, and a force run for a task that does not support force
+answers `400`. A missing body or `{}` is an ordinary run, and `force` must be a
+real JSON boolean. The Tasks page polls the task resource while any task is
+`running` or `pendingWake`; there is no task CLI command and no task data is
+persisted
 in the browser page.
 
 ## Bind, proxy, and admin boundary
@@ -1752,19 +1703,10 @@ sites. A mapping whose `ownSiteUrl` is not on a configured own site is stored
 but never becomes a target.
 
 A manual import document is JSON, either an object with a `mappings` array or a
-bare array of `{ "siloCopyUrl": "...", "ownSiteUrl": "..." }` entries; both URLs
-must be absolute `http(s)` URLs:
-
-```json
-{
-  "mappings": [
-    {
-      "siloCopyUrl": "https://mastodon.example/@you/123",
-      "ownSiteUrl": "https://example.com/posts/hello/"
-    }
-  ]
-}
-```
+bare array of mapping entries; both URLs must be absolute `http(s)` URLs. The
+[generated Admin JSON API
+reference](reference/admin-json-api.md) owns the import request body schema and
+example.
 
 `luigi mappings import <file>` is a client of the running service: it
 pre-validates the whole local batch, sends it to

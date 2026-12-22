@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { countingIds, item, link } from '../fixtures/harness.ts';
 import { runningService } from '../fixtures/running-service.ts';
 import { ScriptedTransport, failedOutcome, sentOutcome } from '../fixtures/test-doubles.ts';
+import { isStandardValidationError } from '../fixtures/standard-validation-error.ts';
 
 async function waitFor(
   predicate: () => boolean | Promise<boolean>,
@@ -26,19 +27,6 @@ async function waitFor(
 
 const OWN = 'https://own.example';
 const FRIEND = 'https://friend.example';
-
-function isStandardValidationError(body: unknown): boolean {
-  if (typeof body !== 'object' || body === null) return false;
-  const record = body as Record<string, unknown>;
-  return (
-    record['statusCode'] === 400 &&
-    record['error'] === 'Bad Request' &&
-    record['code'] === 'FST_ERR_VALIDATION' &&
-    typeof record['message'] === 'string' &&
-    Array.isArray(record['validation']) &&
-    record['validation'].length > 0
-  );
-}
 
 interface JsonResource {
   readonly [key: string]: unknown;

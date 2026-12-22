@@ -46,6 +46,27 @@ function code(text: string): string {
   return `\`${text.replace(/`/g, "'")}\``;
 }
 
+function schemaConstraints(schema: OpenApiSchema | undefined): string {
+  if (schema === undefined || schema.$ref !== undefined) return '';
+  const parts: string[] = [];
+  const add = (label: string, value: unknown): void => {
+    if (value !== undefined) parts.push(`${label}: ${code(String(value))}`);
+  };
+  add('format', schema.format);
+  add('pattern', schema.pattern);
+  add(
+    'default',
+    schema.default === undefined ? undefined : JSON.stringify(schema.default),
+  );
+  add('minLength', schema.minLength);
+  add('maxLength', schema.maxLength);
+  add('minimum', schema.minimum);
+  add('maximum', schema.maximum);
+  add('minItems', schema.minItems);
+  add('maxItems', schema.maxItems);
+  return parts.join(', ');
+}
+
 function renderSchemaType(
   schema: OpenApiSchema | undefined,
   components: Readonly<Record<string, OpenApiSchema>> | undefined,
@@ -120,7 +141,18 @@ function schemaTypeLine(
 ): string {
   if (schema === undefined) return 'No schema is declared.';
   if (schema.$ref !== undefined) return `Schema: ${code(refName(schema.$ref))}.`;
-  return `Type: ${code(renderSchemaType(schema, components))}.`;
+  const constraints = schemaConstraints(schema);
+  const suffix = constraints.length > 0 ? ` Constraints: ${constraints}.` : '';
+  return `Type: ${code(renderSchemaType(schema, components))}.${suffix}`;
+}
+
+function renderExample(lines: string[], value: unknown): void {
+  lines.push('Example:');
+  lines.push('');
+  lines.push('```json');
+  lines.push(JSON.stringify(value, null, 2));
+  lines.push('```');
+  lines.push('');
 }
 
 function renderFieldTable(
@@ -131,12 +163,13 @@ function renderFieldTable(
   const properties = schema.properties;
   if (properties === undefined || Object.keys(properties).length === 0) return false;
   const required = new Set(schema.required ?? []);
-  lines.push('| Field | Type | Required | Description |');
-  lines.push('| --- | --- | --- | --- |');
+  lines.push('| Field | Type | Required | Constraints | Description |');
+  lines.push('| --- | --- | --- | --- | --- |');
   for (const [name, property] of Object.entries(properties)) {
     lines.push(
       `| ${code(name)} | ${code(cell(renderSchemaType(property, components)))} | ` +
-        `${required.has(name) ? 'yes' : 'no'} | ${cell(property.description ?? '')} |`,
+        `${required.has(name) ? 'yes' : 'no'} | ${cell(schemaConstraints(property))} | ` +
+        `${cell(property.description ?? '')} |`,
     );
   }
   return true;
@@ -167,13 +200,14 @@ function renderParameters(
   if (parameters.length === 0) return;
   lines.push('#### Parameters');
   lines.push('');
-  lines.push('| Name | In | Required | Type | Description |');
-  lines.push('| --- | --- | --- | --- | --- |');
+  lines.push('| Name | In | Required | Type | Constraints | Description |');
+  lines.push('| --- | --- | --- | --- | --- | --- |');
   for (const parameter of parameters) {
     const required = parameter.required ?? parameter.in === 'path';
     lines.push(
       `| ${code(parameter.name)} | ${cell(parameter.in)} | ${required ? 'yes' : 'no'} | ` +
-        `${code(cell(renderSchemaType(parameter.schema, components)))} | ${cell(parameter.description ?? '')} |`,
+        `${code(cell(renderSchemaType(parameter.schema, components)))} | ` +
+        `${cell(schemaConstraints(parameter.schema))} | ${cell(parameter.description ?? '')} |`,
     );
   }
   lines.push('');
@@ -193,6 +227,9 @@ function renderMediaTypes(
     lines.push('');
     renderSchemaDetails(lines, media.schema, components);
     lines.push('');
+    if (media.example !== undefined && media.schema?.$ref === undefined) {
+      renderExample(lines, media.example);
+    }
   }
 }
 
@@ -322,6 +359,9 @@ function renderSchemas(lines: string[], document: OpenApiDocument): void {
     } else {
       lines.push(schemaTypeLine(schema, components));
       lines.push('');
+    }
+    if (schema.example !== undefined) {
+      renderExample(lines, schema.example);
     }
   }
 }
