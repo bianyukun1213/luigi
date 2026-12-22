@@ -801,6 +801,47 @@
             "type": "string"
           }
         }
+      },
+      "SyndicationMapping": {
+        "title": "SyndicationMapping",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "siloCopyUrl",
+          "ownSiteUrl",
+          "manual",
+          "discovered",
+          "active",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "siloCopyUrl": {
+            "type": "string"
+          },
+          "ownSiteUrl": {
+            "type": "string"
+          },
+          "manual": {
+            "type": "boolean"
+          },
+          "discovered": {
+            "type": "boolean"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
       }
     }
   },
@@ -1959,6 +2000,215 @@
           },
           "404": {
             "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/syndication-mappings": {
+      "get": {
+        "operationId": "listSyndicationMappings",
+        "summary": "List syndication mappings",
+        "tags": [
+          "Syndication mappings"
+        ],
+        "description": "Returns stored syndication mappings in repository order with the count of active mappings and the nullable time of the last discovery run.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "activeCount",
+                    "lastDiscoveryAt"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SyndicationMapping"
+                      }
+                    },
+                    "activeCount": {
+                      "type": "integer"
+                    },
+                    "lastDiscoveryAt": {
+                      "type": "string",
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/syndication-mappings/imports": {
+      "post": {
+        "operationId": "importSyndicationMappings",
+        "summary": "Import syndication mappings",
+        "tags": [
+          "Syndication mappings"
+        ],
+        "description": "Imports a mapping document with an object carrying a mappings array or a bare array of closed URL-pair entries. The domain parser owns absolute http(s) URL validation, trimming and entry-indexed errors; duplicate pairs collapse idempotently.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "required": [
+                      "mappings"
+                    ],
+                    "properties": {
+                      "mappings": {
+                        "type": "array",
+                        "items": {
+                          "additionalProperties": false,
+                          "type": "object",
+                          "required": [
+                            "siloCopyUrl",
+                            "ownSiteUrl"
+                          ],
+                          "properties": {
+                            "siloCopyUrl": {
+                              "type": "string"
+                            },
+                            "ownSiteUrl": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "siloCopyUrl",
+                        "ownSiteUrl"
+                      ],
+                      "properties": {
+                        "siloCopyUrl": {
+                          "type": "string"
+                        },
+                        "ownSiteUrl": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "imported",
+                    "items"
+                  ],
+                  "properties": {
+                    "imported": {
+                      "type": "integer"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SyndicationMapping"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload Too Large",
             "content": {
               "application/json": {
                 "schema": {

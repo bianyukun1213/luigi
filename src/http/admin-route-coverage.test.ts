@@ -36,8 +36,6 @@ const UNCONTRACTED_OPERATIONS = new Set<string>([
   'GET /api/examined-interactions',
   'POST /api/targets/:targetId/resends',
   'DELETE /api/source-pages/:pageId',
-  'GET /api/syndication-mappings',
-  'POST /api/syndication-mappings/imports',
   `POST ${HISTORY_IMPORT_PATH}`,
   `GET ${HISTORY_IMPORT_PATH}/:importId`,
   `POST ${HISTORY_IMPORT_PATH}/:importId/commits`,
@@ -62,6 +60,8 @@ const CONTRACTED_OPERATIONS = [
   'GET /api/blocklist-entries',
   'POST /api/blocklist-entries',
   'DELETE /api/blocklist-entries/:extensionId/:channelKey/:authorIdentity',
+  'GET /api/syndication-mappings',
+  'POST /api/syndication-mappings/imports',
 ] as const;
 
 interface CollectedRoute {
@@ -103,6 +103,18 @@ function isClosedObjectSchema(schema: unknown): boolean {
   return isRecord(schema) && schema['additionalProperties'] === false;
 }
 
+function isClosedBodySchema(schema: unknown): boolean {
+  if (!isRecord(schema)) return false;
+  if (schema['additionalProperties'] === false) return true;
+  if (schema['type'] === 'array') return isClosedBodySchema(schema['items']);
+  const variants = schema['anyOf'] ?? schema['oneOf'];
+  return (
+    Array.isArray(variants) &&
+    variants.length > 0 &&
+    variants.every((variant) => isClosedBodySchema(variant))
+  );
+}
+
 function assertContracted(route: CollectedRoute): void {
   const label = `${route.method} ${route.path}`;
   assert.ok(isRecord(route.schema), `${label} declares a route schema`);
@@ -133,7 +145,7 @@ function assertContracted(route: CollectedRoute): void {
   if (['POST', 'PUT', 'PATCH'].includes(route.method)) {
     const body = schema['body'];
     assert.ok(isRecord(body), `${label} declares a body schema`);
-    assert.equal(body['additionalProperties'], false, `${label} body is closed`);
+    assert.ok(isClosedBodySchema(body), `${label} body is closed`);
   }
 
   const responses = schema['response'];

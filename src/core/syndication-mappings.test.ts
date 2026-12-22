@@ -51,7 +51,9 @@ test('a malformed entry is reported with its position and the field to fix', () 
     [{ mappings: [{ siloCopyUrl: COPY }] }, /mapping 1[\s\S]*ownSiteUrl/],
     [{ mappings: [{ ownSiteUrl: OWN_POST }] }, /mapping 1[\s\S]*siloCopyUrl/],
     [{ mappings: [{ siloCopyUrl: '', ownSiteUrl: OWN_POST }] }, /mapping 1[\s\S]*siloCopyUrl/],
+    [{ mappings: [{ siloCopyUrl: ' \t ', ownSiteUrl: OWN_POST }] }, /mapping 1[\s\S]*siloCopyUrl/],
     [{ mappings: [{ siloCopyUrl: 'not a url', ownSiteUrl: OWN_POST }] }, /mapping 1[\s\S]*siloCopyUrl/],
+    [{ mappings: [{ siloCopyUrl: COPY, ownSiteUrl: '/posts/1' }] }, /mapping 1[\s\S]*ownSiteUrl/],
     [
       { mappings: [{ siloCopyUrl: 'ftp://social.example/x', ownSiteUrl: OWN_POST }] },
       /mapping 1[\s\S]*siloCopyUrl/,
@@ -75,32 +77,81 @@ test('a malformed entry is reported with its position and the field to fix', () 
   }
 });
 
-test('a mapping import rejects the retired mapping key with an error naming siloCopyUrl', () => {
-  const cases: readonly unknown[] = [
-    { mappings: [{ [RETIRED_LINK_FIELD]: COPY, ownSiteUrl: OWN_POST }] },
-    [{ [RETIRED_LINK_FIELD]: COPY, ownSiteUrl: OWN_POST }],
+test('a mapping import rejects unknown entry fields, including the retired key, with the entry position', () => {
+  const cases: readonly { readonly input: unknown; readonly field: string; readonly index?: number }[] = [
     {
-      mappings: [
-        {
-          siloCopyUrl: COPY,
-          [RETIRED_LINK_FIELD]: 'https://social.example/@alice/retired-copy',
-          ownSiteUrl: OWN_POST,
-        },
-      ],
+      input: { mappings: [{ [RETIRED_LINK_FIELD]: COPY, ownSiteUrl: OWN_POST }] },
+      field: RETIRED_LINK_FIELD,
     },
+    {
+      input: [{ [RETIRED_LINK_FIELD]: COPY, ownSiteUrl: OWN_POST }],
+      field: RETIRED_LINK_FIELD,
+    },
+    {
+      input: {
+        mappings: [
+          {
+            siloCopyUrl: COPY,
+            [RETIRED_LINK_FIELD]: 'https://social.example/@alice/retired-copy',
+            ownSiteUrl: OWN_POST,
+          },
+        ],
+      },
+      field: RETIRED_LINK_FIELD,
+    },
+    {
+      input: { mappings: [{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST, note: 'extra' }] },
+      field: 'note',
+    },
+    {
+      input: [
+        { siloCopyUrl: COPY, ownSiteUrl: OWN_POST },
+        { siloCopyUrl: COPY, ownSiteUrl: OWN_POST, [RETIRED_LINK_FIELD]: COPY },
+      ],
+      field: RETIRED_LINK_FIELD,
+      index: 2,
+    },
+  ];
+  for (const { input, field, index = 1 } of cases) {
+    assert.throws(
+      () => parseMappingImportDocument(input),
+      (error: unknown) =>
+        error instanceof MappingImportError &&
+        error.index === index &&
+        error.field === field &&
+        error.message.includes(`mapping ${index}`) &&
+        /unknown field/i.test(error.message) &&
+        error.message.includes(field) &&
+        !error.message.includes('a retired mapping field is not accepted'),
+    );
+  }
+});
+
+test('a mapping import rejects any top-level field other than mappings', () => {
+  const cases: readonly Record<string, unknown>[] = [
+    { mappings: [], comment: 'extra' },
+    { mappings: [{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }], [RETIRED_LINK_FIELD]: COPY },
+    { comment: 'extra' },
+    { mappings: [], note: 'extra', other: true },
   ];
   for (const input of cases) {
     assert.throws(
       () => parseMappingImportDocument(input),
       (error: unknown) =>
         error instanceof MappingImportError &&
-        /mapping 1/.test(error.message) &&
-        error.message.includes('siloCopyUrl') &&
-        error.message.includes('a retired mapping field is not accepted') &&
-        !error.message.includes(RETIRED_LINK_FIELD) &&
-        error.field === 'siloCopyUrl',
+        error.field !== undefined &&
+        Object.hasOwn(input, error.field) &&
+        error.field !== 'mappings' &&
+        /unknown field/i.test(error.message) &&
+        error.message.includes(error.field) &&
+        /mappings/.test(error.message),
     );
   }
+});
+
+test('a mapping import accepts an empty object document and an empty bare array', () => {
+  assert.deepEqual(parseMappingImportDocument({ mappings: [] }), []);
+  assert.deepEqual(parseMappingImportDocument([]), []);
 });
 
 test('a mapping whose own-site URL is outside the configured own sites is still a structurally valid import', () => {

@@ -100,6 +100,8 @@ test('the OpenAPI document declares the admin-root-relative Tasks contract, shar
     '/api/silo-accounts',
     '/api/silo-accounts/{accountId}',
     '/api/silo-accounts/{accountId}/credential',
+    '/api/syndication-mappings',
+    '/api/syndication-mappings/imports',
     '/api/tasks',
     '/api/tasks/{taskId}',
     '/api/tasks/{taskId}/runs',
@@ -1042,6 +1044,138 @@ test('the OpenAPI document declares the Blocklist entry schema, statuses, Locati
   }
 });
 
+test('the OpenAPI document declares the Syndication mapping schema, statuses and both import body forms', async () => {
+  const { document, referenceMarkdown } = await generateAdminOpenApiArtifacts();
+  const paths = document.paths ?? {};
+  const schemas = document.components?.schemas ?? {};
+
+  const mapping = schemaAt(schemas['SyndicationMapping']);
+  assert.equal(mapping.additionalProperties, false);
+  const mappingFields = [
+    'active',
+    'createdAt',
+    'discovered',
+    'id',
+    'manual',
+    'ownSiteUrl',
+    'siloCopyUrl',
+    'updatedAt',
+  ];
+  assert.deepEqual(Object.keys(mapping.properties ?? {}).sort(), mappingFields);
+  assert.deepEqual([...(mapping.required ?? [])].sort(), mappingFields);
+  for (const field of ['id', 'siloCopyUrl', 'ownSiteUrl', 'createdAt', 'updatedAt']) {
+    assert.equal(schemaAt(mapping.properties?.[field]).type, 'string', `${field} is a string`);
+  }
+  for (const field of ['manual', 'discovered', 'active']) {
+    assert.equal(schemaAt(mapping.properties?.[field]).type, 'boolean', `${field} is a boolean`);
+  }
+
+  type Operation = {
+    parameters?: Array<{ name: string; in: string; required?: boolean; schema: unknown }>;
+    requestBody?: { required?: boolean; content?: Record<string, { schema: unknown }> };
+    responses?: Record<string, { content?: Record<string, { schema: unknown }> }>;
+  };
+  const operationAt = (path: string, method: string): Operation => {
+    const item = paths[path] as Record<string, unknown> | undefined;
+    const operation = item?.[method];
+    assert.ok(typeof operation === 'object' && operation !== null, `${method} ${path} exists`);
+    return operation as Operation;
+  };
+  const responseSchema = (operation: Operation, status: string): unknown =>
+    operation.responses?.[status]?.content?.['application/json']?.schema;
+  const assertErrorEnvelope = (operation: Operation, status: string): void => {
+    assert.deepEqual(responseSchema(operation, status), {
+      $ref: '#/components/schemas/ErrorEnvelope',
+    });
+  };
+  const mappingRef = { $ref: '#/components/schemas/SyndicationMapping' };
+  const entrySchema = {
+    additionalProperties: false,
+    type: 'object',
+    required: ['siloCopyUrl', 'ownSiteUrl'],
+    properties: {
+      siloCopyUrl: { type: 'string' },
+      ownSiteUrl: { type: 'string' },
+    },
+  };
+
+  const list = operationAt('/api/syndication-mappings', 'get');
+  assert.equal(list.parameters, undefined, 'the list operation accepts no query keys');
+  assert.deepEqual(Object.keys(list.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(list, '200'), {
+    additionalProperties: false,
+    type: 'object',
+    required: ['items', 'activeCount', 'lastDiscoveryAt'],
+    properties: {
+      items: { type: 'array', items: mappingRef },
+      activeCount: { type: 'integer' },
+      lastDiscoveryAt: { type: 'string', nullable: true },
+    },
+  });
+  for (const status of ['400', '401', 'default']) assertErrorEnvelope(list, status);
+
+  const imports = operationAt('/api/syndication-mappings/imports', 'post');
+  assert.equal(imports.parameters, undefined, 'the import operation accepts no query keys');
+  assert.deepEqual(Object.keys(imports.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    '413',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(imports, '200'), {
+    additionalProperties: false,
+    type: 'object',
+    required: ['imported', 'items'],
+    properties: {
+      imported: { type: 'integer' },
+      items: { type: 'array', items: mappingRef },
+    },
+  });
+  for (const status of ['400', '401', '413', 'default']) {
+    assertErrorEnvelope(imports, status);
+  }
+
+  assert.equal(imports.requestBody?.required, true);
+  const importBody = schemaAt(imports.requestBody?.content?.['application/json']?.schema);
+  assert.equal(importBody.type, undefined, 'the import body is a union without a single type');
+  assert.equal(importBody.additionalProperties, undefined);
+  const variants = importBody.anyOf ?? importBody.oneOf ?? [];
+  assert.equal(variants.length, 2, 'the object-with-mappings and bare-array forms are declared');
+  const objectVariant = schemaAt(
+    variants.find((variant) => (variant as OpenApiSchema).type === 'object'),
+  );
+  assert.equal(objectVariant.additionalProperties, false);
+  assert.deepEqual(objectVariant.required, ['mappings']);
+  assert.deepEqual(Object.keys(objectVariant.properties ?? {}), ['mappings']);
+  const objectMappings = schemaAt(objectVariant.properties?.['mappings']);
+  assert.equal(objectMappings.type, 'array');
+  assert.deepEqual(objectMappings.items, entrySchema);
+  const arrayVariant = schemaAt(
+    variants.find((variant) => (variant as OpenApiSchema).type === 'array'),
+  );
+  assert.equal(arrayVariant.type, 'array');
+  assert.deepEqual(arrayVariant.items, entrySchema);
+
+  for (const text of [
+    'GET /api/syndication-mappings',
+    'POST /api/syndication-mappings/imports',
+    'SyndicationMapping',
+    'lastDiscoveryAt',
+    'activeCount',
+    'siloCopyUrl',
+    'ownSiteUrl',
+    '413',
+  ]) {
+    assert.ok(referenceMarkdown.includes(text), `the reference mentions ${text}`);
+  }
+});
+
 test('the generator stays admin-root-relative for a subdirectory deployment', async (t) => {
   const admin = stubAdminSurface({ adminRoot: '/luigi/admin' });
   const app = buildHttpApp({ pipeline: missingPages, admin, openapi: true });
@@ -1062,6 +1196,8 @@ test('the generator stays admin-root-relative for a subdirectory deployment', as
     '/api/silo-accounts',
     '/api/silo-accounts/{accountId}',
     '/api/silo-accounts/{accountId}/credential',
+    '/api/syndication-mappings',
+    '/api/syndication-mappings/imports',
     '/api/tasks',
     '/api/tasks/{taskId}',
     '/api/tasks/{taskId}/runs',

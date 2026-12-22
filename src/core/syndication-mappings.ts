@@ -1,5 +1,4 @@
 import { errorMessage } from './errors.ts';
-import { RETIRED_LINK_FIELD } from './retired-vocabulary.ts';
 
 /**
  * The hand-import grammar for syndication mappings.
@@ -9,6 +8,8 @@ import { RETIRED_LINK_FIELD } from './retired-vocabulary.ts';
  * absolute http(s) URLs; whether the own-site URL is actually one of the
  * configured own sites is decided by target computation, where configuration
  * is available and where a mapping to anywhere else is dropped.
+ * The top-level object accepts only `mappings` and each entry accepts only
+ * `siloCopyUrl` and `ownSiteUrl`; any other field throws a MappingImportError.
  *
  * Validation is total before anything is written: the first bad entry throws,
  * so a malformed import cannot land half a batch.
@@ -43,6 +44,7 @@ export function parseMappingImportDocument(value: unknown): MappingPair[] {
   if (Array.isArray(value)) {
     entries = value;
   } else if (isRecord(value)) {
+    rejectUnknownFields(value, ['mappings'], undefined);
     entries = value['mappings'];
   } else {
     entries = undefined;
@@ -63,12 +65,7 @@ export function parseMappingImportDocument(value: unknown): MappingPair[] {
         { index },
       );
     }
-    if (Object.hasOwn(entry, RETIRED_LINK_FIELD)) {
-      throw new MappingImportError(
-        `mapping ${index}: a retired mapping field is not accepted; use siloCopyUrl`,
-        { index, field: 'siloCopyUrl' },
-      );
-    }
+    rejectUnknownFields(entry, ['siloCopyUrl', 'ownSiteUrl'], index);
     return {
       siloCopyUrl: mappingUrl(entry['siloCopyUrl'], 'siloCopyUrl', index),
       ownSiteUrl: mappingUrl(entry['ownSiteUrl'], 'ownSiteUrl', index),
@@ -121,6 +118,23 @@ function mappingUrl(value: unknown, field: string, index: number): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function rejectUnknownFields(
+  record: Record<string, unknown>,
+  accepted: readonly string[],
+  index: number | undefined,
+): void {
+  for (const key of Object.keys(record)) {
+    if (accepted.includes(key)) continue;
+    const prefix = index === undefined ? 'the mapping import' : `mapping ${index}`;
+    const acceptedText =
+      accepted.length === 1 ? `only ${accepted[0]}` : accepted.join(' and ');
+    throw new MappingImportError(
+      `${prefix}: unknown field ${JSON.stringify(key)} is not accepted; expected ${acceptedText}`,
+      index === undefined ? { field: key } : { index, field: key },
+    );
+  }
 }
 
 function stripBom(text: string): string {

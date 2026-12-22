@@ -415,13 +415,15 @@ test('the syndication mappings collection and import use the accepted shapes and
   const failure = (await legacy.json()) as {
     statusCode: number;
     error: string;
+    code: string;
     message: string;
+    validation: unknown[];
   };
   assert.equal(failure.statusCode, 400);
   assert.equal(failure.error, 'Bad Request');
-  assert.match(failure.message, /mapping 1/);
-  assert.ok(failure.message.includes('a retired mapping field is not accepted; use siloCopyUrl'));
-  assert.equal(failure.message.includes(RETIRED_LINK_FIELD), false);
+  assert.equal(failure.code, 'FST_ERR_VALIDATION');
+  assert.equal(typeof failure.message, 'string');
+  assert.ok(Array.isArray(failure.validation) && failure.validation.length > 0);
   assert.equal((await service.repository.listSyndicationMappings()).length, 2);
   assert.deepEqual(
     (await service.repository.listSyndicationMappings()).map((mapping) => mapping.siloCopyUrl).sort(),
@@ -519,10 +521,8 @@ test('mapping import follows the JSON media-type boundary and leaves stored mapp
         {
           siloCopyUrl: COPY,
           ownSiteUrl: OWN_POST,
-          note: 'extra fields are accepted and ignored',
         },
       ],
-      comment: 'extra top-level fields are ignored too',
     }),
   });
   assert.equal(seeded.status, 200);
@@ -543,6 +543,7 @@ test('mapping import follows the JSON media-type boundary and leaves stored mapp
     readonly payload?: string;
     readonly status: number;
     readonly code?: string;
+    readonly standardValidation?: boolean;
     readonly message: RegExp;
   }[] = [
     {
@@ -574,14 +575,69 @@ test('mapping import follows the JSON media-type boundary and leaves stored mapp
       headers: json,
       payload: JSON.stringify({ mappings: 'not an array' }),
       status: 400,
-      message: /must be an array/,
+      code: 'FST_ERR_VALIDATION',
+      standardValidation: true,
+      message: /must be array|match a schema/i,
     },
     {
       label: 'a non-object mapping entry',
       headers: json,
       payload: JSON.stringify([{ siloCopyUrl: OTHER_COPY, ownSiteUrl: OWN_POST }, 42]),
       status: 400,
-      message: /mapping 2 must be an object/,
+      code: 'FST_ERR_VALIDATION',
+      standardValidation: true,
+      message: /must be object|match a schema/i,
+    },
+    {
+      label: 'an unknown top-level mapping document field',
+      headers: json,
+      payload: JSON.stringify({
+        mappings: [{ siloCopyUrl: OTHER_COPY, ownSiteUrl: OWN_POST }],
+        comment: 'extra top-level fields are rejected',
+      }),
+      status: 400,
+      code: 'FST_ERR_VALIDATION',
+      standardValidation: true,
+      message: /additional|match a schema/i,
+    },
+    {
+      label: 'an unknown mapping entry field',
+      headers: json,
+      payload: JSON.stringify({
+        mappings: [
+          {
+            siloCopyUrl: OTHER_COPY,
+            ownSiteUrl: OWN_POST,
+            note: 'extra entry fields are rejected',
+          },
+        ],
+      }),
+      status: 400,
+      code: 'FST_ERR_VALIDATION',
+      standardValidation: true,
+      message: /additional|match a schema/i,
+    },
+    {
+      label: 'the retired mapping entry field',
+      headers: json,
+      payload: JSON.stringify([
+        { siloCopyUrl: OTHER_COPY, ownSiteUrl: OWN_POST, [RETIRED_LINK_FIELD]: COPY },
+      ]),
+      status: 400,
+      code: 'FST_ERR_VALIDATION',
+      standardValidation: true,
+      message: /additional|required|match a schema/i,
+    },
+    {
+      label: 'a wrongly typed mapping URL',
+      headers: json,
+      payload: JSON.stringify({
+        mappings: [{ siloCopyUrl: 42, ownSiteUrl: OTHER_OWN_POST }],
+      }),
+      status: 400,
+      code: 'FST_ERR_VALIDATION',
+      standardValidation: true,
+      message: /string|match a schema/i,
     },
   ];
 
@@ -597,6 +653,7 @@ test('mapping import follows the JSON media-type boundary and leaves stored mapp
       code?: string;
       error: string;
       message: string;
+      validation?: unknown[];
     };
     assert.equal(body.statusCode, rejected.status, `${rejected.label}: standard statusCode`);
     assert.equal(body.error, rejected.status === 415 ? 'Unsupported Media Type' : 'Bad Request');
@@ -604,6 +661,12 @@ test('mapping import follows the JSON media-type boundary and leaves stored mapp
     assert.match(body.message, rejected.message, `${rejected.label}: message`);
     if (rejected.code !== undefined) {
       assert.equal(body.code, rejected.code, `${rejected.label}: framework code`);
+    }
+    if (rejected.standardValidation === true) {
+      assert.ok(
+        Array.isArray(body.validation) && body.validation.length > 0,
+        `${rejected.label}: standard validation details`,
+      );
     }
     assert.deepEqual(
       JSON.parse(JSON.stringify(await service.repository.listSyndicationMappings())) as unknown,
@@ -645,6 +708,134 @@ test('mapping import follows the JSON media-type boundary and leaves stored mapp
   assert.equal(listedBody.activeCount, 1);
   assert.equal(listedBody.items[0]?.['id'], seededBody.items[0]?.['id']);
   assert.equal(listedBody.items[0]?.['siloCopyUrl'], COPY);
+});
+
+test('CLI and HTTP mapping imports accept the same documents and reject the same unknown or retired fields without writing', async (t) => {
+  const { service, clientConfigPath, directory } = await startConfigured(t);
+  const base = `http://127.0.0.1:${service.address.port}`;
+  const route = `${base}/admin/api/syndication-mappings/imports`;
+  const json = {
+    authorization: `Bearer ${ADMIN_TOKEN}`,
+    'content-type': 'application/json',
+  };
+  const validDocuments: readonly unknown[] = [
+    {
+      mappings: [{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }],
+    },
+    [{ siloCopyUrl: OTHER_COPY, ownSiteUrl: OTHER_OWN_POST }],
+  ];
+
+  for (const [index, document] of validDocuments.entries()) {
+    const file = join(directory, `valid-${index}.json`);
+    writeFileSync(file, JSON.stringify(document), 'utf8');
+    const cliResult = await cli(
+      ['mappings', 'import', file, '--config', clientConfigPath],
+      { cwd: directory },
+    );
+    assert.equal(cliResult.code, 0, cliResult.stderr);
+    assert.equal(cliResult.stdout, 'imported 1 syndication mapping\n');
+
+    const response = await fetch(route, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify(document),
+    });
+    assert.equal(response.status, 200, `HTTP accepts valid document ${index}`);
+    const body = (await response.json()) as {
+      imported: number;
+      items: Array<Record<string, unknown>>;
+    };
+    assert.equal(body.imported, 1);
+    assert.equal(body.items.length, 1);
+    assert.equal(body.items[0]?.['manual'], true);
+    assert.equal(body.items[0]?.['discovered'], false);
+  }
+  const afterValid = await service.repository.listSyndicationMappings();
+  assert.equal(afterValid.length, 2);
+  const beforeRejected = JSON.stringify(afterValid);
+
+  const rejectedDocuments: readonly {
+    readonly label: string;
+    readonly document: unknown;
+    readonly cliPattern: RegExp;
+  }[] = [
+    {
+      label: 'an unknown entry field',
+      document: {
+        mappings: [
+          {
+            siloCopyUrl: 'https://fake.example/@alice/copy-3',
+            ownSiteUrl: OWN_POST,
+            note: 'extra',
+          },
+        ],
+      },
+      cliPattern: /mapping 1[\s\S]*unknown field[\s\S]*note/,
+    },
+    {
+      label: 'a retired entry field',
+      document: [
+        {
+          siloCopyUrl: 'https://fake.example/@alice/copy-3',
+          ownSiteUrl: OWN_POST,
+          [RETIRED_LINK_FIELD]: 'https://fake.example/@alice/old',
+        },
+      ],
+      cliPattern: /mapping 1[\s\S]*unknown field[\s\S]*siloUrl/,
+    },
+    {
+      label: 'an unknown top-level field',
+      document: {
+        mappings: [{ siloCopyUrl: 'https://fake.example/@alice/copy-3', ownSiteUrl: OWN_POST }],
+        comment: 'extra',
+      },
+      cliPattern: /unknown field[\s\S]*comment/,
+    },
+    {
+      label: 'a retired top-level field',
+      document: {
+        mappings: [{ siloCopyUrl: 'https://fake.example/@alice/copy-3', ownSiteUrl: OWN_POST }],
+        [RETIRED_LINK_FIELD]: 'https://fake.example/@alice/old',
+      },
+      cliPattern: /unknown field[\s\S]*siloUrl/,
+    },
+  ];
+
+  for (const [index, rejected] of rejectedDocuments.entries()) {
+    const file = join(directory, `rejected-${index}.json`);
+    writeFileSync(file, JSON.stringify(rejected.document), 'utf8');
+    const cliResult = await cli(
+      ['mappings', 'import', file, '--config', clientConfigPath],
+      { cwd: directory },
+    );
+    assert.equal(cliResult.code, 1, `${rejected.label}: CLI rejects the document`);
+    assert.equal(cliResult.stdout, '');
+    assert.match(cliResult.stderr, rejected.cliPattern, `${rejected.label}: CLI error`);
+
+    const response = await fetch(route, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify(rejected.document),
+    });
+    assert.equal(response.status, 400, `${rejected.label}: HTTP rejects the document`);
+    const body = (await response.json()) as {
+      statusCode: number;
+      error: string;
+      code?: string;
+      message: string;
+      validation?: unknown[];
+    };
+    assert.equal(body.statusCode, 400);
+    assert.equal(body.error, 'Bad Request');
+    assert.equal(body.code, 'FST_ERR_VALIDATION');
+    assert.equal(typeof body.message, 'string');
+    assert.ok(Array.isArray(body.validation) && body.validation.length > 0);
+    assert.equal(
+      JSON.stringify(await service.repository.listSyndicationMappings()),
+      beforeRejected,
+      `${rejected.label}: both sides rejected before any mapping was written`,
+    );
+  }
 });
 
 test('mappings list prints the exact accepted summary and per-row format, including never and the empty state', async (t) => {
