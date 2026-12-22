@@ -113,6 +113,19 @@ Every operation accepts one of these credentials:
 | `createdAt` | `string` | yes |  |
 | `connected` | `boolean` | yes |  |
 
+### `SyndicationMapping`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes |  |
+| `siloCopyUrl` | `string` | yes |  |
+| `ownSiteUrl` | `string` | yes |  |
+| `manual` | `boolean` | yes |  |
+| `discovered` | `boolean` | yes |  |
+| `active` | `boolean` | yes |  |
+| `createdAt` | `string` | yes |  |
+| `updatedAt` | `string` | yes |  |
+
 ### `Task`
 
 | Field | Type | Required | Description |
@@ -831,6 +844,95 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 ##### `404` Not Found
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `GET /api/syndication-mappings`
+
+**List syndication mappings**
+
+Returns stored syndication mappings in repository order with the count of active mappings and the nullable time of the last discovery run.
+
+Operation ID: `listSyndicationMappings` · Tags: `Syndication mappings`
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | `Array<SyndicationMapping>` | yes |  |
+| `activeCount` | `integer` | yes |  |
+| `lastDiscoveryAt` | `string \| null` | yes |  |
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `POST /api/syndication-mappings/imports`
+
+**Import syndication mappings**
+
+Imports a mapping document with an object carrying a mappings array or a bare array of closed URL-pair entries. The domain parser owns absolute http(s) URL validation, trimming and entry-indexed errors; duplicate pairs collapse idempotently.
+
+Operation ID: `importSyndicationMappings` · Tags: `Syndication mappings`
+
+#### Request body
+
+Required.
+
+`application/json`
+
+Type: `{ mappings: Array<{ siloCopyUrl: string; ownSiteUrl: string }> } | Array<{ siloCopyUrl: string; ownSiteUrl: string }>`.
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `imported` | `integer` | yes |  |
+| `items` | `Array<SyndicationMapping>` | yes |  |
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `413` Payload Too Large
 
 `application/json`
 

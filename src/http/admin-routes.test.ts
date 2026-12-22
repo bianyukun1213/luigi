@@ -220,19 +220,23 @@ function adminStub(
     },
     async importSyndicationMappings(document: unknown): Promise<SyndicationMappingRecord[]> {
       importCalls.push(document);
+      const entries = Array.isArray(document)
+        ? document
+        : (document as { mappings?: unknown } | undefined)?.mappings;
       if (
-        typeof document === 'object' &&
-        document !== null &&
-        !Array.isArray(document) &&
-        (document as { reject?: unknown }).reject === true
+        Array.isArray(entries) &&
+        entries.some(
+          (entry) =>
+            typeof entry === 'object' &&
+            entry !== null &&
+            (entry as { ownSiteUrl?: unknown }).ownSiteUrl ===
+              'mailto:alice@own.example',
+        )
       ) {
         throw new MappingImportError(
           'mapping 1: ownSiteUrl must be an absolute http(s) URL: "mailto:alice@own.example"',
         );
       }
-      const entries = Array.isArray(document)
-        ? document
-        : (document as { mappings?: unknown } | undefined)?.mappings;
       const pairs = Array.isArray(entries)
         ? (entries as Array<{ siloCopyUrl: string; ownSiteUrl: string }>)
         : [];
@@ -731,7 +735,14 @@ test('the mappings shell and syndication-mapping API run through protected Fasti
     method: 'POST',
     url: '/admin/api/syndication-mappings/imports',
     headers: { ...authorization, 'content-type': 'application/json' },
-    payload: JSON.stringify({ reject: true }),
+    payload: JSON.stringify({
+      mappings: [
+        {
+          siloCopyUrl: 'https://fake.example/@bob/2',
+          ownSiteUrl: 'mailto:alice@own.example',
+        },
+      ],
+    }),
   });
   assert.equal(rejected.statusCode, 400);
   assert.deepEqual(rejected.json(), {
