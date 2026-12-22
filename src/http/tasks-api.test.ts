@@ -2342,6 +2342,22 @@ test('POST /admin/api/tasks/:taskId/runs validates the optional force field and 
   }
   await expectNoTrigger('non-boolean force');
 
+  // The run body is a closed shape: an unknown field answers Fastify's
+  // standard validation 400 instead of being ignored.
+  for (const body of [
+    '{"force":false,"note":"ignored"}',
+    '{"force":true,"extra":true}',
+    '{"onlyUnknown":true}',
+  ]) {
+    const response = await runTaskWithBody(base, 'poll', body);
+    assert.equal(response.status, 400, `${body} has an unknown field`);
+    const parsed = await standardError(response);
+    assert.equal(parsed.statusCode, 400);
+    assert.equal(parsed.code, 'FST_ERR_VALIDATION');
+    assert.ok(Array.isArray(parsed.validation) && parsed.validation.length > 0);
+  }
+  await expectNoTrigger('unknown body field');
+
   // An explicitly JSON-typed empty body is a parser error, while a request
   // with no body and no content type remains an ordinary run (below).
   const emptyJson = await runTaskWithBody(base, 'poll', '');
@@ -2373,8 +2389,8 @@ test('POST /admin/api/tasks/:taskId/runs validates the optional force field and 
   }, 'the forced discovery pass to finish');
 
   // Every accepted body shape answers 202 with the current task state, and
-  // omitted, {} and false all remain ordinary while true is forced. Extra JSON
-  // fields are accepted and ignored.
+  // omitted, {} and false all remain ordinary while true is forced. The body
+  // is closed, so extra JSON fields are rejected above.
   const settled = async (): Promise<void> => {
     await waitFor(async () => {
       const task = await taskOf(base, 'poll');
@@ -2385,7 +2401,6 @@ test('POST /admin/api/tasks/:taskId/runs validates the optional force field and 
     { body: undefined, force: false },
     { body: '{}', force: false },
     { body: '{"force":false}', force: false },
-    { body: '{"force":false,"note":"ignored"}', force: false },
     { body: '{"force":true}', force: true },
   ];
   for (const variant of accepted) {

@@ -1,6 +1,5 @@
-import type { FastifyInstance } from 'fastify';
-
 import { MappingImportError } from '../../../core/syndication-mappings.ts';
+import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 import { AdminHttpError } from '../errors.ts';
 import { adminSyndicationMappingView } from '../mappings.ts';
 import type { AdminSyndicationMappingListView } from '../mappings.ts';
@@ -14,7 +13,7 @@ import type { AdminRouteContext } from './context.ts';
  * exposes the stored state and the pipeline's import.
  */
 export function registerMappingsRoutes(
-  plugin: FastifyInstance,
+  plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
   const { admin, adminRoot } = context;

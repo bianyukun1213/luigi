@@ -1,0 +1,19 @@
+import type { FastifyInstance } from 'fastify';
+
+import { ErrorEnvelopeSchema } from './common.ts';
+import { TaskResourceSchema } from './tasks.ts';
+
+/**
+ * Register the shared schema components that route schemas reference by
+ * `$ref`: the one error envelope and every resource reused by several routes.
+ * Later families add their reusable resource schemas here.
+ *
+ * Always reference a registered component through a `Type.Ref` reference in
+ * route schemas. Putting the component's schema object directly in a response
+ * map alongside `$ref` uses makes Fastify's serializer builder lose the shared
+ * schema id.
+ */
+export function registerAdminSchemaComponents(app: FastifyInstance): void {
+  app.addSchema(ErrorEnvelopeSchema);
+  app.addSchema(TaskResourceSchema);
+}

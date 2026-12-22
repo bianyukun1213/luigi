@@ -1,7 +1,6 @@
-import type { FastifyInstance } from 'fastify';
-
 import { HISTORY_IMPORT_COLLECTION } from '../../../extensions/history-import-names.ts';
 import { HISTORY_IMPORT_MAX_COMPRESSED_BYTES } from '../../../extensions/history-import-runtime.ts';
+import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 import { AdminHttpError } from '../errors.ts';
 import type { AdminRouteContext } from './context.ts';
 
@@ -14,7 +13,7 @@ const ZIP_MEDIA_TYPE = /^application\/zip(?:\s*;.*)?$/i;
  * raw body parser and its 64 MiB request limit.
  */
 export function registerHistoryImportRoutes(
-  plugin: FastifyInstance,
+  plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
   const { admin, adminRoot } = context;

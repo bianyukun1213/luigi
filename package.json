@@ -14,12 +14,16 @@
   "scripts": {
     "test": "node --test \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
+    "openapi": "node scripts/generate-openapi.ts",
     "serve": "node src/cli.ts serve",
     "demo": "node src/demo/local-demo.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1193.0",
     "@fastify/cookie": "^11.1.6",
+    "@fastify/swagger": "^9.10.0",
+    "@fastify/type-provider-typebox": "^5.2.0",
+    "@sinclair/typebox": "^0.34.52",
     "croner": "^11.2.0",
     "eta": "^4.6.1",
     "fast-xml-parser": "^5.12.1",

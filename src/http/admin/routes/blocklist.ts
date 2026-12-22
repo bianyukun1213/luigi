@@ -1,7 +1,8 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyReply } from 'fastify';
 
 import { BlocklistValidationError, formatChannelScope } from '../../../core/blocklist.ts';
 import type { BlocklistEntry } from '../../../core/blocklist.ts';
+import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 import { AdminHttpError } from '../errors.ts';
 import { renderBlocklistShell } from '../views/blocklist.ts';
 import type { AdminRouteContext } from './context.ts';
@@ -32,7 +33,7 @@ const addBlocklistBodySchema = {
 };
 
 export function registerBlocklistRoutes(
-  plugin: FastifyInstance,
+  plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
   const { admin, adminRoot } = context;

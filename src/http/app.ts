@@ -1,13 +1,18 @@
 import { STATUS_CODES } from 'node:http';
 
 import cookie from '@fastify/cookie';
+import swagger from '@fastify/swagger';
+import type { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import Fastify from 'fastify';
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyReply, FastifyRequest, RouteOptions } from 'fastify';
 
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import { normalizeBasePath } from '../core/opaque-id.ts';
 import type { RenderedSourcePage } from '../core/pipeline.ts';
+import type { LuigiFastifyInstance } from './fastify-instance.ts';
+import { adminOpenApiSwaggerOptions } from './admin/openapi-config.ts';
+import { registerAdminSchemaComponents } from './admin/schemas/index.ts';
 import { registerAdminRoutes } from './admin/plugin.ts';
 import type { AdminRouteSurface } from './admin/surface.ts';
 
@@ -33,11 +38,19 @@ export interface HttpAppOptions {
    * `<basePath>/i/<opaqueId>` and the internal `/i/<opaqueId>`.
    */
   readonly basePath?: string;
+  /**
+   * Register `@fastify/swagger` for static OpenAPI generation only. The
+   * running server leaves this unset, so it exposes no documentation route or
+   * Swagger UI and carries no generation plugin.
+   */
+  readonly openapi?: boolean;
+  /** Observe each route definition while the app is assembled (tests). */
+  readonly onRoute?: (route: RouteOptions) => void;
 }
 
 type SourcePageRequest = FastifyRequest<{ Params: { opaqueId: string } }>;
 
-export function buildHttpApp(options: HttpAppOptions): FastifyInstance {
+export function buildHttpApp(options: HttpAppOptions): LuigiFastifyInstance {
   const logger = options.logger ?? silentLogger;
   const basePath = normalizeBasePath(options.basePath);
   const admin = options.admin;
@@ -47,7 +60,7 @@ export function buildHttpApp(options: HttpAppOptions): FastifyInstance {
     logger: false,
     // JSON fields keep their declared types; strings, numbers and booleans
     // are never silently converted into one another.
-    ajv: { customOptions: { coerceTypes: false } },
+    ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
     // close() drops existing connections instead of waiting for them.
     forceCloseConnections: true,
     frameworkErrors(error, request, rawReply) {
@@ -76,7 +89,18 @@ export function buildHttpApp(options: HttpAppOptions): FastifyInstance {
         message: error.message,
       });
     },
-  });
+  }).withTypeProvider<TypeBoxTypeProvider>();
+
+  if (options.onRoute !== undefined) {
+    app.addHook('onRoute', options.onRoute);
+  }
+
+  if (options.openapi === true) {
+    app.register(swagger, adminOpenApiSwaggerOptions(admin?.adminRoot ?? '/admin'));
+  }
+
+  // Shared schema components referenced by `$ref` from route response maps.
+  registerAdminSchemaComponents(app);
 
   // Listener lifecycle failures, including a failed bind, go to the existing
   // logger with the same message and error field as before.

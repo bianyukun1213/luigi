@@ -1147,7 +1147,7 @@ test('the task run resource enforces strict JSON force, removes the old form and
 
   for (const [payload, force] of [
     ['{}', false],
-    ['{"force":false,"extra":"ignored"}', false],
+    ['{"force":false}', false],
     ['{"force":true}', true],
   ] as const) {
     const before = calls.length;
@@ -1162,7 +1162,8 @@ test('the task run resource enforces strict JSON force, removes the old form and
     assert.deepEqual(calls.at(-1), { id: 'poll', options: { force } });
   }
 
-  // Non-boolean JSON force is rejected by Ajv before the surface is called.
+  // Non-boolean JSON force and unknown body fields are rejected by Ajv before
+  // the surface is called; the run body is a closed shape.
   const beforeRejected = calls.length;
   for (const payload of ['{"force":"true"}', '{"force":1}', '{"force":null}']) {
     const rejected = await post(
@@ -1175,6 +1176,21 @@ test('the task run resource enforces strict JSON force, removes the old form and
     assert.equal(body.code, 'FST_ERR_VALIDATION');
     assert.ok(Array.isArray(body.validation) && body.validation.length > 0);
     assert.match(body.message, /force/);
+  }
+  for (const payload of [
+    '{"force":false,"extra":"ignored"}',
+    '{"force":true,"note":"ignored"}',
+    '{"onlyUnknown":true}',
+  ]) {
+    const rejected = await post(
+      '/admin/api/tasks/poll/runs',
+      { 'content-type': 'application/json' },
+      payload,
+    );
+    assert.equal(rejected.statusCode, 400, `${payload} is rejected`);
+    const body = rejected.json() as { code: string; validation?: unknown[]; message: string };
+    assert.equal(body.code, 'FST_ERR_VALIDATION');
+    assert.ok(Array.isArray(body.validation) && body.validation.length > 0);
   }
   assert.equal(calls.length, beforeRejected, 'validation refuses the request before the trigger');
 

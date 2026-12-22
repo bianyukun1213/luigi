@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 
 import { registerAccountsRoutes } from './accounts.ts';
 import { registerAuthorsRoutes } from './authors.ts';
@@ -23,7 +23,7 @@ export { registerPublicAdminRoutes } from './oauth.ts';
  * `../plugin.ts`.
  */
 export function registerProtectedAdminRoutes(
-  plugin: FastifyInstance,
+  plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
   registerAccountsRoutes(plugin, context);

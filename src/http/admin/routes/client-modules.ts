@@ -1,8 +1,7 @@
 import { readFile } from 'node:fs/promises';
 
-import type { FastifyInstance } from 'fastify';
-
 import { adminClientModulePath } from '../client-modules.ts';
+import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 import type { AdminRouteContext } from './context.ts';
 
 /**
@@ -11,7 +10,7 @@ import type { AdminRouteContext } from './context.ts';
  * the same admin cookie or bearer credential as every other admin route.
  */
 export function registerClientModuleRoutes(
-  plugin: FastifyInstance,
+  plugin: LuigiFastifyInstance,
   _context: AdminRouteContext,
 ): void {
   plugin.get<{ Params: { '*': string } }>('/client/*', async (request, reply) => {

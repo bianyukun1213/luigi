@@ -1,6 +1,5 @@
-import type { FastifyInstance } from 'fastify';
-
 import { AdminHttpError } from '../errors.ts';
+import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 import {
   examinedInteractionResource,
   interactionDetailResource,
@@ -23,7 +22,7 @@ import type { AdminRouteContext } from './context.ts';
  * this module owns request validation and resource serialization.
  */
 export function registerInteractionsRoutes(
-  plugin: FastifyInstance,
+  plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
   const { admin, adminRoot } = context;

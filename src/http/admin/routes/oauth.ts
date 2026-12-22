@@ -1,5 +1,4 @@
-import type { FastifyInstance } from 'fastify';
-
+import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 import { renderOAuthResultPage } from '../views/oauth-result.ts';
 import type { AdminRouteContext } from './context.ts';
 import { firstRequestValue } from './request-values.ts';
@@ -11,7 +10,7 @@ import { firstRequestValue } from './request-values.ts';
  * keeps Luigi's credential check.
  */
 export function registerPublicAdminRoutes(
-  plugin: FastifyInstance,
+  plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
   const { admin } = context;
