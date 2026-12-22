@@ -15,9 +15,9 @@ import {
 /**
  * Ticket 73 route coverage: every protected `/api/*` operation on the
  * assembled application must declare its applicable request schemas and a
- * response schema for every contractual status. Operations of route families
- * not yet migrated are listed temporarily in `UNCONTRACTED_OPERATIONS`; each
- * family ticket removes its own entries, and ticket 81 removes the list.
+ * response schema for every contractual status. Ticket 80 contracts the last
+ * operation (the health probe) and empties `UNCONTRACTED_OPERATIONS`; ticket
+ * 81 removes the now-empty exemption mechanism.
  */
 
 const missingPages: SourcePageRenderer = {
@@ -29,15 +29,11 @@ const missingPages: SourcePageRenderer = {
 const ADMIN_ROOT = '/admin';
 const HISTORY_IMPORT_PATH = `/api/${HISTORY_IMPORT_COLLECTION}`;
 
-/**
- * Temporary exemption list for operations the first contract slice has not
- * migrated yet. Delete each entry when its route family declares schemas.
- */
-const UNCONTRACTED_OPERATIONS = new Set<string>([
-  'GET /api/health',
-]);
+/** The exemption list is empty: every protected operation has a contract. */
+const UNCONTRACTED_OPERATIONS = new Set<string>([]);
 
 const CONTRACTED_OPERATIONS = [
+  'GET /api/health',
   'GET /api/tasks',
   'GET /api/tasks/:taskId',
   'POST /api/tasks/:taskId/runs',
@@ -227,7 +223,7 @@ function assertContracted(route: CollectedRoute): void {
   }
 }
 
-test('every protected /api operation on the assembled app is contracted or temporarily exempt', async (t) => {
+test('every protected /api operation on the assembled app is contracted', async (t) => {
   const routes: RouteOptions[] = [];
   const app = buildHttpApp({
     pipeline: missingPages,
@@ -267,15 +263,16 @@ test('every protected /api operation on the assembled app is contracted or tempo
     assert.equal(
       UNCONTRACTED_OPERATIONS.has(contracted),
       false,
-      `${contracted} is exempt while it has a contract`,
+      `${contracted} has a contract and is not exempt`,
     );
   }
+  assert.equal(UNCONTRACTED_OPERATIONS.size, 0, 'no protected operation is exempt from its contract');
 
   for (const operation of operations) {
     if (UNCONTRACTED_OPERATIONS.has(operation)) continue;
     assert.ok(
       (CONTRACTED_OPERATIONS as readonly string[]).includes(operation),
-      `${operation} has a declared contract or a temporary exemption`,
+      `${operation} has a declared contract`,
     );
   }
   for (const exempt of UNCONTRACTED_OPERATIONS) {

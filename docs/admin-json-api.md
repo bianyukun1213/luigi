@@ -1,212 +1,120 @@
-# Admin JSON API design contract
+# Admin JSON API behavior rules
 
-This is the accepted resource contract for the administration surface, as
-implemented. The Admin pages authenticate with the administration cookie and
-run native browser ES modules that call these resources; the CLI sends the
-same requests with `Authorization: Bearer`. ADR-0035 records the architectural
-decision.
+The generated [Admin JSON API reference](reference/admin-json-api.md) is the single field-level lookup. It is produced from the Admin JSON API route schemas by `npm run openapi` and owns methods, paths, fields, types, optionality, status codes, error shape and request media types; do not edit it by hand. This document keeps only behavior rules that schemas cannot express and the validation ownership boundaries recorded in [ADR-0041](adr/0041-admin-json-api-contract-from-route-schemas.md).
 
-All paths are under the configured admin root, use the existing admin cookie
-or bearer authentication, and carry the existing error envelope
-`{"statusCode", "error", "message"}` (schema failures may add `code` and
-`validation`). Single resources are returned as resource objects; collections
-are `{"items": [...]}` plus the metadata listed below. Standard statuses are
-used, with `Location` on creations. Filtering uses query parameters; the first
-version has no pagination. Legacy RPC paths, HTML form actions and
-compatibility aliases are removed.
+Every rule below is a top-level bullet followed by a `Tests:` line. Each link text is the exact test title in the linked test file, and the link destination is relative to this document. A rule without a test link, a missing or duplicated test title, or a broken relative file link fails `src/http/admin-doc-links.test.ts` as part of `npm test`.
 
-## Resources
+```text
+- A behavior rule that a request or response schema cannot express.
+  Tests: [`exact test title`](../src/path/to/file.test.ts)
+```
 
-### Service and extensions
+## Contract and validation ownership
 
-- `GET /api/health` -> `{"status":"ok"}`.
-- `GET /api/extensions` -> `{"items": [Extension, ...]}`. Each extension has
-  `id`, `displayName` and its declared `credentialFlow`.
-- `GET /api/extensions/{extensionId}` -> `Extension`; an unknown id answers
-  `404`.
+- Route schemas own the request shape only: closed JSON objects reject unknown fields, JSON types are not coerced, required strings use the non-blank pattern, enums are exact, and query keys are allow-listed and single-valued. Unknown fields, unknown or repeated query keys, blank required strings and wrong JSON types answer Fastify's standard 400 error with `code` and `validation`; the request never reaches a handler, writes nothing and produces no error log.
+  Tests: [`Tasks request validation rejects wrong JSON types, unknown keys and blank strings before the handler`](../src/http/admin-contract.test.ts); [`account and flow request validation rejects closed shapes, wrong types, blank strings and unknown or repeated query parameters`](../src/http/admin-accounts-contract.test.ts); [`extension, own-site and author request validation rejects unknown query keys, repeated filters, blank identifiers and closed refresh bodies before any handler`](../src/http/admin-authors-contract.test.ts); [`blocklist request validation rejects closed shapes, wrong types, blank strings and unknown or repeated query keys before any handler`](../src/http/admin-blocklist-contract.test.ts); [`mapping request validation rejects closed shapes, wrong types, unknown keys and repeated query keys before any handler`](../src/http/admin-mappings-contract.test.ts); [`interaction request validation returns the standard 400 envelope before any handler and writes no error log`](../src/http/admin-interactions-contract.test.ts); [`history-import request validation returns the standard 400 envelope before any handler and writes no error log`](../src/http/admin-history-import-contract.test.ts)
+- Domain validation stays in the application: resource existence answers 404, state conflicts answer 409, an unsupported `force` answers 400, and account binding, registered-extension checks, blocklist scope and identity rules, ZIP content type and archive integrity, and the absolute `http(s)` URL grammar of mapping imports keep their domain statuses, public messages and shared error envelope.
+  Tests: [`Tasks trigger keeps its domain outcomes and accepts an absent body, an empty object and real boolean force`](../src/http/admin-contract.test.ts); [`well-shaped account and flow requests keep domain outcomes, messages and the explicit 502 mapping`](../src/http/admin-accounts-contract.test.ts); [`well-shaped blocklist requests keep domain validation outcomes, messages and raw input for the application`](../src/http/admin-blocklist-contract.test.ts); [`well-shaped mapping imports keep the domain URL rules, trimming and entry-indexed messages`](../src/http/admin-mappings-contract.test.ts); [`resend answers 200 with the updated target resource and keeps its domain 404 and 409 outcomes`](../src/http/admin-interactions-contract.test.ts); [`source-page tombstone answers 200 with the operator tombstone resource, is idempotent and answers 404 when no page exists`](../src/http/admin-interactions-contract.test.ts); [`history-import domain outcomes keep their status, message and error envelope while ZIP handling stays in its owners`](../src/http/admin-history-import-contract.test.ts); [`the running blocklist API rejects repeated query values, closed body fields and blank strings while keeping domain validation and encoded composite keys`](../src/http/blocklist-api.test.ts)
+- Input trimming stays in the application and schemas never rewrite shape-valid strings. The application trims the authors extension filter, blocklist author identities and mapping import URLs where the domain specifies it, while shape-valid account and flow strings pass through to the application unchanged.
+  Tests: [`the authors API lists current profiles, filters only by extensionId and survives all pages being tombstoned`](../src/http/authors-api.test.ts); [`the blocklist service adds a trimmed canonical identity, checks exact membership, and lists with a scope filter`](../src/core/blocklist.test.ts); [`a mapping import trims surrounding whitespace and keeps the URL text otherwise intact`](../src/core/syndication-mappings.test.ts); [`well-shaped account and flow requests keep domain outcomes, messages and the explicit 502 mapping`](../src/http/admin-accounts-contract.test.ts)
+- Response schemas own the wire shape: Fastify serializes every response through its declared schema, undeclared handler fields never reach the client, optional and nullable fields serialize explicitly, and a 204 response carries no body.
+  Tests: [`responses are serialized through declared schemas and undeclared handler fields stay off the wire`](../src/http/admin-contract.test.ts); [`account and flow responses serialize only declared fields, keep optional nulls and document Location on creations`](../src/http/admin-accounts-contract.test.ts); [`silo-account resources list, read, create with 201 and Location, reconnect with 200 and delete only the credential with 204`](../src/http/admin-accounts-oauth.test.ts)
+- All failures share the one generated `ErrorEnvelope` schema; request validation failures carry `code` and non-empty validation details.
+  Tests: [`the OpenAPI document declares the admin-root-relative Tasks contract, shared error envelope and security schemes`](../src/http/admin-openapi.test.ts); [`Tasks request validation rejects wrong JSON types, unknown keys and blank strings before the handler`](../src/http/admin-contract.test.ts)
+- Every protected operation, including the health probe, authenticates before body parsing or validation; missing or invalid credentials answer 401 with the shared error envelope.
+  Tests: [`registered administration routes run through the protected Fastify plugin`](../src/http/admin-routes.test.ts); [`unmatched administration paths answer the standard 404 without credentials and protected routes authenticate before parsing`](../src/http/admin-routes.test.ts); [`authentication runs before body parsing and protects preview, read and commit`](../src/extensions/telegram-history-import-api.test.ts)
+- Unexpected failures answer only the generic 500 error envelope and log the full error once per request; Luigi-originated domain failures keep their public status and message.
+  Tests: [`an unexpected author failure returns only the generic 500 envelope and logs the full error once per request`](../src/http/admin-routes.test.ts); [`Luigi-originated 4xx failures keep their public message on author item reads and refreshes`](../src/http/admin-routes.test.ts)
+- The admin root and public base path are deployment configuration; generated OpenAPI paths stay relative to the configured admin root and never embed the deployment prefix.
+  Tests: [`the generator stays admin-root-relative for a subdirectory deployment`](../src/http/admin-openapi.test.ts)
+- Static generation is the only documentation path: `npm run openapi` builds the shared application, writes deterministic committed OpenAPI and Markdown artifacts, and the running service registers no documentation JSON route or Swagger UI.
+  Tests: [`the generated OpenAPI document and Markdown reference match the committed artifacts`](../src/http/admin-openapi.test.ts); [`OpenAPI generation is deterministic and the running service registers no documentation route or Swagger UI`](../src/http/admin-openapi.test.ts)
+- Every protected `/api/*` operation declares its applicable request schemas and response schemas for every contractual status; no protected operation is exempt, and each operation declares its 401 and default error responses.
+  Tests: [`every protected /api operation on the assembled app is contracted`](../src/http/admin-route-coverage.test.ts)
 
-### Silo accounts and authorization flows
+## Accounts and authorization flows
 
-- `GET /api/silo-accounts` -> `{"items": [SiloAccount, ...]}`.
-- `GET /api/silo-accounts/{accountId}` -> `SiloAccount`; an unknown id answers
-  `404`. The account resource includes `id`, `extensionId`, `identity`,
-  `connected`, `createdAt`, optional poll and delivery facts, `disabledAt`,
-  `disabledReason`, `credentialError` and `lossWindows`.
-- `POST /api/silo-accounts` with `{"extensionId", "credential"}` -> `201` with
-  `Location` for a new account, `200` for reconnecting an existing account;
-  the body is the account resource. Blank fields answer `400`; an unregistered
-  extension answers `404`.
-- `DELETE /api/silo-accounts/{accountId}/credential` -> `204`. The account
-  record remains and is reported as disconnected. An unknown account answers
-  `404`.
-- `POST /api/authorization-flows` with `{"extensionId"}` -> `201` with
-  `Location` and the flow resource (`id`, `extensionId`, `status`, `state`,
-  `redirectUri`, `authorizationUrl`, and optional `account` and `error`). An
-  extension without a redirect credential flow answers `400`; an unregistered
-  extension answers `404`.
-- `GET /api/authorization-flows/{flowId}` -> the flow resource; `status` is
-  `pending`, `completed` or `failed`. An unknown flow answers `404`.
+- Connecting an account creates a new record for an unseen extension identity and reconnects the existing record for the same identity. A reconnect keeps the account id, replaces the credential, clears disabled and credential faults, resets the poll schedule, answers 200 without a creation Location; a creation answers 201 with an admin-root-prefixed Location.
+  Tests: [`silo-account resources list, read, create with 201 and Location, reconnect with 200 and delete only the credential with 204`](../src/http/admin-accounts-oauth.test.ts); [`two accounts on one extension with different identities both exist; reconnecting a known identity replaces its credential, clears faults, and resets the schedule`](../src/service/cli-accounts.test.ts)
+- Disconnecting removes only the stored credential: the account record and its history remain, the account is reported disconnected, and work stops. An unknown account answers 404 with the domain message.
+  Tests: [`silo-account resources list, read, create with 201 and Location, reconnect with 200 and delete only the credential with 204`](../src/http/admin-accounts-oauth.test.ts); [`disconnecting deletes the stored credential and stops polling, and reconnecting restores the same account`](../src/service/cli-accounts.test.ts)
+- Account and flow operations validate against the registered extensions in the domain: an unregistered extension answers 404, an extension without a redirect credential flow answers 400, and a silo credential or identity failure answers the explicit 502 mapping; each keeps its public domain message.
+  Tests: [`silo-account resources list, read, create with 201 and Location, reconnect with 200 and delete only the credential with 204`](../src/http/admin-accounts-oauth.test.ts); [`authorization-flow resources start with 201 and Location and report pending, completed and failed states`](../src/http/admin-accounts-oauth.test.ts); [`well-shaped account and flow requests keep domain outcomes, messages and the explicit 502 mapping`](../src/http/admin-accounts-contract.test.ts)
+- A redirect authorization flow starts pending with an unguessable state, a redirect URI under the configured admin root, and an authorization URL carrying the code response type, redirect URI, scopes and state. A callback denial or missing code fails the flow with its public error; a successful callback completes the flow and embeds the connected account; an unknown flow answers 404.
+  Tests: [`authorization-flow resources start with 201 and Location and report pending, completed and failed states`](../src/http/admin-accounts-oauth.test.ts)
 
-### Authors
+## Authors and Telegram refresh
 
-Authors are addressed by their server-issued resource id. The old reference
-lookup by native id, identity or handle and the old `extension` query alias
-are removed.
+- Authors are addressed only by their server-issued resource id; native ids, identities and handles are not resource references, and an unknown author id answers 404 without touching a silo lookup.
+  Tests: [`references and ambiguous handles are not author resource ids: unknown and page-less authors answer without a silo lookup`](../src/http/authors-refresh-api.test.ts); [`a deleted or unknown author resource id answers 404 without touching the refresh service`](../src/http/authors-refresh-api.test.ts)
+- Every recorded author answers a refresh with a result and the updated author, including an unavailable or source-page-less author whose result has `ok: false` and a reason; a manual success clears the unavailable mark and resumes the schedule.
+  Tests: [`POST /api/authors/{authorId}/refreshes refreshes by resource id, reports the full result and the updated author`](../src/http/authors-refresh-api.test.ts); [`unavailable and transient-failure refreshes return 200 with their reason and state, and manual retry by resource id clears the mark`](../src/http/authors-refresh-api.test.ts); [`a permanent unavailable answer keeps every snapshot and marks the author; a manual retry that succeeds clears the mark and resumes the schedule`](../src/core/author-refresh.test.ts); [`an unavailable author is skipped by automatic refresh until a manual success clears the mark and resumes its schedule`](../src/core/author-refresh-scheduler.test.ts)
+- Author listing uses only the `extensionId` filter (the old `extension` alias is unknown), trims the filter in the application, accepts surrounding whitespace, and returns deterministic `(extensionId, authorNativeId)` order; blank filters fail schema validation.
+  Tests: [`the authors API lists current profiles, filters only by extensionId and survives all pages being tombstoned`](../src/http/authors-api.test.ts); [`extension, own-site and author request validation rejects unknown query keys, repeated filters, blank identifiers and closed refresh bodies before any handler`](../src/http/admin-authors-contract.test.ts)
+- Author records survive all their source pages becoming tombstones and remain listed.
+  Tests: [`an author survives all of its source pages becoming tombstones and is still listed`](../src/core/authors.test.ts); [`the authors API lists current profiles, filters only by extensionId and survives all pages being tombstoned`](../src/http/authors-api.test.ts)
+- Telegram author native ids use the typed forms `private:<user id>`, `group:<dialog id>`, `supergroup:<dialog id>` and `channel:<dialog id>`; the matching identity is `telegram:` plus that native id, and live comments and history imports share the typed author keys. Older bare numeric ids and malformed ids are not aliases and name no author.
+  Tests: [`v2 typed ids convert to Bot API dialog ids and the shared typed author keys`](../src/extensions/telegram-history.test.ts); [`Telegram fetchAuthorProfile maps only permanent missing, blocked and deactivated users to unavailable and keeps retryable failures thrown and sanitized`](../src/extensions/telegram.test.ts); [`Telegram live comments from channels, supergroups, basic groups and users create one typed shared author per sender with avatars on every live page`](../src/extensions/telegram.test.ts); [`admin API import records typed shared authors for channel and anonymous-supergroup comments with real profiles and imported avatars`](../src/extensions/telegram-history-import-api.test.ts)
+- Telegram author refresh looks up every typed kind with `getChat`: private uses the positive user id and the user photo fallback; group, supergroup and channel use the negative dialog id, require the returned chat id and type to match the key, map title and optional username, and use only the returned chat photo.
+  Tests: [`Telegram fetchAuthorProfile looks a numeric user id up with getChat, maps its text profile and gates avatar work on avatarsEnabled`](../src/extensions/telegram.test.ts); [`Telegram fetchAuthorProfile refreshes group, supergroup and channel authors with getChat by their negative dialog id, maps title and username and reads only the chat photo`](../src/extensions/telegram.test.ts)
+- A `getChat` kind mismatch or malformed answer is a retryable failure that writes no profile fields; a definitive missing chat, deactivated account or bot removal marks the author unavailable; a later successful observation or manual refresh clears the mark and resumes the schedule.
+  Tests: [`Telegram fetchAuthorProfile keeps chat-kind mismatches and malformed answers as retryable 502 errors while mapping definitive chat failures to unavailable`](../src/extensions/telegram.test.ts); [`Telegram chat author refresh backoff, mismatch, permanent unavailability, observation recovery and manual recovery share the core failure lifecycle`](../src/extensions/telegram.test.ts); [`an ordinary observation after unavailable clears the mark and enqueues fresh avatar work`](../src/core/author-refresh.test.ts); [`an unavailable author resumes when an ordinary observation succeeds, and the next persisted due time drives automatic refresh`](../src/core/author-refresh-scheduler.test.ts)
 
-- `GET /api/authors?extensionId={id}` -> `{"items": [Author, ...]}` in
-  deterministic `(extensionId, authorNativeId)` order. The optional
-  `extensionId` filter is trimmed; a blank filter answers `400` with
-  `extensionId must be a non-empty string`.
-- `GET /api/authors/{authorId}` -> `Author`; an unknown id answers `404`.
-- `POST /api/authors/{authorId}/refreshes` with an empty body -> `200` with
-  the refresh result (`ok`, `outcome`, `trigger`, `extensionId`, `authorId`,
-  `authorNativeId`, `authorIdentity`, `updatedPages`, `profileChanged`,
-  `avatar`, `reason`) and the updated `author`. Every recorded author answers
-  `200`, including an unavailable or source-page-less author whose result has
-  `ok: false` and a `reason`; an unknown author id answers `404`.
+## Interactions, source pages and targets
 
-Each author resource has `id`, `extensionId`, `authorNativeId`,
-`authorIdentity`, `displayName`, `handle`, `profileUrl`, `avatarUrl`,
-`avatarVersion`, `refresh` (`state`, `lastAttemptAt`, `lastSuccessAt`,
-`nextDueAt`, `consecutiveFailures`, `lastError`, `unavailableAt`), `createdAt`
-and `updatedAt`. Optional values are `null` when absent.
+- The default interactions scope lists only interactions with at least one target; an absent scope is resolved to default by the application and echoed in the response, while `all` also lists targetless and gone interactions. Other scope values, repeated or unknown query keys and non-string shapes fail schema validation with the standard 400 envelope.
+  Tests: [`the default interactions collection lists target-bearing interactions and omits targetless ones while the examined collection keeps refused observations`](../src/service/interactions-admin-scope.test.ts); [`scope=all includes a targetless interaction with an empty target list and a page-less detail resource`](../src/service/interactions-admin-scope.test.ts); [`GET /api/interactions returns summaries for the chosen scope and validates scope`](../src/http/interactions-api.test.ts); [`interaction request validation returns the standard 400 envelope before any handler and writes no error log`](../src/http/admin-interactions-contract.test.ts)
+- Interaction detail embeds its read-only source page (`null` when none exists) and targets; a targetless or gone interaction has no source page resource, and an unknown interaction id answers 404.
+  Tests: [`GET /api/interactions/{interactionId} embeds read-only sourcePage and targets and answers 404 for unknown ids`](../src/http/interactions-api.test.ts); [`scope=all includes a targetless interaction with an empty target list and a page-less detail resource`](../src/service/interactions-admin-scope.test.ts)
+- An operator tombstone applies the public tombstone effect (410 source page, cleared body and targets, author card and deletion notice), records the operator cause, and queues every historical target for redelivery with endpoint rediscovery and an immediate attempt. Later polls, edits, imports, refreshes and recalculations skip an operator-tombstoned interaction without changing its snapshot, page, targets or author.
+  Tests: [`operator tombstone applies the public tombstone effect, requeues every target with endpoint rediscovery and delivers immediately`](../src/core/operator-tombstone.test.ts); [`an operator tombstone skips later poll, edit, import, refresh and recalculation without changing snapshot, page, targets or author`](../src/core/operator-tombstone.test.ts); [`DELETE /api/source-pages/{pageId} tombstones one live page, is idempotent, keeps public 410 and resend, and has no CLI command`](../src/service/operator-tombstone.test.ts)
+- Repeated source-page delete of an existing tombstone is idempotent: 200 with the same resource and no further queued delivery. An unknown, targetless or gone source page has no source-page resource, so DELETE answers 404 with no tombstone action and the detail view offers no tombstone action for a missing or gone page.
+  Tests: [`source-page tombstone answers 200 with the operator tombstone resource, is idempotent and answers 404 when no page exists`](../src/http/admin-interactions-contract.test.ts); [`DELETE /api/source-pages/{pageId} returns the updated tombstone resource and answers 404 for pages that do not exist`](../src/http/interactions-api.test.ts); [`DELETE /api/source-pages/{pageId} tombstones one live page, is idempotent, keeps public 410 and resend, and has no CLI command`](../src/service/operator-tombstone.test.ts); [`the detail offers Tombstone source page only for a live source page and never for a tombstone or missing page`](../src/http/client/interactions.test.ts); [`page-less and gone details show the waiting or gone explanations, no source page link and no resend controls`](../src/http/client/interactions.test.ts)
+- An accepted resend immediately stages and attempts delivery for failed, error and sent targets; skipped and unsent targets are withheld with 409 and an unknown target answers 404, each keeping its domain message.
+  Tests: [`resend answers 200 with the updated target resource and keeps its domain 404 and 409 outcomes`](../src/http/admin-interactions-contract.test.ts); [`failed and error targets keep Resend, a skipped target stays non-resendable resource and route`](../src/service/resend-sent-target.test.ts); [`sent targets allow Re-send anyway while skipped and unsent targets stay non-resendable`](../src/http/delivery-views.test.ts); [`a manual resend stages the target as due with no stale outcome while the next attempt runs`](../src/delivery/delivery.test.ts)
 
-Telegram author native ids use the four typed forms `private:<user id>`,
-`group:<dialog id>`, `supergroup:<dialog id>` and `channel:<dialog id>`; the
-matching author identity is `telegram:` plus that native id. Older bare numeric
-Telegram native ids are not aliases.
+## Blocklist entries
 
-Telegram author refresh looks up every typed kind with `getChat`: `private:`
-uses the positive user id and the user photo fallback, while `group:`,
-`supergroup:` and `channel:` use the negative dialog id, require the returned
-chat id and type to match the key, map title and optional username, and use
-only the returned chat photo. A mismatch or malformed answer is a retryable
-failure that writes no profile fields; a definitive missing chat, deactivated
-account or bot removal marks the author unavailable, and a later successful
-observation or manual refresh clears the mark and resumes the schedule.
+- Blocklist scope grammar, extension-wide support and author identity validation stay in the domain service: malformed scopes, unsupported extension-wide scopes, blank identities and an unregistered extension answer 400 with the domain message and store nothing. The route schemas own only the non-blank and closed query and body shapes.
+  Tests: [`the running blocklist API rejects repeated query values, closed body fields and blank strings while keeping domain validation and encoded composite keys`](../src/http/blocklist-api.test.ts); [`invalid blocklist input is rejected with a 400 naming the problem and stores nothing`](../src/http/blocklist-api.test.ts); [`a malformed scope is rejected with a message naming the problem`](../src/core/blocklist.test.ts); [`the blocklist service rejects blank author identities and malformed scopes without storing anything`](../src/core/blocklist.test.ts); [`the blocklist service parses the extension-wide spelling and refuses a matching author in every channel of that extension`](../src/core/blocklist.test.ts)
+- Adding a blocklist entry stores the trimmed author identity, checks exact membership and is idempotent: a new entry answers 201 with Location, an existing entry answers 200 with the stored row and no rewrite; removing an absent entry answers 404, which the CLI maps to its existing no-entry output with exit code 0.
+  Tests: [`the blocklist service adds a trimmed canonical identity, checks exact membership, and lists with a scope filter`](../src/core/blocklist.test.ts); [`the admin blocklist API lists, creates idempotently, filters and deletes entries through the shared service`](../src/http/blocklist-api.test.ts); [`addBlocklistEntry atomically reports a fresh extension-wide insert, then preserves the existing row without rewriting it`](../src/repository/blocklist.test.ts); [`blocklist CLI commands call the RESTful resources, encode composite keys and map DELETE 404 to the no-entry result`](../src/service/cli-blocklist.test.ts); [`blocklist entry responses serialize only declared fields, document Location on 201 and omit it on 200 and 204`](../src/http/admin-blocklist-contract.test.ts)
+- Blocklist admission applies only to new observations: a blocked author in a blocked channel produces no interaction, source page, target, author or Webmention, and adding a block later leaves existing recorded interactions updateable, refetchable and deliverable without triggering resends. The connected identity stays admitted until listed, and an extension-wide entry gates every channel of that extension.
+  Tests: [`a blocked author in a blocked channel produces no interaction, source page, target, or Webmention`](../src/core/blocklist-policy.test.ts); [`adding a block leaves an existing interaction updateable, refetchable and deliverable, and triggers no resends`](../src/core/blocklist-policy.test.ts); [`the connected identity is admitted without an entry, refused through the blocklist with its scope when listed, and stays live once recorded`](../src/core/blocklist-policy.test.ts); [`import applies visibility and blocklist admission only to missing observations`](../src/core/import-observed-items.test.ts); [`a block written through the API suppresses the very next poll without restart, and the state survives a service restart`](../src/http/blocklist-api.test.ts)
 
-### Interactions, source pages and targets
+## Syndication mappings
 
-- `GET /api/interactions?scope=default|all` ->
-  `{"items": [InteractionSummary, ...], "scope": "..."}`. Absent `scope`
-  means `default` (interactions with at least one target); `all` also lists
-  targetless and gone interactions. Any other value, a repeated `scope`, an
-  unexpected query key or a non-string shape answers `400`.
-- `GET /api/interactions/{interactionId}` -> interaction detail embedding its
-  read-only `sourcePage` and `targets` resources (`sourcePage` is `null` when
-  none exists); an unknown id answers `404`.
-- `GET /api/examined-interactions` -> `{"items": [ExaminedInteraction, ...]}`.
-- `DELETE /api/source-pages/{pageId}` -> `200` with the updated source page
-  resource: `id`, `interactionId`, `opaqueId`, `state` (`tombstone`),
-  `tombstoneCause` (`operator`), `localPath`, `publicUrl`, `createdAt` and
-  `updatedAt`. Every historical target is queued for redelivery with endpoint
-  rediscovery. Repeated DELETE of an existing tombstone is idempotent `200`
-  and queues nothing further. Targetless and gone interactions have no
-  source-page resource, so their detail view offers no tombstone action and a
-  direct request answers `404`.
-- `POST /api/targets/{targetId}/resends` with an empty body -> `200` with the
-  target resource after the immediate delivery attempt; `404` for an unknown
-  target and `409` for a non-resendable delivery state. Resends are accepted
-  for `failed`, `error` and `sent` targets and withheld for `skipped` and
-  `unsent` targets. The target resource includes its delivery `state`,
-  `attempts`, timestamps, `endpoint`, `statusCode`, `statusUrl`, `lastReason`,
-  `lastError`, `reasonText`, `resendable` and `resendLabel`.
+- The mapping import parser accepts the object-with-mappings form and a bare array of entries and enforces closed top-level and entry shapes. Any other field, including the retired `siloUrl`, is an ordinary unknown field with no special case; the HTTP contract schema closes the same shapes, and the CLI parses files locally through the same domain parser so CLI and HTTP accept the same documents.
+  Tests: [`a mapping import reads an object with a mappings array and a bare array`](../src/core/syndication-mappings.test.ts); [`a mapping import rejects unknown entry fields, including the retired key, with the entry position`](../src/core/syndication-mappings.test.ts); [`a mapping import rejects any top-level field other than mappings`](../src/core/syndication-mappings.test.ts); [`mapping request validation rejects closed shapes, wrong types, unknown keys and repeated query keys before any handler`](../src/http/admin-mappings-contract.test.ts); [`CLI and HTTP mapping imports accept the same documents and reject the same unknown or retired fields without writing`](../src/service/cli-mappings.test.ts); [`mappings import reads a local batch file, writes mappings through the running service and collapses duplicates`](../src/service/cli-mappings.test.ts); [`a malformed mapping import is reported with the offending field and imports nothing`](../src/service/cli-mappings.test.ts)
+- The domain parser owns the absolute `http(s)` URL grammar: a URL string is trimmed to non-empty, parsed with the URL parser, must have `http:` or `https:` protocol and a non-empty host, and stored values are trimmed while URL text is otherwise intact. Errors name the one-based entry position and the offending field; a malformed or missing mappings document is a `MappingImportError`, and a mapping to an unconfigured own-site URL is still structurally valid.
+  Tests: [`a mapping import trims surrounding whitespace and keeps the URL text otherwise intact`](../src/core/syndication-mappings.test.ts); [`an invalid JSON import is reported as malformed and yields no mappings`](../src/core/syndication-mappings.test.ts); [`a missing or non-array mappings list is reported naming the setting`](../src/core/syndication-mappings.test.ts); [`a malformed entry is reported with its position and the field to fix`](../src/core/syndication-mappings.test.ts); [`a mapping whose own-site URL is outside the configured own sites is still a structurally valid import`](../src/core/syndication-mappings.test.ts); [`well-shaped mapping imports keep the domain URL rules, trimming and entry-indexed messages`](../src/http/admin-mappings-contract.test.ts)
+- Mapping import is a total batch upsert: validation completes before any write, duplicate pairs collapse within a batch and repeated imports upsert the same mapping records idempotently, and the operation creates no persistent import resource.
+  Tests: [`the syndication mapping import route validates the whole batch, accepts [] and rejects unauthenticated imports`](../src/service/cli-mappings.test.ts); [`the syndication mapping import API collapses duplicate pairs and is idempotent`](../src/service/cli-mappings.test.ts); [`CLI and HTTP mapping imports accept the same documents and reject the same unknown or retired fields without writing`](../src/service/cli-mappings.test.ts); [`mapping imports create no persistent import resource`](../src/http/admin-behavior-contract.test.ts)
+- Mapping import shares the 1 MiB JSON body limit; an oversized body answers 413 before reaching the importer, and non-JSON or malformed JSON fails at the media-type or JSON parser without touching stored mappings.
+  Tests: [`the mapping import route shares the 1 MiB JSON body limit and declares 413`](../src/http/admin-mappings-contract.test.ts); [`mapping import follows the JSON media-type boundary and leaves stored mappings unchanged on failure`](../src/service/cli-mappings.test.ts)
 
-### Blocklist entries
+## Scheduled tasks
 
-- `GET /api/blocklist-entries?scope={scope}` ->
-  `{"items": [BlocklistEntry, ...]}`; each entry has `scope`, `extensionId`,
-  `channelKey`, `authorIdentity`, `createdAt`.
-- `POST /api/blocklist-entries` with `{"scope", "authorIdentity"}` -> `201` with
-  `Location` for a new entry, `200` with the existing entry when it already
-  exists. Validation errors and an unregistered extension answer `400` and
-  write nothing.
-- Entry address:
-  `/api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}`, with
-  each path segment URL-encoded.
-- `DELETE` that address -> `204` when removed, `404` when absent. The CLI maps
-  the `404` to its existing "no blocklist entry" output with exit code 0.
+- A task run wakes the loop and answers before the pass finishes; queued wakes coalesce into one extra pass. Domain outcomes keep their messages: an unknown task answers 404, a disabled task answers 409, and a force request for a task that does not support it answers 400.
+  Tests: [`POST /admin/api/tasks/:taskId/runs answers 202 before a blocked pass finishes, shows running then queued, and coalesces queued wakes into one extra ordinary pass`](../src/http/tasks-api.test.ts); [`POST /admin/api/tasks/:taskId/runs answers standard 404/409/400/401 errors and native 404 for other methods`](../src/http/tasks-api.test.ts); [`Tasks trigger keeps its domain outcomes and accepts an absent body, an empty object and real boolean force`](../src/http/admin-contract.test.ts)
+- An absent run body and an empty object are both an ordinary run; `force` must be a real JSON boolean, and false or absent means ordinary while true requests a forced pass.
+  Tests: [`Tasks trigger keeps its domain outcomes and accepts an absent body, an empty object and real boolean force`](../src/http/admin-contract.test.ts); [`POST /admin/api/tasks/:taskId/runs validates the optional force field and its task, method and auth rules`](../src/http/tasks-api.test.ts); [`a forced tick polls every enabled credential-valid account regardless of nextPollAt and writes cadence normally`](../src/scheduling/poll-scheduler.test.ts); [`an ordinary tick with force false or absent still polls only due accounts`](../src/scheduling/poll-scheduler.test.ts)
 
-### Syndication mappings and own sites
+## Telegram history imports
 
-- `GET /api/syndication-mappings` ->
-  `{"items": [SyndicationMapping, ...], "activeCount": N, "lastDiscoveryAt": ISO|null}`.
-  Each mapping has `id`, `siloCopyUrl`, `ownSiteUrl`, `manual`, `discovered`,
-  the derived `active` boolean, `createdAt` and `updatedAt`.
-- `POST /api/syndication-mappings/imports` with the mapping import document
-  (`{"mappings": [...]}` or a bare array) -> `200` with
-  `{"imported": N, "items": [...]}`. The operation is an idempotent batch
-  upsert and creates no persistent import resource. A malformed document or
-  entry answers `400`; the JSON body uses the shared 1,048,576-byte limit and
-  an oversized body answers `413`.
-- `GET /api/own-sites` -> `{"items": [{"domain": "example.com"}, ...]}`
-  (read-only).
-
-### Tasks
-
-- `GET /api/tasks` -> `{"items": [Task, ...]}`.
-- `GET /api/tasks/{taskId}` -> `Task`; an unknown id answers `404`.
-- `POST /api/tasks/{taskId}/runs` with optional `{"force": true|false}` ->
-  `202` with `{"task": Task}`. An unknown task is `404`, a disabled task `409`,
-  and a force request for a task that does not support it `400`. A missing
-  body or an empty object is an ordinary run; `force` must be a real JSON
-  boolean.
-
-Each task resource has `id`, `label`, `enabled`, `forceSupported`, `kind`,
-`intervalMs`, `running`, `pendingWake`, `pendingForce`, `nextCheckAt`,
-`nextDueAt`, `lastStartedAt`, `lastFinishedAt`, `lastSummary`, `lastError` and
-`disabledReason` (null when there is no explanation).
-
-### Telegram history imports
-
-The one accepted input is a versioned `telegram-history-bundle/v2` ZIP
-produced by the separate Telegram history exporter (ADR-0038); Telegram
-Desktop JSON is not an import format.
-
-- `POST /api/telegram-imports?accountId={siloAccountId}` with the raw ZIP
-  bundle as `application/zip` -> `201` with
-  `Location: /api/telegram-imports/{importId}` and the preview resource
-  (`id`, `accountId`, `status: "previewed"`, `expiresAt`, `summary`). The
-  body is validated before any database write.
-- Account binding: `accountId` names an existing connected Telegram silo
-  account. When it is absent, exactly one connected Telegram account is
-  selected; no connected account or several connected accounts answer `400`
-  (the multiple-account message lists the ids). An unknown account id answers
-  `404`; an account of another extension, a disconnected account or a blank
-  `accountId` answers `400`; a repeated `accountId` query value answers `400`.
-- `GET /api/telegram-imports/{importId}` -> the in-memory preview or committed
-  resource. A preview lives in process memory for ten minutes and is
-  one-shot. An unknown or expired id answers `404`.
-- `POST /api/telegram-imports/{importId}/commits` with an empty body -> `200`
-  with the committed resource (`id`, `accountId`, `status: "committed"`,
-  `summary`). Commit revalidates the bound account (it must still exist, be a
-  Telegram account and be connected) and the current state, then reclassifies
-  and writes. A repeated commit answers `409`; an unknown or expired preview
-  answers `404`.
-- Request checks: the request body must be `application/zip`; another
-  media type answers `415`. The route has a 64 MiB compressed request limit.
-  Malformed, incomplete, inconsistent or unsafe bundles answer `400`; input or
-  declared expansion beyond a limit answers `413`. The limits are 64 MiB
-  compressed request, 64 MiB uncompressed manifest, 64 MiB total avatar bytes,
-  1 MiB per avatar and at most 10,000 entries. Allowed entries are
-  `manifest.json` and `avatars/<sha256>.<ext>`; absolute paths, symbolic
-  links, duplicate paths and unexpected entries are rejected.
-
-Preview `summary` reports `messages`, `threads`, `recognizedPosts`,
-`directComments`, `automaticForwardRoots`, `nestedReplies`, `ignored`,
-`skippedExisting`, `blocked`, `sourcePagesToCreate`, `targetsToCreate`,
-`rangeCoverage` (`requested` with `since`, `until`, `minPostId`, `maxPostId`;
-`coverage` with `complete`, `oldestPostId`, `newestPostId`, `oldestPostAt`,
-`newestPostAt`) and `avatarAvailability` (`available`, `none`, `unavailable`,
-`files`). Commit `summary` reports `created`, `skippedExisting`, `blocked`,
-`ignored`, `sourcePagesCreated` and `targetsQueued`.
-
-Import is create-only: an existing `(siloAccountId, siloItemId)` interaction
-is skipped before any content update or author-profile write, repeated
-imports are idempotent, and imported records acquire no provenance marker.
-Blocklist admission applies only to new observations; existing interactions,
-source pages, targets and delivery are reused, and an operator-tombstoned
-interaction is never updated or resurrected. Import leaves the polling
-cursor, last-polled time and loss windows unchanged, and absence from a
-bundle never means deletion or stages a tombstone. Channel posts become
-silo-post context; only direct comments become `in-reply-to` interactions.
+- The accepted input is the versioned `telegram-history-bundle/v2` ZIP produced by the separate exporter; Telegram Desktop JSON is not an import format. The raw upload is `application/zip` owned by the route's content-type parser and Buffer body; another media type answers 415, and JSON schema validation does not inspect archive bytes.
+  Tests: [`corpus index covers valid fixtures and all five invalid categories`](../src/extensions/telegram-history-bundle/contract.test.ts); [`parsing every valid shared fixture returns its manifest and content-addressed avatar bytes`](../src/extensions/telegram-history.test.ts); [`the route accepts only ZIP bodies and preserves domain and budget errors`](../src/extensions/telegram-history-import-api.test.ts); [`history-import domain outcomes keep their status, message and error envelope while ZIP handling stays in its owners`](../src/http/admin-history-import-contract.test.ts); [`every protected /api operation on the assembled app is contracted`](../src/http/admin-route-coverage.test.ts)
+- A preview lives only in process memory for ten minutes and is one-shot; an unknown or expired preview answers 404 and cannot commit. A preview writes nothing, and invalid or over-budget archives are rejected before any repository write.
+  Tests: [`telegram import previews a bundle, serves it, commits once and keeps poll state`](../src/extensions/telegram-history-import-api.test.ts); [`unknown and expired telegram import previews answer 404 and cannot commit`](../src/extensions/telegram-history-import-api.test.ts); [`invalid or over-budget bundles are rejected before any repository write`](../src/extensions/telegram-history-import.test.ts); [`history-import request validation returns the standard 400 envelope before any handler and writes no error log`](../src/http/admin-history-import-contract.test.ts)
+- Account binding selects an explicit connected Telegram account or, when `accountId` is absent, the sole connected Telegram account. No connected account, several connected accounts, another extension, a disconnected account and a blank `accountId` each answer 400 with the domain message (the several-account message lists the ids); an unknown account id answers 404. Repeated `accountId` or unknown upload query keys fail schema validation with the standard 400.
+  Tests: [`account selection defaults one connected Telegram account and requires an explicit valid id otherwise`](../src/extensions/telegram-history-import-api.test.ts); [`history-import request shapes answer the standard validation envelope on the real service`](../src/extensions/telegram-history-import-api.test.ts); [`history-import domain outcomes keep their status, message and error envelope while ZIP handling stays in its owners`](../src/http/admin-history-import-contract.test.ts)
+- Commit revalidates the bound account (it must still exist, be a Telegram account and be connected) and reclassifies against current repository, blocklist and mapping state before writing. A repeated or concurrent commit answers 409; an unknown or expired preview answers 404.
+  Tests: [`commit revalidates the bound account and refuses a preview whose account was disconnected`](../src/extensions/telegram-history-import-api.test.ts); [`preview and commit target counts follow the current active syndication mappings`](../src/extensions/telegram-history-import-api.test.ts); [`history import commit reclassifies against the current mappings after the preview`](../src/extensions/telegram-history-import-api.test.ts); [`concurrent commits of one preview yield one success and one conflict`](../src/extensions/telegram-history-import-api.test.ts); [`history-import domain outcomes keep their status, message and error envelope while ZIP handling stays in its owners`](../src/http/admin-history-import-contract.test.ts)
+- Create-only import: an existing `(siloAccountId, siloItemId)` interaction is skipped before any content, classification, author-profile or avatar write; repeated imports are idempotent, existing interactions, source pages, targets and deliveries are reused, and imported records acquire no provenance marker.
+  Tests: [`import skips an existing interaction before classification and records only missing items through ordinary delivery`](../src/core/import-observed-items.test.ts); [`repeated import batches skip every existing interaction and never redeliver`](../src/core/import-observed-items.test.ts); [`a missing observation by an existing author reuses that author and its ordinary live-page fan-out without resending`](../src/core/import-observed-items.test.ts); [`a delivery failure on an imported target stays an ordinary failed attempt and a repeat import does not resend it`](../src/core/import-observed-items.test.ts); [`an existing interaction stays untouched by another import, including a tombstoned page and unchanged poll metadata`](../src/extensions/telegram-history-import.test.ts); [`import records carry no provenance marker and match the ordinary live-recorded record shape`](../src/core/import-observed-items-behavior.test.ts)
+- Blocklist admission applies only to new observations during an import; existing interactions are skipped before admission, and an operator-tombstoned interaction is never updated or resurrected. Channel posts become silo-post context while only direct comments become `in-reply-to` interactions.
+  Tests: [`commit applies blocked admission to new observations only, skips existing and preserves tombstones`](../src/extensions/telegram-history-import-api.test.ts); [`import applies visibility and blocklist admission only to missing observations`](../src/core/import-observed-items.test.ts); [`an operator tombstone skips later poll, edit, import, refresh and recalculation without changing snapshot, page, targets or author`](../src/core/operator-tombstone.test.ts); [`import handles silo-post context and unclassifiable items without creating interactions or delivery`](../src/core/import-observed-items.test.ts); [`complete-public-channel imports every direct comment as the accepted fixture normalizes it`](../src/extensions/telegram-history-import.test.ts); [`the complete fixture keeps channel-post ids, automatic-forward roots, caption links and media-only bodies distinct`](../src/extensions/telegram-history.test.ts)
+- An import leaves the polling cursor, last-polled time and loss windows unchanged, never polls or refetches, and absence from a bundle never means deletion or stages a tombstone; omitted interactions, pages and targets remain untouched.
+  Tests: [`import leaves cursor, last-polled time and loss windows untouched while polling still advances them`](../src/core/import-observed-items.test.ts); [`an import containing fewer observations leaves omitted interactions, pages and targets unchanged with no deletion or tombstone`](../src/core/import-observed-items-behavior.test.ts); [`an existing interaction stays untouched by another import, including a tombstoned page and unchanged poll metadata`](../src/extensions/telegram-history-import.test.ts); [`telegram import previews a bundle, serves it, commits once and keeps poll state`](../src/extensions/telegram-history-import-api.test.ts)
+- Archive limits are 64 MiB compressed request, 64 MiB uncompressed manifest, 64 MiB total avatar bytes, 1 MiB per avatar and at most 10,000 entries; exceeding a limit answers 413. Malformed, incomplete, inconsistent or unsafe bundles answer 400; allowed entries are only `manifest.json` and content-addressed avatars under `avatars/<sha256>.<ext>`, and absolute, traversing or non-canonical paths, symbolic links, directories, duplicate paths and unexpected entries are rejected. Declared avatar size, hash, media type and path must match the actual bytes, and archive budgets are enforced before inflation or manifest validation.
+  Tests: [`every invalid shared fixture is rejected with its documented violation before any write`](../src/extensions/telegram-history.test.ts); [`archive budgets are enforced with 413 errors before inflation or manifest validation`](../src/extensions/telegram-history.test.ts); [`a declared avatar above the core byte ceiling is a 400 contract error`](../src/extensions/telegram-history.test.ts); [`valid archives hold only the root manifest and referenced content-addressed avatars`](../src/extensions/telegram-history-bundle/contract.test.ts); [`the route accepts only ZIP bodies and preserves domain and budget errors`](../src/extensions/telegram-history-import-api.test.ts); [`history-import domain outcomes keep their status, message and error envelope while ZIP handling stays in its owners`](../src/http/admin-history-import-contract.test.ts)

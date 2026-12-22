@@ -233,8 +233,11 @@ returns a single resource as an object and a collection as
 `{"items": [...]}` plus metadata, sets `Location` on creation, and uses the
 standard `{"statusCode", "error", "message"}` error envelope with `code` and
 `validation` where applicable. There is no pagination and no compatibility
-layer for the removed RPC paths or HTML form actions. The full resource and
-status contract is in [`docs/admin-json-api.md`](docs/admin-json-api.md).
+layer for the removed RPC paths or HTML form actions. The generated
+[Admin JSON API reference](docs/reference/admin-json-api.md) owns methods,
+paths, fields, types, optionality, status codes and the error shape; behavior
+rules that schemas cannot express are indexed by test in
+[`docs/admin-json-api.md`](docs/admin-json-api.md).
 The resources cover `/api/health`, `/api/extensions`, `/api/silo-accounts` and
 their `credential` subresource, `/api/authorization-flows`, `/api/authors`
 and `refreshes`, `/api/interactions` and `/api/examined-interactions`,

@@ -815,6 +815,42 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
+### `GET /api/health`
+
+**Read service health**
+
+Returns the read-only management probe status of the running service.
+
+Operation ID: `getHealth` · Tags: `Health`
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `status` | `"ok"` | yes |  |
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
 ### `GET /api/interactions`
 
 **List recorded interactions**
