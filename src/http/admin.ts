@@ -675,24 +675,33 @@ async function findLastDelivery(
   return latest;
 }
 
+function iso(instant: Date | undefined): string | undefined {
+  return instant?.toISOString();
+}
+
 function toAccountView(
   account: SiloAccountRecord,
   lastDelivery?: LastDelivery,
 ): AdminAccountView {
+  const lossWindows = account.lossWindows?.map((window) => ({
+    from: window.from.toISOString(),
+    to: window.to.toISOString(),
+    reason: window.reason,
+  }));
   return {
     id: account.id,
     extensionId: account.extensionId,
     identity: account.identity,
-    lastPolledAt: account.lastPolledAt,
-    lastDeliveryAt: lastDelivery?.at,
+    lastPolledAt: iso(account.lastPolledAt),
+    lastDeliveryAt: iso(lastDelivery?.at),
     lastDeliveryState: lastDelivery?.state,
-    nextPollAt: account.nextPollAt,
+    nextPollAt: iso(account.nextPollAt),
     pollIntervalMs: account.pollIntervalMs,
-    disabledAt: account.disabledAt,
+    disabledAt: iso(account.disabledAt),
     disabledReason: account.disabledReason,
     credentialError: account.credentialError,
-    ...(account.lossWindows === undefined ? {} : { lossWindows: account.lossWindows }),
-    createdAt: account.createdAt,
+    ...(lossWindows === undefined ? {} : { lossWindows }),
+    createdAt: account.createdAt.toISOString(),
     connected: isAccountConnected(account),
   };
 }

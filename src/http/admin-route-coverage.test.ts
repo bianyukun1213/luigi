@@ -33,12 +33,6 @@ const UNCONTRACTED_OPERATIONS = new Set<string>([
   'GET /api/health',
   'GET /api/extensions',
   'GET /api/extensions/:extensionId',
-  'GET /api/silo-accounts',
-  'GET /api/silo-accounts/:accountId',
-  'POST /api/silo-accounts',
-  'DELETE /api/silo-accounts/:accountId/credential',
-  'POST /api/authorization-flows',
-  'GET /api/authorization-flows/:flowId',
   'GET /api/authors',
   'GET /api/authors/:authorId',
   'POST /api/authors/:authorId/refreshes',
@@ -62,6 +56,12 @@ const CONTRACTED_OPERATIONS = [
   'GET /api/tasks',
   'GET /api/tasks/:taskId',
   'POST /api/tasks/:taskId/runs',
+  'GET /api/silo-accounts',
+  'GET /api/silo-accounts/:accountId',
+  'POST /api/silo-accounts',
+  'DELETE /api/silo-accounts/:accountId/credential',
+  'POST /api/authorization-flows',
+  'GET /api/authorization-flows/:flowId',
 ] as const;
 
 interface CollectedRoute {

@@ -17,6 +17,9 @@ export const EmptyQuerySchema = Type.Object({}, { additionalProperties: false })
 /** A closed, empty JSON body: an empty object is the only accepted shape. */
 export const EmptyBodySchema = Type.Object({}, { additionalProperties: false });
 
+/** A 204 response: the status carries no body and declares no content schema. */
+export const NoContentResponseSchema = Type.Null();
+
 /** One Ajv validation issue as Fastify's standard validation envelope carries it. */
 export const ValidationIssueSchema = Type.Object(
   {

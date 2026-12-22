@@ -35,13 +35,12 @@ const missingPages: SourcePageRenderer = {
 const account: AdminAccountView = {
   id: 'rec-1',
   extensionId: 'fake',
-  extensionName: 'Fake Application',
   identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
-  lastPolledAt: new Date('2026-01-01T00:00:00.000Z'),
-  lastDeliveryAt: new Date('2026-01-01T00:05:00.000Z'),
+  lastPolledAt: '2026-01-01T00:00:00.000Z',
+  lastDeliveryAt: '2026-01-01T00:05:00.000Z',
   lastDeliveryState: 'sent',
   pollIntervalMs: 300_000,
-  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  createdAt: '2026-01-01T00:00:00.000Z',
   connected: true,
 };
 

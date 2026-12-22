@@ -24,6 +24,7 @@ import type {
   AdminInteractionView,
   InteractionScope,
 } from './views/interactions.ts';
+import type { AuthorizationFlowResource } from './schemas/accounts.ts';
 
 /**
  * The administration surface the protected Fastify plugin depends on. The
@@ -37,17 +38,11 @@ export interface AdminExtensionView {
   readonly credentialFlow: CredentialFlow;
 }
 
-/** One OAuth authorization flow resource as the JSON API exposes it. */
-export interface AdminAuthorizationFlow {
-  readonly id: string;
-  readonly extensionId: string;
-  readonly status: 'pending' | 'completed' | 'failed';
-  readonly state: string;
-  readonly redirectUri: string;
-  readonly authorizationUrl: string;
-  readonly account?: AdminAccountView;
-  readonly error?: string;
-}
+/**
+ * One OAuth authorization flow resource as the JSON API exposes it. The type
+ * is inferred from the registered `AuthorizationFlow` TypeBox schema.
+ */
+export type AdminAuthorizationFlow = AuthorizationFlowResource;
 
 /** The query values the public OAuth callback reads. */
 export interface AdminOAuthCallbackQuery {

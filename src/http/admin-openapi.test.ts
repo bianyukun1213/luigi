@@ -87,6 +87,11 @@ test('the OpenAPI document declares the admin-root-relative Tasks contract, shar
 
   const paths = document.paths ?? {};
   assert.deepEqual(Object.keys(paths).sort(), [
+    '/api/authorization-flows',
+    '/api/authorization-flows/{flowId}',
+    '/api/silo-accounts',
+    '/api/silo-accounts/{accountId}',
+    '/api/silo-accounts/{accountId}/credential',
     '/api/tasks',
     '/api/tasks/{taskId}',
     '/api/tasks/{taskId}/runs',
@@ -250,6 +255,273 @@ test('the OpenAPI document declares the admin-root-relative Tasks contract, shar
   }
 });
 
+test('the OpenAPI document declares the Accounts and authorization-flow schemas, statuses and Location headers', async () => {
+  const { document, referenceMarkdown } = await generateAdminOpenApiArtifacts();
+  const paths = document.paths ?? {};
+  const schemas = document.components?.schemas ?? {};
+
+  const account = schemaAt(schemas['SiloAccount']);
+  const accountFields = Object.keys(account.properties ?? {});
+  assert.deepEqual([...accountFields].sort(), [
+    'connected',
+    'createdAt',
+    'credentialError',
+    'disabledAt',
+    'disabledReason',
+    'extensionId',
+    'id',
+    'identity',
+    'lastDeliveryAt',
+    'lastDeliveryState',
+    'lastPolledAt',
+    'lossWindows',
+    'nextPollAt',
+    'pollIntervalMs',
+  ]);
+  assert.deepEqual([...(account.required ?? [])].sort(), [
+    'connected',
+    'createdAt',
+    'extensionId',
+    'id',
+    'identity',
+  ]);
+  assert.equal(account.additionalProperties, false);
+  const requiredAccountFields = new Set(account.required ?? []);
+  for (const optional of [
+    'lastPolledAt',
+    'lastDeliveryAt',
+    'lastDeliveryState',
+    'nextPollAt',
+    'pollIntervalMs',
+    'disabledAt',
+    'disabledReason',
+    'credentialError',
+    'lossWindows',
+  ]) {
+    assert.equal(requiredAccountFields.has(optional), false, `${optional} is optional`);
+    const property = schemaAt(account.properties?.[optional]);
+    const nullable =
+      property.nullable === true ||
+      (property.anyOf ?? []).some((member) => member.nullable === true);
+    assert.equal(nullable, true, `${optional} is declared nullable`);
+  }
+  const identity = schemaAt(account.properties?.['identity']);
+  assert.equal(identity.additionalProperties, false);
+  assert.deepEqual([...(identity.required ?? [])].sort(), ['accountId', 'displayName']);
+  assert.deepEqual(Object.keys(identity.properties ?? {}).sort(), [
+    'accountId',
+    'avatarUrl',
+    'displayName',
+    'profileUrl',
+  ]);
+  const lossWindows = schemaAt(account.properties?.['lossWindows']);
+  assert.equal(lossWindows.type, 'array');
+  assert.equal(lossWindows.nullable, true);
+  const lossWindow = schemaAt(lossWindows.items);
+  assert.deepEqual([...(lossWindow.required ?? [])].sort(), ['from', 'reason', 'to']);
+  for (const field of ['from', 'reason', 'to']) {
+    assert.equal(schemaAt(lossWindow.properties?.[field]).type, 'string');
+  }
+  const deliveryState = schemaAt(account.properties?.['lastDeliveryState']);
+  const deliveryText = JSON.stringify(deliveryState);
+  for (const state of ['unsent', 'sent', 'skipped', 'failed', 'error']) {
+    assert.ok(deliveryText.includes(`"${state}"`), `delivery state ${state} is documented`);
+  }
+  assert.equal(schemaAt(account.properties?.['pollIntervalMs']).type, 'number');
+  assert.equal(schemaAt(account.properties?.['createdAt']).type, 'string');
+  assert.equal(schemaAt(account.properties?.['connected']).type, 'boolean');
+
+  const flow = schemaAt(schemas['AuthorizationFlow']);
+  assert.equal(flow.additionalProperties, false);
+  assert.deepEqual(Object.keys(flow.properties ?? {}).sort(), [
+    'account',
+    'authorizationUrl',
+    'error',
+    'extensionId',
+    'id',
+    'redirectUri',
+    'state',
+    'status',
+  ]);
+  assert.deepEqual([...(flow.required ?? [])].sort(), [
+    'authorizationUrl',
+    'extensionId',
+    'id',
+    'redirectUri',
+    'state',
+    'status',
+  ]);
+  assert.deepEqual(schemaAt(flow.properties?.['account']), {
+    $ref: '#/components/schemas/SiloAccount',
+  });
+  const statusText = JSON.stringify(schemaAt(flow.properties?.['status']));
+  for (const status of ['pending', 'completed', 'failed']) {
+    assert.ok(statusText.includes(`"${status}"`), `flow status ${status} is documented`);
+  }
+
+  type Operation = {
+    parameters?: Array<{ name: string; in: string; required: boolean; schema: unknown }>;
+    requestBody?: { required?: boolean; content?: Record<string, { schema: unknown }> };
+    responses?: Record<
+      string,
+      {
+        headers?: Record<string, { description?: string; schema?: unknown }>;
+        content?: Record<string, { schema: unknown }>;
+      }
+    >;
+  };
+  const operationAt = (path: string, method: string): Operation => {
+    const item = paths[path] as Record<string, unknown> | undefined;
+    const operation = item?.[method];
+    assert.ok(typeof operation === 'object' && operation !== null, `${method} ${path} exists`);
+    return operation as Operation;
+  };
+  const responseSchema = (operation: Operation, status: string): unknown =>
+    operation.responses?.[status]?.content?.['application/json']?.schema;
+  const assertErrorEnvelope = (operation: Operation, status: string): void => {
+    assert.deepEqual(responseSchema(operation, status), {
+      $ref: '#/components/schemas/ErrorEnvelope',
+    });
+  };
+  const assertLocationHeader = (operation: Operation, status: string): void => {
+    const header = operation.responses?.[status]?.headers?.['location'];
+    assert.ok(header !== undefined, `${status} response documents the location header`);
+    assert.equal(schemaAt(header.schema).type, 'string');
+    assert.match(header.description ?? '', /admin-root-prefixed/i);
+    assert.match(header.description ?? '', /Location/);
+  };
+
+  const list = operationAt('/api/silo-accounts', 'get');
+  assert.deepEqual(Object.keys(list.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(list, '200'), {
+    additionalProperties: false,
+    type: 'object',
+    required: ['items'],
+    properties: {
+      items: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/SiloAccount' },
+      },
+    },
+  });
+  for (const status of ['400', '401', 'default']) assertErrorEnvelope(list, status);
+
+  const item = operationAt('/api/silo-accounts/{accountId}', 'get');
+  assert.deepEqual(Object.keys(item.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    '404',
+    'default',
+  ]);
+  assert.equal(item.parameters?.[0]?.name, 'accountId');
+  assert.equal(item.parameters?.[0]?.in, 'path');
+  assert.equal(item.parameters?.[0]?.required, true);
+  assert.equal(schemaAt(item.parameters?.[0]?.schema).pattern, '\\S');
+  assert.deepEqual(responseSchema(item, '200'), { $ref: '#/components/schemas/SiloAccount' });
+  for (const status of ['400', '401', '404', 'default']) assertErrorEnvelope(item, status);
+
+  const connect = operationAt('/api/silo-accounts', 'post');
+  assert.deepEqual(Object.keys(connect.responses ?? {}).sort(), [
+    '200',
+    '201',
+    '400',
+    '401',
+    '404',
+    '502',
+    'default',
+  ]);
+  const connectBody = schemaAt(connect.requestBody?.content?.['application/json']?.schema);
+  assert.equal(connect.requestBody?.required, true);
+  assert.equal(connectBody.type, 'object');
+  assert.equal(connectBody.additionalProperties, false);
+  assert.deepEqual([...(connectBody.required ?? [])].sort(), ['credential', 'extensionId']);
+  assert.equal(schemaAt(connectBody.properties?.['extensionId']).pattern, '\\S');
+  assert.equal(schemaAt(connectBody.properties?.['credential']).pattern, '\\S');
+  for (const status of ['200', '201']) {
+    assert.deepEqual(responseSchema(connect, status), {
+      $ref: '#/components/schemas/SiloAccount',
+    });
+  }
+  assertLocationHeader(connect, '201');
+  for (const status of ['400', '401', '404', '502', 'default']) {
+    assertErrorEnvelope(connect, status);
+  }
+
+  const disconnect = operationAt('/api/silo-accounts/{accountId}/credential', 'delete');
+  assert.deepEqual(Object.keys(disconnect.responses ?? {}).sort(), [
+    '204',
+    '400',
+    '401',
+    '404',
+    'default',
+  ]);
+  assert.equal(disconnect.parameters?.[0]?.name, 'accountId');
+  assert.equal(schemaAt(disconnect.parameters?.[0]?.schema).pattern, '\\S');
+  assert.equal(disconnect.responses?.['204']?.content, undefined, '204 declares no body');
+  for (const status of ['400', '401', '404', 'default']) assertErrorEnvelope(disconnect, status);
+
+  const start = operationAt('/api/authorization-flows', 'post');
+  assert.deepEqual(Object.keys(start.responses ?? {}).sort(), [
+    '201',
+    '400',
+    '401',
+    '404',
+    '502',
+    'default',
+  ]);
+  const startBody = schemaAt(start.requestBody?.content?.['application/json']?.schema);
+  assert.equal(start.requestBody?.required, true);
+  assert.equal(startBody.additionalProperties, false);
+  assert.deepEqual(startBody.required, ['extensionId']);
+  assert.equal(schemaAt(startBody.properties?.['extensionId']).pattern, '\\S');
+  assert.deepEqual(responseSchema(start, '201'), {
+    $ref: '#/components/schemas/AuthorizationFlow',
+  });
+  assertLocationHeader(start, '201');
+  for (const status of ['400', '401', '404', '502', 'default']) {
+    assertErrorEnvelope(start, status);
+  }
+
+  const readFlow = operationAt('/api/authorization-flows/{flowId}', 'get');
+  assert.deepEqual(Object.keys(readFlow.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    '404',
+    'default',
+  ]);
+  assert.equal(readFlow.parameters?.[0]?.name, 'flowId');
+  assert.equal(schemaAt(readFlow.parameters?.[0]?.schema).pattern, '\\S');
+  assert.deepEqual(responseSchema(readFlow, '200'), {
+    $ref: '#/components/schemas/AuthorizationFlow',
+  });
+  for (const status of ['400', '401', '404', 'default']) {
+    assertErrorEnvelope(readFlow, status);
+  }
+
+  for (const text of [
+    'GET /api/silo-accounts',
+    'POST /api/silo-accounts',
+    'DELETE /api/silo-accounts/{accountId}/credential',
+    'POST /api/authorization-flows',
+    'GET /api/authorization-flows/{flowId}',
+    'SiloAccount',
+    'AuthorizationFlow',
+    'lossWindows',
+    'location',
+    '502',
+    '204',
+  ]) {
+    assert.ok(referenceMarkdown.includes(text), `the reference mentions ${text}`);
+  }
+});
+
 test('the generator stays admin-root-relative for a subdirectory deployment', async (t) => {
   const admin = stubAdminSurface({ adminRoot: '/luigi/admin' });
   const app = buildHttpApp({ pipeline: missingPages, admin, openapi: true });
@@ -257,6 +529,11 @@ test('the generator stays admin-root-relative for a subdirectory deployment', as
   await app.ready();
   const document = app.swagger() as unknown as OpenApiDocument;
   assert.deepEqual(Object.keys(document.paths ?? {}).sort(), [
+    '/api/authorization-flows',
+    '/api/authorization-flows/{flowId}',
+    '/api/silo-accounts',
+    '/api/silo-accounts/{accountId}',
+    '/api/silo-accounts/{accountId}/credential',
     '/api/tasks',
     '/api/tasks/{taskId}',
     '/api/tasks/{taskId}/runs',

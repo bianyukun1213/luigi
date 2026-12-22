@@ -1,5 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 
+import {
+  AuthorizationFlowResourceSchema,
+  SiloAccountResourceSchema,
+} from './accounts.ts';
 import { ErrorEnvelopeSchema } from './common.ts';
 import { TaskResourceSchema } from './tasks.ts';
 
@@ -16,4 +20,6 @@ import { TaskResourceSchema } from './tasks.ts';
 export function registerAdminSchemaComponents(app: FastifyInstance): void {
   app.addSchema(ErrorEnvelopeSchema);
   app.addSchema(TaskResourceSchema);
+  app.addSchema(SiloAccountResourceSchema);
+  app.addSchema(AuthorizationFlowResourceSchema);
 }
