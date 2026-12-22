@@ -1,5 +1,5 @@
 /**
- * The production `telegram-history-bundle/v1` adapter for Telegram.
+ * The production `telegram-history-bundle/v2` adapter for Telegram.
  *
  * The adapter owns three responsibilities:
  * 1. parse and validate one untrusted bundle ZIP with bounded archive reading;
@@ -46,7 +46,8 @@ export { TelegramHistoryBundleError } from './telegram-history-bundle/errors.ts'
 export type { TelegramHistoryBundleIssue } from './telegram-history-bundle/errors.ts';
 
 const DIALOG_ID_BASE = 1_000_000_000_000;
-const TYPED_ID_PATTERN = /^(?:(user|channel):([1-9][0-9]*)|chat:(basic|supergroup):([1-9][0-9]*))$/;
+const TYPED_ID_PATTERN =
+  /^(?:(user|chat):([1-9][0-9]*)|channel:(megagroup|broadcast):([1-9][0-9]*))$/;
 const PREVIEW_IDENTITY: SiloIdentity = {
   accountId: 'telegram:history-preview',
   displayName: 'Telegram history preview',
@@ -62,7 +63,7 @@ export interface TelegramHistoryAvatarFile {
   readonly bytes: Uint8Array;
 }
 
-/** A parsed, fully validated `telegram-history-bundle/v1` snapshot. */
+/** A parsed, fully validated `telegram-history-bundle/v2` snapshot. */
 export interface ParsedTelegramHistoryBundle {
   readonly manifest: BundleManifest;
   /** Distinct content-addressed avatar files, keyed by the manifest's avatar path. */
@@ -71,12 +72,12 @@ export interface ParsedTelegramHistoryBundle {
 
 interface ParsedTypedId {
   readonly kind: 'user' | 'channel' | 'chat';
-  readonly chatType?: 'basic' | 'supergroup';
+  readonly channelType?: 'megagroup' | 'broadcast';
   readonly id: number;
 }
 
 /**
- * Validate a complete `telegram-history-bundle/v1` ZIP.
+ * Validate a complete `telegram-history-bundle/v2` ZIP.
  *
  * Over-budget archives raise `TelegramHistoryBundleError` with status `413`;
  * malformed, unsafe, incomplete or inconsistent archives raise it with status
@@ -209,16 +210,16 @@ function parseTypedId(typedId: string): ParsedTypedId {
   if (match[1] !== undefined) {
     const id = Number(match[2]);
     if (!Number.isSafeInteger(id) || id < 1) throw new Error(`invalid Telegram typed peer id: ${typedId}`);
-    return { kind: match[1] as 'user' | 'channel', id };
+    return { kind: match[1] as 'user' | 'chat', id };
   }
   const id = Number(match[4]);
   if (!Number.isSafeInteger(id) || id < 1) throw new Error(`invalid Telegram typed peer id: ${typedId}`);
-  return { kind: 'chat', chatType: match[3] as 'basic' | 'supergroup', id };
+  return { kind: 'channel', channelType: match[3] as 'megagroup' | 'broadcast', id };
 }
 
 function dialogIdFor(peer: ParsedTypedId): number {
   if (peer.kind === 'user') return peer.id;
-  if (peer.kind === 'chat' && peer.chatType === 'basic') return -peer.id;
+  if (peer.kind === 'chat') return -peer.id;
   return -(DIALOG_ID_BASE + peer.id);
 }
 
@@ -227,29 +228,38 @@ export function telegramHistoryDialogId(typedId: string): number {
   return dialogIdFor(parseTypedId(typedId));
 }
 
-/** The existing luigi author identity for one typed raw MTProto peer id. */
+/**
+ * The luigi author identity for one typed raw MTProto peer id under the
+ * attribution rules retained for this slice: users keep their private chat
+ * identity, channel senders use the channel identity, and group senders use
+ * the chat identity. Shared chat-sender authors arrive in the follow-up slice.
+ */
 export function telegramHistoryAuthorIdentity(typedId: string): string {
   const peer = parseTypedId(typedId);
   const dialogId = dialogIdFor(peer);
   if (peer.kind === 'user') return `telegram:${dialogId}`;
-  return `telegram:${peer.kind}:${dialogId}`;
+  if (peer.kind === 'channel' && peer.channelType === 'broadcast') {
+    return `telegram:channel:${dialogId}`;
+  }
+  return `telegram:chat:${dialogId}`;
 }
 
-/** The stable native author id; only user senders have one. */
+/** The stable native author id under the attribution rules retained for this slice. */
 export function telegramHistoryAuthorNativeId(typedId: string): string | undefined {
   const peer = parseTypedId(typedId);
   return peer.kind === 'user' ? String(peer.id) : undefined;
 }
 
 function channelDialogId(manifest: BundleManifest): number {
-  return -(DIALOG_ID_BASE + manifest.channel.id);
+  return dialogIdFor(parseTypedId(manifest.channel.peer));
 }
 
 function discussionChat(manifest: BundleManifest): TelegramChat {
   const discussion = manifest.discussion;
   if (discussion === null) throw new Error('telegram history bundle has no linked discussion');
+  const peer = parseTypedId(discussion.peer);
   return {
-    id: -(DIALOG_ID_BASE + discussion.id),
+    id: dialogIdFor(peer),
     type: 'supergroup',
     ...(discussion.title === undefined ? {} : { title: discussion.title }),
     ...(discussion.username === undefined ? {} : { username: discussion.username }),
@@ -287,7 +297,12 @@ function userObject(senderRef: string, author: AuthorFacts): TelegramUser {
 function senderChatObject(peer: ParsedTypedId, author: AuthorFacts): TelegramChat {
   return {
     id: dialogIdFor(peer),
-    type: peer.kind === 'channel' ? 'channel' : peer.chatType === 'basic' ? 'group' : 'supergroup',
+    type:
+      peer.kind === 'channel'
+        ? peer.channelType === 'megagroup'
+          ? 'supergroup'
+          : 'channel'
+        : 'group',
     title: author.title,
     ...(author.username === undefined ? {} : { username: author.username }),
   };

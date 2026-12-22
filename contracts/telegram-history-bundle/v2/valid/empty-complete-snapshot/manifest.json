@@ -1,0 +1,37 @@
+{
+  "format": "telegram-history-bundle",
+  "version": 2,
+  "exportedAt": 1797700000,
+  "exporter": {
+    "name": "telegram-history-exporter",
+    "version": "0.1.0"
+  },
+  "exporterAccount": {
+    "peer": "user:590000001",
+    "title": "Synthetic Exporter",
+    "username": "synthetic_exporter"
+  },
+  "channel": {
+    "peer": "channel:broadcast:2000000021",
+    "title": "Synthetic Quiet Channel"
+  },
+  "discussion": null,
+  "range": {
+    "requested": {
+      "since": null,
+      "until": null,
+      "minPostId": null,
+      "maxPostId": null
+    },
+    "coverage": {
+      "complete": true,
+      "oldestPostId": null,
+      "newestPostId": null,
+      "oldestPostAt": null,
+      "newestPostAt": null
+    }
+  },
+  "authors": {},
+  "posts": [],
+  "threads": []
+}

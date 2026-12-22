@@ -66,7 +66,7 @@ func readZipManifest(t *testing.T, path string) ([]byte, *bundle.Manifest) {
 	if err := bundle.Validate(manifest); err != nil {
 		t.Fatalf("exported manifest invalid: %v", err)
 	}
-	if verified.Channel.ID != manifest.Channel.ID || verified.ExportedAt != manifest.ExportedAt {
+	if verified.Channel.Peer != manifest.Channel.Peer || verified.ExportedAt != manifest.ExportedAt {
 		t.Fatal("verified manifest differs from the readable archive manifest")
 	}
 	return raw, manifest
@@ -168,7 +168,7 @@ func TestExportPublicChannelByUsernameAndLink(t *testing.T) {
 
 func assertMainManifest(t *testing.T, manifest *bundle.Manifest) {
 	t.Helper()
-	if manifest.Format != "telegram-history-bundle" || manifest.Version != 1 {
+	if manifest.Format != "telegram-history-bundle" || manifest.Version != 2 {
 		t.Fatalf("unexpected format/version: %s %d", manifest.Format, manifest.Version)
 	}
 	if manifest.ExportedAt <= 0 {
@@ -177,13 +177,13 @@ func assertMainManifest(t *testing.T, manifest *bundle.Manifest) {
 	if manifest.Exporter != (bundle.Exporter{Name: "telegram-history-exporter", Version: "0.1.0"}) {
 		t.Fatalf("unexpected exporter: %+v", manifest.Exporter)
 	}
-	if manifest.ExporterAccount != (bundle.Peer{Kind: "user", ID: testExporterID, Title: "Fake Exporter", Username: "fake_exporter"}) {
+	if manifest.ExporterAccount != (bundle.Peer{Peer: "user:" + strconv.FormatInt(testExporterID, 10), Title: "Fake Exporter", Username: "fake_exporter"}) {
 		t.Fatalf("unexpected exporterAccount: %+v", manifest.ExporterAccount)
 	}
-	if manifest.Channel != (bundle.Peer{Kind: "channel", ID: testChannelID, Title: "Synthetic Channel", Username: "synthetic_channel"}) {
+	if manifest.Channel != (bundle.Peer{Peer: "channel:broadcast:" + strconv.FormatInt(testChannelID, 10), Title: "Synthetic Channel", Username: "synthetic_channel"}) {
 		t.Fatalf("unexpected channel: %+v", manifest.Channel)
 	}
-	wantDiscussion := &bundle.Discussion{Kind: "chat", ID: testDiscussionID, ChatType: "supergroup", Title: "Synthetic Discussion", Username: "synthetic_discussion"}
+	wantDiscussion := &bundle.Discussion{Peer: "channel:megagroup:" + strconv.FormatInt(testDiscussionID, 10), Title: "Synthetic Discussion", Username: "synthetic_discussion"}
 	if manifest.Discussion == nil || *manifest.Discussion != *wantDiscussion {
 		t.Fatalf("unexpected discussion: %+v", manifest.Discussion)
 	}
@@ -204,14 +204,14 @@ func assertMainManifest(t *testing.T, manifest *bundle.Manifest) {
 		username string
 		isBot    *bool
 	}{
-		"channel:2000000001":         {"Synthetic Channel", "synthetic_channel", nil},
-		"chat:basic:2000000003":      {"Synthetic Basic Group", "", nil},
-		"chat:supergroup:2000000002": {"Synthetic Discussion", "synthetic_discussion", nil},
-		"user:510000001":             {"Ada Synthetic", "ada_synthetic", boolPtr(false)},
-		"user:510000002":             {"Ben Synthetic", "ben_synthetic", boolPtr(false)},
-		"user:510000003":             {"Cy Synthetic", "", boolPtr(false)},
-		"user:510000004":             {"Dana Synthetic", "dana_synthetic", boolPtr(false)},
-		"user:510000005":             {"Synthetic Notify Bot", "synthetic_notify_bot", boolPtr(true)},
+		"channel:broadcast:2000000001": {"Synthetic Channel", "synthetic_channel", nil},
+		"chat:2000000003":              {"Synthetic Basic Group", "", nil},
+		"channel:megagroup:2000000002": {"Synthetic Discussion", "synthetic_discussion", nil},
+		"user:510000001":               {"Ada Synthetic", "ada_synthetic", boolPtr(false)},
+		"user:510000002":               {"Ben Synthetic", "ben_synthetic", boolPtr(false)},
+		"user:510000003":               {"Cy Synthetic", "", boolPtr(false)},
+		"user:510000004":               {"Dana Synthetic", "dana_synthetic", boolPtr(false)},
+		"user:510000005":               {"Synthetic Notify Bot", "synthetic_notify_bot", boolPtr(true)},
 	}
 	if len(manifest.Authors) != len(wantAuthors) {
 		t.Fatalf("authors count = %d, want %d: %+v", len(manifest.Authors), len(wantAuthors), manifest.Authors)
@@ -272,7 +272,7 @@ func assertMainManifest(t *testing.T, manifest *bundle.Manifest) {
 		}
 	}
 	root := thread401.Messages[0]
-	if root.ReplyToMessageID != nil || root.SenderRef != "channel:2000000001" || root.Date != 1797900001 {
+	if root.ReplyToMessageID != nil || root.SenderRef != "channel:broadcast:2000000001" || root.Date != 1797900001 {
 		t.Fatalf("unexpected automatic-forward root: %+v", root)
 	}
 	if len(root.Entities) != 3 || root.Entities[2].Type != "text_link" || root.Entities[2].URL != "https://example.test/launch?from=post" {
@@ -286,7 +286,7 @@ func assertMainManifest(t *testing.T, manifest *bundle.Manifest) {
 		t.Fatalf("unexpected text_link on comment 71: %+v", m71.Entities)
 	}
 	m72 := thread401.Messages[2]
-	if m72.SenderRef != "channel:2000000001" || m72.EditedAt == nil || *m72.EditedAt != 1797900250 {
+	if m72.SenderRef != "channel:broadcast:2000000001" || m72.EditedAt == nil || *m72.EditedAt != 1797900250 {
 		t.Fatalf("unexpected channel-authored edited comment 72: %+v", m72)
 	}
 	m73 := thread401.Messages[3]
@@ -294,7 +294,7 @@ func assertMainManifest(t *testing.T, manifest *bundle.Manifest) {
 		t.Fatalf("unexpected media-only comment 73: %+v", m73)
 	}
 	m74 := thread401.Messages[4]
-	if m74.SenderRef != "chat:supergroup:2000000002" || m74.Caption == "" || m74.Text != "" || len(m74.CaptionEntities) != 1 || m74.Media == nil || m74.Media.Type != "photo" {
+	if m74.SenderRef != "channel:megagroup:2000000002" || m74.Caption == "" || m74.Text != "" || len(m74.CaptionEntities) != 1 || m74.Media == nil || m74.Media.Type != "photo" {
 		t.Fatalf("unexpected supergroup caption comment 74: %+v", m74)
 	}
 	m75 := thread401.Messages[5]
@@ -306,7 +306,7 @@ func assertMainManifest(t *testing.T, manifest *bundle.Manifest) {
 		t.Fatalf("unexpected bot comment 77: %+v", m77)
 	}
 	m79 := thread401.Messages[9]
-	if m79.SenderRef != "chat:basic:2000000003" {
+	if m79.SenderRef != "chat:2000000003" {
 		t.Fatalf("unexpected basic group sender: %+v", m79)
 	}
 
@@ -320,7 +320,7 @@ func assertMainManifest(t *testing.T, manifest *bundle.Manifest) {
 			t.Fatalf("thread 402 message %d id = %d, want %d", i, message.ID, ids[i])
 		}
 	}
-	if thread402.Messages[0].SenderRef != "channel:2000000001" || thread402.Messages[0].ReplyToMessageID != nil || thread402.Messages[0].Media == nil || thread402.Messages[0].Media.Type != "video" {
+	if thread402.Messages[0].SenderRef != "channel:broadcast:2000000001" || thread402.Messages[0].ReplyToMessageID != nil || thread402.Messages[0].Media == nil || thread402.Messages[0].Media.Type != "video" {
 		t.Fatalf("unexpected root 80: %+v", thread402.Messages[0])
 	}
 	if thread402.Messages[1].ReplyToMessageID == nil || *thread402.Messages[1].ReplyToMessageID != 80 {
@@ -459,7 +459,7 @@ func TestExportFullPagedHistoryAndThreadsCompleteAndOrdered(t *testing.T) {
 			}
 		}
 		root := thread.Messages[0]
-		if root.ID != thread.RootMessageID || root.ReplyToMessageID != nil || root.SenderRef != "channel:2000000001" {
+		if root.ID != thread.RootMessageID || root.ReplyToMessageID != nil || root.SenderRef != "channel:broadcast:2000000001" {
 			t.Fatalf("thread %d root is not first/lowest or lacks its native identity: %+v", thread.PostID, root)
 		}
 		for j := 1; j < len(thread.Messages); j++ {

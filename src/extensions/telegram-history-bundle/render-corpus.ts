@@ -1,5 +1,5 @@
 /**
- * Deterministic renderer for the shared `telegram-history-bundle/v1` fixture
+ * Deterministic renderer for the shared `telegram-history-bundle/v2` fixture
  * ZIPs. The readable manifest and expected JSON files are the checked-in
  * source of truth; this module only packs the valid manifests with their
  * synthetic avatar bytes and applies the documented mutations for invalid
@@ -65,8 +65,8 @@ function webpBytes(tag: number): Uint8Array {
 /** Synthetic avatar bytes keyed by fixture name and typed author id. */
 const AVATAR_BYTES: Readonly<Record<string, Readonly<Record<string, Uint8Array>>>> = {
   'complete-public-channel': {
-    'channel:2000000001': jpegBytes(2),
-    'chat:supergroup:2000000002': gifBytes(4),
+    'channel:broadcast:2000000001': jpegBytes(2),
+    'channel:megagroup:2000000002': gifBytes(4),
     'user:510000001': pngBytes(1),
     'user:510000002': pngBytes(1),
     'user:510000005': webpBytes(3),
@@ -183,14 +183,36 @@ function invalidArtifact(
   };
 
   switch (invalid.name) {
-    case 'version-2':
-      manifest.version = 2;
+    case 'version-1':
+      manifest.version = 1;
+      break;
+    case 'version-future':
+      manifest.version = 3;
       break;
     case 'format-unknown':
       manifest.format = 'telegram-history-bundle-legacy';
       break;
     case 'version-string':
-      (manifest as unknown as { version: unknown }).version = '1';
+      (manifest as unknown as { version: unknown }).version = '2';
+      break;
+    case 'bare-channel-peer':
+      messageAt(manifest, 401, 72).senderRef = 'channel:2000000001';
+      break;
+    case 'malformed-peer-id':
+      messageAt(manifest, 401, 71).senderRef = 'user:0';
+      break;
+    case 'misplaced-subtype-token':
+      messageAt(manifest, 401, 74).senderRef = 'chat:megagroup:2000000002';
+      break;
+    case 'exporter-account-not-user':
+      manifest.exporterAccount.peer = 'channel:broadcast:590000001';
+      break;
+    case 'channel-peer-not-broadcast':
+      manifest.channel.peer = 'channel:megagroup:2000000001';
+      break;
+    case 'discussion-peer-not-megagroup':
+      if (manifest.discussion === null) throw new Error('fixture has no discussion to mutate');
+      manifest.discussion.peer = 'channel:broadcast:2000000002';
       break;
     case 'incomplete-coverage':
       manifest.range.coverage.complete = false;
@@ -346,7 +368,7 @@ function invalidArtifact(
       break;
     }
     case 'isbot-on-channel-author':
-      manifest.authors['channel:2000000001']!.isBot = false;
+      manifest.authors['channel:broadcast:2000000001']!.isBot = false;
       break;
     default:
       throw new Error(`${baseName}: no renderer mutation for invalid case ${invalid.name}`);

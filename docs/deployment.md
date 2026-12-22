@@ -1452,7 +1452,7 @@ import](#telegram-history-import) for comments covered by an exported bundle.
 ## Telegram history import
 
 Telegram history import records missing direct comments from a
-`telegram-history-bundle/v1` ZIP produced by the separate
+`telegram-history-bundle/v2` ZIP produced by the separate
 [telegram-history-exporter](../tools/telegram-history-exporter/README.md).
 That README is the handoff for building and installing the Go exporter,
 supplying its own `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` application

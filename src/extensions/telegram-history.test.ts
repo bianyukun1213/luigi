@@ -31,14 +31,14 @@ import type { TelegramHistoryPlanContext } from './telegram-history.ts';
 /**
  * Issue #56: the production Telegram history bundle adapter.
  *
- * These tests consume the shared `contracts/telegram-history-bundle/v1`
+ * These tests consume the shared `contracts/telegram-history-bundle/v2`
  * corpus from the consumer side: parse the ZIP, convert the manifest into
  * `Fetched<TelegramItem>` values, and let the existing pure Telegram rules
  * classify and normalize them exactly like the accepted fixtures.
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CONTRACT_DIR = join(HERE, '../../contracts/telegram-history-bundle/v1');
+const CONTRACT_DIR = join(HERE, '../../contracts/telegram-history-bundle/v2');
 const IDENTITY: SiloIdentity = {
   accountId: 'telegram:900000000',
   displayName: 'Synthetic Luigi',
@@ -117,6 +117,13 @@ function readJson<T>(relativePath: string): T {
 
 function readBytes(relativePath: string): Uint8Array {
   return new Uint8Array(readFileSync(join(CONTRACT_DIR, relativePath)));
+}
+
+function dialogIdForPeer(typedId: string): number {
+  if (typedId.startsWith('user:')) return Number(typedId.slice('user:'.length));
+  if (typedId.startsWith('chat:')) return -Number(typedId.slice('chat:'.length));
+  const rawId = Number(typedId.slice(typedId.lastIndexOf(':') + 1));
+  return -(1_000_000_000_000 + rawId);
 }
 
 /** Build a Go archive/zip style streamed deflated archive with data descriptors. */
@@ -304,32 +311,43 @@ function expectBundleError(
   return thrown;
 }
 
-test('typed ids convert to Bot API dialog ids and existing luigi Telegram identities', () => {
+test('v2 typed ids convert to Bot API dialog ids and keep this slice author attribution behavior', () => {
   assert.equal(telegramHistoryDialogId('user:510000001'), 510_000_001);
-  assert.equal(telegramHistoryDialogId('channel:2000000001'), -1_002_000_000_001);
-  assert.equal(telegramHistoryDialogId('chat:supergroup:2000000002'), -1_002_000_000_002);
-  assert.equal(telegramHistoryDialogId('chat:basic:2000000003'), -2_000_000_003);
+  assert.equal(telegramHistoryDialogId('channel:broadcast:2000000001'), -1_002_000_000_001);
+  assert.equal(telegramHistoryDialogId('channel:megagroup:2000000002'), -1_002_000_000_002);
+  assert.equal(telegramHistoryDialogId('chat:2000000003'), -2_000_000_003);
 
   assert.equal(telegramHistoryAuthorIdentity('user:510000001'), 'telegram:510000001');
   assert.equal(
-    telegramHistoryAuthorIdentity('channel:2000000001'),
+    telegramHistoryAuthorIdentity('channel:broadcast:2000000001'),
     'telegram:channel:-1002000000001',
   );
   assert.equal(
-    telegramHistoryAuthorIdentity('chat:supergroup:2000000002'),
+    telegramHistoryAuthorIdentity('channel:megagroup:2000000002'),
     'telegram:chat:-1002000000002',
   );
   assert.equal(
-    telegramHistoryAuthorIdentity('chat:basic:2000000003'),
+    telegramHistoryAuthorIdentity('chat:2000000003'),
     'telegram:chat:-2000000003',
   );
 
   assert.equal(telegramHistoryAuthorNativeId('user:510000001'), '510000001');
-  assert.equal(telegramHistoryAuthorNativeId('channel:2000000001'), undefined);
-  assert.equal(telegramHistoryAuthorNativeId('chat:supergroup:2000000002'), undefined);
-  assert.equal(telegramHistoryAuthorNativeId('chat:basic:2000000003'), undefined);
+  assert.equal(telegramHistoryAuthorNativeId('channel:broadcast:2000000001'), undefined);
+  assert.equal(telegramHistoryAuthorNativeId('channel:megagroup:2000000002'), undefined);
+  assert.equal(telegramHistoryAuthorNativeId('chat:2000000003'), undefined);
 
-  for (const malformed of ['chat:2000000002', 'user:0', 'user:-1', 'channel:abc', '']) {
+  for (const malformed of [
+    'channel:2000000001',
+    'chat:supergroup:2000000002',
+    'chat:basic:2000000003',
+    'channel:megagroup:0',
+    'channel:broadcast:abc',
+    'channel:megagroup:2000000002:extra',
+    'user:0',
+    'user:-1',
+    'channel:abc',
+    '',
+  ]) {
     assert.throws(() => telegramHistoryDialogId(malformed), /typed peer id/, malformed);
   }
 });
@@ -390,9 +408,8 @@ test('observations classify and normalize exactly like every accepted shared fix
     assert.equal(fetched.length, expected.observations.length, `${fixture.name} observation count`);
     const discussion = manifest.discussion;
     assert.ok(discussion !== null || expected.observations.length === 0);
-    const discussionDialogId =
-      discussion === null ? 0 : -(1_000_000_000_000 + discussion.id);
-    const channelDialogId = -(1_000_000_000_000 + manifest.channel.id);
+    const discussionDialogId = discussion === null ? 0 : dialogIdForPeer(discussion.peer);
+    const channelDialogId = dialogIdForPeer(manifest.channel.peer);
 
     for (const [index, observation] of expected.observations.entries()) {
       const entry = fetched[index];

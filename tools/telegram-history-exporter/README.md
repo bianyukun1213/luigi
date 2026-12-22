@@ -9,7 +9,7 @@ It implements exporter account login, in-memory reuse, encrypted named
 sessions, logout, and `export`: choosing a public channel with `--channel` or
 an interactive chooser over the account's joined broadcast channels, reading
 the selected channel's complete visible history and linked discussion threads,
-and writing a validated `telegram-history-bundle/v1` ZIP with content-addressed
+and writing a validated `telegram-history-bundle/v2` ZIP with content-addressed
 avatars for the distinct effective senders it exports.
 
 ## Build and test
@@ -46,7 +46,7 @@ oversized candidates, duplicate-byte sharing, referenced-author-only fetching,
 FloodWait exhaustion, refreshed current/empty portraits from minimal rows,
 content-addressed verification, archive budgets and the success summary.
 Contract tests round-trip the shared fixtures under
-`contracts/telegram-history-bundle/v1` and reject the invalid corpus. An
+`contracts/telegram-history-bundle/v2` and reject the invalid corpus. An
 end-to-end test builds the CLI with a test-only transport hook and runs that
 binary for QR login, encrypted reopen, export (named session and in-memory)
 and logout against the loopback server. All tests use only synthetic accounts
@@ -117,10 +117,17 @@ comes from Telegram's native `messages.getDiscussionMessage` relation and
 threads, service events, empty/deleted messages and reactions are excluded.
 Every exported thread contains the root and comments in ascending discussion
 message id order, with immediate native reply parents and effective typed
-senders (`user:`, `channel:`, `chat:supergroup:`, `chat:basic:`). Original post
-ids and discussion message ids stay in their own namespaces.
+senders: `user:<raw user id>`, `chat:<raw basic group id>`,
+`channel:megagroup:<raw channel id>` for supergroups, and
+`channel:broadcast:<raw channel id>` for broadcast channels. Each
+`PeerChannel` is classified from Telegram's `megagroup`/`broadcast` metadata;
+a peer whose classification is absent or ambiguous fails the export instead
+of being guessed. The exporter account, selected channel and linked
+discussion each carry one `peer` typed id alongside their title and optional
+username. Original post ids and discussion message ids stay in their own
+namespaces.
 
-The manifest is validated against the `telegram-history-bundle/v1` contract
+The manifest is validated against the `telegram-history-bundle/v2` contract
 before publishing. Text vs caption, `entities`/`captionEntities` with UTF-16
 offsets, edit time, media-only markers and coverage follow the shared contract.
 Message media bytes and other Telegram content are never archived; the only
@@ -202,7 +209,7 @@ unless replaced by a later successful `--force` run. Oversized individual image
 candidates are skipped and can make that author `unavailable`; an archive
 containing an unreferenced, missing, invalid or over-budget avatar is refused
 before publishing. Callers using `bundle.Limits` can only tighten these
-budgets: zero or negative fields use the v1 contract default and values above
+budgets: zero or negative fields use the v2 contract default and values above
 the contract maxima are clamped to those maxima. There is no
 delta/incremental state.
 

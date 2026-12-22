@@ -1,4 +1,4 @@
-// Package bundle implements the telegram-history-bundle/v1 manifest model,
+// Package bundle implements the telegram-history-bundle/v2 manifest model,
 // its validation rules and the atomic ZIP archive producer.
 package bundle
 
@@ -9,13 +9,15 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
+	"strings"
 )
 
 const (
 	// Format is the bundle format family written by this exporter.
 	Format = "telegram-history-bundle"
 	// Version is the manifest schema version written by this exporter.
-	Version = 1
+	Version = 2
 	// ExporterName is recorded in every manifest.
 	ExporterName = "telegram-history-exporter"
 	// ExporterVersion is recorded in every manifest.
@@ -25,7 +27,7 @@ const (
 	// number round-trip exactly (2^53 - 1).
 	MaxSafeInteger int64 = 9007199254740991
 
-	// Budgets from the v1 contract, shared by producer and importer.
+	// Budgets from the v2 contract, shared by producer and importer.
 	MaxCompressedArchiveBytes int64 = 64 << 20
 	MaxManifestBytes          int64 = 64 << 20
 	MaxTotalAvatarBytes       int64 = 64 << 20
@@ -43,22 +45,17 @@ type Exporter struct {
 	Version string `json:"version"`
 }
 
-// Peer is a raw MTProto user or broadcast channel identity.
+// Peer identifies one top-level MTProto peer with its unified typed peer id
+// and presentation facts.
 type Peer struct {
-	Kind     string `json:"kind"`
-	ID       int64  `json:"id"`
+	Peer     string `json:"peer"`
 	Title    string `json:"title,omitempty"`
 	Username string `json:"username,omitempty"`
 }
 
-// Discussion is the channel's linked discussion supergroup.
-type Discussion struct {
-	Kind     string `json:"kind"`
-	ID       int64  `json:"id"`
-	ChatType string `json:"chatType"`
-	Title    string `json:"title,omitempty"`
-	Username string `json:"username,omitempty"`
-}
+// Discussion is the channel's linked discussion supergroup. It shares the
+// unified peer shape with the exporter account and selected channel.
+type Discussion = Peer
 
 // RequestedRange holds the inclusive requested bounds. A nil pointer is an
 // unbounded side and marshals as JSON null.
@@ -213,7 +210,7 @@ type Thread struct {
 	Messages      []ThreadMessage `json:"messages"`
 }
 
-// Manifest is the root document of a telegram-history-bundle/v1 archive.
+// Manifest is the root document of a telegram-history-bundle/v2 archive.
 type Manifest struct {
 	Format          string            `json:"format"`
 	Version         int               `json:"version"`
@@ -247,7 +244,7 @@ func NewManifest() *Manifest {
 
 var (
 	usernamePattern   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
-	typedIDPattern    = regexp.MustCompile(`^(?:(?:user|channel):[1-9][0-9]*|chat:(?:basic|supergroup):[1-9][0-9]*)$`)
+	typedIDPattern    = regexp.MustCompile(`^(?:user:[1-9][0-9]*|chat:[1-9][0-9]*|channel:(?:megagroup|broadcast):[1-9][0-9]*)$`)
 	entityTypePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	avatarNamePattern = regexp.MustCompile(`^avatars/[0-9a-f]{64}\.(jpg|png|webp|gif)$`)
 )
@@ -256,16 +253,24 @@ var (
 func UserRef(id int64) string { return fmt.Sprintf("user:%d", id) }
 
 // ChannelRef returns the typed peer id for a broadcast channel id.
-func ChannelRef(id int64) string { return fmt.Sprintf("channel:%d", id) }
+func ChannelRef(id int64) string { return fmt.Sprintf("channel:broadcast:%d", id) }
 
-// SupergroupRef returns the typed peer id for a supergroup chat id.
-func SupergroupRef(id int64) string { return fmt.Sprintf("chat:supergroup:%d", id) }
+// SupergroupRef returns the typed peer id for a megagroup channel peer id.
+func SupergroupRef(id int64) string { return fmt.Sprintf("channel:megagroup:%d", id) }
 
 // BasicGroupRef returns the typed peer id for a basic group chat id.
-func BasicGroupRef(id int64) string { return fmt.Sprintf("chat:basic:%d", id) }
+func BasicGroupRef(id int64) string { return fmt.Sprintf("chat:%d", id) }
 
-// ValidTypedID reports whether value is a canonical typed peer id.
-func ValidTypedID(value string) bool { return typedIDPattern.MatchString(value) }
+// ValidTypedID reports whether value is a canonical typed peer id with a
+// positive JSON-safe raw MTProto id.
+func ValidTypedID(value string) bool {
+	if !typedIDPattern.MatchString(value) {
+		return false
+	}
+	rawID := value[strings.LastIndexByte(value, ':')+1:]
+	id, err := strconv.ParseInt(rawID, 10, 64)
+	return err == nil && id >= 1 && id <= MaxSafeInteger
+}
 
 // ValidUsername reports whether value is a canonical Telegram username
 // without a leading @.

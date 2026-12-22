@@ -254,14 +254,14 @@ func TestExportRefreshesMinimalSenderMetadataForAuthorsAndAvatars(t *testing.T) 
 		t.Fatalf("authors = %d, want 8: %+v", len(manifest.Authors), manifest.Authors)
 	}
 	expectedStates := map[string]string{
-		"channel:" + itoa64(testChannelID):               bundle.AvatarStateNone,
-		"chat:supergroup:" + itoa64(testDiscussionID):    bundle.AvatarStateNone,
-		"user:" + itoa64(minMetaUserAdaID):               bundle.AvatarStateAvailable,
-		"user:" + itoa64(minMetaUserBenID):               bundle.AvatarStateNone,
-		"user:" + itoa64(minMetaUserCyID):                bundle.AvatarStateAvailable,
-		"user:" + itoa64(minMetaUserEveID):               bundle.AvatarStateUnavailable,
-		"channel:" + itoa64(minMetaChannelID):            bundle.AvatarStateAvailable,
-		"chat:supergroup:" + itoa64(minMetaSupergroupID): bundle.AvatarStateNone,
+		"channel:broadcast:" + itoa64(testChannelID):       bundle.AvatarStateNone,
+		"channel:megagroup:" + itoa64(testDiscussionID):    bundle.AvatarStateNone,
+		"user:" + itoa64(minMetaUserAdaID):                 bundle.AvatarStateAvailable,
+		"user:" + itoa64(minMetaUserBenID):                 bundle.AvatarStateNone,
+		"user:" + itoa64(minMetaUserCyID):                  bundle.AvatarStateAvailable,
+		"user:" + itoa64(minMetaUserEveID):                 bundle.AvatarStateUnavailable,
+		"channel:broadcast:" + itoa64(minMetaChannelID):    bundle.AvatarStateAvailable,
+		"channel:megagroup:" + itoa64(minMetaSupergroupID): bundle.AvatarStateNone,
 	}
 	for ref, state := range expectedStates {
 		author, ok := manifest.Authors[ref]
@@ -282,11 +282,11 @@ func TestExportRefreshesMinimalSenderMetadataForAuthorsAndAvatars(t *testing.T) 
 	if ben.Title != "Ben Refreshed" || ben.Username != "ben_refreshed" {
 		t.Fatalf("Ben author profile = %+v, want refreshed facts", ben)
 	}
-	minChannelAuthor := manifest.Authors["channel:"+itoa64(minMetaChannelID)]
+	minChannelAuthor := manifest.Authors["channel:broadcast:"+itoa64(minMetaChannelID)]
 	if minChannelAuthor.Title != "Min Channel Refreshed" || minChannelAuthor.Username != "min_channel_refreshed" {
 		t.Fatalf("minimal channel author = %+v, want refreshed facts", minChannelAuthor)
 	}
-	minSupergroupAuthor := manifest.Authors["chat:supergroup:"+itoa64(minMetaSupergroupID)]
+	minSupergroupAuthor := manifest.Authors["channel:megagroup:"+itoa64(minMetaSupergroupID)]
 	if minSupergroupAuthor.Title != "Min Supergroup Refreshed" || minSupergroupAuthor.Username != "min_supergroup_refreshed" {
 		t.Fatalf("minimal supergroup author = %+v, want refreshed facts", minSupergroupAuthor)
 	}
@@ -367,14 +367,14 @@ func TestExportMinimalMetadataRefreshFailureKeepsTextProfiles(t *testing.T) {
 	if ada.Avatar != (bundle.Avatar{State: bundle.AvatarStateUnavailable}) {
 		t.Fatalf("Ada avatar after refresh failure = %+v, want unavailable", ada.Avatar)
 	}
-	channel := manifest.Authors["channel:"+itoa64(minMetaChannelID)]
+	channel := manifest.Authors["channel:broadcast:"+itoa64(minMetaChannelID)]
 	if channel.Title != "Min Channel" || channel.Username != "min_channel" {
 		t.Fatalf("minimal channel lost text facts after refresh failure: %+v", channel)
 	}
 	if channel.Avatar != (bundle.Avatar{State: bundle.AvatarStateUnavailable}) {
 		t.Fatalf("minimal channel avatar after refresh failure = %+v, want unavailable", channel.Avatar)
 	}
-	if got := manifest.Authors["channel:"+itoa64(testChannelID)].Avatar; got != (bundle.Avatar{State: bundle.AvatarStateNone}) {
+	if got := manifest.Authors["channel:broadcast:"+itoa64(testChannelID)].Avatar; got != (bundle.Avatar{State: bundle.AvatarStateNone}) {
 		t.Fatalf("selected channel without a photo = %+v, want none", got)
 	}
 	for _, record := range srv.Requests() {

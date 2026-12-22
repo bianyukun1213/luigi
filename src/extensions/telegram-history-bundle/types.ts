@@ -1,12 +1,12 @@
 /**
- * TypeScript mirrors of the language-neutral `telegram-history-bundle/v1`
+ * TypeScript mirrors of the language-neutral `telegram-history-bundle/v2`
  * contract documents. The fixture renderer, the reference validator, the
  * production adapter and their tests share these shapes.
  */
 
 export type PeerKind = 'user' | 'channel' | 'chat';
-/** Bot API dialog-id shape for a raw `chat` peer: basic group or supergroup. */
-export type ChatType = 'basic' | 'supergroup';
+/** The two Telegram `PeerChannel` classifications carried by typed peer ids. */
+export type ChannelType = 'megagroup' | 'broadcast';
 export type AvatarState = 'available' | 'none' | 'unavailable';
 export type AvatarMediaType = 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
 
@@ -53,9 +53,7 @@ export interface ManifestThread {
 }
 
 export interface Peer {
-  readonly kind: PeerKind;
-  readonly id: number;
-  readonly chatType?: ChatType;
+  readonly peer: string;
   readonly title?: string;
   readonly username?: string;
 }
@@ -109,12 +107,15 @@ export interface BundleRange {
 
 export interface BundleManifest {
   readonly format: 'telegram-history-bundle';
-  readonly version: 1;
+  readonly version: 2;
   readonly exportedAt: number;
   readonly exporter: ExporterFacts;
-  readonly exporterAccount: Peer & { readonly kind: 'user' };
-  readonly channel: Peer & { readonly kind: 'channel' };
-  readonly discussion: (Peer & { readonly kind: 'chat'; readonly chatType: 'supergroup' }) | null;
+  /** A `user:<raw id>` peer with optional presentation fields. */
+  readonly exporterAccount: Peer;
+  /** A `channel:broadcast:<raw id>` peer with optional presentation fields. */
+  readonly channel: Peer;
+  /** A `channel:megagroup:<raw id>` peer with optional presentation fields, or null. */
+  readonly discussion: Peer | null;
   readonly range: BundleRange;
   readonly authors: Readonly<Record<string, AuthorFacts>>;
   readonly posts: readonly ManifestPost[];
@@ -139,7 +140,7 @@ export interface InvalidCaseRef {
 }
 
 export interface ContractCorpus {
-  readonly contract: 'telegram-history-bundle/v1';
+  readonly contract: 'telegram-history-bundle/v2';
   readonly schema: string;
   readonly valid: readonly ValidFixtureRef[];
   readonly invalid: readonly InvalidCaseRef[];

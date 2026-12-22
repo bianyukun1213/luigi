@@ -145,7 +145,7 @@ Each task resource has `id`, `label`, `enabled`, `forceSupported`, `kind`,
 
 ### Telegram history imports
 
-The one accepted input is a versioned `telegram-history-bundle/v1` ZIP
+The one accepted input is a versioned `telegram-history-bundle/v2` ZIP
 produced by the separate Telegram history exporter (ADR-0038); Telegram
 Desktop JSON is not an import format.
 

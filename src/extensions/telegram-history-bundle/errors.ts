@@ -1,5 +1,5 @@
 /**
- * Domain failures of the production `telegram-history-bundle/v1` importer.
+ * Domain failures of the production `telegram-history-bundle/v2` importer.
  *
  * The error carries the stable contract issue codes so the preview/commit API
  * can report `400` for malformed, incomplete or inconsistent bundles and `413`

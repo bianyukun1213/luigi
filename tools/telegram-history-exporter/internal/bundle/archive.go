@@ -16,8 +16,8 @@ import (
 )
 
 // Limits carries the bundle budgets. A zero or negative field falls back to
-// the v1 contract default, and a value above the contract maximum is clamped
-// to it. Callers can therefore only tighten the fixed v1 budgets.
+// the v2 contract default, and a value above the contract maximum is clamped
+// to it. Callers can therefore only tighten the fixed v2 budgets.
 type Limits struct {
 	MaxArchiveBytes     int64
 	MaxManifestBytes    int64
@@ -26,7 +26,7 @@ type Limits struct {
 	MaxEntries          int64
 }
 
-// DefaultLimits returns the budgets fixed by the v1 contract.
+// DefaultLimits returns the budgets fixed by the v2 contract.
 func DefaultLimits() Limits {
 	return Limits{
 		MaxArchiveBytes:     MaxCompressedArchiveBytes,
@@ -56,7 +56,7 @@ func clampLimit(value, maximum int64) int64 {
 }
 
 // Effective returns the limits with zero or negative fields replaced by the
-// v1 defaults and values above the contract maxima clamped to those maxima.
+// v2 defaults and values above the contract maxima clamped to those maxima.
 func (l Limits) Effective() Limits {
 	return l.withDefaults()
 }
@@ -337,7 +337,7 @@ func VerifyArchive(path string, limits Limits) (*Manifest, error) {
 	}
 	manifest, err := DecodeManifest(manifestJSON)
 	if err != nil {
-		return nil, fmt.Errorf("manifest is not a valid v1 manifest: %w", err)
+		return nil, fmt.Errorf("manifest is not a valid v2 manifest: %w", err)
 	}
 	if err := Validate(manifest); err != nil {
 		return nil, err

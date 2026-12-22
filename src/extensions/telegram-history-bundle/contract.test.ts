@@ -32,7 +32,7 @@ import { validateBundle } from './reference-validator.ts';
 import type {
   AuthorFacts,
   BundleManifest,
-  ChatType,
+  ChannelType,
   ContractCorpus,
   ManifestPost,
   PeerKind,
@@ -40,7 +40,7 @@ import type {
 } from './types.ts';
 
 /**
- * Ticket #54: the shared, language-neutral `telegram-history-bundle/v1`
+ * Ticket #65: the shared, language-neutral `telegram-history-bundle/v2`
  * contract fixtures.
  *
  * This test is the checked-in self-validation of the corpus. It proves that
@@ -52,7 +52,7 @@ import type {
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CONTRACT_DIR = join(HERE, '../../../contracts/telegram-history-bundle/v1');
+const CONTRACT_DIR = join(HERE, '../../../contracts/telegram-history-bundle/v2');
 
 const IDENTITY: SiloIdentity = {
   accountId: 'telegram:900000000',
@@ -228,27 +228,37 @@ function encodeGoStyleDeflatedZip(
 
 function parseTypedId(
   typedId: string,
-): { readonly kind: PeerKind; readonly chatType?: ChatType; readonly id: number } {
-  const match = /^(?:(user|channel):([1-9][0-9]*)|chat:(basic|supergroup):([1-9][0-9]*))$/.exec(
+): { readonly kind: PeerKind; readonly channelType?: ChannelType; readonly id: number } {
+  const match = /^(?:(user|chat):([1-9][0-9]*)|channel:(megagroup|broadcast):([1-9][0-9]*))$/.exec(
     typedId,
   );
   assert.ok(match, `not a typed id: ${typedId}`);
   if (match[1] !== undefined) {
-    return { kind: match[1] as 'user' | 'channel', id: Number(match[2]) };
+    return { kind: match[1] as 'user' | 'chat', id: Number(match[2]) };
   }
-  return { kind: 'chat', chatType: match[3] as ChatType, id: Number(match[4]) };
+  return { kind: 'channel', channelType: match[3] as ChannelType, id: Number(match[4]) };
 }
 
-function dialogId(kind: PeerKind, rawId: number, chatType?: ChatType): number {
+function dialogId(kind: PeerKind, rawId: number): number {
   if (kind === 'user') return rawId;
-  if (kind === 'chat' && chatType === 'basic') return -rawId;
+  if (kind === 'chat') return -rawId;
   return -(DIALOG_ID_BASE + rawId);
 }
 
-function authorIdentityFor(kind: PeerKind, rawId: number, chatType?: ChatType): string {
-  const dialog = dialogId(kind, rawId, chatType);
+function dialogIdForPeer(typedId: string): number {
+  const parsed = parseTypedId(typedId);
+  return dialogId(parsed.kind, parsed.id);
+}
+
+function authorIdentityFor(
+  kind: PeerKind,
+  rawId: number,
+  channelType?: ChannelType,
+): string {
+  const dialog = dialogId(kind, rawId);
   if (kind === 'user') return `telegram:${dialog}`;
-  return `telegram:${kind}:${dialog}`;
+  if (kind === 'channel' && channelType === 'broadcast') return `telegram:channel:${dialog}`;
+  return `telegram:chat:${dialog}`;
 }
 
 function userObject(id: number, author: AuthorFacts): TelegramUser {
@@ -264,11 +274,12 @@ function senderChatObject(
   kind: 'channel' | 'chat',
   id: number,
   author: AuthorFacts,
-  chatType?: ChatType,
+  channelType?: ChannelType,
 ): TelegramChat {
   return {
-    id: dialogId(kind, id, chatType),
-    type: kind === 'channel' ? 'channel' : chatType === 'basic' ? 'group' : 'supergroup',
+    id: dialogId(kind, id),
+    type:
+      kind === 'chat' ? 'group' : channelType === 'megagroup' ? 'supergroup' : 'channel',
     ...(author.title === undefined ? {} : { title: author.title }),
     ...(author.username === undefined ? {} : { username: author.username }),
   };
@@ -276,7 +287,7 @@ function senderChatObject(
 
 function postSnapshot(manifest: BundleManifest, post: ManifestPost): TelegramPostSnapshot {
   return {
-    channelChatId: dialogId('channel', manifest.channel.id),
+    channelChatId: dialogIdForPeer(manifest.channel.peer),
     channelMessageId: post.id,
     ...(manifest.channel.username === undefined
       ? {}
@@ -292,7 +303,7 @@ function postSnapshot(manifest: BundleManifest, post: ManifestPost): TelegramPos
 function discussionChat(manifest: BundleManifest): TelegramChat {
   assert.ok(manifest.discussion !== null, 'fixture needs a linked discussion');
   return {
-    id: dialogId('chat', manifest.discussion.id, manifest.discussion.chatType),
+    id: dialogIdForPeer(manifest.discussion.peer),
     type: 'supergroup',
     ...(manifest.discussion.title === undefined ? {} : { title: manifest.discussion.title }),
     ...(manifest.discussion.username === undefined
@@ -312,7 +323,7 @@ function messageFromThreadMessage(
   const senderChat =
     sender.kind === 'user'
       ? undefined
-      : senderChatObject(sender.kind, sender.id, author, sender.chatType);
+      : senderChatObject(sender.kind, sender.id, author, sender.channelType);
   return {
     message_id: message.id,
     date: message.date,
@@ -338,10 +349,10 @@ function representativeMessageForAuthor(
   return {
     message_id: 1,
     date: 0,
-    chat: { id: dialogId('chat', manifest.discussion?.id ?? 1), type: 'supergroup' },
+    chat: { id: manifest.discussion === null ? -1 : dialogIdForPeer(manifest.discussion.peer), type: 'supergroup' },
     ...(sender.kind === 'user'
       ? { from: userObject(sender.id, author) }
-      : { sender_chat: senderChatObject(sender.kind, sender.id, author, sender.chatType) }),
+      : { sender_chat: senderChatObject(sender.kind, sender.id, author, sender.channelType) }),
     text: 'profile representative',
   };
 }
@@ -429,7 +440,7 @@ function loadCorpus(): ContractCorpus {
 
 test('corpus index covers valid fixtures and all five invalid categories', () => {
   const corpus = loadCorpus();
-  assert.equal(corpus.contract, 'telegram-history-bundle/v1');
+  assert.equal(corpus.contract, 'telegram-history-bundle/v2');
   assert.equal(corpus.schema, 'manifest.schema.json');
   assert.ok(existsSync(join(CONTRACT_DIR, corpus.schema)));
   assert.deepEqual(
@@ -502,7 +513,7 @@ test('every valid fixture passes self-contained contract validation', () => {
     );
     const manifest = readJson<BundleManifest>(fixture.manifest);
     assert.equal(manifest.format, 'telegram-history-bundle');
-    assert.equal(manifest.version, 1);
+    assert.equal(manifest.version, 2);
     assert.equal(manifest.range.coverage.complete, true);
     assert.equal(manifest.posts.length, manifest.threads.length);
   }
@@ -601,7 +612,7 @@ test('expected outcomes agree with the manifest and the existing Telegram rules'
       assert.equal(telegramClassify(postItem, IDENTITY), 'silo-post');
       assert.equal(
         postObservation.siloItemId,
-        siloItemId(`channel-post:${dialogId('channel', manifest.channel.id)}:${post.id}`),
+        siloItemId(`channel-post:${dialogId('channel', parseTypedId(manifest.channel.peer).id)}:${post.id}`),
       );
       assert.deepEqual(
         expectedNormalizedFrom(telegramNormalize(postItem, IDENTITY), undefined),
@@ -619,7 +630,7 @@ test('expected outcomes agree with the manifest and the existing Telegram rules'
         assert.equal(observation.senderRef, threadMessage.senderRef);
         assert.equal(
           observation.authorIdentity,
-          authorIdentityFor(sender.kind, sender.id, sender.chatType),
+          authorIdentityFor(sender.kind, sender.id, sender.channelType),
         );
         if (threadMessage.id === thread.rootMessageId) {
           assert.equal(observation.classification, null);
@@ -662,9 +673,8 @@ test('expected outcomes agree with the manifest and the existing Telegram rules'
           observation.siloItemId,
           siloItemId(
             `comment:${dialogId(
-              'chat',
-              manifest.discussion?.id ?? 0,
-              manifest.discussion?.chatType,
+              'channel',
+              manifest.discussion === null ? 0 : parseTypedId(manifest.discussion.peer).id,
             )}:${threadMessage.id}`,
           ),
         );
@@ -692,7 +702,7 @@ test('expected outcomes agree with the manifest and the existing Telegram rules'
       const parsed = parseTypedId(typedId);
       assert.equal(
         expectedAuthor.authorIdentity,
-        authorIdentityFor(parsed.kind, parsed.id, parsed.chatType),
+        authorIdentityFor(parsed.kind, parsed.id, parsed.channelType),
       );
       assert.equal(expectedAuthor.authorNativeId, parsed.kind === 'user' ? String(parsed.id) : null);
       const profile = telegramAuthorProfile(representativeMessageForAuthor(manifest, typedId));
@@ -736,7 +746,7 @@ test('the valid corpus exercises every accepted classification, sender, content 
   const classifications = new Set<string>();
   const ignoredReasons = new Set<string>();
   const senderKinds = new Set<string>();
-  const chatTypes = new Set<string>();
+  const channelTypes = new Set<string>();
   const entityTypes = new Set<string>();
   const avatarStates = new Set<string>();
   const avatarUsersByPath = new Map<string, number>();
@@ -753,7 +763,9 @@ test('the valid corpus exercises every accepted classification, sender, content 
     const manifest = readJson<BundleManifest>(fixture.manifest);
     const expected = readJson<ExpectedFixture>(fixture.expected);
     assert.equal(manifest.range.coverage.complete, true);
-    if (manifest.discussion !== null) assert.equal(manifest.discussion.chatType, 'supergroup');
+    if (manifest.discussion !== null) {
+      assert.equal(parseTypedId(manifest.discussion.peer).channelType, 'megagroup');
+    }
     if (manifest.range.requested.since === null && manifest.range.requested.minPostId === null) {
       unboundedCoverage += 1;
     } else {
@@ -767,7 +779,7 @@ test('the valid corpus exercises every accepted classification, sender, content 
       for (const message of thread.messages) {
         const sender = parseTypedId(message.senderRef);
         senderKinds.add(sender.kind);
-        if (sender.chatType !== undefined) chatTypes.add(sender.chatType);
+        if (sender.channelType !== undefined) channelTypes.add(sender.channelType);
         for (const entity of [...(message.entities ?? []), ...(message.captionEntities ?? [])]) {
           entityTypes.add(entity.type);
         }
@@ -784,7 +796,7 @@ test('the valid corpus exercises every accepted classification, sender, content 
     for (const [typedId, author] of Object.entries(manifest.authors)) {
       const parsedAuthor = parseTypedId(typedId);
       senderKinds.add(parsedAuthor.kind);
-      if (parsedAuthor.chatType !== undefined) chatTypes.add(parsedAuthor.chatType);
+      if (parsedAuthor.channelType !== undefined) channelTypes.add(parsedAuthor.channelType);
       avatarStates.add(author.avatar.state);
       if (author.avatar.state === 'available') {
         avatarUsersByPath.set(
@@ -811,7 +823,7 @@ test('the valid corpus exercises every accepted classification, sender, content 
   assert.deepEqual([...classifications].sort(), ['in-reply-to', 'null', 'silo-post']);
   assert.deepEqual([...ignoredReasons].sort(), ['automatic-forward-root', 'nested-reply']);
   assert.deepEqual([...senderKinds].sort(), ['channel', 'chat', 'user']);
-  assert.deepEqual([...chatTypes].sort(), ['basic', 'supergroup']);
+  assert.deepEqual([...channelTypes].sort(), ['broadcast', 'megagroup']);
   for (const entityType of ['bold', 'url', 'text_link']) {
     assert.ok(entityTypes.has(entityType), `no fixture uses a ${entityType} entity`);
   }
@@ -890,9 +902,16 @@ test('the JSON Schema and reference validator agree on structural acceptance and
   }
   assert.ok(checked >= 20, 'the schema agreement check must see the manifest-bearing invalid cases');
   for (const name of [
-    'version-2',
+    'version-1',
+    'version-future',
     'format-unknown',
     'version-string',
+    'bare-channel-peer',
+    'malformed-peer-id',
+    'misplaced-subtype-token',
+    'exporter-account-not-user',
+    'channel-peer-not-broadcast',
+    'discussion-peer-not-megagroup',
     'incomplete-coverage',
     'manifest-invalid-shape',
     'author-missing-title',

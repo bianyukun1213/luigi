@@ -1,0 +1,404 @@
+{
+  "contract": "telegram-history-bundle/v2",
+  "schema": "manifest.schema.json",
+  "valid": [
+    {
+      "name": "complete-public-channel",
+      "bundle": "valid/complete-public-channel/bundle.zip",
+      "manifest": "valid/complete-public-channel/manifest.json",
+      "expected": "valid/complete-public-channel/expected.json"
+    },
+    {
+      "name": "bounded-private-channel",
+      "bundle": "valid/bounded-private-channel/bundle.zip",
+      "manifest": "valid/bounded-private-channel/manifest.json",
+      "expected": "valid/bounded-private-channel/expected.json"
+    },
+    {
+      "name": "empty-complete-snapshot",
+      "bundle": "valid/empty-complete-snapshot/bundle.zip",
+      "manifest": "valid/empty-complete-snapshot/manifest.json",
+      "expected": "valid/empty-complete-snapshot/expected.json"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "version-1",
+      "bundle": "invalid/version-1.zip",
+      "base": "complete-public-channel",
+      "category": "version",
+      "violation": "unsupported-version",
+      "expectedStatus": 400,
+      "description": "manifest.version is 1; v2 accepts only version 2."
+    },
+    {
+      "name": "version-future",
+      "bundle": "invalid/version-future.zip",
+      "base": "complete-public-channel",
+      "category": "version",
+      "violation": "unsupported-version",
+      "expectedStatus": 400,
+      "description": "manifest.version is 3; v2 accepts only version 2."
+    },
+    {
+      "name": "format-unknown",
+      "bundle": "invalid/format-unknown.zip",
+      "base": "complete-public-channel",
+      "category": "version",
+      "violation": "unsupported-format",
+      "expectedStatus": 400,
+      "description": "manifest.format names an unknown bundle format."
+    },
+    {
+      "name": "version-string",
+      "bundle": "invalid/version-string.zip",
+      "base": "complete-public-channel",
+      "category": "version",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "manifest.version is the string \"2\" instead of integer 2."
+    },
+    {
+      "name": "bare-channel-peer",
+      "bundle": "invalid/bare-channel-peer.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "Message 72 names its channel sender as bare channel:2000000001; the broadcast subtype is required."
+    },
+    {
+      "name": "malformed-peer-id",
+      "bundle": "invalid/malformed-peer-id.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "Message 71 names sender user:0; raw peer ids must be positive decimal integers."
+    },
+    {
+      "name": "misplaced-subtype-token",
+      "bundle": "invalid/misplaced-subtype-token.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "Message 74 names sender chat:megagroup:2000000002; the megagroup subtype belongs only to channel peers."
+    },
+    {
+      "name": "exporter-account-not-user",
+      "bundle": "invalid/exporter-account-not-user.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "exporterAccount.peer is a broadcast channel reference instead of a user reference."
+    },
+    {
+      "name": "channel-peer-not-broadcast",
+      "bundle": "invalid/channel-peer-not-broadcast.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "channel.peer is a megagroup reference instead of the selected broadcast channel."
+    },
+    {
+      "name": "discussion-peer-not-megagroup",
+      "bundle": "invalid/discussion-peer-not-megagroup.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "discussion.peer is a broadcast reference; a linked discussion group is a megagroup."
+    },
+    {
+      "name": "incomplete-coverage",
+      "bundle": "invalid/incomplete-coverage.zip",
+      "base": "complete-public-channel",
+      "category": "completeness",
+      "violation": "incomplete-coverage",
+      "expectedStatus": 400,
+      "description": "range.coverage.complete is false; partial snapshots are rejected."
+    },
+    {
+      "name": "coverage-bounds-mismatch",
+      "bundle": "invalid/coverage-bounds-mismatch.zip",
+      "base": "complete-public-channel",
+      "category": "completeness",
+      "violation": "coverage-bounds-mismatch",
+      "expectedStatus": 400,
+      "description": "range.coverage.oldestPostAt is one second earlier than the oldest exported post."
+    },
+    {
+      "name": "post-outside-requested-range",
+      "bundle": "invalid/post-outside-requested-range.zip",
+      "base": "complete-public-channel",
+      "category": "completeness",
+      "violation": "post-outside-requested-range",
+      "expectedStatus": 400,
+      "description": "range.requested.until is earlier than post 402, so a post lies outside the declared requested range."
+    },
+    {
+      "name": "post-without-thread",
+      "bundle": "invalid/post-without-thread.zip",
+      "base": "complete-public-channel",
+      "category": "completeness",
+      "violation": "post-without-thread",
+      "expectedStatus": 400,
+      "description": "Post 402 has no thread; every exported original channel post has exactly one thread."
+    },
+    {
+      "name": "dangling-author-reference",
+      "bundle": "invalid/dangling-author-reference.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "dangling-author-reference",
+      "expectedStatus": 400,
+      "description": "Message 76 names sender user:599999999, which is absent from authors."
+    },
+    {
+      "name": "unreferenced-author",
+      "bundle": "invalid/unreferenced-author.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "unreferenced-author",
+      "expectedStatus": 400,
+      "description": "authors gains user:510000099, which no thread message references."
+    },
+    {
+      "name": "author-missing-title",
+      "bundle": "invalid/author-missing-title.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "Author user:510000003 omits the required non-empty title."
+    },
+    {
+      "name": "isbot-on-channel-author",
+      "bundle": "invalid/isbot-on-channel-author.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "Channel author channel:broadcast:2000000001 carries isBot, which is valid only for user authors."
+    },
+    {
+      "name": "dangling-reply-reference",
+      "bundle": "invalid/dangling-reply-reference.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "dangling-reply-reference",
+      "expectedStatus": 400,
+      "description": "Message 75 replies to message id 999, which is absent from its thread."
+    },
+    {
+      "name": "reply-target-not-earlier",
+      "bundle": "invalid/reply-target-not-earlier.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "reply-target-not-earlier",
+      "expectedStatus": 400,
+      "description": "Message 71 replies to message 72, a later message in the same thread."
+    },
+    {
+      "name": "thread-root-mismatch",
+      "bundle": "invalid/thread-root-mismatch.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "thread-root-mismatch",
+      "expectedStatus": 400,
+      "description": "Message 71 names thread root 80 instead of its thread's root 70."
+    },
+    {
+      "name": "dangling-post-reference",
+      "bundle": "invalid/dangling-post-reference.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "dangling-post-reference",
+      "expectedStatus": 400,
+      "description": "Thread for post 402 names postId 499, which is absent from posts."
+    },
+    {
+      "name": "missing-automatic-forward-root",
+      "bundle": "invalid/missing-automatic-forward-root.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "missing-automatic-forward-root",
+      "expectedStatus": 400,
+      "description": "The root message 70 is removed from its thread while rootMessageId still names it."
+    },
+    {
+      "name": "root-sender-not-channel",
+      "bundle": "invalid/root-sender-not-channel.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "root-sender-not-channel",
+      "expectedStatus": 400,
+      "description": "The automatic-forward root message 70 names user:510000001 instead of the selected channel."
+    },
+    {
+      "name": "avatar-content-hash-mismatch",
+      "bundle": "invalid/avatar-content-hash-mismatch.zip",
+      "base": "complete-public-channel",
+      "category": "hashes",
+      "violation": "avatar-content-hash-mismatch",
+      "expectedStatus": 400,
+      "description": "The bytes stored for the shared PNG avatar are altered while its declared hash and path stay unchanged."
+    },
+    {
+      "name": "avatar-path-mismatch",
+      "bundle": "invalid/avatar-path-mismatch.zip",
+      "base": "complete-public-channel",
+      "category": "hashes",
+      "violation": "avatar-path-mismatch",
+      "expectedStatus": 400,
+      "description": "User 510000001 declares image/png bytes under a .jpg avatar path."
+    },
+    {
+      "name": "avatar-size-mismatch",
+      "bundle": "invalid/avatar-size-mismatch.zip",
+      "base": "complete-public-channel",
+      "category": "hashes",
+      "violation": "avatar-size-mismatch",
+      "expectedStatus": 400,
+      "description": "User 510000001 declares size 15 for the 14-byte PNG avatar."
+    },
+    {
+      "name": "avatar-media-type-mismatch",
+      "bundle": "invalid/avatar-media-type-mismatch.zip",
+      "base": "complete-public-channel",
+      "category": "hashes",
+      "violation": "avatar-media-type-mismatch",
+      "expectedStatus": 400,
+      "description": "User 510000001 declares image/jpeg and a .jpg path for PNG bytes."
+    },
+    {
+      "name": "avatar-unsupported-bytes",
+      "bundle": "invalid/avatar-unsupported-bytes.zip",
+      "base": "complete-public-channel",
+      "category": "hashes",
+      "violation": "avatar-unsupported-bytes",
+      "expectedStatus": 400,
+      "description": "The shared avatar bytes become plain text, consistently renamed and rehashed, which is not a supported image format."
+    },
+    {
+      "name": "archive-crc-mismatch",
+      "bundle": "invalid/archive-crc-mismatch.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "archive-crc-mismatch",
+      "expectedStatus": 400,
+      "description": "The shared PNG avatar has correct bytes and matching manifest SHA-256/size, but its ZIP CRC-32 differs from the actual uncompressed bytes."
+    },
+    {
+      "name": "missing-manifest",
+      "bundle": "invalid/missing-manifest.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "archive-missing-manifest",
+      "expectedStatus": 400,
+      "description": "The ZIP has no manifest.json entry."
+    },
+    {
+      "name": "manifest-not-at-root",
+      "bundle": "invalid/manifest-not-at-root.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "archive-missing-root-manifest",
+      "expectedStatus": 400,
+      "description": "manifest.json is stored at bundle/manifest.json instead of the archive root."
+    },
+    {
+      "name": "unexpected-entry",
+      "bundle": "invalid/unexpected-entry.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "archive-unexpected-entry",
+      "expectedStatus": 400,
+      "description": "The ZIP contains an extra notes.txt entry."
+    },
+    {
+      "name": "unreferenced-avatar",
+      "bundle": "invalid/unreferenced-avatar.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "archive-unreferenced-avatar",
+      "expectedStatus": 400,
+      "description": "The ZIP contains a content-addressed PNG avatar that no author references."
+    },
+    {
+      "name": "missing-avatar-file",
+      "bundle": "invalid/missing-avatar-file.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "archive-missing-avatar",
+      "expectedStatus": 400,
+      "description": "The ZIP omits the shared PNG file referenced by two authors."
+    },
+    {
+      "name": "duplicate-entry",
+      "bundle": "invalid/duplicate-entry.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "archive-duplicate-entry",
+      "expectedStatus": 400,
+      "description": "The ZIP stores manifest.json twice."
+    },
+    {
+      "name": "absolute-entry-path",
+      "bundle": "invalid/absolute-entry-path.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "archive-unsafe-path",
+      "expectedStatus": 400,
+      "description": "The ZIP contains an entry named /notes.txt."
+    },
+    {
+      "name": "path-traversal-entry",
+      "bundle": "invalid/path-traversal-entry.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "archive-unsafe-path",
+      "expectedStatus": 400,
+      "description": "The ZIP contains an entry named ../notes.txt."
+    },
+    {
+      "name": "symlink-entry",
+      "bundle": "invalid/symlink-entry.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "archive-symlink-entry",
+      "expectedStatus": 400,
+      "description": "The ZIP contains a Unix symbolic-link entry."
+    },
+    {
+      "name": "malformed-manifest-json",
+      "bundle": "invalid/malformed-manifest-json.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "manifest-malformed-json",
+      "expectedStatus": 400,
+      "description": "manifest.json is not valid JSON."
+    },
+    {
+      "name": "manifest-invalid-shape",
+      "bundle": "invalid/manifest-invalid-shape.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "manifest.json is an empty JSON object missing every required top-level field."
+    },
+    {
+      "name": "not-a-zip",
+      "bundle": "invalid/not-a-zip.zip",
+      "base": "complete-public-channel",
+      "category": "archive",
+      "violation": "archive-malformed",
+      "expectedStatus": 400,
+      "description": "The bundle file is plain text instead of a ZIP archive."
+    }
+  ]
+}
