@@ -5,6 +5,9 @@
 Accepted. Amends ADR-0021's Telegram native-id rule and ADR-0038's bundle
 format. The contract and implementation changes are separate follow-up work.
 
+Amended by ADR-0040: the connected bot's silo-account identity is its canonical
+author identity, `telegram:private:<bot user id>`.
+
 ## Context
 
 The v1 history bundle calls a peer `user`, `chat:supergroup` or `channel`, with

@@ -7,6 +7,9 @@ version 14 to 15 migration chain is removed. Accepted ADRs and `archive/` keep
 the words they were written with as historical records; the vocabulary below is
 the current one.
 
+Amended by ADR-0040: the schema baseline is version 19 and the forward
+migration entries are removed.
+
 ## Context
 
 Two naming collisions obscured the domain model.

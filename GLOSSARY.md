@@ -44,6 +44,9 @@ _Avoid_: plugin, adapter, driver, connector
 **silo account**: One authenticated identity on one silo, such as a Mastodon account on one instance or a Telegram bot with access to one channel. A silo account is what `luigi` polls.
 _Avoid_: source, connection, profile
 
+**silo account identity**: The stable comparable key of one **silo account**. When that account can appear as an author on its silo, this key equals the account's canonical **author identity**. It names the account across reconnects and is the account key an extension without channels uses for its **channel scope**.
+_Avoid_: username, account id
+
 **channel scope**: The extension id plus a stable native channel key, written `<extensionId>:<channelKey>`. It identifies the channel or account whose per-scope **account blocklist** entries are stored, independently of the current silo account connection. A Telegram broadcast channel has its own scope; its linked discussion group has none. The reserved native channel key `*` belongs to an **extension-wide blocklist entry** and has no channel scope of its own.
 _Avoid_: channel, chat scope, bot account
 

@@ -53,6 +53,9 @@ Amended for long-poll extensions: an extension may declare
 floor of the declared bounds, including a quiet poll, while failures and rate
 limits still use the ordinary backoff.
 
+Amended by ADR-0040: when the connected silo account can appear as an author,
+its account identity equals that account's canonical author identity.
+
 ## Context
 
 ADR-0002 fixed the split — the extension normalizes, the core interprets and delivers. This records the contract's actual shape, which was settled by five follow-on decisions about where individual judgements live.

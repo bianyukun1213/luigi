@@ -4,6 +4,9 @@
 
 Accepted. Amends ADR-0021's fresh-data policy.
 
+Amended by ADR-0029 (baseline 16) and ADR-0040 (baseline 19; the forward
+migration entries are removed).
+
 ## Decision
 
 Schema version 14 is the migration baseline. From this version onward, every change to the database schema must increment `SCHEMA_VERSION` and ship an explicit forward migration script from the previous version. Startup applies the pending migrations to an existing database inside a transaction before using it; an empty data directory still initializes directly at the current version. Released migrations are append-only, so a correction ships as another migration.
