@@ -13,10 +13,7 @@ import {
   parseHistoryImportBundle,
   previewHistoryImport,
 } from '../../extensions/history-import-runtime.ts';
-import type {
-  HistoryImportPreview,
-  ParsedHistoryImport,
-} from '../../extensions/history-import-runtime.ts';
+import type { ParsedHistoryImport } from '../../extensions/history-import-runtime.ts';
 import type { ExtensionRegistry } from '../../extension/registry.ts';
 import type { Repository, SiloAccountRecord } from '../../repository/interface.ts';
 import { AdminHttpError } from './errors.ts';
@@ -28,6 +25,7 @@ import type {
   AdminHistoryImportPreviewResource,
   AdminHistoryImportResource,
 } from './history-imports.ts';
+import type { HistoryImportPreviewSummary } from './schemas/history-imports.ts';
 
 /** How long one history import preview stays usable in process memory. */
 const HISTORY_IMPORT_TTL_MS = 10 * 60 * 1000;
@@ -36,7 +34,7 @@ interface HistoryImportEntry {
   readonly id: string;
   readonly accountId: string;
   readonly expiresAt: Date;
-  readonly previewSummary: HistoryImportPreview;
+  readonly previewSummary: HistoryImportPreviewSummary;
   status: 'previewed' | 'committed';
   commitSummary?: AdminHistoryImportCommitSummary;
   /** Parsed snapshot and avatar bytes stay only until the one successful commit. */
