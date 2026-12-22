@@ -4,6 +4,10 @@
 
 Accepted.
 
+Amended by ADR-0040: the schema baseline is version 19, `tombstone_cause` is
+part of the fresh baseline schema, and the version 17 to 18 forward migration
+is removed.
+
 ## Context
 
 A source page becomes a tombstone when its silo subject is observed deleted.

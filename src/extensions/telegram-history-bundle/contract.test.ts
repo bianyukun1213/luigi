@@ -55,7 +55,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const CONTRACT_DIR = join(HERE, '../../../contracts/telegram-history-bundle/v2');
 
 const IDENTITY: SiloIdentity = {
-  accountId: 'telegram:900000000',
+  accountId: 'telegram:private:900000000',
   displayName: 'Synthetic Luigi',
   profileUrl: 'https://example.test/luigi',
 };

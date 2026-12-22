@@ -103,15 +103,17 @@ export class HistoryImportPreviews {
       }
       throw error;
     }
+    const planContext = await historyImportPlanContext({
+      repository: this.#repository,
+      registry: this.#registry,
+      blocklist: this.#pipeline.blocklist,
+      account,
+      ownSites: this.#ownSites,
+    });
     const summary = await previewHistoryImport(
       parsed,
-      await historyImportPlanContext({
-        repository: this.#repository,
-        registry: this.#registry,
-        blocklist: this.#pipeline.blocklist,
-        account,
-        ownSites: this.#ownSites,
-      }),
+      planContext,
+      account.identity,
     );
     const entry: HistoryImportEntry = {
       id: randomUUID(),

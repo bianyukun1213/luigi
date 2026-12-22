@@ -1,11 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { SQLInputValue } from 'node:sqlite';
 
 import { RETIRED_CLASSIFICATION } from '../core/retired-vocabulary.ts';
 import { countingIds } from '../fixtures/harness.ts';
@@ -14,10 +13,11 @@ import { SCHEMA_BASELINE_VERSION, SCHEMA_VERSION } from './schema.ts';
 import { DEFAULT_DATABASE_FILE, SqliteRepository } from './sqlite.ts';
 
 /**
- * Ticket 13 set the version 16 baseline; ticket 23 added the gone interaction
- * state and ticket 50 added the tombstone cause. A fresh database is created
- * at 18, a current database reopens unchanged, and
- * a pre-baseline or future marker is refused without modifying the file.
+ * ADR-0040 reset the schema baseline to version 19: ticket 23's gone
+ * interaction state and ticket 50's tombstone cause are part of the fresh
+ * baseline schema. A fresh database is created at 19, a current database
+ * reopens unchanged, and every earlier or future marker is refused without
+ * modifying the file.
  */
 
 function tempDataDirectory(t: TestContext): { parent: string; dataDirectory: string } {
@@ -161,27 +161,16 @@ function rawTableRows(file: string, tables: readonly string[]): Record<string, u
   });
 }
 
-function insertRow(
-  db: DatabaseSync,
-  table: string,
-  row: Readonly<Record<string, SQLInputValue>>,
-): void {
-  const names = Object.keys(row);
-  db.prepare(
-    `INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`,
-  ).run(...names.map((name) => row[name] as SQLInputValue));
-}
-
-test('a fresh database is version 18 with the gone state and tombstone cause columns and has the final silo_posts, interactions and syndication_mappings shapes', async (t) => {
-  assert.equal(SCHEMA_BASELINE_VERSION, 16);
-  assert.equal(SCHEMA_VERSION, 18);
+test('a fresh database is version 19 with the gone state and tombstone cause columns and has the final silo_posts, interactions and syndication_mappings shapes', async (t) => {
+  assert.equal(SCHEMA_BASELINE_VERSION, 19);
+  assert.equal(SCHEMA_VERSION, 19);
 
   const { dataDirectory } = tempDataDirectory(t);
   const repo = new SqliteRepository({ dataDirectory, newId: countingIds('rec') });
   try {
     const file = repo.databaseFile;
-    assert.equal(repo.schemaVersion, 18);
-    assert.equal(schemaMarker(file), 18);
+    assert.equal(repo.schemaVersion, 19);
+    assert.equal(schemaMarker(file), 19);
 
     assert.deepEqual(tableNames(file), [
       'account_blocklist',
@@ -405,264 +394,71 @@ test('a fresh database is version 18 with the gone state and tombstone cause col
 });
 
 /**
- * The version 15 fresh schema frozen for the refusal test. It has the old
- * `interactions.kind` and `silo_url` columns and the mapping's `silo_url`.
+ * A marker-only fixture: a populated database with the current version 19 schema
+ * whose schema marker is stamped with an older version. It does not recreate a
+ * historical schema shape. Refusal must leave the marker, schema and rows
+ * exactly as they were found.
  */
-const V15_SCHEMA_SQL = `
-CREATE TABLE silo_accounts (
-   id                 TEXT PRIMARY KEY,
-   extension_id       TEXT NOT NULL,
-   identity_account   TEXT NOT NULL,
-   identity_json      TEXT NOT NULL,
-   credential         TEXT NOT NULL,
-   cursor             TEXT,
-   last_polled_at     INTEGER,
-   next_poll_at       INTEGER,
-   poll_interval_ms   INTEGER,
-   disabled_at        INTEGER,
-   created_at         INTEGER NOT NULL,
-   credential_error   TEXT,
-   disabled_reason    TEXT,
-   loss_windows_json  TEXT,
-   refresh_retry_after_at INTEGER
- ) STRICT;
-CREATE UNIQUE INDEX silo_accounts_identity
-   ON silo_accounts (extension_id, identity_account);
-CREATE TABLE authors (
-   id                TEXT PRIMARY KEY,
-   extension_id      TEXT NOT NULL,
-   author_native_id  TEXT NOT NULL,
-   author_identity   TEXT NOT NULL,
-   display_name      TEXT,
-   handle            TEXT,
-   profile_url       TEXT,
-   avatar_url        TEXT,
-   avatar_version    INTEGER NOT NULL DEFAULT 0,
-   last_refresh_attempt_at INTEGER,
-   last_refresh_success_at INTEGER,
-   next_refresh_at   INTEGER,
-   refresh_failures  INTEGER NOT NULL DEFAULT 0,
-   last_refresh_error TEXT,
-   unavailable_at    INTEGER,
-   created_at        INTEGER NOT NULL,
-   updated_at        INTEGER NOT NULL
- ) STRICT;
-CREATE UNIQUE INDEX authors_extension_native_id
-   ON authors (extension_id, author_native_id);
-CREATE INDEX authors_next_refresh ON authors (next_refresh_at);
-CREATE TABLE interactions (
-   id                  TEXT PRIMARY KEY,
-   silo_account_id     TEXT NOT NULL REFERENCES silo_accounts(id) ON DELETE CASCADE,
-   silo_item_id        TEXT NOT NULL,
-   kind                TEXT NOT NULL CHECK (kind IN (
-                         'in-reply-to', 'like-of', 'repost-of',
-                         'bookmark-of', 'mention-of', 'rsvp',
-                         '${RETIRED_CLASSIFICATION}'
-                       )),
-   author_identity     TEXT NOT NULL,
-   author_id           TEXT REFERENCES authors(id),
-   author_display_name TEXT,
-   author_handle       TEXT,
-   author_profile_url  TEXT,
-   author_avatar_url   TEXT,
-   avatar_version      INTEGER NOT NULL DEFAULT 0,
-   body                TEXT NOT NULL,
-   silo_url            TEXT,
-   published_at        INTEGER NOT NULL,
-   links_json          TEXT NOT NULL,
-   content_hash        TEXT NOT NULL,
-   created_at          INTEGER NOT NULL,
-   updated_at          INTEGER NOT NULL
- ) STRICT;
-CREATE UNIQUE INDEX interactions_silo_item
-   ON interactions (silo_account_id, silo_item_id);
-CREATE INDEX interactions_account ON interactions (silo_account_id);
-CREATE INDEX interactions_author ON interactions (author_id);
-CREATE TABLE source_pages (
-   id             TEXT PRIMARY KEY,
-   interaction_id TEXT NOT NULL UNIQUE REFERENCES interactions(id) ON DELETE CASCADE,
-   opaque_id      TEXT NOT NULL UNIQUE,
-   state          TEXT NOT NULL CHECK (state IN ('live', 'tombstone')),
-   created_at     INTEGER NOT NULL,
-   updated_at     INTEGER NOT NULL
- ) STRICT;
-CREATE TABLE targets (
-   id              TEXT PRIMARY KEY,
-   source_page_id  TEXT NOT NULL REFERENCES source_pages(id) ON DELETE CASCADE,
-   target_url      TEXT NOT NULL,
-   state           TEXT NOT NULL CHECK (state IN (
-                     'unsent', 'sent', 'skipped', 'failed', 'error'
-                   )),
-   attempts        INTEGER NOT NULL,
-   last_attempt_at INTEGER,
-   endpoint        TEXT,
-   status_code     INTEGER,
-   status_url      TEXT,
-   last_reason     TEXT,
-   last_error      TEXT,
-   next_attempt_at INTEGER,
-   created_at      INTEGER NOT NULL,
-   updated_at      INTEGER NOT NULL
- ) STRICT;
-CREATE UNIQUE INDEX targets_pair ON targets (source_page_id, target_url);
-CREATE INDEX targets_due ON targets (state, next_attempt_at);
-CREATE TABLE syndication_mappings (
-   id           TEXT PRIMARY KEY,
-   silo_url     TEXT NOT NULL,
-   own_site_url TEXT NOT NULL,
-   manual       INTEGER NOT NULL CHECK (manual IN (0, 1)),
-   discovered   INTEGER NOT NULL CHECK (discovered IN (0, 1)),
-   created_at   INTEGER NOT NULL,
-   updated_at   INTEGER NOT NULL
- ) STRICT;
-CREATE UNIQUE INDEX syndication_mappings_pair
-   ON syndication_mappings (silo_url, own_site_url);
-CREATE INDEX syndication_mappings_own_site
-   ON syndication_mappings (own_site_url);
-CREATE TABLE crawled_pages (
-   own_site_url     TEXT PRIMARY KEY,
-   has_syndication  INTEGER NOT NULL CHECK (has_syndication IN (0, 1)),
-   feed_version     TEXT,
-   last_examined_at INTEGER NOT NULL
- ) STRICT;
-CREATE TABLE discovery_state (
-   id          INTEGER PRIMARY KEY CHECK (id = 1),
-   last_run_at INTEGER NOT NULL
- ) STRICT;
-CREATE TABLE avatar_jobs (
-   id               TEXT PRIMARY KEY,
-   author_id        TEXT NOT NULL UNIQUE REFERENCES authors(id) ON DELETE CASCADE,
-   mode             TEXT NOT NULL CHECK (mode IN ('download', 'upload')),
-   descriptor       TEXT,
-   bytes_blob       BLOB,
-   media_type       TEXT,
-   content_hash     TEXT,
-   snapshot_version INTEGER NOT NULL,
-   attempts         INTEGER NOT NULL,
-   last_error       TEXT,
-   next_attempt_at  INTEGER NOT NULL,
-   created_at       INTEGER NOT NULL,
-   updated_at       INTEGER NOT NULL
- ) STRICT;
-CREATE INDEX avatar_jobs_due ON avatar_jobs (next_attempt_at);
-CREATE TABLE account_blocklist (
-   extension_id    TEXT NOT NULL,
-   channel_key     TEXT NOT NULL,
-   author_identity TEXT NOT NULL,
-   created_at      INTEGER NOT NULL,
-   PRIMARY KEY (extension_id, channel_key, author_identity)
- ) STRICT;
-CREATE TABLE extension_registration_ledger (
-   extension_id     TEXT NOT NULL,
-   identity_account TEXT NOT NULL,
-   registration_key TEXT NOT NULL CHECK (registration_key <> '' AND registration_key <> 'default'),
-   created_at       INTEGER NOT NULL,
-   PRIMARY KEY (extension_id, identity_account, registration_key)
- ) STRICT;
-`;
-
-const V15_TABLES = [
-  'account_blocklist',
-  'authors',
-  'avatar_jobs',
-  'crawled_pages',
-  'discovery_state',
-  'extension_registration_ledger',
-  'interactions',
-  'silo_accounts',
-  'source_pages',
-  'syndication_mappings',
-  'targets',
-] as const;
-
-function writePopulatedV15Database(dataDirectory: string): void {
-  mkdirSync(dataDirectory, { recursive: true });
-  const db = new DatabaseSync(join(dataDirectory, DEFAULT_DATABASE_FILE));
+async function writeMarkerOnlyDatabase(
+  t: TestContext,
+  version: number,
+): Promise<{ dataDirectory: string; file: string }> {
+  const { dataDirectory } = tempDataDirectory(t);
+  const clock = new FakeClock('2026-01-01T00:00:00.000Z');
+  const repo = new SqliteRepository({ dataDirectory, clock, newId: countingIds('rec') });
   try {
-    db.exec(V15_SCHEMA_SQL);
-    insertRow(db, 'silo_accounts', {
-      id: 'acct-legacy',
-      extension_id: 'fake',
-      identity_account: '@alice@fake.example',
-      identity_json: '{"accountId":"@alice@fake.example","displayName":"Alice"}',
+    const account = await repo.createSiloAccount({
+      extensionId: 'fake',
+      identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
       credential: 'encrypted-credential',
-      cursor: 'legacy-cursor',
-      created_at: 1_700_000_000_000,
     });
-    insertRow(db, 'interactions', {
-      id: 'int-legacy',
-      silo_account_id: 'acct-legacy',
-      silo_item_id: 'item-legacy',
-      kind: 'in-reply-to',
-      author_identity: '@alice@fake.example',
-      body: 'A legacy comment.',
-      silo_url: 'https://fake.example/@alice/1',
-      published_at: 1_700_000_000_000,
-      links_json: '[]',
-      content_hash: 'legacy-hash',
-      created_at: 1_700_000_000_000,
-      updated_at: 1_700_000_000_000,
+    await repo.createSiloPost({
+      siloAccountId: account.id,
+      siloItemId: 'post-1',
+      authorIdentity: '@alice@fake.example',
+      body: 'A silo post.',
+      publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+      links: [],
+      contentHash: 'hash-1',
     });
-    insertRow(db, 'interactions', {
-      id: 'int-legacy-silo-post',
-      silo_account_id: 'acct-legacy',
-      silo_item_id: 'item-legacy-silo-post',
-      kind: RETIRED_CLASSIFICATION,
-      author_identity: '@alice@fake.example',
-      body: 'A legacy silo-post row.',
-      silo_url: 'https://fake.example/@alice/2',
-      published_at: 1_700_000_000_000,
-      links_json: '[]',
-      content_hash: 'legacy-silo-post-hash',
-      created_at: 1_700_000_000_000,
-      updated_at: 1_700_000_000_000,
+    await repo.addRegistrationLedgerEntry({
+      extensionId: 'fake',
+      identityAccount: 'fake:1',
+      registrationKey: 'zh',
     });
-    insertRow(db, 'syndication_mappings', {
-      id: 'map-legacy',
-      silo_url: 'https://fake.example/@alice/1',
-      own_site_url: 'https://own.example/post/1',
-      manual: 1,
-      discovered: 0,
-      created_at: 1_700_000_000_000,
-      updated_at: 1_700_000_000_000,
-    });
-    insertRow(db, 'extension_registration_ledger', {
-      extension_id: 'fake',
-      identity_account: 'fake:1',
-      registration_key: 'zh',
-      created_at: 1_700_000_000_000,
-    });
-    db.exec('PRAGMA user_version = 15');
   } finally {
-    db.close();
+    await repo.close();
   }
+  const file = join(dataDirectory, DEFAULT_DATABASE_FILE);
+  setSchemaVersion(file, version);
+  return { dataDirectory, file };
 }
 
-test('a version 15 database is refused unchanged with the delete-the-data-directory instruction', (t) => {
-  const { dataDirectory } = tempDataDirectory(t);
-  writePopulatedV15Database(dataDirectory);
-  const file = join(dataDirectory, DEFAULT_DATABASE_FILE);
-  const rowsBefore = rawTableRows(file, V15_TABLES);
-  const objectsBefore = schemaObjects(file);
-  assert.equal(schemaMarker(file), 15, 'the fixture really is a version 15 database');
+for (const version of [16, 17, 18]) {
+  test(`a current-shape database with a version ${version} marker is refused unchanged with the delete-the-data-directory instruction`, async (t) => {
+    const { dataDirectory, file } = await writeMarkerOnlyDatabase(t, version);
+    const tables = tableNames(file);
+    const rowsBefore = rawTableRows(file, tables);
+    const objectsBefore = schemaObjects(file);
+    assert.equal(schemaMarker(file), version, 'the fixture really carries the old marker');
 
-  assert.throws(
-    () => new SqliteRepository({ dataDirectory }),
-    (error: unknown) =>
-      error instanceof Error &&
-      error.message.includes(dataDirectory) &&
-      error.message.includes('found schema version 15') &&
-      error.message.includes('this build uses 18') &&
-      error.message.includes('Delete the data directory and connect silo accounts again.'),
-  );
+    assert.throws(
+      () => new SqliteRepository({ dataDirectory }),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message.includes(dataDirectory) &&
+        error.message.includes(`found schema version ${version}`) &&
+        error.message.includes('this build uses 19') &&
+        error.message.includes('Delete the data directory and connect silo accounts again.'),
+    );
 
-  assert.equal(schemaMarker(file), 15, 'the refused marker is untouched');
-  assert.deepEqual(schemaObjects(file), objectsBefore, 'the refused schema is untouched');
-  assert.deepEqual(rawTableRows(file, V15_TABLES), rowsBefore, 'every row is untouched');
-  assert.equal(tableNames(file).includes('silo_posts'), false, 'no silo_posts table was added');
-});
+    assert.equal(schemaMarker(file), version, 'the refused marker is untouched');
+    assert.deepEqual(schemaObjects(file), objectsBefore, 'the refused schema is untouched');
+    assert.deepEqual(rawTableRows(file, tables), rowsBefore, 'every row is untouched');
+  });
+}
 
-test('a database newer than version 18 is refused unchanged with the delete-the-data-directory instruction', async (t) => {
+test('a database newer than version 19 is refused unchanged with the delete-the-data-directory instruction', async (t) => {
   const { dataDirectory } = tempDataDirectory(t);
   const clock = new FakeClock('2026-01-01T00:00:00.000Z');
   const repo = new SqliteRepository({
@@ -704,7 +500,7 @@ test('a database newer than version 18 is refused unchanged with the delete-the-
       error instanceof Error &&
       error.message.includes(dataDirectory) &&
       error.message.includes(`found schema version ${future}`) &&
-      error.message.includes('this build uses 18') &&
+      error.message.includes('this build uses 19') &&
       error.message.includes('Delete the data directory and connect silo accounts again.'),
   );
 
@@ -713,7 +509,7 @@ test('a database newer than version 18 is refused unchanged with the delete-the-
   assert.deepEqual(rawTableRows(file, tables), rowsBefore, 'the future rows are untouched');
 });
 
-test('reopening a current version 18 database is idempotent and keeps every record', async (t) => {
+test('reopening a current version 19 database is idempotent and keeps every record', async (t) => {
   const { dataDirectory } = tempDataDirectory(t);
   const clock = new FakeClock('2026-01-01T00:00:00.000Z');
   const first = new SqliteRepository({ dataDirectory, clock, newId: countingIds('rec') });
@@ -767,12 +563,12 @@ test('reopening a current version 18 database is idempotent and keeps every reco
   const tables = tableNames(file);
   const rowsBefore = rawTableRows(file, tables);
   const objectsBefore = schemaObjects(file);
-  assert.equal(schemaMarker(file), 18);
+  assert.equal(schemaMarker(file), 19);
 
   const reopened = new SqliteRepository({ dataDirectory, clock, newId: countingIds('again') });
   try {
-    assert.equal(reopened.schemaVersion, 18);
-    assert.equal(schemaMarker(file), 18);
+    assert.equal(reopened.schemaVersion, 19);
+    assert.equal(schemaMarker(file), 19);
     assert.deepEqual(schemaObjects(file), objectsBefore, 'reopening changes no schema object');
     assert.deepEqual(rawTableRows(file, tables), rowsBefore, 'reopening changes no row');
 

@@ -417,7 +417,7 @@ test('account selection defaults one connected Telegram account and requires --a
     { cwd: directory },
   );
   assert.equal(selected.code, 0, selected.stderr);
-  assert.ok(selected.stdout.includes(`for account ${second.id} (telegram telegram:654321)\n`));
+  assert.ok(selected.stdout.includes(`for account ${second.id} (telegram telegram:private:654321)\n`));
   assert.equal((await service.repository.listInteractions(first.id)).length, 0);
   assert.equal((await service.repository.listInteractions(second.id)).length, 1);
 
@@ -518,7 +518,7 @@ function injectedConfig(directory: string): string {
 const INJECTED_ACCOUNT = {
   id: 'acc-telegram',
   extensionId: 'telegram',
-  identity: { accountId: 'telegram:123456', displayName: 'Luigi' },
+  identity: { accountId: 'telegram:private:123456', displayName: 'Luigi' },
   createdAt: '2026-01-01T00:00:00.000Z',
   connected: true,
 };
@@ -707,7 +707,7 @@ test('CLI uploads the raw ZIP with bearer auth and preserves 413 and 409 API mes
       ),
   );
   assert.equal(committed.result.code, 0, committed.result.stderr);
-  assert.ok(committed.result.stdout.includes('telegram history import committed preview-1 for account acc-telegram (telegram telegram:123456)\n'));
+  assert.ok(committed.result.stdout.includes('telegram history import committed preview-1 for account acc-telegram (telegram telegram:private:123456)\n'));
 });
 
 test('help documents the telegram import command', async () => {

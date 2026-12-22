@@ -494,7 +494,7 @@ test('removing a language deletes the persisted dedicated menu, prunes the ledge
     (
       await repo.listRegistrationLedgerEntries({
         extensionId: 'telegram',
-        identityAccount: 'telegram:900',
+        identityAccount: 'telegram:private:900',
       })
     ).map((entry) => entry.registrationKey);
   const first = await running.start();

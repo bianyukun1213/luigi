@@ -74,6 +74,11 @@ const BOT: TelegramUser = {
   first_name: 'Luigi',
   username: 'luigi_test_bot',
 };
+/** The silo account identity `deriveIdentity` returns for `BOT`. */
+const BOT_IDENTITY: SiloIdentity = {
+  accountId: 'telegram:private:900',
+  displayName: '@luigi_test_bot',
+};
 const BOB: TelegramUser = {
   id: 501,
   is_bot: false,
@@ -890,7 +895,7 @@ test('the bot token derives the bot identity, is used only through the injected 
   const fake = await startFakeTelegram(t);
   const extension = localExtension(fake);
   const identity = await extension.deriveIdentity(context(), TOKEN);
-  assert.equal(identity.accountId, 'telegram:900');
+  assert.equal(identity.accountId, 'telegram:private:900');
   assert.equal(identity.displayName, '@luigi_test_bot');
   assert.equal(identity.profileUrl, 'https://t.me/luigi_test_bot');
   assert.equal(fake.calls[0]?.method, 'getMe');
@@ -922,6 +927,45 @@ test('the bot token derives the bot identity, is used only through the injected 
       !error.message.includes(TOKEN) &&
       !error.message.includes(encodeURIComponent(TOKEN)),
   );
+});
+
+test('a malformed or non-positive bot id fails the bot identity and stores no account', async (t) => {
+  const scenarios: readonly { readonly name: string; readonly me: TelegramUser }[] = [
+    { name: 'a zero bot id', me: { ...BOT, id: 0 } },
+    { name: 'a negative bot id', me: { ...BOT, id: -900 } },
+    { name: 'a non-integer bot id', me: { ...BOT, id: 900.5 } },
+    { name: 'a non-numeric bot id', me: { ...BOT, id: '900' as unknown as number } },
+    { name: 'a missing bot id', me: { ...BOT, id: undefined as unknown as number } },
+    { name: 'a non-object bot result', me: null as unknown as TelegramUser },
+  ];
+  for (const scenario of scenarios) {
+    const fake = await startFakeTelegram(t, { me: scenario.me });
+    const extension = localExtension(fake);
+    const invalidIdentity = (error: unknown): boolean =>
+      error instanceof Error && error.message === 'Telegram getMe returned no bot identity';
+    await assert.rejects(
+      () => extension.deriveIdentity(context(), TOKEN),
+      invalidIdentity,
+      scenario.name,
+    );
+
+    const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+    const registry = new ExtensionRegistry();
+    registry.register(extension);
+    const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
+    const pipeline = pipelineFor({
+      repo,
+      clock,
+      transport: new ScriptedTransport(),
+      registry,
+    });
+    await assert.rejects(
+      () => pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN }),
+      invalidIdentity,
+      scenario.name,
+    );
+    assert.equal((await repo.listSiloAccounts()).length, 0, scenario.name);
+  }
 });
 
 test('a direct comment normalizes as a reply to the channel post links while nested and thread-only comments classify as nothing', async (t) => {
@@ -2256,7 +2300,7 @@ test('Telegram URLs canonicalize only t.me post links, in public and private spe
 
 test('Telegram Instant View links expand to the decoded destination on every recognized web host and scheme', () => {
   const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
-  const identity: SiloIdentity = { accountId: 'telegram:900', displayName: '@luigi_test_bot' };
+  const identity: SiloIdentity = BOT_IDENTITY;
   const expandLinkUrl = extension.expandLinkUrl;
   assert.ok(expandLinkUrl !== undefined, 'Telegram exposes the optional link wrapper expansion');
   const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
@@ -2274,7 +2318,7 @@ test('Telegram Instant View links expand to the decoded destination on every rec
 
 test('Telegram Instant View expansion ignores rhash and unrelated parameters, trims the decoded destination and unwraps one layer only', () => {
   const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
-  const identity: SiloIdentity = { accountId: 'telegram:900', displayName: '@luigi_test_bot' };
+  const identity: SiloIdentity = BOT_IDENTITY;
   const expandLinkUrl = extension.expandLinkUrl;
   assert.ok(expandLinkUrl !== undefined);
   const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
@@ -2301,7 +2345,7 @@ test('Telegram Instant View expansion ignores rhash and unrelated parameters, tr
 
 test('Telegram Instant View expansion returns null for malformed wrappers and non-http(s) destinations', () => {
   const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
-  const identity: SiloIdentity = { accountId: 'telegram:900', displayName: '@luigi_test_bot' };
+  const identity: SiloIdentity = BOT_IDENTITY;
   const expandLinkUrl = extension.expandLinkUrl;
   assert.ok(expandLinkUrl !== undefined);
   const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
@@ -2341,7 +2385,7 @@ test('Telegram Instant View expansion returns null for malformed wrappers and no
 
 test('Telegram Instant View expansion percent-decodes the url query value and preserves a literal plus', () => {
   const extension = telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES });
-  const identity: SiloIdentity = { accountId: 'telegram:900', displayName: '@luigi_test_bot' };
+  const identity: SiloIdentity = BOT_IDENTITY;
   const expandLinkUrl = extension.expandLinkUrl;
   assert.ok(expandLinkUrl !== undefined);
   const expand = (url: string): string | null => expandLinkUrl.call(extension, url, identity);
@@ -2553,7 +2597,7 @@ test('a mixed Telegram poll records and delivers direct comments by any author w
   });
 
   const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
-  assert.equal(account.identity.accountId, 'telegram:900');
+  assert.equal(account.identity.accountId, 'telegram:private:900');
   assert.equal(testCredentialCipher().decrypt(account.credential), TOKEN);
 
   const first = await pipeline.recordPoll(account.id);
@@ -3331,8 +3375,12 @@ test('an outage longer than retention records a loss window that survives restar
   });
   assert.equal(listed.status, 200);
   const payload = (await listed.json()) as {
-    items: { lossWindows?: { from: string; to: string; reason: string }[] }[];
+    items: {
+      identity: { accountId: string; displayName: string };
+      lossWindows?: { from: string; to: string; reason: string }[];
+    }[];
   };
+  assert.equal(payload.items[0]?.identity.accountId, 'telegram:private:900');
   assert.deepEqual(payload.items[0]?.lossWindows, [
     {
       from: previousPoll.toISOString(),
@@ -3531,12 +3579,12 @@ test('the CLI connects a Telegram bot through the declared paste-bot-token flow 
   assert.match(stdout, /member/i);
   assert.match(stdout, /https:\/\/t\.me\/BotFather/);
   assert.ok(stdout.indexOf('https://t.me/BotFather') < stdout.indexOf('Telegram bot token:'));
-  assert.match(stdout, /connected telegram telegram:900/);
+  assert.match(stdout, /connected telegram telegram:private:900/);
 
   const [account] = await service.repository.listSiloAccounts();
   assert.ok(account !== undefined);
   assert.equal(account.extensionId, 'telegram');
-  assert.equal(account.identity.accountId, 'telegram:900');
+  assert.equal(account.identity.accountId, 'telegram:private:900');
   assert.equal(account.identity.displayName, '@luigi_test_bot');
   assert.equal(testCredentialCipher().decrypt(account.credential), TOKEN);
   for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -3545,6 +3593,56 @@ test('the CLI connects a Telegram bot through the declared paste-bot-token flow 
   }
   assert.ok((await service.repository.getSiloAccount(account.id))?.lastPolledAt !== undefined);
   assert.ok(fake.calls.some((call) => call.method === 'getUpdates'));
+
+  let oldStdout = '';
+  let oldStderr = '';
+  const oldCode = await runCli(
+    ['disconnect', 'telegram:900', '--config', clientConfigPath],
+    {
+      cwd: directory,
+      env: serviceEnvironment(adminToken),
+      stdout: (text) => {
+        oldStdout += text;
+      },
+      stderr: (text) => {
+        oldStderr += text;
+      },
+    },
+  );
+  assert.equal(oldCode, 1);
+  assert.equal(oldStdout, '');
+  assert.equal(oldStderr, 'luigi: no silo account matches telegram:900\n');
+  const stillConnected = await service.repository.getSiloAccount(account.id);
+  assert.equal(
+    stillConnected?.disabledAt,
+    undefined,
+    'the old numeric identity selects no account',
+  );
+  assert.equal(stillConnected?.credential, account.credential);
+
+  let disconnectStdout = '';
+  let disconnectStderr = '';
+  const disconnectCode = await runCli(
+    ['disconnect', 'telegram:private:900', '--config', clientConfigPath],
+    {
+      cwd: directory,
+      env: serviceEnvironment(adminToken),
+      stdout: (text) => {
+        disconnectStdout += text;
+      },
+      stderr: (text) => {
+        disconnectStderr += text;
+      },
+    },
+  );
+  assert.equal(disconnectCode, 0, disconnectStderr);
+  assert.equal(
+    disconnectStdout,
+    `disconnected telegram telegram:private:900 (@luigi_test_bot, account ${account.id})\n`,
+  );
+  const disconnected = await service.repository.getSiloAccount(account.id);
+  assert.equal(disconnected?.credential, '');
+  assert.ok(disconnected?.disabledAt instanceof Date);
 });
 
 // -- ticket 04: author profiles and avatars ----------------------------------
@@ -3670,7 +3768,7 @@ async function waitUntil(
 }
 
 test('Telegram comment authors map display name, @username handle and t.me profile URL purely, with absent missing fields and sender_chat precedence', () => {
-  const identity: SiloIdentity = { accountId: 'telegram:900', displayName: '@luigi_test_bot' };
+  const identity: SiloIdentity = BOT_IDENTITY;
   const subject = {
     channelChatId: -1001111,
     channelMessageId: 10,
@@ -4387,7 +4485,7 @@ test('Telegram live comments from channels, supergroups, basic groups and users 
   assert.equal(poll.suppressed, 1, 'the refused channel comment is not recorded');
   assert.equal(transport.requests.length, 7);
   const storedAccount = await repo.getSiloAccount(account.id);
-  assert.equal(storedAccount?.identity.accountId, 'telegram:900', 'the connected silo account keeps its own identity');
+  assert.equal(storedAccount?.identity.accountId, 'telegram:private:900', 'the connected silo account keeps its own identity');
 
   const interaction = async (id: number) => {
     const found = await repo.findInteractionBySiloItem(account.id, `comment:-1002222:${id}`);
@@ -4606,7 +4704,7 @@ test('Telegram considers photo sizes largest to smallest, skips oversized and in
     });
     addUserPhoto(fake, 801, scenario.files);
     const extension = localExtension(fake);
-    const identity: SiloIdentity = { accountId: 'telegram:900', displayName: '@luigi_test_bot' };
+    const identity: SiloIdentity = BOT_IDENTITY;
     const { ctx, warns } = recordingContext();
     const fetched = await extension.fetchItems(ctx, identity, TOKEN);
     const entry = fetched.items.find((candidate) => candidate.item.kind === 'comment');
@@ -5300,7 +5398,7 @@ test('the shipped registry applies the configured Telegram apiBaseUrl and ignore
   const extension = configured.get('telegram');
   assert.ok(extension !== undefined);
   const identity = await extension.deriveIdentity(context(), TOKEN);
-  assert.equal(identity.accountId, 'telegram:900');
+  assert.equal(identity.accountId, 'telegram:private:900');
   assert.equal(identity.displayName, '@luigi_test_bot');
   const fetched = await extension.fetchItems(context(), identity, TOKEN);
   assert.deepEqual(fetched.items, []);

@@ -43,7 +43,7 @@ const CHANNEL: TelegramChat = {
 const GROUP: TelegramChat = { id: -1002222, type: 'supergroup', title: 'Discussion A' };
 const OWN_URL = 'https://own.example/posts/1';
 const NOW = '2026-01-01T00:00:00.000Z';
-const BOT_IDENTITY = 'telegram:900';
+const BOT_IDENTITY = 'telegram:private:900';
 
 const DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
@@ -291,6 +291,14 @@ test('successful dedicated menu registrations are recorded per stable bot identi
       (entry) => `${entry.extensionId} ${entry.identityAccount} ${entry.registrationKey}`,
     ),
     [`telegram ${BOT_IDENTITY} en`],
+  );
+  assert.deepEqual(
+    await started.service.repository.listRegistrationLedgerEntries({
+      extensionId: 'telegram',
+      identityAccount: 'telegram:900',
+    }),
+    [],
+    'no ledger row is keyed by the retired bare numeric account identity',
   );
   assert.deepEqual(
     api.menuState.get(TOKEN, { type: 'all_private_chats' }),

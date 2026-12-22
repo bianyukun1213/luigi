@@ -386,7 +386,9 @@ export function telegramExtension(
 
     async deriveIdentity(ctx: ExtensionContext, credential: string): Promise<SiloIdentity> {
       const result = await telegramCall(ctx, apiBase, credential, 'getMe');
-      if (!isRecord(result) || !isSafeInteger(result['id'])) {
+      const id = isRecord(result) ? result['id'] : undefined;
+      const keys = typeof id === 'number' ? telegramAuthorKeys('private', id) : undefined;
+      if (keys === undefined) {
         throw new Error('Telegram getMe returned no bot identity');
       }
       const user = result as unknown as TelegramUser;
@@ -396,7 +398,7 @@ export function telegramExtension(
         .join(' ');
       const display = username === undefined ? fullName : `@${username}`;
       return {
-        accountId: telegramAccountId(user.id),
+        accountId: keys.authorIdentity,
         displayName: display === '' ? `Telegram bot ${user.id}` : display,
         ...(username === undefined ? {} : { profileUrl: `https://t.me/${username}` }),
       };
@@ -979,10 +981,6 @@ export function telegramNormalize(
  */
 function telegramInteractionIsPublic(): boolean {
   return true;
-}
-
-export function telegramAccountId(userId: number): string {
-  return `telegram:${userId}`;
 }
 
 /**
@@ -1681,9 +1679,11 @@ export interface TelegramAuthorKeys {
 
 /**
  * The one shared sender-to-key interpretation for every Telegram author path:
- * live observation, history import and author native-id parsing. A Bot API
- * dialog id becomes `<kind>:<dialog id>` as the native id, and the comparable
- * author identity prefixes that with `telegram:`.
+ * live observation, history import, author native-id parsing and connected silo
+ * account identity derivation. A Bot API dialog id becomes `<kind>:<dialog id>`
+ * as the native id, and the comparable author identity prefixes that with
+ * `telegram:`. The bot's silo account identity takes the `authorIdentity` of
+ * kind `private` with its user id.
  */
 export function telegramAuthorKeys(
   kind: TelegramAuthorKind,
