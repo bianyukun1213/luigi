@@ -36,9 +36,6 @@ const UNCONTRACTED_OPERATIONS = new Set<string>([
   'GET /api/examined-interactions',
   'POST /api/targets/:targetId/resends',
   'DELETE /api/source-pages/:pageId',
-  'GET /api/blocklist-entries',
-  'POST /api/blocklist-entries',
-  'DELETE /api/blocklist-entries/:extensionId/:channelKey/:authorIdentity',
   'GET /api/syndication-mappings',
   'POST /api/syndication-mappings/imports',
   `POST ${HISTORY_IMPORT_PATH}`,
@@ -62,6 +59,9 @@ const CONTRACTED_OPERATIONS = [
   'GET /api/authors',
   'GET /api/authors/:authorId',
   'POST /api/authors/:authorId/refreshes',
+  'GET /api/blocklist-entries',
+  'POST /api/blocklist-entries',
+  'DELETE /api/blocklist-entries/:extensionId/:channelKey/:authorIdentity',
 ] as const;
 
 interface CollectedRoute {

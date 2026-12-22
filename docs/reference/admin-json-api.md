@@ -60,6 +60,16 @@ Every operation accepts one of these credentials:
 | `reason` | `string \| null` | yes |  |
 | `author` | `Author` | yes |  |
 
+### `BlocklistEntry`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `scope` | `string` | yes |  |
+| `extensionId` | `string` | yes |  |
+| `channelKey` | `string` | yes |  |
+| `authorIdentity` | `string` | yes |  |
+| `createdAt` | `string` | yes |  |
+
 ### `ErrorEnvelope`
 
 | Field | Type | Required | Description |
@@ -352,6 +362,150 @@ Type: `object`.
 
 Schema: `AuthorRefreshResult` (see [Schemas](#schemas)).
 
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `404` Not Found
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `GET /api/blocklist-entries`
+
+**List blocklist entries**
+
+Returns stored blocklist entries in repository order, optionally filtered by one channel scope. Scope grammar and extension-wide support are validated by the blocklist service.
+
+Operation ID: `listBlocklistEntries` · Tags: `Blocklist entries`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `scope` | query | no | `string` |  |
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | `Array<BlocklistEntry>` | yes |  |
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `POST /api/blocklist-entries`
+
+**Add a blocklist entry**
+
+Stores one author identity in one channel scope. A new entry answers 201 with an admin-root-prefixed Location header; an existing entry answers 200. Scope grammar, registered-extension policy and extension-wide support are validated by the blocklist service.
+
+Operation ID: `addBlocklistEntry` · Tags: `Blocklist entries`
+
+#### Request body
+
+Required.
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `scope` | `string` | yes |  |
+| `authorIdentity` | `string` | yes |  |
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+Schema: `BlocklistEntry` (see [Schemas](#schemas)).
+
+##### `201` Created
+
+Response headers:
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `location` | `string` | The admin-root-prefixed `Location` URL of the newly created resource. |
+
+`application/json`
+
+Schema: `BlocklistEntry` (see [Schemas](#schemas)).
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `DELETE /api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}`
+
+**Remove a blocklist entry**
+
+Removes one entry addressed by separately URL-encoded extension id, channel key and author identity path segments. A removed entry answers 204 with no body; an absent entry answers 404. Scope grammar and extension-wide support are validated by the blocklist service.
+
+Operation ID: `removeBlocklistEntry` · Tags: `Blocklist entries`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `extensionId` | path | yes | `string` |  |
+| `channelKey` | path | yes | `string` |  |
+| `authorIdentity` | path | yes | `string` |  |
+
+#### Responses
+
+##### `204` No Content
+
+No body.
 ##### `400` Bad Request
 
 `application/json`

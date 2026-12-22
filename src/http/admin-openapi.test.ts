@@ -92,6 +92,8 @@ test('the OpenAPI document declares the admin-root-relative Tasks contract, shar
     '/api/authors',
     '/api/authors/{authorId}',
     '/api/authors/{authorId}/refreshes',
+    '/api/blocklist-entries',
+    '/api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}',
     '/api/extensions',
     '/api/extensions/{extensionId}',
     '/api/own-sites',
@@ -905,6 +907,141 @@ test('the OpenAPI document declares the Extensions, own-sites and Authors schema
   }
 });
 
+test('the OpenAPI document declares the Blocklist entry schema, statuses, Location header and validation', async () => {
+  const { document, referenceMarkdown } = await generateAdminOpenApiArtifacts();
+  const paths = document.paths ?? {};
+  const schemas = document.components?.schemas ?? {};
+
+  const entry = schemaAt(schemas['BlocklistEntry']);
+  assert.equal(entry.additionalProperties, false);
+  const entryFields = ['authorIdentity', 'channelKey', 'createdAt', 'extensionId', 'scope'];
+  assert.deepEqual(Object.keys(entry.properties ?? {}).sort(), entryFields);
+  assert.deepEqual([...(entry.required ?? [])].sort(), entryFields);
+  for (const field of entryFields) {
+    assert.equal(schemaAt(entry.properties?.[field]).type, 'string', `${field} is a string`);
+  }
+
+  type Operation = {
+    parameters?: Array<{ name: string; in: string; required?: boolean; schema: unknown }>;
+    requestBody?: { required?: boolean; content?: Record<string, { schema: unknown }> };
+    responses?: Record<
+      string,
+      {
+        headers?: Record<string, { description?: string; schema?: unknown }>;
+        content?: Record<string, { schema: unknown }>;
+      }
+    >;
+  };
+  const operationAt = (path: string, method: string): Operation => {
+    const item = paths[path] as Record<string, unknown> | undefined;
+    const operation = item?.[method];
+    assert.ok(typeof operation === 'object' && operation !== null, `${method} ${path} exists`);
+    return operation as Operation;
+  };
+  const responseSchema = (operation: Operation, status: string): unknown =>
+    operation.responses?.[status]?.content?.['application/json']?.schema;
+  const assertErrorEnvelope = (operation: Operation, status: string): void => {
+    assert.deepEqual(responseSchema(operation, status), {
+      $ref: '#/components/schemas/ErrorEnvelope',
+    });
+  };
+  const assertLocationHeader = (operation: Operation, status: string): void => {
+    const header = operation.responses?.[status]?.headers?.['location'];
+    assert.ok(header !== undefined, `${status} response documents the location header`);
+    assert.equal(schemaAt(header.schema).type, 'string');
+    assert.match(header.description ?? '', /admin-root-prefixed/i);
+    assert.match(header.description ?? '', /Location/);
+  };
+  const entryRef = { $ref: '#/components/schemas/BlocklistEntry' };
+  const collectionSchema = {
+    additionalProperties: false,
+    type: 'object',
+    required: ['items'],
+    properties: {
+      items: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/BlocklistEntry' },
+      },
+    },
+  };
+
+  const list = operationAt('/api/blocklist-entries', 'get');
+  assert.equal(list.parameters?.length, 1);
+  assert.equal(list.parameters?.[0]?.name, 'scope');
+  assert.equal(list.parameters?.[0]?.in, 'query');
+  assert.equal(list.parameters?.[0]?.required, false);
+  assert.equal(schemaAt(list.parameters?.[0]?.schema).type, 'string');
+  assert.equal(schemaAt(list.parameters?.[0]?.schema).pattern, '\\S');
+  assert.deepEqual(Object.keys(list.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(list, '200'), collectionSchema);
+  for (const status of ['400', '401', 'default']) assertErrorEnvelope(list, status);
+
+  const add = operationAt('/api/blocklist-entries', 'post');
+  assert.deepEqual(Object.keys(add.responses ?? {}).sort(), [
+    '200',
+    '201',
+    '400',
+    '401',
+    'default',
+  ]);
+  const addBody = schemaAt(add.requestBody?.content?.['application/json']?.schema);
+  assert.equal(add.requestBody?.required, true);
+  assert.equal(addBody.type, 'object');
+  assert.equal(addBody.additionalProperties, false);
+  assert.deepEqual([...(addBody.required ?? [])].sort(), ['authorIdentity', 'scope']);
+  assert.equal(schemaAt(addBody.properties?.['scope']).pattern, '\\S');
+  assert.equal(schemaAt(addBody.properties?.['authorIdentity']).pattern, '\\S');
+  for (const status of ['200', '201']) {
+    assert.deepEqual(responseSchema(add, status), entryRef);
+  }
+  assertLocationHeader(add, '201');
+  assert.equal(add.responses?.['200']?.headers, undefined, '200 carries no creation Location');
+  for (const status of ['400', '401', 'default']) assertErrorEnvelope(add, status);
+
+  const remove = operationAt(
+    '/api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}',
+    'delete',
+  );
+  assert.deepEqual(Object.keys(remove.responses ?? {}).sort(), [
+    '204',
+    '400',
+    '401',
+    '404',
+    'default',
+  ]);
+  assert.deepEqual(
+    remove.parameters?.map((parameter) => parameter.name),
+    ['extensionId', 'channelKey', 'authorIdentity'],
+  );
+  for (const parameter of remove.parameters ?? []) {
+    assert.equal(parameter.in, 'path');
+    assert.equal(parameter.required, true);
+    assert.equal(schemaAt(parameter.schema).type, 'string');
+    assert.equal(schemaAt(parameter.schema).pattern, '\\S');
+  }
+  assert.equal(remove.responses?.['204']?.content, undefined, '204 declares no body');
+  for (const status of ['400', '401', '404', 'default']) assertErrorEnvelope(remove, status);
+
+  for (const text of [
+    'GET /api/blocklist-entries',
+    'POST /api/blocklist-entries',
+    'DELETE /api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}',
+    'BlocklistEntry',
+    'authorIdentity',
+    'channelKey',
+    'location',
+    '204',
+    '404',
+  ]) {
+    assert.ok(referenceMarkdown.includes(text), `the reference mentions ${text}`);
+  }
+});
+
 test('the generator stays admin-root-relative for a subdirectory deployment', async (t) => {
   const admin = stubAdminSurface({ adminRoot: '/luigi/admin' });
   const app = buildHttpApp({ pipeline: missingPages, admin, openapi: true });
@@ -917,6 +1054,8 @@ test('the generator stays admin-root-relative for a subdirectory deployment', as
     '/api/authors',
     '/api/authors/{authorId}',
     '/api/authors/{authorId}/refreshes',
+    '/api/blocklist-entries',
+    '/api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}',
     '/api/extensions',
     '/api/extensions/{extensionId}',
     '/api/own-sites',
