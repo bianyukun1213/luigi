@@ -378,10 +378,26 @@ export class AdminSurface {
       if (extension === undefined) {
         throw new Error(`extension ${id} disappeared from the registry`);
       }
+      const flow = extension.credentialFlow;
+      const credentialFlow: AdminExtensionView['credentialFlow'] =
+        flow.kind === 'redirect'
+          ? { kind: 'redirect', startUrl: flow.startUrl, scopes: [...flow.scopes] }
+          : flow.kind === 'pasteToken'
+            ? {
+                kind: 'pasteToken',
+                label: flow.label,
+                ...(flow.hint === undefined ? {} : { hint: flow.hint }),
+              }
+            : {
+                kind: 'pasteBotToken',
+                label: flow.label,
+                ...(flow.hint === undefined ? {} : { hint: flow.hint }),
+                registrationUrl: flow.registrationUrl,
+              };
       return {
         id: extension.id,
         displayName: extension.displayName,
-        credentialFlow: extension.credentialFlow,
+        credentialFlow,
       };
     });
   }

@@ -1,68 +1,42 @@
 import { authorRefreshStatus } from '../../core/author-refresh.ts';
-import type {
-  AuthorAvatarObservation,
-  AuthorRefreshOutcome,
-  AuthorRefreshSummary,
-  AuthorRefreshTrigger,
-} from '../../core/author-refresh.ts';
+import type { AuthorRefreshSummary } from '../../core/author-refresh.ts';
 import type { AuthorRecord } from '../../repository/interface.ts';
+import type {
+  AuthorCollection,
+  AuthorRefreshResult,
+  AuthorRefreshState,
+  AuthorResource,
+} from './schemas/authors.ts';
 
 /**
  * The Authors JSON family's view types and pure record-to-JSON mappers used by
  * the protected administration routes.
  */
 
-/** The refresh state one author entry exposes alongside its current profile. */
-export interface AdminAuthorRefreshView {
-  readonly state: 'never' | 'scheduled' | 'retrying' | 'unavailable';
-  readonly lastAttemptAt: string | null;
-  readonly lastSuccessAt: string | null;
-  readonly nextDueAt: string | null;
-  readonly consecutiveFailures: number;
-  readonly lastError: string | null;
-  readonly unavailableAt: string | null;
-}
+/**
+ * The refresh state one author entry exposes alongside its current profile.
+ * The type is inferred from the declared Author refresh-state schema.
+ */
+export type AdminAuthorRefreshView = AuthorRefreshState;
 
 /**
  * One author in the admin JSON listing: only the current stored profile
  * values (including the uploaded avatar URL and version), the stable ids, the
- * record timestamps and the refresh state. No alias history exists.
+ * record timestamps and the refresh state. No alias history exists. The type
+ * is inferred from the registered `Author` TypeBox schema, the one declaration
+ * of the resource fields.
  */
-export interface AdminAuthorView {
-  readonly id: string;
-  readonly extensionId: string;
-  readonly authorNativeId: string;
-  readonly authorIdentity: string;
-  readonly displayName: string | null;
-  readonly handle: string | null;
-  readonly profileUrl: string | null;
-  readonly avatarUrl: string | null;
-  readonly avatarVersion: number;
-  readonly refresh: AdminAuthorRefreshView;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-}
+export type AdminAuthorView = AuthorResource;
 
-/** The response body of `POST /api/authors/{authorId}/refreshes`, one refresh's summary. */
-export interface AdminAuthorRefreshResponse {
-  readonly ok: boolean;
-  readonly outcome: AuthorRefreshOutcome;
-  readonly trigger: AuthorRefreshTrigger;
-  readonly extensionId: string;
-  readonly authorId: string;
-  readonly authorNativeId: string;
-  readonly authorIdentity: string;
-  readonly updatedPages: number;
-  readonly profileChanged: boolean;
-  readonly avatar: AuthorAvatarObservation;
-  readonly reason: string | null;
-  readonly author: AdminAuthorView;
-}
+/**
+ * The response body of `POST /api/authors/{authorId}/refreshes`, one refresh's
+ * summary and updated author. The type is inferred from the registered
+ * `AuthorRefreshResult` TypeBox schema.
+ */
+export type AdminAuthorRefreshResponse = AuthorRefreshResult;
 
 /** The Authors JSON collection response body. */
-export interface AdminAuthorListView {
-  readonly items: AdminAuthorView[];
-}
+export type AdminAuthorListView = AuthorCollection;
 
 export function adminAuthorView(author: AuthorRecord): AdminAuthorView {
   return {

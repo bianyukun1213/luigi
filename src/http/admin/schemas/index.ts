@@ -4,7 +4,10 @@ import {
   AuthorizationFlowResourceSchema,
   SiloAccountResourceSchema,
 } from './accounts.ts';
+import { AuthorRefreshResultSchema, AuthorResourceSchema } from './authors.ts';
 import { ErrorEnvelopeSchema } from './common.ts';
+import { ExtensionResourceSchema } from './extensions.ts';
+import { OwnSiteResourceSchema } from './own-sites.ts';
 import { TaskResourceSchema } from './tasks.ts';
 
 /**
@@ -22,4 +25,8 @@ export function registerAdminSchemaComponents(app: FastifyInstance): void {
   app.addSchema(TaskResourceSchema);
   app.addSchema(SiloAccountResourceSchema);
   app.addSchema(AuthorizationFlowResourceSchema);
+  app.addSchema(ExtensionResourceSchema);
+  app.addSchema(OwnSiteResourceSchema);
+  app.addSchema(AuthorResourceSchema);
+  app.addSchema(AuthorRefreshResultSchema);
 }

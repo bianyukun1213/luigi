@@ -1,8 +1,22 @@
 import { AdminHttpError } from '../errors.ts';
 import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
+import { ErrorEnvelopeRef } from '../schemas/common.ts';
+import {
+  AuthorCollectionSchema,
+  AuthorParamsSchema,
+  AuthorQuerySchema,
+  AuthorRefreshBodySchema,
+  AuthorRefreshResultRef,
+  AuthorResourceRef,
+  AuthorsListQuerySchema,
+} from '../schemas/authors.ts';
+import type {
+  AuthorCollection,
+  AuthorRefreshResult,
+  AuthorResource,
+} from '../schemas/authors.ts';
 import { renderAuthorsShell } from '../views/authors-shell.ts';
 import type { AdminRouteContext } from './context.ts';
-import { firstRequestValue } from './request-values.ts';
 
 /**
  * The Authors JSON family (ticket 45): list recorded authors with the
@@ -15,10 +29,6 @@ import { firstRequestValue } from './request-values.ts';
  * are gone.
  */
 
-interface AuthorsListQuery {
-  readonly extensionId?: string | readonly string[];
-}
-
 export function registerAuthorsRoutes(
   plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
@@ -29,16 +39,51 @@ export function registerAuthorsRoutes(
     reply.type('text/html; charset=utf-8').send(renderAuthorsShell(adminRoot)),
   );
 
-  plugin.get<{ Querystring: AuthorsListQuery }>('/api/authors', async (request) => {
-    const authors = await admin.listAuthorViews(
-      firstRequestValue(request.query, 'extensionId'),
-    );
-    return { items: authors };
-  });
+  plugin.get(
+    '/api/authors',
+    {
+      schema: {
+        tags: ['Authors'],
+        summary: 'List recorded authors',
+        description:
+          'Returns recorded authors in deterministic (extensionId, authorNativeId) order, ' +
+          'optionally filtered by extensionId. The filter is trimmed by the application.',
+        operationId: 'listAuthors',
+        querystring: AuthorsListQuerySchema,
+        response: {
+          200: AuthorCollectionSchema,
+          400: ErrorEnvelopeRef,
+          401: ErrorEnvelopeRef,
+          default: ErrorEnvelopeRef,
+        },
+      },
+    },
+    async (request): Promise<AuthorCollection> => {
+      const authors = await admin.listAuthorViews(request.query.extensionId);
+      return { items: authors };
+    },
+  );
 
-  plugin.get<{ Params: { authorId: string } }>(
+  plugin.get(
     '/api/authors/:authorId',
-    async (request) => {
+    {
+      schema: {
+        tags: ['Authors'],
+        summary: 'Read one recorded author',
+        description: 'Returns one recorded author by its server-issued resource id.',
+        operationId: 'getAuthor',
+        params: AuthorParamsSchema,
+        querystring: AuthorQuerySchema,
+        response: {
+          200: AuthorResourceRef,
+          400: ErrorEnvelopeRef,
+          401: ErrorEnvelopeRef,
+          404: ErrorEnvelopeRef,
+          default: ErrorEnvelopeRef,
+        },
+      },
+    },
+    async (request): Promise<AuthorResource> => {
       const author = await admin.getAuthorView(request.params.authorId);
       if (author === undefined) {
         throw new AdminHttpError(404, `no such author: ${request.params.authorId}`);
@@ -47,8 +92,35 @@ export function registerAuthorsRoutes(
     },
   );
 
-  plugin.post<{ Params: { authorId: string } }>(
+  plugin.post(
     '/api/authors/:authorId/refreshes',
-    async (request) => admin.refreshAuthor(request.params.authorId),
+    {
+      schema: {
+        tags: ['Authors'],
+        summary: 'Refresh one recorded author',
+        description:
+          'Refreshes one recorded author by its server-issued resource id and returns the ' +
+          'refresh result with the updated author. Every recorded author answers 200, ' +
+          'including an ok:false result with a reason; an unknown author answers 404.',
+        operationId: 'refreshAuthor',
+        params: AuthorParamsSchema,
+        querystring: AuthorQuerySchema,
+        body: AuthorRefreshBodySchema,
+        response: {
+          200: AuthorRefreshResultRef,
+          400: ErrorEnvelopeRef,
+          401: ErrorEnvelopeRef,
+          404: ErrorEnvelopeRef,
+          default: ErrorEnvelopeRef,
+        },
+      },
+      // A request with neither body nor content type reaches the schema as an
+      // absent body; an empty refresh body is the schema's empty object.
+      preValidation: async (request) => {
+        if (request.body === undefined) request.body = {};
+      },
+    },
+    async (request): Promise<AuthorRefreshResult> =>
+      admin.refreshAuthor(request.params.authorId),
   );
 }

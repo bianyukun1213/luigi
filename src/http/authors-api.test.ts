@@ -346,23 +346,37 @@ test('the authors API lists current profiles, filters only by extensionId and su
   const none = await listAuthors(base, '?extensionId=missing');
   assert.deepEqual(none.body, { items: [] });
 
-  // The old `extension` query alias is gone: it no longer filters (and is not
-  // rejected as a validation error either).
-  const oldAliasIgnored = await listAuthors(base, '?extension=chat');
-  assert.equal(oldAliasIgnored.status, 200);
-  assert.equal(oldAliasIgnored.body.items.length, 3);
-  const oldAliasWithNew = await listAuthors(base, '?extension=chat&extensionId=fake');
-  assert.equal(oldAliasWithNew.status, 200);
-  assert.deepEqual(
-    oldAliasWithNew.body.items.map((author) => author.extensionId),
-    ['fake', 'fake'],
-  );
-  const blankOldAlias = await listAuthors(base, '?extension=');
-  assert.equal(blankOldAlias.status, 200);
-  assert.equal(blankOldAlias.body.items.length, 3);
+  // The query string is a closed shape: the old `extension` alias is an
+  // unknown key, the single-valued `extensionId` filter rejects a repeated
+  // value, and blank values fail the non-blank pattern with Fastify's
+  // standard validation envelope instead of reaching the application.
+  for (const query of [
+    '?extension=chat',
+    '?extension=chat&extensionId=fake',
+    '?extension=',
+    '?unexpected=1',
+    '?extensionId=fake&extensionId=chat',
+    '?extensionId=',
+    '?extensionId=%20',
+    '?extensionId=%20%20',
+  ]) {
+    const rejected = await fetch(`${base}/admin/api/authors${query}`, {
+      headers: authHeaders(),
+    });
+    assert.equal(rejected.status, 400, query);
+    const body = (await rejected.json()) as Record<string, unknown>;
+    assert.equal(body['statusCode'], 400, query);
+    assert.equal(body['error'], 'Bad Request', query);
+    assert.equal(body['code'], 'FST_ERR_VALIDATION', query);
+    assert.equal(typeof body['message'], 'string', query);
+    assert.ok(
+      Array.isArray(body['validation']) && body['validation'].length > 0,
+      `${query} answers validation details`,
+    );
+  }
 
-  // The extensionId filter trims surrounding whitespace and the first
-  // submitted value wins.
+  // Surrounding whitespace passes the non-blank schema; trimming and
+  // extension filtering stay in the application.
   const trimmedExtension = await listAuthors(base, '?extensionId=%20fake%20');
   assert.equal(trimmedExtension.status, 200);
   assert.equal(trimmedExtension.body.items.length, 2);
@@ -370,22 +384,6 @@ test('the authors API lists current profiles, filters only by extensionId and su
     trimmedExtension.body.items.map((author) => author.extensionId),
     ['fake', 'fake'],
   );
-  const repeated = await listAuthors(base, '?extensionId=fake&extensionId=chat');
-  assert.equal(repeated.status, 200);
-  assert.equal(repeated.body.items.length, 2);
-  assert.deepEqual(
-    repeated.body.items.map((author) => author.extensionId),
-    ['fake', 'fake'],
-  );
-  for (const query of ['?extensionId=', '?extensionId=%20', '?extensionId=%20%20']) {
-    const blank = await fetch(`${base}/admin/api/authors${query}`, { headers: authHeaders() });
-    assert.equal(blank.status, 400, query);
-    assert.deepEqual(await blank.json(), {
-      statusCode: 400,
-      error: 'Bad Request',
-      message: 'extensionId must be a non-empty string',
-    });
-  }
 
   // A later observation replaces the current profile values; both the listing
   // and the item expose only those current values, never the old name/handle.
