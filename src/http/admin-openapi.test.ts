@@ -102,6 +102,7 @@ test('the OpenAPI document declares the admin-root-relative Tasks contract, shar
     '/api/examined-interactions',
     '/api/extensions',
     '/api/extensions/{extensionId}',
+    '/api/health',
     '/api/interactions',
     '/api/interactions/{interactionId}',
     '/api/own-sites',
@@ -274,6 +275,48 @@ test('the OpenAPI document declares the admin-root-relative Tasks contract, shar
     'bearerAuth',
     'Do not edit by hand',
   ]) {
+    assert.ok(referenceMarkdown.includes(text), `the reference mentions ${text}`);
+  }
+});
+
+test('the OpenAPI document declares the health probe with a closed empty query and the ok response', async () => {
+  const { document, referenceMarkdown } = await generateAdminOpenApiArtifacts();
+  const paths = document.paths ?? {};
+  const health = (paths['/api/health'] as Record<string, unknown> | undefined)?.['get'] as
+    | {
+        operationId?: string;
+        tags?: readonly string[];
+        parameters?: readonly unknown[];
+        responses?: Record<string, { content?: Record<string, { schema: unknown }> }>;
+      }
+    | undefined;
+  assert.ok(health !== undefined, 'GET /api/health is documented');
+  assert.equal(health.operationId, 'getHealth');
+  assert.deepEqual(health.tags, ['Health']);
+  assert.equal(health.parameters, undefined, 'the closed empty query declares no parameters');
+  assert.deepEqual(Object.keys(health.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    'default',
+  ]);
+  const success = schemaAt(health.responses?.['200']?.content?.['application/json']?.schema);
+  assert.equal(success.type, 'object');
+  assert.equal(success.additionalProperties, false);
+  assert.deepEqual(success.required, ['status']);
+  const status = schemaAt(success.properties?.['status']);
+  assert.equal(status.type, 'string');
+  assert.ok(
+    status.const === 'ok' || status.enum?.includes('ok') === true,
+    'the success status is the ok literal',
+  );
+  for (const errorStatus of ['400', '401', 'default']) {
+    assert.deepEqual(
+      health.responses?.[errorStatus]?.content?.['application/json']?.schema,
+      { $ref: '#/components/schemas/ErrorEnvelope' },
+    );
+  }
+  for (const text of ['GET /api/health', 'getHealth', 'Health', '"ok"']) {
     assert.ok(referenceMarkdown.includes(text), `the reference mentions ${text}`);
   }
 });
@@ -1845,6 +1888,7 @@ test('the generator stays admin-root-relative for a subdirectory deployment', as
     '/api/examined-interactions',
     '/api/extensions',
     '/api/extensions/{extensionId}',
+    '/api/health',
     '/api/interactions',
     '/api/interactions/{interactionId}',
     '/api/own-sites',
