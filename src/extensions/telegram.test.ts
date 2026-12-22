@@ -153,6 +153,26 @@ interface FakeTelegramState {
       readonly photo?: TelegramChatPhoto;
     }
   >;
+  /**
+   * `getChat` results for negative dialog ids (groups, supergroups and
+   * channels), keyed by the requested chat id. Any omitted field keeps the
+   * generic `channel` result existing tests use.
+   */
+  chatInfos: Record<
+    string,
+    {
+      readonly id?: number;
+      readonly type?: string;
+      readonly title?: string;
+      readonly username?: string;
+      readonly photo?: TelegramChatPhoto;
+    }
+  >;
+  /**
+   * Complete `getChat` results, letting a test supply a malformed non-record
+   * answer that `chatInfos` cannot express.
+   */
+  chatResults: Record<string, unknown>;
   /** `getFile` result and downloadable bytes per file id. */
   files: Record<string, FakeTelegramFile>;
   /** A failing binary download, optionally limited to one file path. */
@@ -202,6 +222,8 @@ async function startFakeTelegram(
     photosByUser: {},
     chatPhotos: {},
     userChats: {},
+    chatInfos: {},
+    chatResults: {},
     files: {},
     ...overrides,
   };
@@ -334,6 +356,25 @@ async function startFakeTelegram(
             id: chatId,
             type: 'private',
             ...userChat,
+            ...(photo === undefined ? {} : { photo }),
+          },
+        });
+        return;
+      }
+      if (Object.hasOwn(state.chatResults, chatIdText)) {
+        respondJson(response, 200, { ok: true, result: state.chatResults[chatIdText] });
+        return;
+      }
+      const chatInfo = state.chatInfos[chatIdText];
+      if (chatInfo !== undefined) {
+        const photo = chatInfo.photo ?? state.chatPhotos[chatIdText];
+        respondJson(response, 200, {
+          ok: true,
+          result: {
+            id: chatId,
+            type: 'channel',
+            title: 'Chat info',
+            ...chatInfo,
             ...(photo === undefined ? {} : { photo }),
           },
         });
@@ -6517,6 +6558,198 @@ test('Telegram fetchAuthorProfile looks a numeric user id up with getChat, maps 
   assert.equal(fake.downloads.length, 0, 'an absent avatarsEnabled flag also disables photo work');
 });
 
+test('Telegram fetchAuthorProfile refreshes group, supergroup and channel authors with getChat by their negative dialog id, maps title and username and reads only the chat photo', async (t) => {
+  const fake = await startFakeTelegram(t);
+  fake.state.chatInfos['-2000000003'] = {
+    id: -2000000003,
+    type: 'group',
+    title: ' Basic Group ',
+    username: 'basic_group',
+  };
+  const supergroupBytes = pngBytes(141);
+  const channelBytes = jpegBytes(142);
+  fake.state.chatInfos['-1008888'] = {
+    id: -1008888,
+    type: 'supergroup',
+    title: ' Discussion Group ',
+    username: 'discuss',
+    photo: { big_file_id: 'sg-big', small_file_id: 'sg-small' },
+  };
+  fake.state.files['sg-big'] = {
+    filePath: 'photos/sg_big.png',
+    bytes: supergroupBytes,
+    contentType: 'image/png',
+  };
+  fake.state.files['sg-small'] = {
+    filePath: 'photos/sg_small.png',
+    bytes: pngBytes(143),
+    contentType: 'image/png',
+  };
+  fake.state.chatInfos['-1003333'] = {
+    id: -1003333,
+    type: 'channel',
+    title: ' Announcements ',
+    username: 'announce',
+    photo: { big_file_id: 'ch-big', small_file_id: 'ch-small' },
+  };
+  fake.state.files['ch-big'] = {
+    filePath: 'photos/ch_big.jpg',
+    bytes: channelBytes,
+    contentType: 'image/jpeg',
+  };
+  fake.state.files['ch-small'] = {
+    filePath: 'photos/ch_small.jpg',
+    bytes: jpegBytes(144),
+    contentType: 'image/jpeg',
+  };
+  fake.state.chatInfos['-1003334'] = {
+    id: -1003334,
+    type: 'channel',
+    title: 'No Photo Channel',
+  };
+  const extension = localExtension(fake);
+  const identity = await extension.deriveIdentity(context(), TOKEN);
+  fake.calls.length = 0;
+  fake.downloads.length = 0;
+  const enabled: ExtensionContext = {
+    fetch: globalThis.fetch,
+    signal: new AbortController().signal,
+    logger: LOGGER,
+    avatarsEnabled: true,
+  };
+
+  const group = await extension.fetchAuthorProfile!(enabled, identity, 'group:-2000000003', TOKEN);
+  assert.equal(group.kind, 'ok');
+  if (group.kind !== 'ok') return;
+  assert.equal(group.profile.displayName, 'Basic Group');
+  assert.equal(group.profile.handle, '@basic_group');
+  assert.equal(group.profile.profileUrl, 'https://t.me/basic_group');
+  assert.equal(group.profile.avatar, undefined, 'a basic group without a photo has no avatar candidate');
+  assert.deepEqual(
+    fake.calls.map((call) => [call.method, call.params.get('chat_id')]),
+    [['getChat', '-2000000003']],
+    'the basic group lookup uses its negative dialog id',
+  );
+  assert.equal(fake.downloads.length, 0);
+  assert.equal(
+    fake.calls.some((call) => call.method === 'getUserProfilePhotos'),
+    false,
+    'a chat kind never falls back to user profile photos',
+  );
+
+  fake.calls.length = 0;
+  fake.downloads.length = 0;
+  const supergroup = await extension.fetchAuthorProfile!(
+    enabled,
+    identity,
+    'supergroup:-1008888',
+    TOKEN,
+  );
+  assert.equal(supergroup.kind, 'ok');
+  if (supergroup.kind !== 'ok') return;
+  assert.equal(supergroup.profile.displayName, 'Discussion Group');
+  assert.equal(supergroup.profile.handle, '@discuss');
+  assert.equal(supergroup.profile.profileUrl, 'https://t.me/discuss');
+  assert.equal(supergroup.profile.avatar?.kind, 'bytes');
+  if (supergroup.profile.avatar?.kind === 'bytes') {
+    assert.deepEqual(Buffer.from(supergroup.profile.avatar.bytes), Buffer.from(supergroupBytes));
+    assert.equal(supergroup.profile.avatar.mediaType, 'image/png');
+  }
+  assert.deepEqual(
+    fake.calls.map((call) => [call.method, call.params.get('chat_id'), call.params.get('file_id')]),
+    [
+      ['getChat', '-1008888', null],
+      ['getFile', null, 'sg-big'],
+    ],
+    'the supergroup lookup reads the big ChatFullInfo.photo file id',
+  );
+  assert.deepEqual(
+    fake.downloads.map((call) => call.filePath),
+    ['photos/sg_big.png'],
+  );
+  assert.equal(
+    fake.calls.some((call) => call.method === 'getUserProfilePhotos'),
+    false,
+  );
+
+  fake.calls.length = 0;
+  fake.downloads.length = 0;
+  const channel = await extension.fetchAuthorProfile!(enabled, identity, 'channel:-1003333', TOKEN);
+  assert.equal(channel.kind, 'ok');
+  if (channel.kind !== 'ok') return;
+  assert.equal(channel.profile.displayName, 'Announcements');
+  assert.equal(channel.profile.handle, '@announce');
+  assert.equal(channel.profile.profileUrl, 'https://t.me/announce');
+  assert.equal(channel.profile.avatar?.kind, 'bytes');
+  if (channel.profile.avatar?.kind === 'bytes') {
+    assert.deepEqual(Buffer.from(channel.profile.avatar.bytes), Buffer.from(channelBytes));
+    assert.equal(channel.profile.avatar.mediaType, 'image/jpeg');
+  }
+  assert.deepEqual(
+    fake.calls.map((call) => [call.method, call.params.get('chat_id'), call.params.get('file_id')]),
+    [
+      ['getChat', '-1003333', null],
+      ['getFile', null, 'ch-big'],
+    ],
+  );
+  assert.deepEqual(
+    fake.downloads.map((call) => call.filePath),
+    ['photos/ch_big.jpg'],
+  );
+  assert.equal(
+    fake.calls.some((call) => call.method === 'getUserProfilePhotos'),
+    false,
+  );
+
+  fake.calls.length = 0;
+  fake.downloads.length = 0;
+  const noPhoto = await extension.fetchAuthorProfile!(enabled, identity, 'channel:-1003334', TOKEN);
+  assert.equal(noPhoto.kind, 'ok');
+  if (noPhoto.kind !== 'ok') return;
+  assert.equal(noPhoto.profile.displayName, 'No Photo Channel');
+  assert.equal(noPhoto.profile.handle, undefined);
+  assert.equal(noPhoto.profile.profileUrl, undefined);
+  assert.equal(noPhoto.profile.avatar, undefined);
+  assert.deepEqual(fake.calls.map((call) => call.method), ['getChat']);
+  assert.equal(fake.downloads.length, 0);
+
+  fake.calls.length = 0;
+  fake.downloads.length = 0;
+  const disabled = await extension.fetchAuthorProfile!(
+    { ...enabled, avatarsEnabled: false },
+    identity,
+    'channel:-1003333',
+    TOKEN,
+  );
+  assert.equal(disabled.kind, 'ok');
+  if (disabled.kind !== 'ok') return;
+  assert.equal(disabled.profile.displayName, 'Announcements');
+  assert.equal(disabled.profile.handle, '@announce');
+  assert.equal(disabled.profile.profileUrl, 'https://t.me/announce');
+  assert.equal(disabled.profile.avatar, undefined);
+  assert.deepEqual(fake.calls.map((call) => call.method), ['getChat']);
+  assert.equal(fake.downloads.length, 0, 'disabled avatar storage prevents every photo request');
+
+  fake.calls.length = 0;
+  fake.downloads.length = 0;
+  const absentFlag = await extension.fetchAuthorProfile!(
+    {
+      fetch: globalThis.fetch,
+      signal: new AbortController().signal,
+      logger: LOGGER,
+    },
+    identity,
+    'supergroup:-1008888',
+    TOKEN,
+  );
+  assert.equal(absentFlag.kind, 'ok');
+  if (absentFlag.kind !== 'ok') return;
+  assert.equal(absentFlag.profile.displayName, 'Discussion Group');
+  assert.equal(absentFlag.profile.avatar, undefined);
+  assert.deepEqual(fake.calls.map((call) => call.method), ['getChat']);
+  assert.equal(fake.downloads.length, 0, 'an absent avatarsEnabled flag also disables chat photo work');
+});
+
 test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deactivated users to unavailable and keeps retryable failures thrown and sanitized', async (t) => {
   const fake = await startFakeTelegram(t);
   const extension = localExtension(fake);
@@ -6666,9 +6899,8 @@ test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deact
       !error.message.includes(TOKEN),
   );
 
-  // Legacy bare numeric ids, malformed ids and chat-kind native ids cannot
-  // name a refreshable user in this ticket, so they are unavailable without a
-  // Bot API request. Chat-kind refresh follows in ticket #67.
+  // Legacy bare numeric ids and malformed ids name no author, so they are
+  // unavailable without a Bot API request.
   fake.state.forcedError = undefined;
   const callsBefore = fake.calls.length;
   const downloadsBefore = fake.downloads.length;
@@ -6686,12 +6918,16 @@ test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deact
     '0501',
     '0',
     '-1001111',
-    'channel:-1001111',
-    'supergroup:-1001111',
-    'group:-1001111',
     'chat:-1002222',
     'user:501',
     'telegram:private:501',
+    'group:1001111',
+    'supergroup:1001111',
+    'channel:1001111',
+    'channel:0',
+    'group:-0',
+    'channel:-1001111 ',
+    'Channel:-1001111',
     'bob',
     '1.5',
     '+501',
@@ -6705,6 +6941,222 @@ test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deact
   }
   assert.equal(fake.calls.length, callsBefore, 'invalid or unsupported ids make no request');
   assert.equal(fake.downloads.length, downloadsBefore);
+});
+
+test('Telegram fetchAuthorProfile keeps chat-kind mismatches and malformed answers as retryable 502 errors while mapping definitive chat failures to unavailable', async (t) => {
+  const fake = await startFakeTelegram(t);
+  const extension = localExtension(fake);
+  const identity = await extension.deriveIdentity(context(), TOKEN);
+  const ctx: ExtensionContext = {
+    fetch: globalThis.fetch,
+    signal: new AbortController().signal,
+    logger: LOGGER,
+    avatarsEnabled: false,
+  };
+  const chatKinds = [
+    ['group', '-2000000003', -2000000003, '-1003333'],
+    ['supergroup', '-1008888', -1008888, '-1003333'],
+    ['channel', '-1003333', -1003333, '-1008888'],
+  ] as const;
+
+  for (const [kind, chatIdText, chatId, otherIdText] of chatKinds) {
+    const nativeId = `${kind}:${chatIdText}`;
+    const assertRetryable502 = async (scenario: string): Promise<void> => {
+      await assert.rejects(
+        () => extension.fetchAuthorProfile!(ctx, identity, nativeId, TOKEN),
+        (error: unknown) => {
+          assert.ok(error instanceof SiloError, `${scenario}: SiloError`);
+          assert.equal(error.status, 502, `${scenario}: retryable status`);
+          assert.equal(extension.classifyError(error), 'transient', `${scenario}: transient class`);
+          assert.equal(error.message.includes(TOKEN), false, `${scenario}: no credential`);
+          return true;
+        },
+        scenario,
+      );
+    };
+
+    fake.state.chatInfos[chatIdText] = {
+      id: Number(otherIdText),
+      type: kind,
+      title: 'Wrong id',
+      username: 'wrong',
+    };
+    await assertRetryable502(`${kind}: returned id disagrees with the key`);
+
+    fake.state.chatInfos[chatIdText] = {
+      id: chatId,
+      type: kind === 'channel' ? 'supergroup' : 'channel',
+      title: 'Wrong type',
+      username: 'wrong',
+    };
+    await assertRetryable502(`${kind}: returned type disagrees with the key`);
+
+    delete fake.state.chatInfos[chatIdText];
+    const malformed: readonly unknown[] = [
+      null,
+      'not a chat',
+      42,
+      [],
+      {},
+      { id: chatId, type: kind },
+      { id: chatId, type: kind, title: 123 },
+      { id: chatId, type: kind, title: 'Bad username', username: 123 },
+      { id: chatId, title: 'Missing type' },
+      { id: 'not-a-number', type: kind, title: 'Bad id' },
+    ];
+    for (const [index, result] of malformed.entries()) {
+      fake.state.chatResults[chatIdText] = result;
+      await assertRetryable502(`${kind}: malformed response ${index}`);
+    }
+    delete fake.state.chatResults[chatIdText];
+  }
+
+  // Telegram's Bot API removal descriptions for groups, supergroups and
+  // channels are definitive permanent answers.
+  const permanent: readonly (readonly [number, string])[] = [
+    [400, 'Bad Request: chat not found'],
+    [400, 'Bad Request: CHAT_NOT_FOUND'],
+    [403, 'Forbidden: bot was kicked from the group chat'],
+    [403, 'Forbidden: bot was kicked from the supergroup chat'],
+    [403, 'Forbidden: bot was kicked from the channel chat'],
+    [403, 'Forbidden: bot was removed from the group chat'],
+    [403, 'Forbidden: bot was removed from the supergroup chat'],
+    [403, 'Forbidden: bot was removed from the channel chat'],
+    [403, 'Forbidden: bot was removed from the chat'],
+    [403, 'Forbidden: bot is not a member of the group chat'],
+    [403, 'Forbidden: bot is not a member of the supergroup chat'],
+    [403, 'Forbidden: bot is not a member of the channel chat'],
+    [403, 'Forbidden: user is deactivated'],
+    [403, 'Forbidden: bot was blocked by the user'],
+    [404, 'Not Found'],
+    [410, 'Gone'],
+  ];
+  for (const [status, description] of permanent) {
+    for (const [kind, chatIdText] of chatKinds) {
+      delete fake.state.chatInfos[chatIdText];
+      fake.state.forcedError = {
+        method: 'getChat',
+        status,
+        remaining: 1,
+        body: { ok: false, error_code: status, description },
+      };
+      const callsBefore = fake.calls.length;
+      assert.deepEqual(
+        await extension.fetchAuthorProfile!(ctx, identity, `${kind}:${chatIdText}`, TOKEN),
+        { kind: 'unavailable' },
+        `${kind}: ${status} ${description}`,
+      );
+      assert.equal(fake.calls.length, callsBefore + 1);
+    }
+  }
+  fake.state.forcedError = undefined;
+
+  // Unknown 400/403 answers stay thrown retryable failures.
+  for (const [status, description] of [
+    [400, 'Bad Request: chat_id is empty'],
+    [400, 'Bad Request: CHAT_ID_INVALID'],
+    [403, 'Forbidden: not enough rights'],
+    [403, 'Forbidden: CHAT_ADMIN_REQUIRED'],
+  ] as const) {
+    fake.state.forcedError = {
+      method: 'getChat',
+      status,
+      remaining: 1,
+      body: { ok: false, error_code: status, description },
+    };
+    await assert.rejects(
+      () => extension.fetchAuthorProfile!(ctx, identity, 'channel:-1003333', TOKEN),
+      (error: unknown) => {
+        assert.ok(error instanceof SiloError);
+        assert.equal(error.status, status);
+        assert.equal(error.message.includes(TOKEN), false);
+        return true;
+      },
+    );
+  }
+  fake.state.forcedError = undefined;
+
+  // Server failures, rate limits and invalid tokens keep their thrown
+  // classified shape and never turn into an unavailable mark.
+  fake.state.forcedError = {
+    method: 'getChat',
+    status: 503,
+    remaining: 1,
+    body: {
+      ok: false,
+      error_code: 503,
+      description: `Service Unavailable for ${TOKEN}`,
+    },
+  };
+  await assert.rejects(
+    () => extension.fetchAuthorProfile!(ctx, identity, 'supergroup:-1008888', TOKEN),
+    (error: unknown) => {
+      assert.ok(error instanceof SiloError);
+      assert.equal(error.status, 503);
+      assert.equal(extension.classifyError(error), 'transient');
+      assert.equal(error.message.includes(TOKEN), false);
+      assert.equal(error.message.includes(encodeURIComponent(TOKEN)), false);
+      return true;
+    },
+  );
+  fake.state.forcedError = undefined;
+
+  fake.state.forcedError = {
+    method: 'getChat',
+    status: 429,
+    remaining: 1,
+    body: {
+      ok: false,
+      error_code: 429,
+      description: 'Too Many Requests: retry after 2',
+      parameters: { retry_after: 2 },
+    },
+  };
+  await assert.rejects(
+    () => extension.fetchAuthorProfile!(ctx, identity, 'group:-2000000003', TOKEN),
+    (error: unknown) => {
+      assert.ok(error instanceof SiloError);
+      assert.equal(error.status, 429);
+      assert.equal(error.retryAfterMs, 2_000);
+      assert.equal(extension.classifyError(error), 'rateLimited');
+      assert.equal(error.message.includes(TOKEN), false);
+      return true;
+    },
+  );
+  fake.state.forcedError = undefined;
+
+  fake.state.rejectToken = true;
+  await assert.rejects(
+    () => extension.fetchAuthorProfile!(ctx, identity, 'channel:-1003333', TOKEN),
+    (error: unknown) => {
+      assert.ok(error instanceof SiloError);
+      assert.equal(error.status, 401);
+      assert.equal(error.message.includes(TOKEN), false);
+      return true;
+    },
+  );
+  fake.state.rejectToken = false;
+
+  const failingFetch: typeof globalThis.fetch = async (input) => {
+    throw new Error(`request to ${String(input)} failed with ${TOKEN}`);
+  };
+  await assert.rejects(
+    () =>
+      extension.fetchAuthorProfile!(
+        { ...ctx, fetch: failingFetch },
+        identity,
+        'channel:-1003333',
+        TOKEN,
+      ),
+    (error: unknown) => {
+      assert.ok(error instanceof SiloError);
+      assert.equal(error.status, 503);
+      assert.equal(error.message.includes(TOKEN), false);
+      assert.equal(error.message.includes(encodeURIComponent(TOKEN)), false);
+      assert.equal(error.message.includes(`/bot${TOKEN}`), false);
+      return true;
+    },
+  );
 });
 
 function dormantLoopWait(): WaitUntil {
@@ -6722,6 +7174,7 @@ async function startTelegramAuthorService(
   t: TestContext,
   fake: FakeTelegram,
   s3: { readonly server: LocalServer },
+  options: { readonly expectedCreated?: number } = {},
 ) {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-telegram-author-refresh-'));
   const dataDirectory = join(directory, 'data');
@@ -6773,7 +7226,11 @@ async function startTelegramAuthorService(
     credential: TOKEN,
   });
   const poll = await service.pipeline.recordPoll(account.id);
-  assert.equal(poll.created, 2, 'the two Telegram user comments became interactions');
+  assert.equal(
+    poll.created,
+    options.expectedCreated ?? 2,
+    'the Telegram comments became interactions',
+  );
   assert.equal(poll.siloPosts, 1);
   const configPath = join(directory, 'client.json');
   writeFileSync(
@@ -6804,6 +7261,31 @@ function telegramAuthorRefreshUpdates(): TelegramUpdate[] {
     { update_id: 101, channel_post: channelPostMessage() },
     { update_id: 102, message: directCommentMessage(501) },
     { update_id: 103, message: directCommentMessage(502) },
+  ];
+}
+
+const CHAT_REFRESH_SUPERGROUP: TelegramChat = {
+  id: -1008888,
+  type: 'supergroup',
+  title: ' Discussion Group ',
+  username: 'discuss',
+};
+const CHAT_REFRESH_GROUP: TelegramChat = {
+  id: -2000000003,
+  type: 'group',
+  title: ' Basic Group ',
+  username: 'basic_group',
+};
+
+function telegramChatAuthorRefreshUpdates(): TelegramUpdate[] {
+  return [
+    { update_id: 101, channel_post: channelPostMessage() },
+    { update_id: 102, message: senderChatCommentMessage(601) },
+    { update_id: 103, message: senderChatCommentMessage(604) },
+    { update_id: 104, message: senderChatCommentMessage(607) },
+    { update_id: 105, message: senderChatCommentMessage(602, CHAT_REFRESH_SUPERGROUP) },
+    { update_id: 106, message: senderChatCommentMessage(605, CHAT_REFRESH_SUPERGROUP) },
+    { update_id: 107, message: senderChatCommentMessage(603, CHAT_REFRESH_GROUP) },
   ];
 }
 
@@ -6957,6 +7439,27 @@ test('admin API refresh of a Telegram user author updates every live page and up
     assert.equal(rendered.html.includes(TOKEN), false);
   }
   assert.equal(transport.requests.length, deliveriesBefore, 'the avatar completion never redelivers');
+
+  // A later successful user refresh without a username clears the handle and
+  // profile link while keeping the last uploaded avatar.
+  fake.state.userChats['501'] = { first_name: 'Bobby' };
+  const withoutUsername = await postTelegramAuthorRefresh(base, author.id);
+  assert.equal(withoutUsername.status, 200);
+  assert.equal(withoutUsername.body['ok'], true);
+  assert.equal((withoutUsername.body['avatar'] as Record<string, unknown>)['outcome'], 'none');
+  const cleared = await service.repository.findAuthorByNativeId('telegram', 'private:501');
+  assert.equal(cleared?.displayName, 'Bobby');
+  assert.equal(cleared?.handle, undefined);
+  assert.equal(cleared?.profileUrl, undefined);
+  assert.equal(cleared?.avatarUrl, expectedUrl);
+  for (const interaction of interactions) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorDisplayName, 'Bobby');
+    assert.equal(current?.authorHandle, undefined);
+    assert.equal(current?.authorProfileUrl, undefined);
+    assert.equal(current?.authorAvatarUrl, expectedUrl);
+  }
+  assert.equal(transport.requests.length, deliveriesBefore, 'username removal never redelivers');
   assert.equal(JSON.stringify(logger.entries).includes(TOKEN), false, 'no log names the bot token');
 });
 
@@ -7232,4 +7735,800 @@ test('the authors refresh resource updates a Telegram user author through the ru
   }
   assert.equal(transport.requests.length, deliveriesBefore, 'the avatar completion never redelivers');
   assert.equal(JSON.stringify(logger.entries).includes(TOKEN), false);
+});
+
+test('admin API refresh of Telegram chat authors updates every live page without redelivery, uploads a new chat photo, keeps the last avatar when photo is absent, clears a removed username and leaves tombstoned pages frozen', async (t) => {
+  const fake = await startFakeTelegram(t, { updates: telegramChatAuthorRefreshUpdates() });
+  const s3 = await startHeldS3(t);
+  const started = await startTelegramAuthorService(t, fake, s3, { expectedCreated: 6 });
+  const { service, transport, base, logger } = started;
+  const channelAuthor = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'channel:-1003333',
+  );
+  const supergroupAuthor = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'supergroup:-1008888',
+  );
+  const groupAuthor = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'group:-2000000003',
+  );
+  assert.ok(channelAuthor !== undefined && supergroupAuthor !== undefined && groupAuthor !== undefined);
+  assert.equal(channelAuthor.authorIdentity, 'telegram:channel:-1003333');
+  assert.equal(channelAuthor.displayName, 'Announcements');
+  assert.equal(channelAuthor.handle, '@announce');
+  assert.equal(channelAuthor.profileUrl, 'https://t.me/announce');
+  assert.equal(supergroupAuthor.authorIdentity, 'telegram:supergroup:-1008888');
+  assert.equal(supergroupAuthor.displayName, 'Discussion Group');
+  assert.equal(supergroupAuthor.handle, '@discuss');
+  assert.equal(groupAuthor.authorIdentity, 'telegram:group:-2000000003');
+  assert.equal(groupAuthor.displayName, 'Basic Group');
+  assert.equal(groupAuthor.handle, '@basic_group');
+  for (const author of [channelAuthor, supergroupAuthor, groupAuthor]) {
+    assert.equal(author.avatarUrl, undefined);
+    assert.equal(author.avatarVersion, 0);
+  }
+
+  const channelInteractions = await service.repository.listInteractionsByAuthor(channelAuthor.id);
+  assert.equal(channelInteractions.length, 3);
+  const tombInteraction = channelInteractions.find(
+    (interaction) => interaction.siloItemId === 'comment:-1002222:607',
+  );
+  assert.ok(tombInteraction !== undefined);
+  const tombPage = await service.repository.findSourcePageByInteraction(tombInteraction.id);
+  assert.ok(tombPage !== undefined);
+  const tombstoned = await service.pipeline.tombstoneSourcePageByOperator(tombPage.id);
+  assert.equal(tombstoned?.state, 'tombstone');
+  const frozen = await service.repository.getInteraction(tombInteraction.id);
+  assert.ok(frozen !== undefined);
+  const liveChannel = [];
+  for (const interaction of channelInteractions) {
+    if (interaction.id === tombInteraction.id) continue;
+    const page = await service.repository.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.ok(current !== undefined);
+    liveChannel.push({ interaction: current, page });
+  }
+  assert.equal(liveChannel.length, 2);
+  const before = new Map<string, { html: string; etag: string | undefined }>();
+  for (const { interaction, page } of liveChannel) {
+    const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    assert.ok(
+      rendered.html.includes('<a class="u-url p-name" href="https://t.me/announce">Announcements</a>'),
+    );
+    assert.ok(rendered.html.includes('<span class="p-nickname">@announce</span>'));
+    assert.equal(rendered.html.includes('<img'), false, 'the initial poll had no chat photo');
+    before.set(interaction.id, { html: rendered.html, etag: rendered.etag });
+  }
+  const deliveriesBefore = transport.requests.length;
+  const downloadsBefore = fake.downloads.length;
+
+  const photoBytes = pngBytes(221);
+  const inspection = inspectAvatarImage(photoBytes);
+  assert.ok(inspection.ok);
+  if (!inspection.ok) return;
+  fake.state.chatInfos['-1003333'] = {
+    id: -1003333,
+    type: 'channel',
+    title: ' Announcements Renamed ',
+    username: 'announce_renamed',
+    photo: { big_file_id: 'channel-refresh-big', small_file_id: 'channel-refresh-small' },
+  };
+  fake.state.files['channel-refresh-big'] = {
+    filePath: 'photos/channel_refresh_big.png',
+    bytes: photoBytes,
+    contentType: 'image/png',
+  };
+  const callsBefore = fake.calls.length;
+  const refresh = await postTelegramAuthorRefresh(base, channelAuthor.id);
+  assert.equal(refresh.status, 200);
+  assert.equal(refresh.body['ok'], true);
+  assert.equal(refresh.body['outcome'], 'updated');
+  assert.equal(refresh.body['updatedPages'], 2);
+  assert.equal(refresh.body['profileChanged'], true);
+  assert.equal(refresh.body['authorNativeId'], 'channel:-1003333');
+  assert.equal(refresh.body['authorIdentity'], 'telegram:channel:-1003333');
+  const refreshAvatar = refresh.body['avatar'] as Record<string, unknown>;
+  assert.equal(refreshAvatar['outcome'], 'enqueued');
+  assert.equal(refreshAvatar['mode'], 'upload');
+  assert.equal(refreshAvatar['version'], 1);
+
+  let stored = await service.repository.findAuthorByNativeId('telegram', 'channel:-1003333');
+  assert.equal(stored?.displayName, 'Announcements Renamed');
+  assert.equal(stored?.handle, '@announce_renamed');
+  assert.equal(stored?.profileUrl, 'https://t.me/announce_renamed');
+  assert.equal(stored?.avatarVersion, 1);
+  assert.equal(stored?.avatarUrl, undefined, 'the URL is absent while the upload is unanswered');
+  const job = await service.repository.getAvatarJob(channelAuthor.id);
+  assert.ok(job !== undefined);
+  assert.equal(job.mode, 'upload');
+  assert.equal(job.snapshotVersion, 1);
+  assert.equal(JSON.stringify(job).includes(TOKEN), false);
+  for (const { interaction } of liveChannel) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorDisplayName, 'Announcements Renamed');
+    assert.equal(current?.authorHandle, '@announce_renamed');
+    assert.equal(current?.authorProfileUrl, 'https://t.me/announce_renamed');
+    assert.equal(current?.avatarVersion, 1);
+    assert.equal(current?.authorAvatarUrl, undefined);
+  }
+  assert.deepEqual(
+    await service.repository.getInteraction(frozen.id),
+    frozen,
+    'the tombstoned page snapshot stays frozen through text and avatar work',
+  );
+  assert.equal(transport.requests.length, deliveriesBefore, 'the refresh stages no redelivery');
+  const refreshCalls = fake.calls.slice(callsBefore);
+  assert.ok(
+    refreshCalls.some(
+      (call) => call.method === 'getChat' && call.params.get('chat_id') === '-1003333',
+    ),
+    'the channel refresh looks up its negative dialog id',
+  );
+  assert.ok(
+    refreshCalls.some(
+      (call) => call.method === 'getFile' && call.params.get('file_id') === 'channel-refresh-big',
+    ),
+    'the refresh downloads the ChatFullInfo photo through the Bot API',
+  );
+  assert.equal(
+    refreshCalls.some((call) => call.method === 'getUserProfilePhotos'),
+    false,
+    'a chat refresh never lists user profile photos',
+  );
+
+  await waitUntil(
+    () => s3.held.length === 1,
+    'the background Telegram channel author avatar upload to reach the fake S3',
+  );
+  const heldCount = s3.held.length;
+  const put = s3.held[0]!.request;
+  assert.equal(put.method, 'PUT');
+  assert.equal(
+    new URL(put.path, 'http://fake.example').pathname,
+    `/avatar-bucket/avatars/${inspection.avatar.key}`,
+  );
+  assert.equal(put.headers['content-type'], 'image/png');
+  assert.deepEqual(put.bodyBytes, Buffer.from(photoBytes));
+  s3.held[0]!.respond(200);
+  const expectedUrl = `https://bucket-eo.hollisdevhub.com/avatars/${inspection.avatar.key}`;
+  await waitUntil(
+    async () =>
+      (await service.repository.findAuthorByNativeId('telegram', 'channel:-1003333'))?.avatarUrl ===
+      expectedUrl,
+    'the Telegram channel author avatar completion',
+  );
+  const completed = await service.repository.findAuthorByNativeId('telegram', 'channel:-1003333');
+  assert.equal(completed?.avatarVersion, 1);
+  assert.equal(completed?.displayName, 'Announcements Renamed');
+  assert.equal(await service.repository.getAvatarJob(channelAuthor.id), undefined);
+  for (const { interaction, page } of liveChannel) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorAvatarUrl, expectedUrl);
+    assert.equal(current?.avatarVersion, 1);
+    assert.equal(current?.authorDisplayName, 'Announcements Renamed');
+    const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    assert.notEqual(rendered.etag, before.get(interaction.id)?.etag);
+    assert.ok(rendered.html.includes('Announcements Renamed'));
+    assert.ok(rendered.html.includes('@announce_renamed'));
+    assert.ok(rendered.html.includes(`<img class="u-photo" src="${expectedUrl}" alt="">`));
+  }
+  assert.deepEqual(await service.repository.getInteraction(frozen.id), frozen);
+  assert.equal(transport.requests.length, deliveriesBefore, 'the avatar completion never redelivers');
+
+  // A successful refresh without a photo keeps the uploaded avatar, while a
+  // removed username clears the handle and profile link everywhere live.
+  fake.state.chatInfos['-1003333'] = {
+    id: -1003333,
+    type: 'channel',
+    title: ' Announcements Final ',
+  };
+  const callsBeforeSecond = fake.calls.length;
+  const second = await postTelegramAuthorRefresh(base, channelAuthor.id);
+  assert.equal(second.status, 200);
+  assert.equal(second.body['ok'], true);
+  assert.equal(second.body['outcome'], 'updated');
+  assert.equal(second.body['updatedPages'], 2);
+  assert.equal(second.body['profileChanged'], true);
+  assert.equal((second.body['avatar'] as Record<string, unknown>)['outcome'], 'none');
+  stored = await service.repository.findAuthorByNativeId('telegram', 'channel:-1003333');
+  assert.equal(stored?.displayName, 'Announcements Final');
+  assert.equal(stored?.handle, undefined);
+  assert.equal(stored?.profileUrl, undefined);
+  assert.equal(stored?.avatarUrl, expectedUrl);
+  assert.equal(stored?.avatarVersion, 1);
+  for (const { interaction } of liveChannel) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorDisplayName, 'Announcements Final');
+    assert.equal(current?.authorHandle, undefined);
+    assert.equal(current?.authorProfileUrl, undefined);
+    assert.equal(current?.authorAvatarUrl, expectedUrl);
+    assert.equal(current?.avatarVersion, 1);
+  }
+  assert.deepEqual(await service.repository.getInteraction(frozen.id), frozen);
+  assert.deepEqual(
+    fake.calls.slice(callsBeforeSecond).map((call) => call.method),
+    ['getChat'],
+    'an absent photo makes no file, download or profile-photo request',
+  );
+  assert.equal(fake.downloads.length, downloadsBefore + 1);
+  assert.equal(s3.held.length, heldCount, 'an absent photo runs no new upload');
+  assert.equal(transport.requests.length, deliveriesBefore);
+  for (const { page } of liveChannel) {
+    const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    assert.ok(rendered.html.includes('Announcements Final'));
+    assert.equal(rendered.html.includes('@announce_renamed'), false);
+    assert.equal(rendered.html.includes('https://t.me/announce_renamed'), false);
+    assert.ok(rendered.html.includes(`<img class="u-photo" src="${expectedUrl}" alt="">`));
+  }
+
+  // Supergroup and basic-group authors refresh by their negative dialog id
+  // too, mapping title and optional username to every live page.
+  fake.state.chatInfos['-1008888'] = {
+    id: -1008888,
+    type: 'supergroup',
+    title: ' Discussion Team ',
+    username: 'discuss_team',
+  };
+  const callsBeforeSupergroup = fake.calls.length;
+  const supergroupRefresh = await postTelegramAuthorRefresh(base, supergroupAuthor.id);
+  assert.equal(supergroupRefresh.status, 200);
+  assert.equal(supergroupRefresh.body['ok'], true);
+  assert.equal(supergroupRefresh.body['outcome'], 'updated');
+  assert.equal(supergroupRefresh.body['updatedPages'], 2);
+  assert.equal(supergroupRefresh.body['profileChanged'], true);
+  assert.equal((supergroupRefresh.body['avatar'] as Record<string, unknown>)['outcome'], 'none');
+  const storedSupergroup = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'supergroup:-1008888',
+  );
+  assert.equal(storedSupergroup?.displayName, 'Discussion Team');
+  assert.equal(storedSupergroup?.handle, '@discuss_team');
+  assert.equal(storedSupergroup?.profileUrl, 'https://t.me/discuss_team');
+  assert.equal(storedSupergroup?.avatarVersion, 0);
+  const supergroupInteractions = await service.repository.listInteractionsByAuthor(
+    supergroupAuthor.id,
+  );
+  assert.equal(supergroupInteractions.length, 2);
+  for (const interaction of supergroupInteractions) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorDisplayName, 'Discussion Team');
+    assert.equal(current?.authorHandle, '@discuss_team');
+    assert.equal(current?.authorProfileUrl, 'https://t.me/discuss_team');
+    const page = await service.repository.findSourcePageByInteraction(interaction.id);
+    assert.ok(page !== undefined);
+    const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    assert.ok(rendered.html.includes('Discussion Team'));
+    assert.ok(rendered.html.includes('@discuss_team'));
+  }
+  assert.deepEqual(
+    fake.calls.slice(callsBeforeSupergroup).map((call) => [call.method, call.params.get('chat_id')]),
+    [['getChat', '-1008888']],
+  );
+
+  fake.state.chatInfos['-2000000003'] = {
+    id: -2000000003,
+    type: 'group',
+    title: ' Basic Group Renamed ',
+    username: 'basic_group_renamed',
+  };
+  const callsBeforeGroup = fake.calls.length;
+  const groupRefresh = await postTelegramAuthorRefresh(base, groupAuthor.id);
+  assert.equal(groupRefresh.status, 200);
+  assert.equal(groupRefresh.body['ok'], true);
+  assert.equal(groupRefresh.body['outcome'], 'updated');
+  assert.equal(groupRefresh.body['updatedPages'], 1);
+  assert.equal(groupRefresh.body['profileChanged'], true);
+  assert.equal((groupRefresh.body['avatar'] as Record<string, unknown>)['outcome'], 'none');
+  const storedGroup = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'group:-2000000003',
+  );
+  assert.equal(storedGroup?.displayName, 'Basic Group Renamed');
+  assert.equal(storedGroup?.handle, '@basic_group_renamed');
+  assert.equal(storedGroup?.profileUrl, 'https://t.me/basic_group_renamed');
+  assert.deepEqual(
+    fake.calls.slice(callsBeforeGroup).map((call) => [call.method, call.params.get('chat_id')]),
+    [['getChat', '-2000000003']],
+  );
+  assert.equal(fake.downloads.length, downloadsBefore + 1, 'only the channel uploaded a new photo');
+  assert.equal(transport.requests.length, deliveriesBefore, 'profile and avatar updates never redeliver');
+  assert.equal(JSON.stringify(logger.entries).includes(TOKEN), false, 'no log names the bot token');
+});
+
+test('scheduled Telegram author refresh runs for group, supergroup and channel authors with their negative dialog ids and fans changed text to every live page', async (t) => {
+  const fake = await startFakeTelegram(t, { updates: telegramChatAuthorRefreshUpdates() });
+  const s3 = await startHeldS3(t);
+  const started = await startTelegramAuthorService(t, fake, s3, { expectedCreated: 6 });
+  const { service, clock, transport } = started;
+  const authors = await service.repository.listAuthors();
+  assert.deepEqual(
+    authors.map((author) => author.authorNativeId).sort(),
+    ['channel:-1003333', 'group:-2000000003', 'supergroup:-1008888'],
+  );
+  for (const author of authors) {
+    await service.repository.setAuthorRefreshState(author.id, {
+      ...author.refresh,
+      nextDueAt: clock.now(),
+    });
+  }
+  fake.state.chatInfos['-1003333'] = {
+    id: -1003333,
+    type: 'channel',
+    title: 'Scheduled Channel',
+    username: 'scheduled_channel',
+  };
+  fake.state.chatInfos['-1008888'] = {
+    id: -1008888,
+    type: 'supergroup',
+    title: 'Scheduled Supergroup',
+    username: 'scheduled_supergroup',
+  };
+  fake.state.chatInfos['-2000000003'] = {
+    id: -2000000003,
+    type: 'group',
+    title: 'Scheduled Group',
+    username: 'scheduled_group',
+  };
+  const callsBefore = fake.calls.length;
+  const deliveriesBefore = transport.requests.length;
+  const now = clock.now();
+  const report = await service.authorRefresh.tick(now);
+  assert.equal(report.attempted.length, 3);
+  const byNative = new Map(report.attempted.map((summary) => [summary.authorNativeId, summary]));
+  for (const [nativeId, displayName, handle, profileUrl, updatedPages] of [
+    ['channel:-1003333', 'Scheduled Channel', '@scheduled_channel', 'https://t.me/scheduled_channel', 3],
+    ['supergroup:-1008888', 'Scheduled Supergroup', '@scheduled_supergroup', 'https://t.me/scheduled_supergroup', 2],
+    ['group:-2000000003', 'Scheduled Group', '@scheduled_group', 'https://t.me/scheduled_group', 1],
+  ] as const) {
+    const summary = byNative.get(nativeId);
+    assert.ok(summary !== undefined, nativeId);
+    assert.equal(summary.ok, true, nativeId);
+    assert.equal(summary.outcome, 'updated', nativeId);
+    assert.equal(summary.trigger, 'scheduled', nativeId);
+    assert.equal(summary.updatedPages, updatedPages, nativeId);
+    assert.equal(summary.profileChanged, true, nativeId);
+    const author = await service.repository.findAuthorByNativeId('telegram', nativeId);
+    assert.equal(author?.displayName, displayName, nativeId);
+    assert.equal(author?.handle, handle, nativeId);
+    assert.equal(author?.profileUrl, profileUrl, nativeId);
+    assert.equal(author?.refresh.unavailableAt, undefined, nativeId);
+    assert.equal(author?.refresh.consecutiveFailures, 0, nativeId);
+    assert.equal(author?.refresh.lastSuccessAt?.toISOString(), now.toISOString(), nativeId);
+    assert.equal(
+      author?.refresh.nextDueAt?.getTime(),
+      now.getTime() + 24 * 60 * 60 * 1_000,
+      nativeId,
+    );
+    const interactions = await service.repository.listInteractionsByAuthor(author.id);
+    for (const interaction of interactions) {
+      const current = await service.repository.getInteraction(interaction.id);
+      assert.equal(current?.authorDisplayName, displayName, nativeId);
+      assert.equal(current?.authorHandle, handle, nativeId);
+      assert.equal(current?.authorProfileUrl, profileUrl, nativeId);
+    }
+  }
+  const calls = fake.calls.slice(callsBefore);
+  assert.deepEqual(
+    calls
+      .filter((call) => call.method === 'getChat')
+      .map((call) => call.params.get('chat_id'))
+      .sort(),
+    ['-1003333', '-1008888', '-2000000003'],
+    'every scheduled chat refresh looked up its negative dialog id',
+  );
+  assert.equal(calls.some((call) => call.method === 'getUserProfilePhotos'), false);
+  assert.equal(calls.some((call) => call.method === 'getFile'), false);
+  assert.equal(fake.downloads.length, 0);
+  assert.equal(transport.requests.length, deliveriesBefore, 'scheduled refreshes stage no redelivery');
+  assert.equal(s3.held.length, 0);
+  const second = await service.authorRefresh.tick(now);
+  assert.equal(second.attempted.length, 0, 'successful scheduled refreshes set the next due time');
+});
+
+test('Telegram chat author refresh backoff, mismatch, permanent unavailability, observation recovery and manual recovery share the core failure lifecycle', async (t) => {
+  const fake = await startFakeTelegram(t, { updates: telegramChatAuthorRefreshUpdates() });
+  const s3 = await startHeldS3(t);
+  const started = await startTelegramAuthorService(t, fake, s3, { expectedCreated: 6 });
+  const { service, clock, transport, base, account, logger } = started;
+  const channel = await service.repository.findAuthorByNativeId('telegram', 'channel:-1003333');
+  const supergroup = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'supergroup:-1008888',
+  );
+  const group = await service.repository.findAuthorByNativeId('telegram', 'group:-2000000003');
+  assert.ok(channel !== undefined && supergroup !== undefined && group !== undefined);
+  const snapshotAuthorInteractions = async (
+    authorId: string,
+  ): Promise<Record<string, unknown>[]> => {
+    const interactions = await service.repository.listInteractionsByAuthor(authorId);
+    const snapshots: Record<string, unknown>[] = [];
+    for (const interaction of interactions) {
+      const current = await service.repository.getInteraction(interaction.id);
+      assert.ok(current !== undefined);
+      snapshots.push({
+        id: current.id,
+        authorDisplayName: current.authorDisplayName,
+        authorHandle: current.authorHandle,
+        authorProfileUrl: current.authorProfileUrl,
+        avatarVersion: current.avatarVersion,
+        authorAvatarUrl: current.authorAvatarUrl,
+      });
+    }
+    return snapshots.sort((left, right) => String(left['id']).localeCompare(String(right['id'])));
+  };
+  const deliveriesBefore = transport.requests.length;
+
+  // A transient failure on the basic group records ordinary backoff and keeps
+  // every snapshot; the scheduled retry at the backoff time succeeds.
+  const groupBefore = await snapshotAuthorInteractions(group.id);
+  const channelRefreshBefore = (await service.repository.findAuthorByNativeId(
+    'telegram',
+    'channel:-1003333',
+  ))?.refresh;
+  const supergroupRefreshBefore = (await service.repository.findAuthorByNativeId(
+    'telegram',
+    'supergroup:-1008888',
+  ))?.refresh;
+  clock.advance(60_000);
+  const failedAt = clock.now();
+  fake.state.forcedError = {
+    method: 'getChat',
+    status: 503,
+    remaining: 1,
+    body: {
+      ok: false,
+      error_code: 503,
+      description: `Service Unavailable while handling ${TOKEN}`,
+    },
+  };
+  const transient = await postTelegramAuthorRefresh(base, group.id);
+  assert.equal(transient.status, 200);
+  assert.equal(transient.body['ok'], false);
+  assert.equal(transient.body['outcome'], 'failed');
+  assert.equal(transient.body['updatedPages'], 0);
+  assert.equal(transient.body['profileChanged'], false);
+  assert.equal((transient.body['avatar'] as Record<string, unknown>)['outcome'], 'skipped');
+  const transientReason = String(transient.body['reason']);
+  assert.match(transientReason, /503/);
+  assert.match(transientReason, /Service Unavailable/);
+  assert.equal(transientReason.includes(TOKEN), false);
+  const failedGroup = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'group:-2000000003',
+  );
+  assert.equal(failedGroup?.displayName, 'Basic Group');
+  assert.equal(failedGroup?.refresh.consecutiveFailures, 1);
+  assert.equal(failedGroup?.refresh.unavailableAt, undefined);
+  assert.equal(failedGroup?.refresh.lastError, transientReason);
+  assert.equal(
+    failedGroup?.refresh.nextDueAt?.getTime(),
+    failedAt.getTime() + 60_000,
+    'the ordinary one-minute backoff applies',
+  );
+  assert.deepEqual(await snapshotAuthorInteractions(group.id), groupBefore);
+  assert.deepEqual(
+    (await service.repository.findAuthorByNativeId('telegram', 'channel:-1003333'))?.refresh,
+    channelRefreshBefore,
+    'another chat author is untouched by the failure',
+  );
+  assert.deepEqual(
+    (await service.repository.findAuthorByNativeId('telegram', 'supergroup:-1008888'))?.refresh,
+    supergroupRefreshBefore,
+  );
+  assert.equal(transport.requests.length, deliveriesBefore);
+  assert.equal(s3.held.length, 0);
+
+  clock.advance(60_000);
+  const retryNow = clock.now();
+  fake.state.forcedError = undefined;
+  fake.state.chatInfos['-2000000003'] = {
+    id: -2000000003,
+    type: 'group',
+    title: ' Basic Group Recovered ',
+    username: 'basic_group_recovered',
+  };
+  const callsBeforeRetry = fake.calls.length;
+  const retryReport = await service.authorRefresh.tick(retryNow);
+  assert.equal(retryReport.attempted.length, 1);
+  const retried = retryReport.attempted[0];
+  assert.equal(retried?.authorNativeId, 'group:-2000000003');
+  assert.equal(retried?.ok, true);
+  assert.equal(retried?.outcome, 'updated');
+  assert.equal(retried?.trigger, 'scheduled');
+  assert.equal(retried?.updatedPages, 1);
+  assert.equal(retried?.profileChanged, true);
+  const recoveredGroup = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'group:-2000000003',
+  );
+  assert.equal(recoveredGroup?.displayName, 'Basic Group Recovered');
+  assert.equal(recoveredGroup?.handle, '@basic_group_recovered');
+  assert.equal(recoveredGroup?.profileUrl, 'https://t.me/basic_group_recovered');
+  assert.equal(recoveredGroup?.refresh.consecutiveFailures, 0);
+  assert.equal(recoveredGroup?.refresh.unavailableAt, undefined);
+  assert.equal(recoveredGroup?.refresh.lastError, undefined);
+  assert.equal(recoveredGroup?.refresh.lastSuccessAt?.toISOString(), retryNow.toISOString());
+  assert.equal(
+    recoveredGroup?.refresh.nextDueAt?.getTime(),
+    retryNow.getTime() + 24 * 60 * 60 * 1_000,
+  );
+  const retryCalls = fake.calls.slice(callsBeforeRetry);
+  assert.ok(
+    retryCalls.some(
+      (call) => call.method === 'getChat' && call.params.get('chat_id') === '-2000000003',
+    ),
+  );
+  for (const interaction of await service.repository.listInteractionsByAuthor(group.id)) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorDisplayName, 'Basic Group Recovered');
+    assert.equal(current?.authorHandle, '@basic_group_recovered');
+  }
+  assert.equal(transport.requests.length, deliveriesBefore);
+
+  // A returned chat id or type that disagrees with the supergroup key is a
+  // retryable 502-style failure: no profile write, no unavailable mark, and
+  // ordinary backoff bookkeeping.
+  const supergroupBefore = await snapshotAuthorInteractions(supergroup.id);
+  clock.advance(60_000);
+  fake.state.chatInfos['-1008888'] = {
+    id: -1003333,
+    type: 'supergroup',
+    title: 'Imposter Id',
+    username: 'imposter_id',
+  };
+  const mismatchAt = clock.now();
+  const idMismatch = await postTelegramAuthorRefresh(base, supergroup.id);
+  assert.equal(idMismatch.status, 200);
+  assert.equal(idMismatch.body['ok'], false);
+  assert.equal(idMismatch.body['outcome'], 'failed');
+  assert.equal(idMismatch.body['updatedPages'], 0);
+  assert.equal(idMismatch.body['profileChanged'], false);
+  assert.equal((idMismatch.body['avatar'] as Record<string, unknown>)['outcome'], 'skipped');
+  const idMismatchReason = String(idMismatch.body['reason']);
+  assert.match(idMismatchReason, /502/);
+  assert.match(idMismatchReason, /does not match/);
+  const afterIdMismatch = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'supergroup:-1008888',
+  );
+  assert.equal(afterIdMismatch?.displayName, 'Discussion Group');
+  assert.equal(afterIdMismatch?.handle, '@discuss');
+  assert.equal(afterIdMismatch?.refresh.consecutiveFailures, 1);
+  assert.equal(afterIdMismatch?.refresh.unavailableAt, undefined);
+  assert.equal(afterIdMismatch?.refresh.lastError, idMismatchReason);
+  assert.equal(afterIdMismatch?.refresh.nextDueAt?.getTime(), mismatchAt.getTime() + 60_000);
+  assert.deepEqual(await snapshotAuthorInteractions(supergroup.id), supergroupBefore);
+  assert.equal(transport.requests.length, deliveriesBefore);
+  assert.equal(s3.held.length, 0);
+
+  clock.advance(60_000);
+  fake.state.chatInfos['-1008888'] = {
+    id: -1008888,
+    type: 'channel',
+    title: 'Imposter Type',
+    username: 'imposter_type',
+  };
+  const typeMismatchAt = clock.now();
+  const typeMismatch = await postTelegramAuthorRefresh(base, supergroup.id);
+  assert.equal(typeMismatch.status, 200);
+  assert.equal(typeMismatch.body['ok'], false);
+  assert.equal(typeMismatch.body['outcome'], 'failed');
+  assert.equal(typeMismatch.body['updatedPages'], 0);
+  assert.match(String(typeMismatch.body['reason']), /502/);
+  const afterTypeMismatch = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'supergroup:-1008888',
+  );
+  assert.equal(afterTypeMismatch?.displayName, 'Discussion Group');
+  assert.equal(afterTypeMismatch?.handle, '@discuss');
+  assert.equal(afterTypeMismatch?.refresh.consecutiveFailures, 2);
+  assert.equal(afterTypeMismatch?.refresh.unavailableAt, undefined);
+  assert.equal(
+    afterTypeMismatch?.refresh.nextDueAt?.getTime(),
+    typeMismatchAt.getTime() + 120_000,
+    'the second consecutive failure doubles the backoff',
+  );
+  assert.deepEqual(await snapshotAuthorInteractions(supergroup.id), supergroupBefore);
+
+  // A definitive missing chat marks only that author unavailable, preserves
+  // its snapshots and stops automatic refresh.
+  clock.advance(60_000);
+  delete fake.state.chatInfos['-1008888'];
+  fake.state.forcedError = {
+    method: 'getChat',
+    status: 400,
+    remaining: 1,
+    body: { ok: false, error_code: 400, description: 'Bad Request: chat not found' },
+  };
+  const unavailableAt = clock.now();
+  const unavailable = await postTelegramAuthorRefresh(base, supergroup.id);
+  assert.equal(unavailable.status, 200);
+  assert.equal(unavailable.body['ok'], false);
+  assert.equal(unavailable.body['outcome'], 'unavailable');
+  assert.equal(unavailable.body['updatedPages'], 0);
+  assert.equal(unavailable.body['profileChanged'], false);
+  assert.equal((unavailable.body['avatar'] as Record<string, unknown>)['outcome'], 'skipped');
+  assert.match(String(unavailable.body['reason']), /unavailable/);
+  const marked = await service.repository.findAuthorByNativeId('telegram', 'supergroup:-1008888');
+  assert.equal(marked?.displayName, 'Discussion Group');
+  assert.equal(marked?.handle, '@discuss');
+  assert.equal(marked?.refresh.unavailableAt?.toISOString(), unavailableAt.toISOString());
+  assert.equal(marked?.refresh.consecutiveFailures, 0);
+  assert.equal(marked?.refresh.nextDueAt, undefined);
+  assert.equal(marked?.refresh.lastError, undefined);
+  assert.deepEqual(await snapshotAuthorInteractions(supergroup.id), supergroupBefore);
+  assert.equal(transport.requests.length, deliveriesBefore);
+  assert.equal(s3.held.length, 0);
+
+  const callsBeforeSkip = fake.calls.length;
+  const skipReport = await service.authorRefresh.tick(clock.now());
+  assert.equal(skipReport.attempted.length, 0, 'automatic refresh skips the unavailable author');
+  assert.equal(fake.calls.length, callsBeforeSkip);
+
+  // A later successful ordinary observation of the same supergroup clears the
+  // mark, resumes the schedule and updates every live page; only the new
+  // comment is delivered.
+  fake.state.forcedError = undefined;
+  const observedSender: TelegramChat = {
+    id: -1008888,
+    type: 'supergroup',
+    title: ' Discussion Team Observed ',
+    username: 'discuss_observed',
+  };
+  fake.state.chatInfos['-1008888'] = {
+    id: -1008888,
+    type: 'supergroup',
+    title: ' Discussion Team Observed ',
+    username: 'discuss_observed',
+  };
+  fake.state.updates.push({
+    update_id: 108,
+    message: senderChatCommentMessage(606, observedSender),
+  });
+  clock.advance(60_000);
+  const observedAt = clock.now();
+  const deliveriesBeforeObservation = transport.requests.length;
+  const poll = await service.pipeline.recordPoll(account.id);
+  assert.equal(poll.created, 1);
+  const observed = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'supergroup:-1008888',
+  );
+  assert.equal(observed?.displayName, 'Discussion Team Observed');
+  assert.equal(observed?.handle, '@discuss_observed');
+  assert.equal(observed?.profileUrl, 'https://t.me/discuss_observed');
+  assert.equal(observed?.refresh.unavailableAt, undefined);
+  assert.equal(observed?.refresh.consecutiveFailures, 0);
+  assert.equal(observed?.refresh.lastSuccessAt, undefined);
+  assert.equal(
+    observed?.refresh.nextDueAt?.getTime(),
+    observedAt.getTime() + 24 * 60 * 60 * 1_000,
+  );
+  const supergroupInteractions = await service.repository.listInteractionsByAuthor(supergroup.id);
+  assert.equal(supergroupInteractions.length, 3);
+  for (const interaction of supergroupInteractions) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorDisplayName, 'Discussion Team Observed');
+    assert.equal(current?.authorHandle, '@discuss_observed');
+    assert.equal(current?.authorProfileUrl, 'https://t.me/discuss_observed');
+  }
+  assert.equal(
+    transport.requests.length,
+    deliveriesBeforeObservation + 1,
+    'the observation of a new comment never redelivers older comments',
+  );
+
+  // A bot removed from the channel marks its author unavailable; a manual
+  // refresh that later succeeds clears the mark and resumes the ordinary
+  // schedule, so the next due tick refreshes it automatically.
+  clock.advance(60_000);
+  const channelBeforeUnavailable = await snapshotAuthorInteractions(channel.id);
+  fake.state.forcedError = {
+    method: 'getChat',
+    status: 403,
+    remaining: 1,
+    body: {
+      ok: false,
+      error_code: 403,
+      description: 'Forbidden: bot was kicked from the channel chat',
+    },
+  };
+  const channelUnavailableAt = clock.now();
+  const channelUnavailable = await postTelegramAuthorRefresh(base, channel.id);
+  assert.equal(channelUnavailable.status, 200);
+  assert.equal(channelUnavailable.body['ok'], false);
+  assert.equal(channelUnavailable.body['outcome'], 'unavailable');
+  assert.equal(channelUnavailable.body['updatedPages'], 0);
+  assert.equal((channelUnavailable.body['avatar'] as Record<string, unknown>)['outcome'], 'skipped');
+  const channelMarked = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'channel:-1003333',
+  );
+  assert.equal(channelMarked?.displayName, 'Announcements');
+  assert.equal(channelMarked?.handle, '@announce');
+  assert.equal(channelMarked?.refresh.unavailableAt?.toISOString(), channelUnavailableAt.toISOString());
+  assert.equal(channelMarked?.refresh.consecutiveFailures, 0);
+  assert.equal(channelMarked?.refresh.nextDueAt, undefined);
+  assert.equal(channelMarked?.refresh.lastError, undefined);
+  assert.deepEqual(await snapshotAuthorInteractions(channel.id), channelBeforeUnavailable);
+  const callsBeforeChannelSkip = fake.calls.length;
+  const channelSkip = await service.authorRefresh.tick(clock.now());
+  assert.equal(channelSkip.attempted.length, 0);
+  assert.equal(fake.calls.length, callsBeforeChannelSkip);
+  assert.equal(transport.requests.length, deliveriesBeforeObservation + 1);
+  assert.equal(s3.held.length, 0);
+
+  clock.advance(60_000);
+  fake.state.forcedError = undefined;
+  fake.state.chatInfos['-1003333'] = {
+    id: -1003333,
+    type: 'channel',
+    title: ' Announcements Recovered ',
+    username: 'announce_recovered',
+  };
+  const recoveredAt = clock.now();
+  const callsBeforeChannelRecovery = fake.calls.length;
+  const channelRecovered = await postTelegramAuthorRefresh(base, channel.id);
+  assert.equal(channelRecovered.status, 200);
+  assert.equal(channelRecovered.body['ok'], true);
+  assert.equal(channelRecovered.body['outcome'], 'updated');
+  assert.equal(channelRecovered.body['updatedPages'], 3);
+  assert.equal(channelRecovered.body['profileChanged'], true);
+  assert.equal((channelRecovered.body['avatar'] as Record<string, unknown>)['outcome'], 'none');
+  const channelAfter = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'channel:-1003333',
+  );
+  assert.equal(channelAfter?.displayName, 'Announcements Recovered');
+  assert.equal(channelAfter?.handle, '@announce_recovered');
+  assert.equal(channelAfter?.profileUrl, 'https://t.me/announce_recovered');
+  assert.equal(channelAfter?.refresh.unavailableAt, undefined);
+  assert.equal(channelAfter?.refresh.consecutiveFailures, 0);
+  assert.equal(channelAfter?.refresh.lastError, undefined);
+  assert.equal(channelAfter?.refresh.lastSuccessAt?.toISOString(), recoveredAt.toISOString());
+  assert.equal(
+    channelAfter?.refresh.nextDueAt?.getTime(),
+    recoveredAt.getTime() + 24 * 60 * 60 * 1_000,
+    'manual success resumes the normal schedule',
+  );
+  assert.deepEqual(
+    fake.calls.slice(callsBeforeChannelRecovery).map((call) => [call.method, call.params.get('chat_id')]),
+    [['getChat', '-1003333']],
+  );
+  for (const interaction of await service.repository.listInteractionsByAuthor(channel.id)) {
+    const current = await service.repository.getInteraction(interaction.id);
+    assert.equal(current?.authorDisplayName, 'Announcements Recovered');
+    assert.equal(current?.authorHandle, '@announce_recovered');
+    assert.equal(current?.authorProfileUrl, 'https://t.me/announce_recovered');
+  }
+  assert.equal(transport.requests.length, deliveriesBeforeObservation + 1);
+
+  clock.advance(24 * 60 * 60 * 1_000);
+  fake.state.chatInfos['-1003333'] = {
+    id: -1003333,
+    type: 'channel',
+    title: 'Announcements Scheduled',
+    username: 'announce_scheduled',
+  };
+  const resumedReport = await service.authorRefresh.tick(clock.now());
+  const resumed = resumedReport.attempted.find(
+    (summary) => summary.authorNativeId === 'channel:-1003333',
+  );
+  assert.equal(resumed?.ok, true);
+  assert.equal(resumed?.outcome, 'updated');
+  assert.equal(resumed?.trigger, 'scheduled');
+  const scheduledChannel = await service.repository.findAuthorByNativeId(
+    'telegram',
+    'channel:-1003333',
+  );
+  assert.equal(scheduledChannel?.displayName, 'Announcements Scheduled');
+  assert.equal(scheduledChannel?.refresh.unavailableAt, undefined);
+  assert.equal(JSON.stringify(logger.entries).includes(TOKEN), false, 'no log names the bot token');
 });

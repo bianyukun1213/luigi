@@ -76,6 +76,15 @@ Telegram author native ids use the four typed forms `private:<user id>`,
 matching author identity is `telegram:` plus that native id. Older bare numeric
 Telegram native ids are not aliases.
 
+Telegram author refresh looks up every typed kind with `getChat`: `private:`
+uses the positive user id and the user photo fallback, while `group:`,
+`supergroup:` and `channel:` use the negative dialog id, require the returned
+chat id and type to match the key, map title and optional username, and use
+only the returned chat photo. A mismatch or malformed answer is a retryable
+failure that writes no profile fields; a definitive missing chat, deactivated
+account or bot removal marks the author unavailable, and a later successful
+observation or manual refresh clears the mark and resumes the schedule.
+
 ### Interactions, source pages and targets
 
 - `GET /api/interactions?scope=default|all` ->

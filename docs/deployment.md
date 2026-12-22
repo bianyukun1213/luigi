@@ -1337,17 +1337,17 @@ restart resumes from the last confirmed offset. Telegram declares the
 one, re-arms at the extension's two-second floor, which keeps the long poll
 almost continuously open and bounds private-chat reply latency to the short
 gap between requests. Failures and rate limits retain the normal backoff
-instead of retrying at that floor. With avatar storage configured
+instead of retrying at that floor. During polling, with avatar storage configured
 it calls `getUserProfilePhotos`, `getChat` (for a `sender_chat`'s ChatFullInfo
 photo), and `getFile`, then downloads the returned file path from the configured
-Bot API base; without avatar storage it makes only the `getMe` and `getUpdates`
+Bot API base; without avatar storage polling makes only the `getMe` and `getUpdates`
 calls, one `sendMessage` per applied private-chat command confirmation,
 `setMyCommands` when registering the configured private-chat menus at service
 startup or connect/reconnect and when retrying a transient menu-registration
 failure on a later poll, `deleteMyCommands` for a recorded dedicated language
 that is no longer configured and when retrying a failed cleanup on a later
 poll, and an extra `getMe` only when a private message needs the bot-username
-suffix compared, and performs no photo lookup or download.
+suffix compared, and performs no photo lookup or download during polling.
 Registration failures never disable the account or stop comment polling or
 delivery. The Bot API has no history or back-fill call
 for a bot and no channel-post reaction list, so the extension declares both
@@ -1464,6 +1464,28 @@ the optional base:
   }
 }
 ```
+
+All four author kinds participate in automatic and manual author refresh. The
+extension calls `getChat` with the author's dialog id: the positive user id for
+`private:` and the negative dialog id for `group:`, `supergroup:` and
+`channel:`. A private lookup requires the returned chat type to be `private`
+and keeps the ChatFullInfo photo then `getUserProfilePhotos` fallback. A chat
+lookup requires the returned ChatFullInfo id and type to agree with the
+native-id prefix and maps `title` and optional `username` to display name,
+handle and profile link; its only avatar candidate is the returned chat photo,
+and a missing photo preserves the last uploaded avatar. A removed username
+clears the handle and profile link on the next successful refresh. A returned
+id or type mismatch, or a malformed answer, is a retryable 502 service failure
+that writes no profile fields and leaves the author available for ordinary
+backoff retries. A definitive missing chat, deactivated account, or Telegram
+report that the bot was kicked, removed or is not a member of a group,
+supergroup or channel marks the author unavailable: snapshots are preserved,
+automatic refresh stops and no new avatar work is enqueued, while a later
+successful observation or manual refresh clears the mark and resumes the
+normal schedule. Rate limits, server failures, invalid tokens and unknown
+permission errors stay thrown retryable failures under the ordinary backoff.
+Profile and avatar updates reach every live source page without staging
+Webmention redelivery, and tombstoned pages keep their stored snapshots.
 
 The Bot API keeps undelivered updates for at most 24 hours and exposes no way
 to retrieve an expired update. When a successful poll sees an update-id

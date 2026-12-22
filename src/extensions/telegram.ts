@@ -645,50 +645,90 @@ export function telegramExtension(
       credential: string,
     ): Promise<AuthorProfileResult> {
       void identity;
-      // Private-user refresh works under `private:<user id>`. Chat-kind
-      // refresh (group, supergroup, channel) follows in ticket #67, and
-      // malformed or legacy numeric native ids name no author here.
+      // Every canonical kind is looked up by `getChat` with its Bot API dialog
+      // id. Malformed or legacy bare numeric native ids name no author, so
+      // they make no request and answer permanently unavailable.
       const author = parseTelegramAuthorNativeId(authorNativeId);
-      if (author === undefined || author.kind !== 'private') return { kind: 'unavailable' };
-      const userId = author.dialogId;
+      if (author === undefined) return { kind: 'unavailable' };
 
       let chat: unknown;
       try {
         chat = await telegramCall(ctx, apiBase, credential, 'getChat', {
-          chat_id: userId,
+          chat_id: author.dialogId,
         });
       } catch (error) {
-        // Only a definitive missing, blocked or deactivated user is permanent.
-        // Everything else stays a thrown, sanitized SiloError the core retries.
+        // Only a definitive missing chat or account, blocked user or removed
+        // bot is permanent. Everything else stays a thrown, sanitized
+        // SiloError the core retries.
         if (telegramAuthorLookupIsUnavailable(error)) return { kind: 'unavailable' };
         throw error;
       }
+      if (author.kind === 'private') {
+        if (
+          !isRecord(chat) ||
+          !isSafeInteger(chat['id']) ||
+          chat['id'] !== author.dialogId ||
+          chat['type'] !== 'private'
+        ) {
+          throw new SiloError('Telegram author lookup returned no private user chat', 502);
+        }
+        const user: TelegramUser = {
+          id: author.dialogId,
+          ...(typeof chat['is_bot'] === 'boolean' ? { is_bot: chat['is_bot'] } : {}),
+          ...(typeof chat['first_name'] === 'string' ? { first_name: chat['first_name'] } : {}),
+          ...(typeof chat['last_name'] === 'string' ? { last_name: chat['last_name'] } : {}),
+          ...(typeof chat['username'] === 'string' ? { username: chat['username'] } : {}),
+        };
+        let profile = telegramUserAuthorProfile(user);
+        if (ctx.avatarsEnabled === true) {
+          // The ChatFullInfo photo is used when present; a server that omits it
+          // falls back to the user's profile photo listing, the same source
+          // comment avatars use. With avatar storage unconfigured no photo,
+          // file or download request is made.
+          const avatar = await resolveTelegramAuthorLookupAvatar(
+            ctx,
+            apiBase,
+            credential,
+            author.dialogId,
+            chat['photo'],
+          );
+          if (avatar !== undefined) profile = { ...profile, avatar };
+        }
+        return { kind: 'ok', profile };
+      }
+
+      // A group, supergroup or channel lookup requires the returned
+      // ChatFullInfo id and type to agree with the author key and a text
+      // title; a mismatch or malformed answer is retryable and writes no
+      // profile fields.
+      const title = isRecord(chat) ? chat['title'] : undefined;
+      const username = isRecord(chat) ? chat['username'] : undefined;
       if (
         !isRecord(chat) ||
         !isSafeInteger(chat['id']) ||
-        chat['id'] !== userId ||
-        chat['type'] !== 'private'
+        chat['id'] !== author.dialogId ||
+        chat['type'] !== author.kind ||
+        typeof title !== 'string' ||
+        (username !== undefined && typeof username !== 'string')
       ) {
-        throw new SiloError('Telegram author lookup returned no private user chat', 502);
+        throw new SiloError(
+          `Telegram author lookup returned a chat that does not match ${authorNativeId} (502)`,
+          502,
+        );
       }
-      const user: TelegramUser = {
-        id: userId,
-        ...(typeof chat['is_bot'] === 'boolean' ? { is_bot: chat['is_bot'] } : {}),
-        ...(typeof chat['first_name'] === 'string' ? { first_name: chat['first_name'] } : {}),
-        ...(typeof chat['last_name'] === 'string' ? { last_name: chat['last_name'] } : {}),
-        ...(typeof chat['username'] === 'string' ? { username: chat['username'] } : {}),
-      };
-      let profile = telegramUserAuthorProfile(user);
+      let profile = telegramChatAuthorProfile({
+        title,
+        ...(username === undefined ? {} : { username }),
+      });
       if (ctx.avatarsEnabled === true) {
-        // The ChatFullInfo photo is used when present; a server that omits it
-        // falls back to the user's profile photo listing, the same source
-        // comment avatars use. With avatar storage unconfigured no photo,
-        // file or download request is made.
-        const avatar = await resolveTelegramAuthorLookupAvatar(
+        // Chat kinds take only the returned ChatFullInfo photo. A missing
+        // photo returns no avatar candidate, so the core keeps the last
+        // uploaded avatar, and user profile photos are never consulted.
+        const avatar = await resolveTelegramChatAuthorLookupAvatar(
           ctx,
           apiBase,
           credential,
-          userId,
+          author.dialogId,
           chat['photo'],
         );
         if (avatar !== undefined) profile = { ...profile, avatar };
@@ -1746,8 +1786,21 @@ export function telegramAuthorProfile(message: TelegramMessage): AuthorProfile {
   const sender = telegramEffectiveSender(message);
   if (sender === undefined) return {};
   if (sender.kind === 'user') return telegramUserAuthorProfile(sender.user);
-  const displayName = trimmedText(sender.chat.title);
-  const username = trimmedText(sender.chat.username);
+  return telegramChatAuthorProfile(sender.chat);
+}
+
+/**
+ * One Telegram chat's presentation fields. The same pure mapping serves a
+ * comment's `sender_chat` and a group, supergroup or channel chat returned by
+ * `getChat`, so a refresh changes nothing about how title, handle and profile
+ * URL fall back.
+ */
+function telegramChatAuthorProfile(chat: {
+  readonly title?: string;
+  readonly username?: string;
+}): AuthorProfile {
+  const displayName = trimmedText(chat.title);
+  const username = trimmedText(chat.username);
   return {
     ...(displayName === undefined ? {} : { displayName }),
     ...(username === undefined
@@ -1777,27 +1830,32 @@ function telegramUserAuthorProfile(user: TelegramUser): AuthorProfile {
 }
 
 /**
- * Whether a `getChat` failure is the Bot API permanently reporting the user
- * gone, blocked or deactivated. Invalid tokens and permissions stay thrown, as
- * do transient server and rate-limit failures.
+ * Whether a `getChat` failure is the Bot API permanently reporting the user or
+ * chat gone, blocked, deactivated, or removed from the chat. Invalid tokens and
+ * permissions stay thrown, as do transient server and rate-limit failures.
  */
 function telegramAuthorLookupIsUnavailable(error: unknown): boolean {
   if (!(error instanceof SiloError)) return false;
   if (error.status === 404 || error.status === 410) return true;
   const description = error.message.toLowerCase();
+  const definitivelyGone =
+    description.includes('chat not found') ||
+    description.includes('chat_not_found') ||
+    description.includes('channel_not_found') ||
+    description.includes('user not found') ||
+    description.includes('user is deactivated') ||
+    description.includes('user_deactivated') ||
+    description.includes('bot was kicked from') ||
+    description.includes('bot was removed from') ||
+    description.includes('bot is not a member') ||
+    description.includes('bot_removed_from_chat');
   if (error.status === 400) {
-    return (
-      description.includes('chat not found') ||
-      description.includes('user not found') ||
-      description.includes('user is deactivated') ||
-      description.includes('user_deactivated')
-    );
+    return definitivelyGone;
   }
   if (error.status === 403) {
     return (
+      definitivelyGone ||
       description.includes('bot was blocked by the user') ||
-      description.includes('user is deactivated') ||
-      description.includes('user_deactivated') ||
       description.includes("bot can't initiate conversation with a user")
     );
   }
@@ -2172,6 +2230,28 @@ async function resolveTelegramAuthorLookupAvatar(
     fileIds.length > 0
       ? fetchTelegramChatPhotoAvatar(ctx, apiBase, credential, fileIds)
       : fetchTelegramUserAvatar(ctx, apiBase, credential, userId);
+  return authorAvatarFromAttempt(
+    await settleTelegramAvatarAttempt(ctx, credential, subject, attempt),
+  );
+}
+
+/**
+ * Resolve a group, supergroup or channel's author avatar candidate from the
+ * returned ChatFullInfo photo only. No user profile photo listing exists for a
+ * chat identity, and an absent photo yields no candidate so the core preserves
+ * the last uploaded avatar. Only called while avatar storage is configured.
+ */
+async function resolveTelegramChatAuthorLookupAvatar(
+  ctx: ExtensionContext,
+  apiBase: string,
+  credential: string,
+  chatId: number,
+  rawPhoto: unknown,
+): Promise<AuthorAvatar | undefined> {
+  const fileIds = telegramChatPhotoFileIds(rawPhoto);
+  if (fileIds.length === 0) return undefined;
+  const subject = `chat:${chatId}`;
+  const attempt = fetchTelegramChatPhotoAvatar(ctx, apiBase, credential, fileIds);
   return authorAvatarFromAttempt(
     await settleTelegramAvatarAttempt(ctx, credential, subject, attempt),
   );
