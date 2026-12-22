@@ -19,8 +19,8 @@ import type { AdminRouteSurface } from './surface.ts';
  * plugin, a documentation JSON route or a Swagger UI route.
  */
 
-export const OPENAPI_ARTIFACT_PATH = 'openapi.json';
-export const REFERENCE_ARTIFACT_PATH = 'docs/reference/admin-json-api.md';
+export const OPENAPI_ARTIFACT_PATH = 'contracts/admin-json-api/generated/openapi.json';
+export const REFERENCE_ARTIFACT_PATH = 'contracts/admin-json-api/generated/reference.md';
 
 const repositoryRoot = new URL('../../../', import.meta.url);
 

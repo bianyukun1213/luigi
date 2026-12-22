@@ -38,10 +38,13 @@ function schemaAt(schema: unknown): OpenApiSchema {
 
 test('the generated OpenAPI document and Markdown reference match the committed artifacts', async () => {
   const generated = await generateAdminOpenApiArtifacts();
-  assert.equal(generated.openapiJson, await committedArtifact('openapi.json'));
+  assert.equal(
+    generated.openapiJson,
+    await committedArtifact('contracts/admin-json-api/generated/openapi.json'),
+  );
   assert.equal(
     generated.referenceMarkdown,
-    await committedArtifact('docs/reference/admin-json-api.md'),
+    await committedArtifact('contracts/admin-json-api/generated/reference.md'),
   );
   assert.deepEqual(generated.document, JSON.parse(generated.openapiJson));
 });

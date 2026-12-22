@@ -14,7 +14,7 @@ follow-up work.
 The admin JSON API under `<admin root>/api/*` is the single management
 capability layer for the Admin pages and the CLI (ADR-0035). Its accepted
 resource contract lives in
-[`docs/admin-json-api.md`](../admin-json-api.md). Software agents author both
+[`contracts/admin-json-api/behavior.md`](../../contracts/admin-json-api/behavior.md). Software agents author both
 the code and that document. When an agent changes a handler and does not update
 the document, a later agent reads the old contract and writes new code against
 behavior that has changed.
@@ -58,8 +58,8 @@ list remains.
 ### Static generation only
 
 `npm run openapi` constructs the app, calls `app.swagger()` and writes the
-committed `openapi.json` and the generated
-`docs/reference/admin-json-api.md`. The running service registers no
+committed `contracts/admin-json-api/generated/openapi.json` and the generated
+`contracts/admin-json-api/generated/reference.md`. The running service registers no
 documentation or Swagger UI routes. Agents read the committed files.
 
 ### Request validation: schema owns HTTP shape
@@ -114,7 +114,7 @@ use the `default` response referencing the same error shape.
 ### Documentation split and test-backed behavior
 
 The generated reference owns the mechanical facts: methods, paths, fields,
-types, optionality, status codes and the error shape. `docs/admin-json-api.md`
+types, optionality, status codes and the error shape. `contracts/admin-json-api/behavior.md`
 keeps only behavior rules that schemas cannot express, such as idempotent
 DELETE, repeated commits answering 409 with a queue-once effect, the ten-minute
 preview, create-only history import, and blocklist admission applying to new
@@ -133,7 +133,7 @@ schemas and the generated reference.
 - route coverage fails when an `/api/*` operation lacks a declared request or
   response contract;
 - the OpenAPI snapshot test regenerates the document and compares it with
-  committed `openapi.json`, and the generated reference must equal its
+  committed `contracts/admin-json-api/generated/openapi.json`, and the generated reference must equal its
   committed output;
 - behavior-rule links must resolve to real tests;
 - existing contract tests move to the new validation and serialization behavior.
@@ -156,7 +156,7 @@ failures.
 
 A changed route or schema that was not regenerated fails `npm test`. Docs and
 runtime follow one declaration for shapes; behavior rules are indexed by
-executable tests. `docs/admin-json-api.md` becomes shorter; the generated
+executable tests. `contracts/admin-json-api/behavior.md` becomes shorter; the generated
 reference becomes the field-level lookup. Nothing new is served at runtime.
 All JSON API routes are migrated in one change, so no partially migrated state
 ships.

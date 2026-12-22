@@ -16,4 +16,4 @@ Single-context: one `GLOSSARY.md` plus `docs/adr/` at the repo root. See `docs/a
 
 ## Admin JSON API contract
 
-An Admin JSON API change runs `npm run openapi` and then `npm test`. Never hand-edit `openapi.json`, `docs/reference/admin-json-api.md` or any other generated file: edit the TypeBox route schemas or the generator and regenerate. See `docs/adr/0041-admin-json-api-contract-from-route-schemas.md`.
+An Admin JSON API change runs `npm run openapi` and then `npm test`. Never hand-edit `contracts/admin-json-api/generated/openapi.json`, `contracts/admin-json-api/generated/reference.md` or any other generated file: edit the TypeBox route schemas or the generator and regenerate. Non-schema behavior rules live in `contracts/admin-json-api/behavior.md`. See `docs/adr/0041-admin-json-api-contract-from-route-schemas.md`.

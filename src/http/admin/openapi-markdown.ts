@@ -16,7 +16,7 @@ import type {
  * The generated reference owns mechanical facts: methods, paths, parameters,
  * request and response fields, types, optionality, status codes, the shared
  * error envelope and authentication schemes. Behavior rules that schemas
- * cannot express stay in `docs/admin-json-api.md`.
+ * cannot express stay in `contracts/admin-json-api/behavior.md`.
  */
 
 const GENERATED_NOTICE =

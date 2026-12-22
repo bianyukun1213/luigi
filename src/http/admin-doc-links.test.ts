@@ -11,6 +11,7 @@ import {
   extractTestTitles,
   type DocCheckEnvironment,
 } from './admin-doc-link-check.ts';
+import { ADMIN_HTTP_API_TEST_FILES } from '../extensions/admin-http-api-tests.ts';
 
 /**
  * Issue #80: the Admin JSON API behavior document links every behavior rule to
@@ -18,9 +19,12 @@ import {
  * artifacts and the referenced test sources; they import no app module.
  */
 
-const DOCS_DIRECTORY = fileURLToPath(new URL('../../docs/', import.meta.url));
-const BEHAVIOR_DOC = resolve(DOCS_DIRECTORY, 'admin-json-api.md');
-const REFERENCE_DOC = resolve(DOCS_DIRECTORY, 'reference/admin-json-api.md');
+const CONTRACT_DIRECTORY = fileURLToPath(new URL('../../contracts/admin-json-api/', import.meta.url));
+const BEHAVIOR_DOC = resolve(CONTRACT_DIRECTORY, 'behavior.md');
+const REFERENCE_DOC = resolve(CONTRACT_DIRECTORY, 'generated/reference.md');
+const API_TESTS_OUTSIDE_HTTP = new Set(
+  ADMIN_HTTP_API_TEST_FILES.map((path) => `../../${path}`),
+);
 
 function fileEnvironment(baseDirectory: string): DocCheckEnvironment {
   const at = (href: string): string => resolve(baseDirectory, href.split('#')[0] ?? href);
@@ -55,13 +59,13 @@ function ruleDocument(testLink: string): string {
 
 test('the Admin JSON API behavior document links every rule to a unique exact test title and an existing file', () => {
   const markdown = readFileSync(BEHAVIOR_DOC, 'utf8');
-  const errors = checkBehaviorDocument(markdown, fileEnvironment(DOCS_DIRECTORY));
+  const errors = checkBehaviorDocument(markdown, fileEnvironment(CONTRACT_DIRECTORY));
   assert.deepEqual(errors, [], errors.join('\n'));
 
   const rules = extractBehaviorRules(markdown);
   assert.ok(rules.length > 0, 'the behavior document contains behavior rules');
   assert.ok(
-    extractMarkdownLinks(markdown).some((link) => link.href === 'reference/admin-json-api.md'),
+    extractMarkdownLinks(markdown).some((link) => link.href === 'generated/reference.md'),
     'the behavior document points readers to the generated reference with a relative link',
   );
   assert.equal(
@@ -71,7 +75,22 @@ test('the Admin JSON API behavior document links every rule to a unique exact te
   );
 });
 
-test('every relative file link in the generated reference resolves from docs/reference', () => {
+test('Admin JSON API behavior rules cite only tests of the Admin HTTP API', () => {
+  const markdown = readFileSync(BEHAVIOR_DOC, 'utf8');
+  for (const rule of extractBehaviorRules(markdown)) {
+    for (const link of rule.tests) {
+      const file = link.href.split('#')[0] ?? link.href;
+      const isHttpApiTest =
+        file.startsWith('../../src/http/') && !file.startsWith('../../src/http/client/');
+      assert.ok(
+        isHttpApiTest || API_TESTS_OUTSIDE_HTTP.has(file),
+        `line ${rule.line} cites a test outside the Admin HTTP API: ${link.href}`,
+      );
+    }
+  }
+});
+
+test('every relative file link in the generated reference resolves from its directory', () => {
   const markdown = readFileSync(REFERENCE_DOC, 'utf8');
   const referenceDirectory = dirname(REFERENCE_DOC);
   for (const link of extractMarkdownLinks(markdown)) {
