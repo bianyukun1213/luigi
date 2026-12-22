@@ -80,6 +80,21 @@ Every operation accepts one of these credentials:
 | `code` | `string` | no |  |
 | `validation` | `Array<{ instancePath: string; schemaPath: string; keyword: string; params: unknown; message?: string }>` | no |  |
 
+### `ExaminedInteraction`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `siloAccountId` | `string` | yes |  |
+| `siloItemId` | `string` | yes |  |
+| `type` | `"in-reply-to" \| "like-of" \| "repost-of" \| "bookmark-of" \| "mention-of" \| "rsvp"` | yes |  |
+| `authorIdentity` | `string \| null` | yes |  |
+| `channelScope` | `string \| null` | yes |  |
+| `body` | `string \| null` | yes |  |
+| `excerpt` | `string \| null` | yes |  |
+| `reason` | `string` | yes |  |
+| `examinedAt` | `string` | yes |  |
+| `account` | `InteractionAccount \| null` | yes |  |
+
 ### `Extension`
 
 | Field | Type | Required | Description |
@@ -87,6 +102,53 @@ Every operation accepts one of these credentials:
 | `id` | `string` | yes |  |
 | `displayName` | `string` | yes |  |
 | `credentialFlow` | `{ kind: "redirect"; startUrl: string; scopes: Array<string> } \| { kind: "pasteToken"; label: string; hint?: string } \| { kind: "pasteBotToken"; label: string; hint?: string; registrationUrl: string }` | yes |  |
+
+### `InteractionAccount`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `extensionId` | `string \| null` | yes |  |
+| `extensionName` | `string \| null` | yes |  |
+| `accountId` | `string \| null` | yes |  |
+| `displayName` | `string \| null` | yes |  |
+
+### `InteractionDetail`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes |  |
+| `type` | `"in-reply-to" \| "like-of" \| "repost-of" \| "bookmark-of" \| "mention-of" \| "rsvp"` | yes |  |
+| `authorIdentity` | `string` | yes |  |
+| `siloItemId` | `string` | yes |  |
+| `body` | `string` | yes |  |
+| `excerpt` | `string` | yes |  |
+| `siloPermalink` | `string \| null` | yes |  |
+| `publishedAt` | `string` | yes |  |
+| `gone` | `boolean` | yes |  |
+| `goneAt` | `string \| null` | yes |  |
+| `account` | `InteractionAccount \| null` | yes |  |
+| `links` | `Array<{ url: string; role: string }>` | yes |  |
+| `sourcePage` | `SourcePage \| null` | yes |  |
+| `targets` | `Array<Target>` | yes |  |
+| `createdAt` | `string` | yes |  |
+| `updatedAt` | `string` | yes |  |
+
+### `InteractionSummary`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes |  |
+| `type` | `"in-reply-to" \| "like-of" \| "repost-of" \| "bookmark-of" \| "mention-of" \| "rsvp"` | yes |  |
+| `authorIdentity` | `string` | yes |  |
+| `siloItemId` | `string` | yes |  |
+| `body` | `string` | yes |  |
+| `excerpt` | `string` | yes |  |
+| `siloPermalink` | `string \| null` | yes |  |
+| `publishedAt` | `string` | yes |  |
+| `gone` | `boolean` | yes |  |
+| `goneAt` | `string \| null` | yes |  |
+| `account` | `InteractionAccount \| null` | yes |  |
+| `targets` | `Array<TargetSummary>` | yes |  |
 
 ### `OwnSite`
 
@@ -113,6 +175,20 @@ Every operation accepts one of these credentials:
 | `createdAt` | `string` | yes |  |
 | `connected` | `boolean` | yes |  |
 
+### `SourcePage`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes |  |
+| `interactionId` | `string` | yes |  |
+| `opaqueId` | `string` | yes |  |
+| `state` | `"live" \| "tombstone"` | yes |  |
+| `tombstoneCause` | `"silo-deleted" \| "operator" \| null` | yes |  |
+| `localPath` | `string` | yes |  |
+| `publicUrl` | `string \| null` | yes |  |
+| `createdAt` | `string` | yes |  |
+| `updatedAt` | `string` | yes |  |
+
 ### `SyndicationMapping`
 
 | Field | Type | Required | Description |
@@ -125,6 +201,36 @@ Every operation accepts one of these credentials:
 | `active` | `boolean` | yes |  |
 | `createdAt` | `string` | yes |  |
 | `updatedAt` | `string` | yes |  |
+
+### `Target`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes |  |
+| `sourcePageId` | `string` | yes |  |
+| `targetUrl` | `string` | yes |  |
+| `state` | `"unsent" \| "sent" \| "skipped" \| "failed" \| "error"` | yes |  |
+| `attempts` | `integer` | yes |  |
+| `lastAttemptAt` | `string \| null` | yes |  |
+| `nextAttemptAt` | `string \| null` | yes |  |
+| `endpoint` | `string \| null` | yes |  |
+| `statusCode` | `integer \| null` | yes |  |
+| `statusUrl` | `string \| null` | yes |  |
+| `lastReason` | `string \| null` | yes |  |
+| `lastError` | `string \| null` | yes |  |
+| `createdAt` | `string` | yes |  |
+| `updatedAt` | `string` | yes |  |
+| `reasonText` | `string` | yes |  |
+| `resendable` | `boolean` | yes |  |
+| `resendLabel` | `string \| null` | yes |  |
+
+### `TargetSummary`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes |  |
+| `state` | `"unsent" \| "sent" \| "skipped" \| "failed" \| "error"` | yes |  |
+| `lastReason` | `string \| null` | yes |  |
 
 ### `Task`
 
@@ -543,6 +649,42 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
+### `GET /api/examined-interactions`
+
+**List examined interactions without a Webmention**
+
+Returns the process-local examined-without-a-Webmention window with its account labels.
+
+Operation ID: `listExaminedInteractions` · Tags: `Interactions`
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | `Array<ExaminedInteraction>` | yes |  |
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
 ### `GET /api/extensions`
 
 **List registered extensions**
@@ -600,6 +742,95 @@ Operation ID: `getExtension` · Tags: `Extensions`
 `application/json`
 
 Schema: `Extension` (see [Schemas](#schemas)).
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `404` Not Found
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `GET /api/interactions`
+
+**List recorded interactions**
+
+Returns recorded interactions for the chosen scope. The default scope lists interactions with at least one target; all also lists targetless and gone interactions. An absent scope means default.
+
+Operation ID: `listInteractions` · Tags: `Interactions`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `scope` | query | no | `"default" \| "all"` |  |
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | `Array<InteractionSummary>` | yes |  |
+| `scope` | `"default" \| "all"` | yes |  |
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `GET /api/interactions/{interactionId}`
+
+**Read one recorded interaction**
+
+Returns one recorded interaction with its account labels, read-only source page and targets. An unknown interaction id answers 404.
+
+Operation ID: `getInteraction` · Tags: `Interactions`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `interactionId` | path | yes | `string` |  |
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+Schema: `InteractionDetail` (see [Schemas](#schemas)).
 
 ##### `400` Bad Request
 
@@ -855,6 +1086,52 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
+### `DELETE /api/source-pages/{pageId}`
+
+**Tombstone one source page**
+
+Operator-tombstones one source page and returns the updated tombstone resource. Every historical target is queued for redelivery once; a repeated delete of an existing tombstone answers 200 with the same resource and queues nothing further. An unknown or absent source page answers 404.
+
+Operation ID: `tombstoneSourcePage` · Tags: `Interactions`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `pageId` | path | yes | `string` |  |
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+Schema: `SourcePage` (see [Schemas](#schemas)).
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `404` Not Found
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
 ### `GET /api/syndication-mappings`
 
 **List syndication mappings**
@@ -933,6 +1210,66 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 ##### `413` Payload Too Large
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `POST /api/targets/{targetId}/resends`
+
+**Resend one target**
+
+Stages one failed, errored or sent target for immediate redelivery and returns the target after the attempt. An unknown target answers 404 and a non-resendable delivery state answers 409. An absent body or an empty object is accepted.
+
+Operation ID: `resendTarget` · Tags: `Interactions`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `targetId` | path | yes | `string` |  |
+
+#### Request body
+
+Optional.
+
+`application/json`
+
+Type: `object`.
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+Schema: `Target` (see [Schemas](#schemas)).
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `404` Not Found
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `409` Conflict
 
 `application/json`
 

@@ -842,6 +842,488 @@
             "type": "string"
           }
         }
+      },
+      "InteractionAccount": {
+        "title": "InteractionAccount",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "extensionId",
+          "extensionName",
+          "accountId",
+          "displayName"
+        ],
+        "properties": {
+          "extensionId": {
+            "type": "string",
+            "nullable": true
+          },
+          "extensionName": {
+            "type": "string",
+            "nullable": true
+          },
+          "accountId": {
+            "type": "string",
+            "nullable": true
+          },
+          "displayName": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "TargetSummary": {
+        "title": "TargetSummary",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "lastReason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "unsent",
+              "sent",
+              "skipped",
+              "failed",
+              "error"
+            ]
+          },
+          "lastReason": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "SourcePage": {
+        "title": "SourcePage",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "interactionId",
+          "opaqueId",
+          "state",
+          "tombstoneCause",
+          "localPath",
+          "publicUrl",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "interactionId": {
+            "type": "string"
+          },
+          "opaqueId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "live",
+              "tombstone"
+            ]
+          },
+          "tombstoneCause": {
+            "type": "string",
+            "enum": [
+              "silo-deleted",
+              "operator"
+            ],
+            "nullable": true
+          },
+          "localPath": {
+            "type": "string"
+          },
+          "publicUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "Target": {
+        "title": "Target",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "sourcePageId",
+          "targetUrl",
+          "state",
+          "attempts",
+          "lastAttemptAt",
+          "nextAttemptAt",
+          "endpoint",
+          "statusCode",
+          "statusUrl",
+          "lastReason",
+          "lastError",
+          "createdAt",
+          "updatedAt",
+          "reasonText",
+          "resendable",
+          "resendLabel"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "sourcePageId": {
+            "type": "string"
+          },
+          "targetUrl": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "unsent",
+              "sent",
+              "skipped",
+              "failed",
+              "error"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "lastAttemptAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "nextAttemptAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "endpoint": {
+            "type": "string",
+            "nullable": true
+          },
+          "statusCode": {
+            "type": "integer",
+            "nullable": true
+          },
+          "statusUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "lastReason": {
+            "type": "string",
+            "nullable": true
+          },
+          "lastError": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "reasonText": {
+            "type": "string"
+          },
+          "resendable": {
+            "type": "boolean"
+          },
+          "resendLabel": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "InteractionSummary": {
+        "title": "InteractionSummary",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "authorIdentity",
+          "siloItemId",
+          "body",
+          "excerpt",
+          "siloPermalink",
+          "publishedAt",
+          "gone",
+          "goneAt",
+          "account",
+          "targets"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "in-reply-to",
+              "like-of",
+              "repost-of",
+              "bookmark-of",
+              "mention-of",
+              "rsvp"
+            ]
+          },
+          "authorIdentity": {
+            "type": "string"
+          },
+          "siloItemId": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "excerpt": {
+            "type": "string"
+          },
+          "siloPermalink": {
+            "type": "string",
+            "nullable": true
+          },
+          "publishedAt": {
+            "type": "string"
+          },
+          "gone": {
+            "type": "boolean"
+          },
+          "goneAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InteractionAccount"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
+              }
+            ]
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TargetSummary"
+            }
+          }
+        }
+      },
+      "InteractionDetail": {
+        "title": "InteractionDetail",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "authorIdentity",
+          "siloItemId",
+          "body",
+          "excerpt",
+          "siloPermalink",
+          "publishedAt",
+          "gone",
+          "goneAt",
+          "account",
+          "links",
+          "sourcePage",
+          "targets",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "in-reply-to",
+              "like-of",
+              "repost-of",
+              "bookmark-of",
+              "mention-of",
+              "rsvp"
+            ]
+          },
+          "authorIdentity": {
+            "type": "string"
+          },
+          "siloItemId": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "excerpt": {
+            "type": "string"
+          },
+          "siloPermalink": {
+            "type": "string",
+            "nullable": true
+          },
+          "publishedAt": {
+            "type": "string"
+          },
+          "gone": {
+            "type": "boolean"
+          },
+          "goneAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InteractionAccount"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
+              }
+            ]
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "additionalProperties": false,
+              "type": "object",
+              "required": [
+                "url",
+                "role"
+              ],
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "sourcePage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourcePage"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
+              }
+            ]
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Target"
+            }
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "ExaminedInteraction": {
+        "title": "ExaminedInteraction",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "siloAccountId",
+          "siloItemId",
+          "type",
+          "authorIdentity",
+          "channelScope",
+          "body",
+          "excerpt",
+          "reason",
+          "examinedAt",
+          "account"
+        ],
+        "properties": {
+          "siloAccountId": {
+            "type": "string"
+          },
+          "siloItemId": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "in-reply-to",
+              "like-of",
+              "repost-of",
+              "bookmark-of",
+              "mention-of",
+              "rsvp"
+            ]
+          },
+          "authorIdentity": {
+            "type": "string",
+            "nullable": true
+          },
+          "channelScope": {
+            "type": "string",
+            "nullable": true
+          },
+          "body": {
+            "type": "string",
+            "nullable": true
+          },
+          "excerpt": {
+            "type": "string",
+            "nullable": true
+          },
+          "reason": {
+            "type": "string"
+          },
+          "examinedAt": {
+            "type": "string"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InteractionAccount"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
+              }
+            ]
+          }
+        }
       }
     }
   },
@@ -1521,6 +2003,415 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AuthorRefreshResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/interactions": {
+      "get": {
+        "operationId": "listInteractions",
+        "summary": "List recorded interactions",
+        "tags": [
+          "Interactions"
+        ],
+        "description": "Returns recorded interactions for the chosen scope. The default scope lists interactions with at least one target; all also lists targetless and gone interactions. An absent scope means default.",
+        "parameters": [
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "default"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "all"
+                  ]
+                }
+              ]
+            },
+            "in": "query",
+            "name": "scope",
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "scope"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/InteractionSummary"
+                      }
+                    },
+                    "scope": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "default"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "all"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/interactions/{interactionId}": {
+      "get": {
+        "operationId": "getInteraction",
+        "summary": "Read one recorded interaction",
+        "tags": [
+          "Interactions"
+        ],
+        "description": "Returns one recorded interaction with its account labels, read-only source page and targets. An unknown interaction id answers 404.",
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "interactionId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InteractionDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/examined-interactions": {
+      "get": {
+        "operationId": "listExaminedInteractions",
+        "summary": "List examined interactions without a Webmention",
+        "tags": [
+          "Interactions"
+        ],
+        "description": "Returns the process-local examined-without-a-Webmention window with its account labels.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ExaminedInteraction"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/targets/{targetId}/resends": {
+      "post": {
+        "operationId": "resendTarget",
+        "summary": "Resend one target",
+        "tags": [
+          "Interactions"
+        ],
+        "description": "Stages one failed, errored or sent target for immediate redelivery and returns the target after the attempt. An unknown target answers 404 and a non-resendable delivery state answers 409. An absent body or an empty object is accepted.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "targetId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Target"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/source-pages/{pageId}": {
+      "delete": {
+        "operationId": "tombstoneSourcePage",
+        "summary": "Tombstone one source page",
+        "tags": [
+          "Interactions"
+        ],
+        "description": "Operator-tombstones one source page and returns the updated tombstone resource. Every historical target is queued for redelivery once; a repeated delete of an existing tombstone answers 200 with the same resource and queues nothing further. An unknown or absent source page answers 404.",
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "pageId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourcePage"
                 }
               }
             }

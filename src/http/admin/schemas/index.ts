@@ -8,6 +8,15 @@ import { AuthorRefreshResultSchema, AuthorResourceSchema } from './authors.ts';
 import { BlocklistEntryResourceSchema } from './blocklist.ts';
 import { ErrorEnvelopeSchema } from './common.ts';
 import { ExtensionResourceSchema } from './extensions.ts';
+import {
+  ExaminedInteractionResourceSchema,
+  InteractionAccountResourceSchema,
+  InteractionDetailResourceSchema,
+  InteractionSummaryResourceSchema,
+  SourcePageResourceSchema,
+  TargetResourceSchema,
+  TargetSummaryResourceSchema,
+} from './interactions.ts';
 import { SyndicationMappingResourceSchema } from './mappings.ts';
 import { OwnSiteResourceSchema } from './own-sites.ts';
 import { TaskResourceSchema } from './tasks.ts';
@@ -33,4 +42,11 @@ export function registerAdminSchemaComponents(app: FastifyInstance): void {
   app.addSchema(AuthorRefreshResultSchema);
   app.addSchema(BlocklistEntryResourceSchema);
   app.addSchema(SyndicationMappingResourceSchema);
+  app.addSchema(InteractionAccountResourceSchema);
+  app.addSchema(TargetSummaryResourceSchema);
+  app.addSchema(SourcePageResourceSchema);
+  app.addSchema(TargetResourceSchema);
+  app.addSchema(InteractionSummaryResourceSchema);
+  app.addSchema(InteractionDetailResourceSchema);
+  app.addSchema(ExaminedInteractionResourceSchema);
 }

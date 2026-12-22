@@ -31,11 +31,6 @@ const HISTORY_IMPORT_PATH = `/api/${HISTORY_IMPORT_COLLECTION}`;
  */
 const UNCONTRACTED_OPERATIONS = new Set<string>([
   'GET /api/health',
-  'GET /api/interactions',
-  'GET /api/interactions/:interactionId',
-  'GET /api/examined-interactions',
-  'POST /api/targets/:targetId/resends',
-  'DELETE /api/source-pages/:pageId',
   `POST ${HISTORY_IMPORT_PATH}`,
   `GET ${HISTORY_IMPORT_PATH}/:importId`,
   `POST ${HISTORY_IMPORT_PATH}/:importId/commits`,
@@ -62,6 +57,11 @@ const CONTRACTED_OPERATIONS = [
   'DELETE /api/blocklist-entries/:extensionId/:channelKey/:authorIdentity',
   'GET /api/syndication-mappings',
   'POST /api/syndication-mappings/imports',
+  'GET /api/interactions',
+  'GET /api/interactions/:interactionId',
+  'GET /api/examined-interactions',
+  'POST /api/targets/:targetId/resends',
+  'DELETE /api/source-pages/:pageId',
 ] as const;
 
 interface CollectedRoute {

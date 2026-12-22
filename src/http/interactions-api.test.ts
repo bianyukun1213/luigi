@@ -340,6 +340,19 @@ function json(response: { json(): unknown }): unknown {
   return JSON.parse(JSON.stringify(response.json())) as unknown;
 }
 
+function isStandardValidationError(body: unknown): boolean {
+  if (typeof body !== 'object' || body === null) return false;
+  const record = body as Record<string, unknown>;
+  return (
+    record['statusCode'] === 400 &&
+    record['error'] === 'Bad Request' &&
+    record['code'] === 'FST_ERR_VALIDATION' &&
+    typeof record['message'] === 'string' &&
+    Array.isArray(record['validation']) &&
+    record['validation'].length > 0
+  );
+}
+
 test('interaction API resources require admin credentials before reading, resending or tombstoning', async (t) => {
   const { admin, scopes, detailIds, resendIds, tombstoneIds } = apiStub();
   const app = buildHttpApp({ pipeline: missingPages, admin });
@@ -420,6 +433,8 @@ test('GET /api/interactions returns summaries for the chosen scope and validates
     'scope=all&scope=all',
     'scope%5B%5D=all',
     'scope%5B0%5D=all',
+    'unexpected=1',
+    'scope=all&unexpected=1',
   ]) {
     const response = await app.inject({
       method: 'GET',
@@ -427,11 +442,10 @@ test('GET /api/interactions returns summaries for the chosen scope and validates
       headers,
     });
     assert.equal(response.statusCode, 400, query);
-    assert.deepEqual(json(response), {
-      statusCode: 400,
-      error: 'Bad Request',
-      message: 'scope must be "default" or "all"',
-    });
+    assert.ok(
+      isStandardValidationError(response.json()),
+      `${query} answers the standard validation envelope: ${response.body}`,
+    );
     assert.equal(response.headers['content-type'], 'application/json; charset=utf-8');
   }
   assert.deepEqual(scopes, ['default', 'all', 'default']);

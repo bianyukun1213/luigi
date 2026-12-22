@@ -6,6 +6,15 @@ import type {
   SourcePageRecord,
   TargetRecord,
 } from '../../../repository/interface.ts';
+import type {
+  ExaminedInteractionResource,
+  InteractionAccountResource,
+  InteractionDetailResource,
+  InteractionSummaryResource,
+  SourcePageResource,
+  TargetResource,
+  TargetSummaryResource,
+} from '../schemas/interactions.ts';
 
 /**
  * The Interactions family (ticket 49): the JSON resource shapes the
@@ -29,8 +38,7 @@ export interface AdminInteractionView {
   readonly targets: readonly TargetRecord[];
 }
 
-/** Which recorded interactions the Interactions list shows. */
-export type InteractionScope = 'default' | 'all';
+export type { InteractionScope } from '../schemas/interactions.ts';
 
 /** One examined item that produced no Webmention, with the account it came from. */
 export interface AdminExaminedView {
@@ -86,98 +94,17 @@ export function describeTargetReason(target: TargetRecord): string {
   }
 }
 
-/** The account labels embedded in an interaction or examined resource. */
-export interface AdminInteractionAccountResource {
-  readonly extensionId: string | null;
-  readonly extensionName: string | null;
-  readonly accountId: string | null;
-  readonly displayName: string | null;
-}
-
-/** One target's summary row inside an interaction summary. */
-export interface AdminTargetSummaryResource {
-  readonly id: string;
-  readonly state: string;
-  readonly lastReason: string | null;
-}
-
-/** The read-only source page resource embedded in an interaction detail. */
-export interface AdminSourcePageResource {
-  readonly id: string;
-  readonly interactionId: string;
-  readonly opaqueId: string;
-  readonly state: string;
-  /** `silo-deleted` for an automatic tombstone, `operator` for an operator one, null while live. */
-  readonly tombstoneCause: string | null;
-  /** The internal site-relative source page path (`/i/<opaqueId>`). */
-  readonly localPath: string;
-  /** The public source page URL, when the service can address one. */
-  readonly publicUrl: string | null;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-}
-
-/** The complete target resource embedded in an interaction detail or returned from resend. */
-export interface AdminTargetResource {
-  readonly id: string;
-  readonly sourcePageId: string;
-  readonly targetUrl: string;
-  readonly state: string;
-  readonly attempts: number;
-  readonly lastAttemptAt: string | null;
-  readonly nextAttemptAt: string | null;
-  readonly endpoint: string | null;
-  readonly statusCode: number | null;
-  readonly statusUrl: string | null;
-  readonly lastReason: string | null;
-  readonly lastError: string | null;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-  readonly reasonText: string;
-  readonly resendable: boolean;
-  /** `Resend` for failed/error targets, `Re-send anyway` for sent targets, else null. */
-  readonly resendLabel: string | null;
-}
-
-/** One interaction row in the Interactions list collection. */
-export interface AdminInteractionSummaryResource {
-  readonly id: string;
-  readonly type: string;
-  readonly authorIdentity: string;
-  readonly siloItemId: string;
-  readonly body: string;
-  readonly excerpt: string;
-  readonly siloPermalink: string | null;
-  readonly publishedAt: string;
-  readonly gone: boolean;
-  readonly goneAt: string | null;
-  readonly account: AdminInteractionAccountResource | null;
-  readonly targets: readonly AdminTargetSummaryResource[];
-}
-
-/** One interaction's detail resource, embedding its read-only page and targets. */
-export interface AdminInteractionDetailResource
-  extends Omit<AdminInteractionSummaryResource, 'targets'> {
-  readonly links: readonly { readonly url: string; readonly role: string }[];
-  readonly sourcePage: AdminSourcePageResource | null;
-  readonly targets: readonly AdminTargetResource[];
-  readonly createdAt: string;
-  readonly updatedAt: string;
-}
-
-/** One examined-without-a-Webmention resource. */
-export interface AdminExaminedInteractionResource {
-  readonly siloAccountId: string;
-  readonly siloItemId: string;
-  readonly type: string;
-  readonly authorIdentity: string | null;
-  readonly channelScope: string | null;
-  readonly body: string | null;
-  readonly excerpt: string | null;
-  readonly reason: string;
-  readonly examinedAt: string;
-  readonly account: AdminInteractionAccountResource | null;
-}
+/**
+ * The JSON resource types are inferred from the registered TypeBox schemas,
+ * the one declaration of the interaction resource fields.
+ */
+export type AdminInteractionAccountResource = InteractionAccountResource;
+export type AdminTargetSummaryResource = TargetSummaryResource;
+export type AdminSourcePageResource = SourcePageResource;
+export type AdminTargetResource = TargetResource;
+export type AdminInteractionSummaryResource = InteractionSummaryResource;
+export type AdminInteractionDetailResource = InteractionDetailResource;
+export type AdminExaminedInteractionResource = ExaminedInteractionResource;
 
 function accountResource(
   extensionId: string | undefined,
