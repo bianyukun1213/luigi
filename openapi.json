@@ -1324,6 +1324,248 @@
             ]
           }
         }
+      },
+      "HistoryImportPreviewSummary": {
+        "title": "HistoryImportPreviewSummary",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "messages",
+          "threads",
+          "recognizedPosts",
+          "directComments",
+          "automaticForwardRoots",
+          "nestedReplies",
+          "ignored",
+          "skippedExisting",
+          "blocked",
+          "sourcePagesToCreate",
+          "targetsToCreate",
+          "rangeCoverage",
+          "avatarAvailability"
+        ],
+        "properties": {
+          "messages": {
+            "type": "integer"
+          },
+          "threads": {
+            "type": "integer"
+          },
+          "recognizedPosts": {
+            "type": "integer"
+          },
+          "directComments": {
+            "type": "integer"
+          },
+          "automaticForwardRoots": {
+            "type": "integer"
+          },
+          "nestedReplies": {
+            "type": "integer"
+          },
+          "ignored": {
+            "type": "integer"
+          },
+          "skippedExisting": {
+            "type": "integer"
+          },
+          "blocked": {
+            "type": "integer"
+          },
+          "sourcePagesToCreate": {
+            "type": "integer"
+          },
+          "targetsToCreate": {
+            "type": "integer"
+          },
+          "rangeCoverage": {
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "requested",
+              "coverage"
+            ],
+            "properties": {
+              "requested": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "since",
+                  "until",
+                  "minPostId",
+                  "maxPostId"
+                ],
+                "properties": {
+                  "since": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "until": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "minPostId": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "maxPostId": {
+                    "type": "integer",
+                    "nullable": true
+                  }
+                }
+              },
+              "coverage": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "complete",
+                  "oldestPostId",
+                  "newestPostId",
+                  "oldestPostAt",
+                  "newestPostAt"
+                ],
+                "properties": {
+                  "complete": {
+                    "type": "boolean"
+                  },
+                  "oldestPostId": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "newestPostId": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "oldestPostAt": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "newestPostAt": {
+                    "type": "integer",
+                    "nullable": true
+                  }
+                }
+              }
+            }
+          },
+          "avatarAvailability": {
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "available",
+              "none",
+              "unavailable",
+              "files"
+            ],
+            "properties": {
+              "available": {
+                "type": "integer"
+              },
+              "none": {
+                "type": "integer"
+              },
+              "unavailable": {
+                "type": "integer"
+              },
+              "files": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "HistoryImportCommitSummary": {
+        "title": "HistoryImportCommitSummary",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "created",
+          "skippedExisting",
+          "blocked",
+          "ignored",
+          "sourcePagesCreated",
+          "targetsQueued"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer"
+          },
+          "skippedExisting": {
+            "type": "integer"
+          },
+          "blocked": {
+            "type": "integer"
+          },
+          "ignored": {
+            "type": "integer"
+          },
+          "sourcePagesCreated": {
+            "type": "integer"
+          },
+          "targetsQueued": {
+            "type": "integer"
+          }
+        }
+      },
+      "HistoryImportPreview": {
+        "title": "HistoryImportPreview",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "accountId",
+          "status",
+          "expiresAt",
+          "summary"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "accountId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "previewed"
+            ]
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/HistoryImportPreviewSummary"
+          }
+        }
+      },
+      "HistoryImportCommitted": {
+        "title": "HistoryImportCommitted",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "accountId",
+          "status",
+          "summary"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "accountId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "committed"
+            ]
+          },
+          "summary": {
+            "$ref": "#/components/schemas/HistoryImportCommitSummary"
+          }
+        }
       }
     }
   },
@@ -3309,6 +3551,293 @@
                       "$ref": "#/components/schemas/Task"
                     }
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/telegram-imports": {
+      "post": {
+        "operationId": "createHistoryImport",
+        "summary": "Create a history import preview",
+        "tags": [
+          "History imports"
+        ],
+        "description": "Validates a raw history bundle ZIP archive as application/zip, holds its parsed snapshot as an in-memory preview for ten minutes and returns the preview resource with an admin-root-prefixed Location header. An optional single accountId selects the connected importing account; an absent one uses the sole connected account of the importing extension. A blank accountId, a bad account binding, an invalid archive or an archive budget failure answers 400 or 413, an unknown account answers 404, another media type answers 415 and an oversize body answers 413.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/zip": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "description": "Raw history bundle ZIP archive bytes. The route keeps its application/zip content-type parser and 64 MiB compressed body limit."
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "accountId",
+            "required": false
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Created",
+            "headers": {
+              "location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The admin-root-prefixed `Location` URL of the newly created resource."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryImportPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/telegram-imports/{importId}": {
+      "get": {
+        "operationId": "getHistoryImport",
+        "summary": "Read a history import preview or committed import",
+        "tags": [
+          "History imports"
+        ],
+        "description": "Returns the still-live preview resource or the committed resource for an import id. An unknown id or an expired preview answers 404.",
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "importId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HistoryImportPreview"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HistoryImportCommitted"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/telegram-imports/{importId}/commits": {
+      "post": {
+        "operationId": "commitHistoryImport",
+        "summary": "Commit a history import preview",
+        "tags": [
+          "History imports"
+        ],
+        "description": "Commits one preview once against the current state and returns the committed resource with the actual created, skipped, blocked, ignored, source-page and target counts. An absent body or an empty object is accepted. An unknown or expired import answers 404; a repeated or concurrent commit or an account that is no longer connected answers 409.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "importId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryImportCommitted"
                 }
               }
             }

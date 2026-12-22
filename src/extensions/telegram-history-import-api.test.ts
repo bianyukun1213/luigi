@@ -819,6 +819,97 @@ test('concurrent commits of one preview yield one success and one conflict', asy
   assert.equal((await f.repo.listInteractions(f.accountId)).length, 1);
 });
 
+test('history-import request shapes answer the standard validation envelope on the real service', async (t) => {
+  const f = await fixture(t);
+  const bytes = fixtureBytes('empty-complete-snapshot');
+  const assertValidation = (
+    response: Awaited<ReturnType<FastifyInstance['inject']>>,
+    label: string,
+  ): void => {
+    assert.equal(response.statusCode, 400, `${label}: ${response.body}`);
+    const body = response.json() as Record<string, unknown>;
+    assert.equal(body['statusCode'], 400, label);
+    assert.equal(body['error'], 'Bad Request', label);
+    assert.equal(body['code'], 'FST_ERR_VALIDATION', label);
+    assert.equal(typeof body['message'], 'string', label);
+    assert.ok(Array.isArray(body['validation']) && body['validation'].length > 0, label);
+  };
+  const upload = (query: string) =>
+    f.app.inject({
+      method: 'POST',
+      url: `/admin/api/telegram-imports${query}`,
+      headers: { ...AUTH, 'content-type': 'application/zip' },
+      payload: bytes,
+    });
+
+  for (const query of [
+    `?accountId=${encodeURIComponent(f.accountId)}&accountId=${encodeURIComponent(f.accountId)}`,
+    '?accountId=one&accountId=two',
+    '?unexpected=1',
+    `?accountId=${encodeURIComponent(f.accountId)}&unexpected=1`,
+  ]) {
+    assertValidation(await upload(query), `POST /api/telegram-imports${query}`);
+  }
+  assert.equal((await f.repo.listInteractions(f.accountId)).length, 0);
+  assert.equal(
+    (await f.app.inject({ method: 'GET', url: '/admin/api/telegram-imports/missing', headers: AUTH }))
+      .statusCode,
+    404,
+    'an invalid upload query creates no preview',
+  );
+
+  const created = await postBundle(f.app, bytes, { accountId: f.accountId });
+  assert.equal(created.statusCode, 201, created.body);
+  const location = `/admin/api/telegram-imports/${(created.json() as { id: string }).id}`;
+  for (const url of [
+    `${location}?unexpected=1`,
+    `${location}?accountId=${encodeURIComponent(f.accountId)}`,
+    `${location}?importId=one&importId=two`,
+    '/admin/api/telegram-imports/%20',
+  ]) {
+    assertValidation(
+      await f.app.inject({ method: 'GET', url, headers: AUTH }),
+      `GET ${url}`,
+    );
+  }
+
+  for (const url of [
+    `${location}/commits?unexpected=1`,
+    `${location}/commits?accountId=${encodeURIComponent(f.accountId)}`,
+    '/admin/api/telegram-imports/%20/commits',
+  ]) {
+    assertValidation(
+      await f.app.inject({ method: 'POST', url, headers: AUTH }),
+      `POST ${url}`,
+    );
+  }
+  for (const payload of ['[]', 'null', '{"unexpected":true}', '{"importId":"one"}']) {
+    assertValidation(
+      await f.app.inject({
+        method: 'POST',
+        url: `${location}/commits`,
+        headers: { ...AUTH, 'content-type': 'application/json' },
+        payload,
+      }),
+      `POST ${location}/commits ${payload}`,
+    );
+  }
+
+  const stillPreviewed = await f.app.inject({ method: 'GET', url: location, headers: AUTH });
+  assert.equal(stillPreviewed.statusCode, 200, stillPreviewed.body);
+  assert.equal((stillPreviewed.json() as { status: string }).status, 'previewed');
+  assert.equal((await f.repo.listInteractions(f.accountId)).length, 0);
+
+  const committed = await f.app.inject({
+    method: 'POST',
+    url: `${location}/commits`,
+    headers: { ...AUTH, 'content-type': 'application/json' },
+    payload: '{}',
+  });
+  assert.equal(committed.statusCode, 200, committed.body);
+  assert.equal((committed.json() as { status: string }).status, 'committed');
+});
+
 interface CentralPatch {
   readonly name: string;
   readonly uncompressedSize: number;

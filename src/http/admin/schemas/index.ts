@@ -9,6 +9,12 @@ import { BlocklistEntryResourceSchema } from './blocklist.ts';
 import { ErrorEnvelopeSchema } from './common.ts';
 import { ExtensionResourceSchema } from './extensions.ts';
 import {
+  HistoryImportCommittedResourceSchema,
+  HistoryImportCommitSummarySchema,
+  HistoryImportPreviewResourceSchema,
+  HistoryImportPreviewSummarySchema,
+} from './history-imports.ts';
+import {
   ExaminedInteractionResourceSchema,
   InteractionAccountResourceSchema,
   InteractionDetailResourceSchema,
@@ -49,4 +55,8 @@ export function registerAdminSchemaComponents(app: FastifyInstance): void {
   app.addSchema(InteractionSummaryResourceSchema);
   app.addSchema(InteractionDetailResourceSchema);
   app.addSchema(ExaminedInteractionResourceSchema);
+  app.addSchema(HistoryImportPreviewSummarySchema);
+  app.addSchema(HistoryImportCommitSummarySchema);
+  app.addSchema(HistoryImportPreviewResourceSchema);
+  app.addSchema(HistoryImportCommittedResourceSchema);
 }

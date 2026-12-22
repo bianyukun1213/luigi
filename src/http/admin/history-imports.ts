@@ -2,50 +2,28 @@ import type { BlocklistService } from '../../core/blocklist.ts';
 import { resolveChannelScope } from '../../core/blocklist.ts';
 import { ownSiteDomainsFrom } from '../../core/own-sites.ts';
 import { computeTargets } from '../../core/targets.ts';
-import type {
-  HistoryImportPlanContext,
-  HistoryImportPreview,
-} from '../../extensions/history-import-runtime.ts';
+import type { HistoryImportPlanContext } from '../../extensions/history-import-runtime.ts';
 import type { ExtensionRegistry } from '../../extension/registry.ts';
 import type { Repository, SiloAccountRecord } from '../../repository/interface.ts';
+import type {
+  HistoryImportCommitSummary,
+  HistoryImportCommittedResource,
+  HistoryImportPreviewResource,
+} from './schemas/history-imports.ts';
 
-/** The JSON resource returned when a history bundle becomes a preview. */
-export interface AdminHistoryImportPreviewResource {
-  readonly id: string;
-  readonly accountId: string;
-  readonly status: 'previewed';
-  /** ISO timestamp ten minutes after the preview was created. */
-  readonly expiresAt: string;
-  readonly summary: HistoryImportPreview;
-}
+/** The preview resource shape inferred from the registered HistoryImportPreview schema. */
+export type AdminHistoryImportPreviewResource = HistoryImportPreviewResource;
 
-/** The actual work one commit performed against the current state. */
-export interface AdminHistoryImportCommitSummary {
-  /** New direct-comment interactions recorded. */
-  readonly created: number;
-  /** Existing `(siloAccountId, siloItemId)` interactions left untouched. */
-  readonly skippedExisting: number;
-  /** New direct comments refused by the ordinary blocklist admission. */
-  readonly blocked: number;
-  /** Observations classified as nothing. */
-  readonly ignored: number;
-  /** Missing interactions that minted a new source page. */
-  readonly sourcePagesCreated: number;
-  /** Delivery targets queued by the import. */
-  readonly targetsQueued: number;
-}
+/** The commit summary shape inferred from the registered HistoryImportCommitSummary schema. */
+export type AdminHistoryImportCommitSummary = HistoryImportCommitSummary;
 
-/** The JSON resource returned after a successful one-shot commit. */
-export interface AdminHistoryImportCommittedResource {
-  readonly id: string;
-  readonly accountId: string;
-  readonly status: 'committed';
-  readonly summary: AdminHistoryImportCommitSummary;
-}
+/** The committed resource shape inferred from the registered HistoryImportCommitted schema. */
+export type AdminHistoryImportCommittedResource = HistoryImportCommittedResource;
 
+/** The preview or committed resource returned by a live history-import read. */
 export type AdminHistoryImportResource =
-  | AdminHistoryImportPreviewResource
-  | AdminHistoryImportCommittedResource;
+  | HistoryImportPreviewResource
+  | HistoryImportCommittedResource;
 
 /** The input one preview creation accepts from the route or another caller. */
 export interface AdminHistoryImportCreateInput {

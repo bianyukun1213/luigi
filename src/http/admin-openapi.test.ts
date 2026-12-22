@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 import { stubAdminSurface } from '../fixtures/admin-surface.ts';
+import { HISTORY_IMPORT_COLLECTION } from '../extensions/history-import-names.ts';
 import { adminOpenApiSwaggerOptions, generateAdminOpenApiArtifacts } from './admin/openapi.ts';
 import { buildHttpApp } from './app.ts';
 import type { SourcePageRenderer } from './app.ts';
@@ -18,6 +19,10 @@ const missingPages: SourcePageRenderer = {
     return undefined;
   },
 };
+
+const HISTORY_IMPORT_PATH = `/api/${HISTORY_IMPORT_COLLECTION}`;
+const HISTORY_IMPORT_ITEM_PATH = `${HISTORY_IMPORT_PATH}/{importId}`;
+const HISTORY_IMPORT_COMMITS_PATH = `${HISTORY_IMPORT_ITEM_PATH}/commits`;
 
 function committedArtifact(relativePath: string): Promise<string> {
   return readFile(new URL(`../../${relativePath}`, import.meta.url), 'utf8');
@@ -110,6 +115,9 @@ test('the OpenAPI document declares the admin-root-relative Tasks contract, shar
     '/api/tasks',
     '/api/tasks/{taskId}',
     '/api/tasks/{taskId}/runs',
+    HISTORY_IMPORT_PATH,
+    HISTORY_IMPORT_ITEM_PATH,
+    HISTORY_IMPORT_COMMITS_PATH,
   ]);
   for (const path of Object.keys(paths)) {
     assert.ok(path.startsWith('/api/'), `${path} is relative to the admin root`);
@@ -1542,6 +1550,284 @@ test('the OpenAPI document declares the Interactions, examined, target and sourc
   }
 });
 
+test('the OpenAPI document declares the history-import schemas, media type, statuses and Location header', async () => {
+  const { document, referenceMarkdown } = await generateAdminOpenApiArtifacts();
+  const paths = document.paths ?? {};
+  const schemas = document.components?.schemas ?? {};
+  const nullable = (schema: OpenApiSchema | undefined): boolean => {
+    if (schema === undefined) return false;
+    return (
+      schema.nullable === true ||
+      (schema.anyOf ?? []).some(
+        (member) => member.nullable === true || member.type === 'null',
+      )
+    );
+  };
+  const assertAllRequired = (schema: OpenApiSchema, fields: string[]): void => {
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual(Object.keys(schema.properties ?? {}).sort(), [...fields].sort());
+    assert.deepEqual([...(schema.required ?? [])].sort(), [...fields].sort());
+  };
+  const assertIntegerFields = (schema: OpenApiSchema, fields: string[]): void => {
+    for (const field of fields) {
+      assert.equal(
+        schemaAt(schema.properties?.[field]).type,
+        'integer',
+        `${field} is an integer`,
+      );
+    }
+  };
+
+  const previewSummary = schemaAt(schemas['HistoryImportPreviewSummary']);
+  const previewSummaryFields = [
+    'automaticForwardRoots',
+    'avatarAvailability',
+    'blocked',
+    'directComments',
+    'ignored',
+    'messages',
+    'nestedReplies',
+    'rangeCoverage',
+    'recognizedPosts',
+    'skippedExisting',
+    'sourcePagesToCreate',
+    'targetsToCreate',
+    'threads',
+  ];
+  assertAllRequired(previewSummary, previewSummaryFields);
+  assertIntegerFields(previewSummary, [
+    'automaticForwardRoots',
+    'blocked',
+    'directComments',
+    'ignored',
+    'messages',
+    'nestedReplies',
+    'recognizedPosts',
+    'skippedExisting',
+    'sourcePagesToCreate',
+    'targetsToCreate',
+    'threads',
+  ]);
+  const rangeCoverage = schemaAt(previewSummary.properties?.['rangeCoverage']);
+  assertAllRequired(rangeCoverage, ['requested', 'coverage']);
+  const requested = schemaAt(rangeCoverage.properties?.['requested']);
+  assertAllRequired(requested, ['since', 'until', 'minPostId', 'maxPostId']);
+  assertIntegerFields(requested, ['since', 'until', 'minPostId', 'maxPostId']);
+  for (const field of ['since', 'until', 'minPostId', 'maxPostId']) {
+    assert.equal(
+      nullable(schemaAt(requested.properties?.[field])),
+      true,
+      `requested.${field} is declared nullable`,
+    );
+  }
+  const coverage = schemaAt(rangeCoverage.properties?.['coverage']);
+  assertAllRequired(coverage, [
+    'complete',
+    'oldestPostId',
+    'newestPostId',
+    'oldestPostAt',
+    'newestPostAt',
+  ]);
+  assert.equal(schemaAt(coverage.properties?.['complete']).type, 'boolean');
+  assertIntegerFields(coverage, [
+    'oldestPostId',
+    'newestPostId',
+    'oldestPostAt',
+    'newestPostAt',
+  ]);
+  for (const field of ['oldestPostId', 'newestPostId', 'oldestPostAt', 'newestPostAt']) {
+    assert.equal(
+      nullable(schemaAt(coverage.properties?.[field])),
+      true,
+      `coverage.${field} is declared nullable`,
+    );
+  }
+  const avatarAvailability = schemaAt(previewSummary.properties?.['avatarAvailability']);
+  assertAllRequired(avatarAvailability, ['available', 'none', 'unavailable', 'files']);
+  assertIntegerFields(avatarAvailability, ['available', 'none', 'unavailable', 'files']);
+
+  const commitSummary = schemaAt(schemas['HistoryImportCommitSummary']);
+  const commitSummaryFields = [
+    'blocked',
+    'created',
+    'ignored',
+    'skippedExisting',
+    'sourcePagesCreated',
+    'targetsQueued',
+  ];
+  assertAllRequired(commitSummary, commitSummaryFields);
+  assertIntegerFields(commitSummary, commitSummaryFields);
+
+  const preview = schemaAt(schemas['HistoryImportPreview']);
+  assertAllRequired(preview, ['id', 'accountId', 'status', 'expiresAt', 'summary']);
+  assert.deepEqual(schemaAt(preview.properties?.['status']).enum, ['previewed']);
+  assert.equal(schemaAt(preview.properties?.['id']).type, 'string');
+  assert.equal(schemaAt(preview.properties?.['accountId']).type, 'string');
+  assert.equal(schemaAt(preview.properties?.['expiresAt']).type, 'string');
+  assert.deepEqual(preview.properties?.['summary'], {
+    $ref: '#/components/schemas/HistoryImportPreviewSummary',
+  });
+
+  const committed = schemaAt(schemas['HistoryImportCommitted']);
+  assertAllRequired(committed, ['id', 'accountId', 'status', 'summary']);
+  assert.deepEqual(schemaAt(committed.properties?.['status']).enum, ['committed']);
+  assert.equal(committed.properties?.['expiresAt'], undefined, 'committed has no expiry');
+  assert.deepEqual(committed.properties?.['summary'], {
+    $ref: '#/components/schemas/HistoryImportCommitSummary',
+  });
+
+  type Operation = {
+    parameters?: Array<{ name: string; in: string; required?: boolean; schema: unknown }>;
+    requestBody?: { required?: boolean; content?: Record<string, { schema: unknown }> };
+    responses?: Record<
+      string,
+      {
+        headers?: Record<string, { description?: string; schema?: unknown }>;
+        content?: Record<string, { schema: unknown }>;
+      }
+    >;
+  };
+  const operationAt = (path: string, method: string): Operation => {
+    const item = paths[path] as Record<string, unknown> | undefined;
+    const operation = item?.[method];
+    assert.ok(typeof operation === 'object' && operation !== null, `${method} ${path} exists`);
+    return operation as Operation;
+  };
+  const responseSchema = (operation: Operation, status: string): unknown =>
+    operation.responses?.[status]?.content?.['application/json']?.schema;
+  const assertErrorEnvelope = (operation: Operation, status: string): void => {
+    assert.deepEqual(responseSchema(operation, status), {
+      $ref: '#/components/schemas/ErrorEnvelope',
+    });
+  };
+
+  const upload = operationAt(HISTORY_IMPORT_PATH, 'post');
+  assert.deepEqual(
+    upload.parameters?.map((parameter) => ({
+      name: parameter.name,
+      in: parameter.in,
+      required: parameter.required,
+      type: schemaAt(parameter.schema).type,
+    })),
+    [{ name: 'accountId', in: 'query', required: false, type: 'string' }],
+    'the upload accepts an optional single plain-string accountId',
+  );
+  assert.equal(schemaAt(upload.parameters?.[0]?.schema).pattern, undefined);
+  assert.equal(upload.requestBody?.required, true);
+  assert.deepEqual(Object.keys(upload.requestBody?.content ?? {}), ['application/zip']);
+  const zipMedia = schemaAt(upload.requestBody?.content?.['application/zip']?.schema);
+  assert.equal(zipMedia.type, 'string');
+  assert.equal(zipMedia.format, 'binary');
+  assert.match(zipMedia.description ?? '', /raw history bundle ZIP/i);
+  assert.deepEqual(Object.keys(upload.responses ?? {}).sort(), [
+    '201',
+    '400',
+    '401',
+    '404',
+    '413',
+    '415',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(upload, '201'), {
+    $ref: '#/components/schemas/HistoryImportPreview',
+  });
+  const location = upload.responses?.['201']?.headers?.['location'];
+  assert.ok(location !== undefined, '201 documents the Location header');
+  assert.equal(schemaAt(location.schema).type, 'string');
+  assert.match(location.description ?? '', /admin-root-prefixed/i);
+  assert.match(location.description ?? '', /Location/);
+  for (const status of ['400', '401', '404', '413', '415', 'default']) {
+    assertErrorEnvelope(upload, status);
+  }
+
+  const read = operationAt(HISTORY_IMPORT_ITEM_PATH, 'get');
+  assert.deepEqual(
+    read.parameters?.map((parameter) => ({
+      name: parameter.name,
+      in: parameter.in,
+      required: parameter.required,
+      type: schemaAt(parameter.schema).type,
+      pattern: schemaAt(parameter.schema).pattern,
+    })),
+    [
+      {
+        name: 'importId',
+        in: 'path',
+        required: true,
+        type: 'string',
+        pattern: '\\S',
+      },
+    ],
+  );
+  assert.deepEqual(Object.keys(read.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    '404',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(read, '200'), {
+    anyOf: [
+      { $ref: '#/components/schemas/HistoryImportPreview' },
+      { $ref: '#/components/schemas/HistoryImportCommitted' },
+    ],
+  });
+  for (const status of ['400', '401', '404', 'default']) assertErrorEnvelope(read, status);
+
+  const commit = operationAt(HISTORY_IMPORT_COMMITS_PATH, 'post');
+  assert.deepEqual(
+    commit.parameters?.map((parameter) => ({
+      name: parameter.name,
+      in: parameter.in,
+      required: parameter.required,
+      pattern: schemaAt(parameter.schema).pattern,
+    })),
+    [{ name: 'importId', in: 'path', required: true, pattern: '\\S' }],
+  );
+  assert.equal(commit.requestBody?.required, false, 'an absent or empty commit body is accepted');
+  assert.deepEqual(Object.keys(commit.requestBody?.content ?? {}), ['application/json']);
+  const commitBody = schemaAt(commit.requestBody?.content?.['application/json']?.schema);
+  assert.equal(commitBody.type, 'object');
+  assert.equal(commitBody.additionalProperties, false);
+  assert.deepEqual(commitBody.properties, {});
+  assert.equal((commitBody.required ?? []).length, 0);
+  assert.deepEqual(Object.keys(commit.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    '404',
+    '409',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(commit, '200'), {
+    $ref: '#/components/schemas/HistoryImportCommitted',
+  });
+  for (const status of ['400', '401', '404', '409', 'default']) {
+    assertErrorEnvelope(commit, status);
+  }
+
+  for (const text of [
+    `POST ${HISTORY_IMPORT_PATH}`,
+    `GET ${HISTORY_IMPORT_ITEM_PATH}`,
+    `POST ${HISTORY_IMPORT_COMMITS_PATH}`,
+    'HistoryImportPreview',
+    'HistoryImportCommitted',
+    'HistoryImportPreviewSummary',
+    'HistoryImportCommitSummary',
+    'rangeCoverage',
+    'avatarAvailability',
+    'oldestPostAt',
+    'sourcePagesCreated',
+    'targetsQueued',
+    'application/zip',
+    '413',
+    '415',
+    '409',
+  ]) {
+    assert.ok(referenceMarkdown.includes(text), `the reference mentions ${text}`);
+  }
+});
+
 test('the generator stays admin-root-relative for a subdirectory deployment', async (t) => {
   const admin = stubAdminSurface({ adminRoot: '/luigi/admin' });
   const app = buildHttpApp({ pipeline: missingPages, admin, openapi: true });
@@ -1572,6 +1858,9 @@ test('the generator stays admin-root-relative for a subdirectory deployment', as
     '/api/tasks',
     '/api/tasks/{taskId}',
     '/api/tasks/{taskId}/runs',
+    HISTORY_IMPORT_PATH,
+    HISTORY_IMPORT_ITEM_PATH,
+    HISTORY_IMPORT_COMMITS_PATH,
   ]);
   assert.equal(
     JSON.stringify(document).includes('/luigi/admin'),

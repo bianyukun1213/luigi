@@ -1,12 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import type { RouteOptions } from 'fastify';
+import type { FastifySchema, RouteOptions } from 'fastify';
 
 import { stubAdminSurface } from '../fixtures/admin-surface.ts';
 import { HISTORY_IMPORT_COLLECTION } from '../extensions/history-import-names.ts';
 import { buildHttpApp } from './app.ts';
 import type { SourcePageRenderer } from './app.ts';
+import {
+  HISTORY_IMPORT_UPLOAD_MEDIA_TYPE,
+  historyImportUploadSwaggerTransform,
+} from './admin/schemas/history-imports.ts';
 
 /**
  * Ticket 73 route coverage: every protected `/api/*` operation on the
@@ -31,9 +35,6 @@ const HISTORY_IMPORT_PATH = `/api/${HISTORY_IMPORT_COLLECTION}`;
  */
 const UNCONTRACTED_OPERATIONS = new Set<string>([
   'GET /api/health',
-  `POST ${HISTORY_IMPORT_PATH}`,
-  `GET ${HISTORY_IMPORT_PATH}/:importId`,
-  `POST ${HISTORY_IMPORT_PATH}/:importId/commits`,
 ]);
 
 const CONTRACTED_OPERATIONS = [
@@ -62,12 +63,39 @@ const CONTRACTED_OPERATIONS = [
   'GET /api/examined-interactions',
   'POST /api/targets/:targetId/resends',
   'DELETE /api/source-pages/:pageId',
+  `POST ${HISTORY_IMPORT_PATH}`,
+  `GET ${HISTORY_IMPORT_PATH}/:importId`,
+  `POST ${HISTORY_IMPORT_PATH}/:importId/commits`,
 ] as const;
+
+/**
+ * The one narrow raw-body exemption: the history-import upload keeps
+ * its `application/zip` content-type parser and Buffer body, so Fastify must
+ * not compile a JSON schema validator for those bytes. Instead the route
+ * declares its OpenAPI request media type through Swagger route metadata, and
+ * every other `/api/*` mutation keeps requiring a closed JSON body schema.
+ */
+const RAW_REQUEST_MEDIA_TYPE_CONTRACTS = new Map<
+  string,
+  {
+    readonly mediaType: string;
+    readonly swaggerTransform: typeof historyImportUploadSwaggerTransform;
+  }
+>([
+  [
+    `POST ${HISTORY_IMPORT_PATH}`,
+    {
+      mediaType: HISTORY_IMPORT_UPLOAD_MEDIA_TYPE,
+      swaggerTransform: historyImportUploadSwaggerTransform,
+    },
+  ],
+]);
 
 interface CollectedRoute {
   readonly method: string;
   readonly path: string;
   readonly schema: Record<string, unknown> | undefined;
+  readonly config: unknown;
 }
 
 function collectRoutes(routes: readonly RouteOptions[]): CollectedRoute[] {
@@ -85,6 +113,7 @@ function collectRoutes(routes: readonly RouteOptions[]): CollectedRoute[] {
           route.schema === undefined
             ? undefined
             : (route.schema as unknown as Record<string, unknown>),
+        config: route.config,
       });
     }
   }
@@ -143,9 +172,44 @@ function assertContracted(route: CollectedRoute): void {
   }
 
   if (['POST', 'PUT', 'PATCH'].includes(route.method)) {
-    const body = schema['body'];
-    assert.ok(isRecord(body), `${label} declares a body schema`);
-    assert.ok(isClosedBodySchema(body), `${label} body is closed`);
+    const rawRequestContract = RAW_REQUEST_MEDIA_TYPE_CONTRACTS.get(label);
+    if (rawRequestContract === undefined) {
+      const body = schema['body'];
+      assert.ok(isRecord(body), `${label} declares a body schema`);
+      assert.ok(isClosedBodySchema(body), `${label} body is closed`);
+    } else {
+      assert.equal(
+        schema['body'],
+        undefined,
+        `${label} keeps its raw request bytes out of Ajv body validation`,
+      );
+      assert.ok(
+        isRecord(route.config),
+        `${label} declares route config for its raw request media type`,
+      );
+      assert.equal(
+        route.config['swaggerTransform'],
+        rawRequestContract.swaggerTransform,
+        `${label} declares its request media type through the Swagger route transform`,
+      );
+      const transformed = rawRequestContract.swaggerTransform({
+        schema: schema as unknown as FastifySchema,
+        url: `${ADMIN_ROOT}${route.path}`,
+      });
+      const transformedBody = transformed.schema.body;
+      const content = isRecord(transformedBody) ? transformedBody['content'] : undefined;
+      assert.ok(isRecord(content), `${label} declares its raw request body media content`);
+      assert.deepEqual(
+        Object.keys(content),
+        [rawRequestContract.mediaType],
+        `${label} declares exactly the ${rawRequestContract.mediaType} request media type`,
+      );
+      const media = content[rawRequestContract.mediaType];
+      const mediaSchema = isRecord(media) ? media['schema'] : undefined;
+      assert.ok(isRecord(mediaSchema), `${label} describes the raw request media schema`);
+      assert.equal(mediaSchema['type'], 'string', `${label} documents raw bytes as a string`);
+      assert.equal(mediaSchema['format'], 'binary', `${label} documents the raw binary format`);
+    }
   }
 
   const responses = schema['response'];

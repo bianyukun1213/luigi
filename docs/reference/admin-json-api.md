@@ -103,6 +103,54 @@ Every operation accepts one of these credentials:
 | `displayName` | `string` | yes |  |
 | `credentialFlow` | `{ kind: "redirect"; startUrl: string; scopes: Array<string> } \| { kind: "pasteToken"; label: string; hint?: string } \| { kind: "pasteBotToken"; label: string; hint?: string; registrationUrl: string }` | yes |  |
 
+### `HistoryImportCommitSummary`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `created` | `integer` | yes |  |
+| `skippedExisting` | `integer` | yes |  |
+| `blocked` | `integer` | yes |  |
+| `ignored` | `integer` | yes |  |
+| `sourcePagesCreated` | `integer` | yes |  |
+| `targetsQueued` | `integer` | yes |  |
+
+### `HistoryImportCommitted`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes |  |
+| `accountId` | `string` | yes |  |
+| `status` | `"committed"` | yes |  |
+| `summary` | `HistoryImportCommitSummary` | yes |  |
+
+### `HistoryImportPreview`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes |  |
+| `accountId` | `string` | yes |  |
+| `status` | `"previewed"` | yes |  |
+| `expiresAt` | `string` | yes |  |
+| `summary` | `HistoryImportPreviewSummary` | yes |  |
+
+### `HistoryImportPreviewSummary`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `messages` | `integer` | yes |  |
+| `threads` | `integer` | yes |  |
+| `recognizedPosts` | `integer` | yes |  |
+| `directComments` | `integer` | yes |  |
+| `automaticForwardRoots` | `integer` | yes |  |
+| `nestedReplies` | `integer` | yes |  |
+| `ignored` | `integer` | yes |  |
+| `skippedExisting` | `integer` | yes |  |
+| `blocked` | `integer` | yes |  |
+| `sourcePagesToCreate` | `integer` | yes |  |
+| `targetsToCreate` | `integer` | yes |  |
+| `rangeCoverage` | `{ requested: { since: integer \| null; until: integer \| null; minPostId: integer \| null; maxPostId: integer \| null }; coverage: { complete: boolean; oldestPostId: integer \| null; newestPostId: integer \| null; oldestPostAt: integer \| null; newestPostAt: integer \| null } }` | yes |  |
+| `avatarAvailability` | `{ available: integer; none: integer; unavailable: integer; files: integer }` | yes |  |
+
 ### `InteractionAccount`
 
 | Field | Type | Required | Description |
@@ -1396,6 +1444,184 @@ Optional.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `task` | `Task` | yes |  |
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `404` Not Found
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `409` Conflict
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `POST /api/telegram-imports`
+
+**Create a history import preview**
+
+Validates a raw history bundle ZIP archive as application/zip, holds its parsed snapshot as an in-memory preview for ten minutes and returns the preview resource with an admin-root-prefixed Location header. An optional single accountId selects the connected importing account; an absent one uses the sole connected account of the importing extension. A blank accountId, a bad account binding, an invalid archive or an archive budget failure answers 400 or 413, an unknown account answers 404, another media type answers 415 and an oversize body answers 413.
+
+Operation ID: `createHistoryImport` · Tags: `History imports`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `accountId` | query | no | `string` |  |
+
+#### Request body
+
+Required.
+
+`application/zip`
+
+Type: `string`.
+
+#### Responses
+
+##### `201` Created
+
+Response headers:
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `location` | `string` | The admin-root-prefixed `Location` URL of the newly created resource. |
+
+`application/json`
+
+Schema: `HistoryImportPreview` (see [Schemas](#schemas)).
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `404` Not Found
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `413` Payload Too Large
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `415` Unsupported Media Type
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `GET /api/telegram-imports/{importId}`
+
+**Read a history import preview or committed import**
+
+Returns the still-live preview resource or the committed resource for an import id. An unknown id or an expired preview answers 404.
+
+Operation ID: `getHistoryImport` · Tags: `History imports`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `importId` | path | yes | `string` |  |
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+Type: `HistoryImportPreview | HistoryImportCommitted`.
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `404` Not Found
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `POST /api/telegram-imports/{importId}/commits`
+
+**Commit a history import preview**
+
+Commits one preview once against the current state and returns the committed resource with the actual created, skipped, blocked, ignored, source-page and target counts. An absent body or an empty object is accepted. An unknown or expired import answers 404; a repeated or concurrent commit or an account that is no longer connected answers 409.
+
+Operation ID: `commitHistoryImport` · Tags: `History imports`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `importId` | path | yes | `string` |  |
+
+#### Request body
+
+Optional.
+
+`application/json`
+
+Type: `object`.
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+Schema: `HistoryImportCommitted` (see [Schemas](#schemas)).
 
 ##### `400` Bad Request
 
