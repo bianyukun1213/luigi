@@ -6,6 +6,7 @@ import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { item, link } from '../fixtures/harness.ts';
 import { ADMIN_TOKEN, authHeaders, runningService } from '../fixtures/running-service.ts';
 import { CollectingLogger } from '../fixtures/test-doubles.ts';
+import { isStandardValidationError } from '../fixtures/standard-validation-error.ts';
 
 /**
  * The authenticated admin JSON API for the per-channel account blocklist,
@@ -16,17 +17,6 @@ import { CollectingLogger } from '../fixtures/test-doubles.ts';
 
 const BOB = '@bob@fake.example';
 const ALICE = '@alice@fake.example';
-
-function isStandardValidationError(body: any): boolean {
-  return (
-    body?.statusCode === 400 &&
-    body?.error === 'Bad Request' &&
-    body?.code === 'FST_ERR_VALIDATION' &&
-    typeof body?.message === 'string' &&
-    Array.isArray(body?.validation) &&
-    body.validation.length > 0
-  );
-}
 
 function runningBlocklistService(t: TestContext) {
   return runningService(t, {

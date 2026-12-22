@@ -1,5 +1,6 @@
-import { taskJson, taskView } from '../../../scheduling/task-registry.ts';
+import { taskView } from '../../../scheduling/task-registry.ts';
 import { AdminHttpError } from '../errors.ts';
+import { taskJson } from '../views/tasks.ts';
 import type { TaskCollection, TaskJson, TaskRunAccepted } from '../schemas/tasks.ts';
 import {
   TaskCollectionSchema,
@@ -107,6 +108,8 @@ export function registerTasksRoutes(
           401: ErrorEnvelopeRef,
           404: ErrorEnvelopeRef,
           409: ErrorEnvelopeRef,
+          413: ErrorEnvelopeRef,
+          415: ErrorEnvelopeRef,
           default: ErrorEnvelopeRef,
         },
       },

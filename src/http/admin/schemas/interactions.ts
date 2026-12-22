@@ -12,6 +12,7 @@ import {
   EmptyBodySchema,
   EmptyQuerySchema,
   NonBlankStringSchema,
+  NullableStringSchema,
 } from './common.ts';
 
 /**
@@ -24,8 +25,6 @@ import {
  * and referenced by `$ref`; optional facts are explicit nulls. TypeScript
  * resource types below come from the same schemas (`Static`).
  */
-
-const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
 
 /** Which recorded interactions the list shows: one of two exact spellings. */
 export const InteractionScopeSchema = Type.Union([

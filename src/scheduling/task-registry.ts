@@ -1,7 +1,4 @@
 import type { ScheduledLoopStatus, ScheduledLoopWakeOptions } from './scheduled-loop.ts';
-import type { TaskJson } from '../http/admin/schemas/tasks.ts';
-
-export type { TaskJson };
 
 /**
  * The admin-facing scheduled tasks: one descriptor per background loop, plus
@@ -24,8 +21,11 @@ export const TASK_IDS = [
 
 export type TaskId = (typeof TASK_IDS)[number];
 
+/** The two scheduling kinds a task descriptor can declare. */
+export const TASK_KINDS = ['due-driven', 'fixed'] as const;
+
 /** `due-driven` loops wake for persisted due work; `fixed` loops wait their interval. */
-export type TaskKind = 'due-driven' | 'fixed';
+export type TaskKind = (typeof TASK_KINDS)[number];
 
 /** The part of a scheduled loop a task descriptor lends to its callers. */
 export interface TaskLoopHandle {
@@ -142,32 +142,6 @@ export async function taskViews(registry: TaskRegistry): Promise<TaskView[]> {
     views.push(await taskView(descriptor));
   }
   return views;
-}
-
-function iso(instant: Date | undefined): string | null {
-  return instant?.toISOString() ?? null;
-}
-
-/** The stable task JSON contract, with absent values as `null`. */
-export function taskJson(task: TaskView): TaskJson {
-  return {
-    id: task.id,
-    label: task.label,
-    enabled: task.enabled,
-    forceSupported: task.forceSupported,
-    kind: task.kind,
-    intervalMs: task.intervalMs,
-    running: task.running,
-    pendingWake: task.pendingWake,
-    pendingForce: task.pendingForce,
-    nextCheckAt: iso(task.nextCheckAt),
-    nextDueAt: iso(task.nextDueAt),
-    lastStartedAt: iso(task.lastStartedAt),
-    lastFinishedAt: iso(task.lastFinishedAt),
-    lastSummary: task.lastSummary ?? null,
-    lastError: task.lastError ?? null,
-    disabledReason: task.disabledReason,
-  };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

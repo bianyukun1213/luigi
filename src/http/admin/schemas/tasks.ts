@@ -1,7 +1,11 @@
 import { Type, type Static } from '@sinclair/typebox';
 
-import { TASK_IDS } from '../../../scheduling/task-registry.ts';
-import { EmptyQuerySchema, NonBlankStringSchema } from './common.ts';
+import { TASK_IDS, TASK_KINDS } from '../../../scheduling/task-registry.ts';
+import {
+  EmptyQuerySchema,
+  NonBlankStringSchema,
+  NullableStringSchema,
+} from './common.ts';
 
 /**
  * The Tasks family route schemas (ADR-0041).
@@ -10,14 +14,11 @@ import { EmptyQuerySchema, NonBlankStringSchema } from './common.ts';
  * resource and handler types below come from the same schemas (`Static`).
  */
 
-const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
-
 export const TaskIdSchema = Type.Union(TASK_IDS.map((id) => Type.Literal(id)));
 
-export const TaskKindSchema = Type.Union([
-  Type.Literal('due-driven'),
-  Type.Literal('fixed'),
-]);
+export const TaskKindSchema = Type.Union(
+  TASK_KINDS.map((kind) => Type.Literal(kind)),
+);
 
 /** One task resource, with absent runtime values as explicit nulls. */
 export const TaskResourceSchema = Type.Object(
@@ -77,7 +78,6 @@ export const TaskRunAcceptedSchema = Type.Object(
 export const TaskQuerySchema = EmptyQuerySchema;
 
 export type TaskId = Static<typeof TaskIdSchema>;
-export type TaskKind = Static<typeof TaskKindSchema>;
 export type TaskJson = Static<typeof TaskResourceSchema>;
 export type TaskCollection = Static<typeof TaskCollectionSchema>;
 export type TaskParams = Static<typeof TaskParamsSchema>;

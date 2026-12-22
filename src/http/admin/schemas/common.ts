@@ -11,6 +11,9 @@ import { Type } from '@sinclair/typebox';
 /** A string with at least one non-whitespace character. */
 export const NonBlankStringSchema = Type.String({ pattern: '\\S' });
 
+/** A string that may explicitly be absent as `null`. */
+export const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
+
 /** A closed query string for an operation that accepts no query keys. */
 export const EmptyQuerySchema = Type.Object({}, { additionalProperties: false });
 
@@ -19,6 +22,12 @@ export const EmptyBodySchema = Type.Object({}, { additionalProperties: false });
 
 /** A 204 response: the status carries no body and declares no content schema. */
 export const NoContentResponseSchema = Type.Null();
+
+/** The admin-root-prefixed `Location` header of a 201 creation response. */
+export const LocationHeaderSchema = {
+  type: 'string',
+  description: 'The admin-root-prefixed `Location` URL of the newly created resource.',
+} as const;
 
 /** One Ajv validation issue as Fastify's standard validation envelope carries it. */
 export const ValidationIssueSchema = Type.Object(

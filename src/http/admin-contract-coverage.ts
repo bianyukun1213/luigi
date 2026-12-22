@@ -273,6 +273,16 @@ export function assertAdminRouteContract(
   assert.ok(statuses.includes('401'), `${label} declares the 401 response schema`);
   assert.ok(statuses.includes('default'), `${label} declares the default error response schema`);
   assert.ok(statuses.includes('400'), `${label} declares the 400 response schema`);
+  if (['POST', 'PUT', 'PATCH'].includes(route.method)) {
+    assert.ok(
+      statuses.includes('413'),
+      `${label} declares the 413 response schema for an oversized request body`,
+    );
+    assert.ok(
+      statuses.includes('415'),
+      `${label} declares the 415 response schema for an unsupported request media type`,
+    );
+  }
   for (const [status, responseSchema] of Object.entries(responses)) {
     assert.match(
       status,

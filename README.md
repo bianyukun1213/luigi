@@ -361,8 +361,9 @@ Webmention window, resend controls and the Telegram history-import area. The
 Authors page lists recorded authors in `(extensionId, authorNativeId)` order
 with an extension filter, shows their profile, avatar and refresh state, and
 offers Refresh on every row, including unavailable and page-less authors;
-refresh is addressed by the author resource id and reports `ok`, `outcome`,
-`updatedPages`, `profileChanged`, `avatar`, `reason` and the updated author.
+refresh is addressed by the author resource id and reports the refresh outcome
+and updated author as described by the generated [Admin JSON API
+reference](docs/reference/admin-json-api.md).
 The Blocklist page lists, filters, adds and removes per-channel and
 extension-wide entries; the Mappings page lists mappings and imports pasted or
 locally chosen JSON; Own sites is read-only; Tasks shows enabled, running or

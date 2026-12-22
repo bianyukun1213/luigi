@@ -111,6 +111,8 @@ export function registerAuthorsRoutes(
           400: ErrorEnvelopeRef,
           401: ErrorEnvelopeRef,
           404: ErrorEnvelopeRef,
+          413: ErrorEnvelopeRef,
+          415: ErrorEnvelopeRef,
           default: ErrorEnvelopeRef,
         },
       },

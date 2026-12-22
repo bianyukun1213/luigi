@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { STATUS_CODES } from 'node:http';
 
 import { ADMIN_COOKIE_NAME } from './auth.ts';
+import { attachSchemaExamples } from './openapi-examples.ts';
 import type {
   OpenApiDocument,
   OpenApiOperation,
@@ -228,6 +229,7 @@ export function adminOpenApiSwaggerOptions(adminRoot: string): Record<string, un
       }
       document.paths = keptPaths;
       pruneUnusedSchemas(document);
+      attachSchemaExamples(document);
       return document;
     },
   };

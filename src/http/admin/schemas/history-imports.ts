@@ -5,6 +5,7 @@ import {
   EmptyBodySchema,
   EmptyQuerySchema,
   ErrorEnvelopeRef,
+  LocationHeaderSchema,
   NonBlankStringSchema,
 } from './common.ts';
 
@@ -21,11 +22,6 @@ import {
  */
 
 const NullableIntegerSchema = Type.Union([Type.Integer(), Type.Null()]);
-
-const locationHeaderSchema = {
-  type: 'string',
-  description: 'The admin-root-prefixed `Location` URL of the newly created resource.',
-} as const;
 
 /** The requested post and time window carried unchanged from the bundle manifest. */
 export const HistoryImportRequestedRangeSchema = Type.Object(
@@ -168,7 +164,7 @@ export const HistoryImportResourceSchema = Type.Union([
 /** The 201 upload response: the preview resource and its `Location` header. */
 export const HistoryImportPreviewCreatedResponseSchema = {
   ...HistoryImportPreviewResourceRef,
-  headers: { location: locationHeaderSchema },
+  headers: { location: LocationHeaderSchema },
 };
 
 /**
@@ -261,6 +257,8 @@ export const HistoryImportCommitResponses = {
   401: ErrorEnvelopeRef,
   404: ErrorEnvelopeRef,
   409: ErrorEnvelopeRef,
+  413: ErrorEnvelopeRef,
+  415: ErrorEnvelopeRef,
   default: ErrorEnvelopeRef,
 } as const;
 

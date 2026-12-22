@@ -8,6 +8,15 @@ export interface OpenApiSchema {
   $ref?: string;
   type?: string;
   format?: string;
+  pattern?: string;
+  default?: unknown;
+  example?: unknown;
+  minLength?: number;
+  maxLength?: number;
+  minimum?: number;
+  maximum?: number;
+  minItems?: number;
+  maxItems?: number;
   title?: string;
   description?: string;
   nullable?: boolean;
@@ -25,6 +34,7 @@ export interface OpenApiSchema {
 
 export interface OpenApiMediaType {
   schema?: OpenApiSchema;
+  example?: unknown;
   [key: string]: unknown;
 }
 

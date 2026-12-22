@@ -7,8 +7,9 @@ import type {
   AccountBlocklistEntryRecord,
   AddBlocklistEntryResult,
 } from '../repository/interface.ts';
-import { stubAdminSurface } from '../fixtures/admin-surface.ts';
+import { stubAdminSurface } from './admin/surface-double.ts';
 import { CollectingLogger } from '../fixtures/test-doubles.ts';
+import { isStandardValidationError } from '../fixtures/standard-validation-error.ts';
 import { buildHttpApp } from './app.ts';
 import type { SourcePageRenderer } from './app.ts';
 
@@ -38,19 +39,6 @@ function entryRecord(
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     ...overrides,
   };
-}
-
-function isStandardValidationError(body: unknown): boolean {
-  if (typeof body !== 'object' || body === null) return false;
-  const record = body as Record<string, unknown>;
-  return (
-    record['statusCode'] === 400 &&
-    record['error'] === 'Bad Request' &&
-    record['code'] === 'FST_ERR_VALIDATION' &&
-    typeof record['message'] === 'string' &&
-    Array.isArray(record['validation']) &&
-    record['validation'].length > 0
-  );
 }
 
 function isDomainBadRequest(body: unknown, message: RegExp | string): boolean {

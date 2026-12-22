@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 
 import type { RouteOptions } from 'fastify';
 
-import { stubAdminSurface } from '../fixtures/admin-surface.ts';
+import { stubAdminSurface } from './admin/surface-double.ts';
 import { HISTORY_IMPORT_COLLECTION } from '../extensions/history-import-names.ts';
 import { collectProtectedAdminApiRoutes } from './admin-contract-coverage.ts';
 import { adminOpenApiSwaggerOptions, generateAdminOpenApiArtifacts } from './admin/openapi.ts';
@@ -82,6 +82,67 @@ test('OpenAPI generation is deterministic and the running service registers no d
       const response = await app.inject({ method: 'GET', url, headers: requestHeaders });
       assert.equal(response.statusCode, 404, `GET ${url} has no documentation route`);
     }
+  }
+});
+
+test('the generated document carries deterministic schema-derived examples and the reference renders constraints and examples', async () => {
+  const first = await generateAdminOpenApiArtifacts();
+  const second = await generateAdminOpenApiArtifacts();
+  assert.deepEqual(first.document, second.document, 'examples are deterministic');
+  const { document, referenceMarkdown } = first;
+
+  type Media = { schema?: OpenApiSchema; example?: unknown };
+  type Operation = {
+    requestBody?: { content?: Record<string, Media> };
+    responses?: Record<string, { content?: Record<string, Media> }>;
+  };
+  const operationAt = (path: string, method: string): Operation => {
+    const item = document.paths?.[path] as Record<string, unknown> | undefined;
+    const operation = item?.[method];
+    assert.ok(typeof operation === 'object' && operation !== null, `${method} ${path} exists`);
+    return operation as Operation;
+  };
+
+  const schemas = document.components?.schemas ?? {};
+  const taskExample = schemaAt(schemas['Task']).example as Record<string, unknown>;
+  assert.equal(taskExample['id'], 'poll');
+  assert.equal(taskExample['kind'], 'due-driven');
+  assert.equal(taskExample['enabled'], true);
+  assert.equal(taskExample['nextCheckAt'], 'string');
+  const errorExample = schemaAt(schemas['ErrorEnvelope']).example as Record<string, unknown>;
+  assert.equal(errorExample['statusCode'], 1);
+  assert.equal(errorExample['error'], 'string');
+  assert.equal(errorExample['message'], 'string');
+
+  const run = operationAt('/api/tasks/{taskId}/runs', 'post');
+  const runMedia = run.requestBody?.content?.['application/json'];
+  assert.deepEqual(runMedia?.example, { force: true });
+  assert.equal(runMedia?.schema?.$ref, undefined);
+  assert.deepEqual(
+    run.responses?.['202']?.content?.['application/json']?.example,
+    { task: taskExample },
+  );
+  const connectMedia = operationAt('/api/silo-accounts', 'post').requestBody?.content?.[
+    'application/json'
+  ];
+  assert.deepEqual(connectMedia?.example, { extensionId: 'string', credential: 'string' });
+  const uploadMedia = operationAt(HISTORY_IMPORT_PATH, 'post').requestBody?.content?.[
+    'application/zip'
+  ];
+  assert.equal(uploadMedia?.schema?.format, 'binary');
+  assert.equal(uploadMedia?.example, '<binary>');
+
+  for (const text of [
+    'pattern: `\\S`',
+    'format: `binary`',
+    'Example:',
+    '"force": true',
+    '"extensionId": "string"',
+    '"id": "poll"',
+    '"statusCode": 1',
+    '| Field | Type | Required | Constraints | Description |',
+  ]) {
+    assert.ok(referenceMarkdown.includes(text), `the reference renders ${text}`);
   }
 });
 
@@ -286,6 +347,8 @@ test('the OpenAPI document declares the admin-root-relative Tasks contract, shar
     '401',
     '404',
     '409',
+    '413',
+    '415',
     'default',
   ]);
   const bodySchema = schemaAt(run.requestBody?.content?.['application/json']?.schema);
@@ -300,7 +363,7 @@ test('the OpenAPI document declares the admin-root-relative Tasks contract, shar
     required: ['task'],
     properties: { task: { $ref: '#/components/schemas/Task' } },
   });
-  for (const status of ['400', '401', '404', '409', 'default']) {
+  for (const status of ['400', '401', '404', '409', '413', '415', 'default']) {
     assert.deepEqual(responseSchema(run, status), {
       $ref: '#/components/schemas/ErrorEnvelope',
     });
@@ -543,6 +606,8 @@ test('the OpenAPI document declares the Accounts and authorization-flow schemas,
     '400',
     '401',
     '404',
+    '413',
+    '415',
     '502',
     'default',
   ]);
@@ -559,7 +624,7 @@ test('the OpenAPI document declares the Accounts and authorization-flow schemas,
     });
   }
   assertLocationHeader(connect, '201');
-  for (const status of ['400', '401', '404', '502', 'default']) {
+  for (const status of ['400', '401', '404', '413', '415', '502', 'default']) {
     assertErrorEnvelope(connect, status);
   }
 
@@ -582,6 +647,8 @@ test('the OpenAPI document declares the Accounts and authorization-flow schemas,
     '400',
     '401',
     '404',
+    '413',
+    '415',
     '502',
     'default',
   ]);
@@ -594,7 +661,7 @@ test('the OpenAPI document declares the Accounts and authorization-flow schemas,
     $ref: '#/components/schemas/AuthorizationFlow',
   });
   assertLocationHeader(start, '201');
-  for (const status of ['400', '401', '404', '502', 'default']) {
+  for (const status of ['400', '401', '404', '413', '415', '502', 'default']) {
     assertErrorEnvelope(start, status);
   }
 
@@ -964,6 +1031,8 @@ test('the OpenAPI document declares the Extensions, own-sites and Authors schema
     '400',
     '401',
     '404',
+    '413',
+    '415',
     'default',
   ]);
   assert.equal(refreshAuthor.parameters?.length, 1);
@@ -983,7 +1052,7 @@ test('the OpenAPI document declares the Extensions, own-sites and Authors schema
   assert.deepEqual(responseSchema(refreshAuthor, '200'), {
     $ref: '#/components/schemas/AuthorRefreshResult',
   });
-  for (const status of ['400', '401', '404', 'default']) {
+  for (const status of ['400', '401', '404', '413', '415', 'default']) {
     assertErrorEnvelope(refreshAuthor, status);
   }
 
@@ -1089,6 +1158,8 @@ test('the OpenAPI document declares the Blocklist entry schema, statuses, Locati
     '201',
     '400',
     '401',
+    '413',
+    '415',
     'default',
   ]);
   const addBody = schemaAt(add.requestBody?.content?.['application/json']?.schema);
@@ -1103,7 +1174,7 @@ test('the OpenAPI document declares the Blocklist entry schema, statuses, Locati
   }
   assertLocationHeader(add, '201');
   assert.equal(add.responses?.['200']?.headers, undefined, '200 carries no creation Location');
-  for (const status of ['400', '401', 'default']) assertErrorEnvelope(add, status);
+  for (const status of ['400', '401', '413', '415', 'default']) assertErrorEnvelope(add, status);
 
   const remove = operationAt(
     '/api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}',
@@ -1226,6 +1297,7 @@ test('the OpenAPI document declares the Syndication mapping schema, statuses and
     '400',
     '401',
     '413',
+    '415',
     'default',
   ]);
   assert.deepEqual(responseSchema(imports, '200'), {
@@ -1237,7 +1309,7 @@ test('the OpenAPI document declares the Syndication mapping schema, statuses and
       items: { type: 'array', items: mappingRef },
     },
   });
-  for (const status of ['400', '401', '413', 'default']) {
+  for (const status of ['400', '401', '413', '415', 'default']) {
     assertErrorEnvelope(imports, status);
   }
 
@@ -1587,6 +1659,8 @@ test('the OpenAPI document declares the Interactions, examined, target and sourc
     '401',
     '404',
     '409',
+    '413',
+    '415',
     'default',
   ]);
   const resendBody = schemaAt(resend.requestBody?.content?.['application/json']?.schema);
@@ -1595,7 +1669,7 @@ test('the OpenAPI document declares the Interactions, examined, target and sourc
   assert.equal(resendBody.additionalProperties, false);
   assert.deepEqual(Object.keys(resendBody.properties ?? {}), []);
   assert.deepEqual(responseSchema(resend, '200'), { $ref: '#/components/schemas/Target' });
-  for (const status of ['400', '401', '404', '409', 'default']) assertErrorEnvelope(resend, status);
+  for (const status of ['400', '401', '404', '409', '413', '415', 'default']) assertErrorEnvelope(resend, status);
 
   const tombstone = operationAt('/api/source-pages/{pageId}', 'delete');
   assertPathParameter(tombstone, 'pageId');
@@ -1884,12 +1958,14 @@ test('the OpenAPI document declares the history-import schemas, media type, stat
     '401',
     '404',
     '409',
+    '413',
+    '415',
     'default',
   ]);
   assert.deepEqual(responseSchema(commit, '200'), {
     $ref: '#/components/schemas/HistoryImportCommitted',
   });
-  for (const status of ['400', '401', '404', '409', 'default']) {
+  for (const status of ['400', '401', '404', '409', '413', '415', 'default']) {
     assertErrorEnvelope(commit, status);
   }
 

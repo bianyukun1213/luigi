@@ -4,7 +4,11 @@ import {
   DELIVERY_STATES,
   type DeliveryState as RepositoryDeliveryState,
 } from '../../../repository/interface.ts';
-import { NonBlankStringSchema } from './common.ts';
+import {
+  LocationHeaderSchema,
+  NonBlankStringSchema,
+  NullableStringSchema,
+} from './common.ts';
 
 /**
  * The silo-account and authorization-flow route schemas (ADR-0041).
@@ -16,7 +20,6 @@ import { NonBlankStringSchema } from './common.ts';
  * an explicit `null` for one of them.
  */
 
-const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
 const NullableNumberSchema = Type.Union([Type.Number(), Type.Null()]);
 
 /** One delivery attempt state, matching the repository's `DeliveryState`. */
@@ -142,21 +145,16 @@ export const StartAuthorizationFlowBodySchema = Type.Object(
   { additionalProperties: false },
 );
 
-const locationHeaderSchema = {
-  type: 'string',
-  description: 'The admin-root-prefixed `Location` URL of the newly created resource.',
-} as const;
-
 /** The 201 account response: the account resource and its `Location` header. */
 export const SiloAccountCreatedResponseSchema = {
   ...SiloAccountResourceRef,
-  headers: { location: locationHeaderSchema },
+  headers: { location: LocationHeaderSchema },
 };
 
 /** The 201 flow response: the flow resource and its `Location` header. */
 export const AuthorizationFlowCreatedResponseSchema = {
   ...AuthorizationFlowResourceRef,
-  headers: { location: locationHeaderSchema },
+  headers: { location: LocationHeaderSchema },
 };
 
 export type DeliveryState = Static<typeof DeliveryStateSchema>;

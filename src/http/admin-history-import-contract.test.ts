@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { stubAdminSurface } from '../fixtures/admin-surface.ts';
+import { stubAdminSurface } from './admin/surface-double.ts';
 import { CollectingLogger } from '../fixtures/test-doubles.ts';
+import { isStandardValidationError } from '../fixtures/standard-validation-error.ts';
 import { HISTORY_IMPORT_COLLECTION } from '../extensions/history-import-names.ts';
 import { HISTORY_IMPORT_MAX_COMPRESSED_BYTES } from '../extensions/history-import-runtime.ts';
 import { AdminHttpError } from './admin/errors.ts';
@@ -114,19 +115,6 @@ const COMMIT_SUMMARY_KEYS = [
 const RAW_ZIP_BYTES = Buffer.from([
   0x50, 0x4b, 0x03, 0x04, 0xff, 0x00, 0x80, 0x81, 0xfe, 0x7f, 0x00, 0x01,
 ]);
-
-function isStandardValidationError(body: unknown): boolean {
-  if (typeof body !== 'object' || body === null) return false;
-  const record = body as Record<string, unknown>;
-  return (
-    record['statusCode'] === 400 &&
-    record['error'] === 'Bad Request' &&
-    record['code'] === 'FST_ERR_VALIDATION' &&
-    typeof record['message'] === 'string' &&
-    Array.isArray(record['validation']) &&
-    record['validation'].length > 0
-  );
-}
 
 function isDomainError(
   body: unknown,

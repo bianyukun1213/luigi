@@ -8,6 +8,7 @@ import type {
   AddBlocklistEntryResult,
 } from '../repository/interface.ts';
 import { CollectingLogger } from '../fixtures/test-doubles.ts';
+import { isStandardValidationError } from '../fixtures/standard-validation-error.ts';
 import { AdminAuthenticator } from './admin/auth.ts';
 import type { AdminRouteSurface } from './admin/surface.ts';
 import type { SourcePageRenderer } from './app.ts';
@@ -242,19 +243,6 @@ function entryJson(extensionId: string, channelKey: string, authorIdentity: stri
     authorIdentity,
     createdAt: '2026-01-01T00:00:00.000Z',
   };
-}
-
-function isStandardValidationError(body: unknown): boolean {
-  if (typeof body !== 'object' || body === null) return false;
-  const record = body as Record<string, unknown>;
-  return (
-    record['statusCode'] === 400 &&
-    record['error'] === 'Bad Request' &&
-    record['code'] === 'FST_ERR_VALIDATION' &&
-    typeof record['message'] === 'string' &&
-    Array.isArray(record['validation']) &&
-    record['validation'].length > 0
-  );
 }
 
 test('the Blocklist shell and RESTful resources are protected routes under the configured root', async (t) => {

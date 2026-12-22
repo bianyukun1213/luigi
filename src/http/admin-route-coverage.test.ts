@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import type { FastifySchema, RouteOptions } from 'fastify';
 
-import { stubAdminSurface } from '../fixtures/admin-surface.ts';
+import { stubAdminSurface } from './admin/surface-double.ts';
 import { HISTORY_IMPORT_COLLECTION } from '../extensions/history-import-names.ts';
 import {
   ADMIN_ROOT,
@@ -166,6 +166,15 @@ function validRouteSchema(): Record<string, unknown> {
   };
 }
 
+function validJsonBodySchema(): Record<string, unknown> {
+  const schema = validRouteSchema();
+  schema['body'] = { type: 'object', properties: {}, additionalProperties: false };
+  const responses = responsesOf(schema);
+  responses[413] = ERROR_ENVELOPE_REF;
+  responses[415] = ERROR_ENVELOPE_REF;
+  return schema;
+}
+
 function routeWith(
   schema: Record<string, unknown> | undefined,
   overrides: Partial<AdminContractRoute> = {},
@@ -204,6 +213,25 @@ test('the coverage helper rejects a missing route schema, response map or contra
       `removing the ${status} response map entry fails coverage`,
     );
   }
+});
+
+test('the coverage helper requires 413 and 415 on every JSON-body POST, PUT and PATCH operation', () => {
+  for (const method of ['POST', 'PUT', 'PATCH']) {
+    assert.doesNotThrow(() =>
+      assertAdminRouteContract(routeWith(validJsonBodySchema(), { method })),
+    );
+    for (const status of ['413', '415']) {
+      const schema = validJsonBodySchema();
+      delete responsesOf(schema)[status];
+      assert.throws(
+        () => assertAdminRouteContract(routeWith(schema, { method })),
+        new RegExp(`${status} response schema`),
+        `${method} without ${status} fails coverage`,
+      );
+    }
+  }
+  // A GET has no request body parser outcomes to declare.
+  assert.doesNotThrow(() => assertAdminRouteContract(routeWith(validRouteSchema())));
 });
 
 test('the coverage helper rejects an empty, null or missing schema for every contractual status', () => {
@@ -353,7 +381,7 @@ test('the coverage helper rejects missing or open querystring, params and body s
   );
 
   const postWithBody = (body: unknown): AdminContractRoute => {
-    const schema = validRouteSchema();
+    const schema = validJsonBodySchema();
     schema['body'] = body;
     return routeWith(schema, { method: 'POST' });
   };
@@ -393,6 +421,8 @@ test('the coverage helper accepts the history-import upload only through its raw
     201: { $ref: '#/components/schemas/HistoryImportPreview' },
     400: ERROR_ENVELOPE_REF,
     401: ERROR_ENVELOPE_REF,
+    413: ERROR_ENVELOPE_REF,
+    415: ERROR_ENVELOPE_REF,
     default: ERROR_ENVELOPE_REF,
   };
   const route = routeWith(schema, {
@@ -446,4 +476,24 @@ test('the coverage helper accepts the history-import upload only through its raw
       }),
     /Swagger route transform/,
   );
+
+  for (const status of ['413', '415']) {
+    const missing: Record<string, unknown> = {
+      ...schema,
+      response: { ...(schema['response'] as Record<string, unknown>) },
+    };
+    delete responsesOf(missing)[status];
+    assert.throws(
+      () =>
+        assertAdminRouteContract(routeWith(missing, {
+          method: 'POST',
+          path: `/api/${HISTORY_IMPORT_COLLECTION}`,
+          config: { swaggerTransform: rawContract.swaggerTransform },
+        }), {
+          rawRequestMediaTypeContracts: RAW_REQUEST_MEDIA_TYPE_CONTRACTS,
+        }),
+      new RegExp(`${status} response schema`),
+      `the raw upload still declares its ${status} parser outcome`,
+    );
+  }
 });
