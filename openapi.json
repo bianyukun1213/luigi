@@ -772,6 +772,35 @@
             "$ref": "#/components/schemas/Author"
           }
         }
+      },
+      "BlocklistEntry": {
+        "title": "BlocklistEntry",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "extensionId",
+          "channelKey",
+          "authorIdentity",
+          "createdAt"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string"
+          },
+          "extensionId": {
+            "type": "string"
+          },
+          "channelKey": {
+            "type": "string"
+          },
+          "authorIdentity": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        }
       }
     }
   },
@@ -1655,6 +1684,258 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/blocklist-entries": {
+      "get": {
+        "operationId": "listBlocklistEntries",
+        "summary": "List blocklist entries",
+        "tags": [
+          "Blocklist entries"
+        ],
+        "description": "Returns stored blocklist entries in repository order, optionally filtered by one channel scope. Scope grammar and extension-wide support are validated by the blocklist service.",
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "query",
+            "name": "scope",
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/BlocklistEntry"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "addBlocklistEntry",
+        "summary": "Add a blocklist entry",
+        "tags": [
+          "Blocklist entries"
+        ],
+        "description": "Stores one author identity in one channel scope. A new entry answers 201 with an admin-root-prefixed Location header; an existing entry answers 200. Scope grammar, registered-extension policy and extension-wide support are validated by the blocklist service.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "scope",
+                  "authorIdentity"
+                ],
+                "properties": {
+                  "scope": {
+                    "pattern": "\\S",
+                    "type": "string"
+                  },
+                  "authorIdentity": {
+                    "pattern": "\\S",
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlocklistEntry"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "headers": {
+              "location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The admin-root-prefixed `Location` URL of the newly created resource."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlocklistEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}": {
+      "delete": {
+        "operationId": "removeBlocklistEntry",
+        "summary": "Remove a blocklist entry",
+        "tags": [
+          "Blocklist entries"
+        ],
+        "description": "Removes one entry addressed by separately URL-encoded extension id, channel key and author identity path segments. A removed entry answers 204 with no body; an absent entry answers 404. Scope grammar and extension-wide support are validated by the blocklist service.",
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "extensionId",
+            "required": true
+          },
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "channelKey",
+            "required": true
+          },
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "authorIdentity",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
           },
           "400": {
             "description": "Bad Request",

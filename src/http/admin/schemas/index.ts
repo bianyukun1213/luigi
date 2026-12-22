@@ -5,6 +5,7 @@ import {
   SiloAccountResourceSchema,
 } from './accounts.ts';
 import { AuthorRefreshResultSchema, AuthorResourceSchema } from './authors.ts';
+import { BlocklistEntryResourceSchema } from './blocklist.ts';
 import { ErrorEnvelopeSchema } from './common.ts';
 import { ExtensionResourceSchema } from './extensions.ts';
 import { OwnSiteResourceSchema } from './own-sites.ts';
@@ -29,4 +30,5 @@ export function registerAdminSchemaComponents(app: FastifyInstance): void {
   app.addSchema(OwnSiteResourceSchema);
   app.addSchema(AuthorResourceSchema);
   app.addSchema(AuthorRefreshResultSchema);
+  app.addSchema(BlocklistEntryResourceSchema);
 }

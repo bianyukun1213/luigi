@@ -60,6 +60,19 @@ function adminStub(adminRoot = '/admin'): AdminStub {
         'scope must be "<extensionId>:<channelKey>", for example "chat:channel:-1001111"',
       );
     }
+    const colon = input.scope.indexOf(':');
+    if (colon !== -1) {
+      const extensionId = input.scope.slice(0, colon);
+      const channelKey = input.scope.slice(colon + 1);
+      if (extensionId.trim() === '' || /\s/.test(extensionId)) {
+        throw new BlocklistValidationError(
+          'scope is malformed: the extension id is empty or contains whitespace',
+        );
+      }
+      if (channelKey.trim() === '') {
+        throw new BlocklistValidationError('scope is malformed: the channel key is missing');
+      }
+    }
     if (input.authorIdentity.trim() === '') {
       throw new BlocklistValidationError(
         'authorIdentity is required and must be a non-empty string',
@@ -231,6 +244,19 @@ function entryJson(extensionId: string, channelKey: string, authorIdentity: stri
   };
 }
 
+function isStandardValidationError(body: unknown): boolean {
+  if (typeof body !== 'object' || body === null) return false;
+  const record = body as Record<string, unknown>;
+  return (
+    record['statusCode'] === 400 &&
+    record['error'] === 'Bad Request' &&
+    record['code'] === 'FST_ERR_VALIDATION' &&
+    typeof record['message'] === 'string' &&
+    Array.isArray(record['validation']) &&
+    record['validation'].length > 0
+  );
+}
+
 test('the Blocklist shell and RESTful resources are protected routes under the configured root', async (t) => {
   const stub = adminStub();
   const app = appFor(stub);
@@ -297,7 +323,7 @@ test('the Blocklist shell is always HTML and accepts no server-side filter or fo
   assert.deepEqual(stub.calls.list, [], 'rendering the shell reads no blocklist data');
 });
 
-test('the Blocklist JSON listing reads the first repeated scope value and maps validation to 400', async (t) => {
+test('the Blocklist JSON listing accepts one non-blank scope filter, rejects repeated or unknown query keys and maps domain validation to 400', async (t) => {
   const stub = adminStub();
   stub.entries.push(
     {
@@ -314,14 +340,23 @@ test('the Blocklist JSON listing reads the first repeated scope value and maps v
   const app = appFor(stub);
   t.after(() => app.close());
 
-  const listed = await app.inject({
-    method: 'GET',
-    url: '/admin/api/blocklist-entries?scope=chat%3Aone&scope=chat%3Atwo',
-    headers: bearer(),
-  });
-  assert.equal(listed.statusCode, 200);
-  assert.equal(stub.calls.list.at(-1), 'chat:one');
-  assert.deepEqual(listed.json(), { items: [entryJson('chat', 'one', 'anchor')] });
+  for (const url of [
+    '/admin/api/blocklist-entries?scope=chat%3Aone&scope=chat%3Atwo',
+    '/admin/api/blocklist-entries?scope=chat%3Aone&scope=chat%3Aone',
+    '/admin/api/blocklist-entries?unexpected=1',
+    '/admin/api/blocklist-entries?scope=chat%3Aone&unexpected=1',
+    '/admin/api/blocklist-entries?scope',
+    '/admin/api/blocklist-entries?scope=%20',
+    '/admin/api/blocklist-entries?scope=%20%09',
+  ]) {
+    const rejected = await app.inject({ method: 'GET', url, headers: bearer() });
+    assert.equal(rejected.statusCode, 400, `${url}: ${rejected.body}`);
+    assert.ok(
+      isStandardValidationError(rejected.json()),
+      `${url} answers the standard validation envelope: ${rejected.body}`,
+    );
+  }
+  assert.deepEqual(stub.calls.list, [], 'invalid query shapes never reach the blocklist service');
 
   const all = await app.inject({
     method: 'GET',
@@ -334,16 +369,16 @@ test('the Blocklist JSON listing reads the first repeated scope value and maps v
     items: [entryJson('chat', 'one', 'anchor'), entryJson('chat', 'two', 'anchor')],
   });
 
-  // A present-but-empty scope is passed to the service and rejected by core validation.
-  const blankScope = await app.inject({
+  const filtered = await app.inject({
     method: 'GET',
-    url: '/admin/api/blocklist-entries?scope',
+    url: '/admin/api/blocklist-entries?scope=chat%3Aone',
     headers: bearer(),
   });
-  assert.equal(blankScope.statusCode, 400);
-  assert.match(String((blankScope.json() as { message: string }).message), /scope is required/);
-  assert.equal(stub.calls.list.at(-1), '');
+  assert.equal(filtered.statusCode, 200);
+  assert.equal(stub.calls.list.at(-1), 'chat:one');
+  assert.deepEqual(filtered.json(), { items: [entryJson('chat', 'one', 'anchor')] });
 
+  // A shape-valid scope spelling reaches the service, which owns its grammar.
   const badFilter = await app.inject({
     method: 'GET',
     url: '/admin/api/blocklist-entries?scope=bad',
@@ -355,6 +390,7 @@ test('the Blocklist JSON listing reads the first repeated scope value and maps v
     error: 'Bad Request',
     message: 'scope must be "<extensionId>:<channelKey>", for example "chat:channel:-1001111"',
   });
+  assert.equal(stub.calls.list.at(-1), 'bad');
 
   const wildcardRejected = await app.inject({
     method: 'GET',
@@ -362,6 +398,11 @@ test('the Blocklist JSON listing reads the first repeated scope value and maps v
     headers: bearer(),
   });
   assert.equal(wildcardRejected.statusCode, 400);
+  assert.deepEqual(Object.keys(wildcardRejected.json() as object).sort(), [
+    'error',
+    'message',
+    'statusCode',
+  ]);
   assert.match(String((wildcardRejected.json() as { message: string }).message), /extension-wide/);
 });
 
@@ -377,7 +418,6 @@ test('POST creates 201 with an encoded Location and returns 200 for an existing 
     payload: JSON.stringify({
       scope: 'chat:channel/a b',
       authorIdentity: '  author/x y  ',
-      extra: { ignored: true },
     }),
   });
   assert.equal(created.statusCode, 201);
@@ -397,6 +437,23 @@ test('POST creates 201 with an encoded Location and returns 200 for an existing 
     scope: 'chat:channel/a b',
     authorIdentity: '  author/x y  ',
   });
+
+  const extraField = await app.inject({
+    method: 'POST',
+    url: '/admin/api/blocklist-entries',
+    headers: bearer({ 'content-type': 'application/json' }),
+    payload: JSON.stringify({
+      scope: 'chat:channel/a b',
+      authorIdentity: 'author/x y',
+      extra: { ignored: true },
+    }),
+  });
+  assert.equal(extraField.statusCode, 400);
+  assert.ok(
+    isStandardValidationError(extraField.json()),
+    `an extra body field answers the standard validation envelope: ${extraField.body}`,
+  );
+  assert.equal(stub.calls.add.length, 1, 'the closed body rejects the extra field before the service');
 
   const duplicate = await app.inject({
     method: 'POST',
@@ -438,6 +495,14 @@ test('POST accepts strict JSON string types and maps application validation to s
     { payload: { authorIdentity: 'chat:x' }, field: /scope/ },
     { payload: { scope: 'chat:x' }, field: /authorIdentity/ },
     { payload: { scope: 'chat:x', authorIdentity: 7 }, field: /authorIdentity/ },
+    { payload: { scope: '', authorIdentity: 'chat:x' }, field: /scope/ },
+    { payload: { scope: '   ', authorIdentity: 'chat:x' }, field: /scope/ },
+    { payload: { scope: 'chat:x', authorIdentity: '   ' }, field: /authorIdentity/ },
+    { payload: { scope: '  \t\n ', authorIdentity: 'chat:x' }, field: /scope/ },
+    {
+      payload: { scope: 'chat:x', authorIdentity: 'chat:y', unexpected: true },
+      field: /additional/i,
+    },
   ];
   for (const { payload, field } of invalidPayloads) {
     const response = await app.inject({
@@ -484,11 +549,11 @@ test('POST accepts strict JSON string types and maps application validation to s
   assert.match(malformedBody.message, /JSON/i);
 
   for (const { payload, pattern } of [
-    { payload: { scope: '', authorIdentity: 'chat:x' }, pattern: /scope is required/ },
-    { payload: { scope: 'chat:x', authorIdentity: '   ' }, pattern: /authorIdentity/ },
     { payload: { scope: 'invalid', authorIdentity: 'chat:x' }, pattern: /scope/ },
     { payload: { scope: 'unknown:channel:1', authorIdentity: 'chat:x' }, pattern: /unknown/ },
     { payload: { scope: 'social:*', authorIdentity: 'chat:x' }, pattern: /extension-wide/ },
+    { payload: { scope: ' chat:channel:-1 ', authorIdentity: 'chat:x' }, pattern: /scope/ },
+    { payload: { scope: 'chat:', authorIdentity: 'chat:x' }, pattern: /scope/ },
   ]) {
     const response = await app.inject({
       method: 'POST',
@@ -501,6 +566,7 @@ test('POST accepts strict JSON string types and maps application validation to s
     assert.equal(body.statusCode, 400);
     assert.equal(body.error, 'Bad Request');
     assert.match(body.message, pattern);
+    assert.deepEqual(Object.keys(body).sort(), ['error', 'message', 'statusCode']);
   }
   assert.equal(stub.entries.length, 0);
 });
@@ -556,17 +622,25 @@ test('DELETE addresses entries by decoded path segments and answers 204 removed 
     authorIdentity: 'chat:501',
   });
 
-  const blankAuthor = await app.inject({
-    method: 'DELETE',
-    url: '/admin/api/blocklist-entries/chat/one/%20%20',
-    headers: bearer(),
-  });
-  assert.equal(blankAuthor.statusCode, 400);
-  assert.deepEqual(blankAuthor.json(), {
-    statusCode: 400,
-    error: 'Bad Request',
-    message: 'authorIdentity is required and must be a non-empty string',
-  });
+  const removeCallsBeforeBlank = stub.calls.remove.length;
+  for (const url of [
+    '/admin/api/blocklist-entries/chat/one/%20%20',
+    '/admin/api/blocklist-entries/%20/one/anchor',
+    '/admin/api/blocklist-entries/chat/%20/anchor',
+    '/admin/api/blocklist-entries/chat/one/%09',
+  ]) {
+    const blank = await app.inject({ method: 'DELETE', url, headers: bearer() });
+    assert.equal(blank.statusCode, 400, `${url}: ${blank.body}`);
+    assert.ok(
+      isStandardValidationError(blank.json()),
+      `${url} answers the standard validation envelope: ${blank.body}`,
+    );
+  }
+  assert.equal(
+    stub.calls.remove.length,
+    removeCallsBeforeBlank,
+    'blank path segments never reach the blocklist service',
+  );
 
   const wildcardRejected = await app.inject({
     method: 'DELETE',
@@ -574,6 +648,11 @@ test('DELETE addresses entries by decoded path segments and answers 204 removed 
     headers: bearer(),
   });
   assert.equal(wildcardRejected.statusCode, 400);
+  assert.deepEqual(Object.keys(wildcardRejected.json() as object).sort(), [
+    'error',
+    'message',
+    'statusCode',
+  ]);
   assert.match(String((wildcardRejected.json() as { message: string }).message), /extension-wide/);
 });
 

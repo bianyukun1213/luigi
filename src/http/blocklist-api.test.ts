@@ -17,6 +17,17 @@ import { CollectingLogger } from '../fixtures/test-doubles.ts';
 const BOB = '@bob@fake.example';
 const ALICE = '@alice@fake.example';
 
+function isStandardValidationError(body: any): boolean {
+  return (
+    body?.statusCode === 400 &&
+    body?.error === 'Bad Request' &&
+    body?.code === 'FST_ERR_VALIDATION' &&
+    typeof body?.message === 'string' &&
+    Array.isArray(body?.validation) &&
+    body.validation.length > 0
+  );
+}
+
 function runningBlocklistService(t: TestContext) {
   return runningService(t, {
     prefix: 'luigi-blocklist-api-',
@@ -397,7 +408,7 @@ test('invalid blocklist input is rejected with a 400 naming the problem and stor
   assert.match(String(notAnObject.body.message), /object/i);
   assert.ok(Array.isArray(notAnObject.body.validation) && notAnObject.body.validation.length > 0);
 
-  const cases: { payload: unknown; pattern: RegExp }[] = [
+  const validationCases: { payload: unknown; pattern: RegExp }[] = [
     { payload: { authorIdentity: 'chat:520334623' }, pattern: /scope/ },
     { payload: { scope: 'chat:channel:-1001111' }, pattern: /authorIdentity/ },
     {
@@ -408,6 +419,41 @@ test('invalid blocklist input is rejected with a 400 naming the problem and stor
       payload: { scope: 'chat:channel:-1001111', authorIdentity: 42 },
       pattern: /authorIdentity/,
     },
+    {
+      payload: { scope: '   ', authorIdentity: 'chat:520334623' },
+      pattern: /scope/,
+    },
+    {
+      payload: { scope: '', authorIdentity: 'chat:520334623' },
+      pattern: /scope/,
+    },
+    {
+      payload: {
+        scope: 'chat:channel:-1001111',
+        authorIdentity: 'chat:520334623',
+        unexpected: { nested: true },
+      },
+      pattern: /additional/i,
+    },
+  ];
+  for (const { payload, pattern } of validationCases) {
+    const response = await post(base, payload);
+    assert.equal(response.status, 400, JSON.stringify(payload));
+    assert.equal(response.body.statusCode, 400, JSON.stringify(payload));
+    assert.equal(response.body.error, 'Bad Request', JSON.stringify(payload));
+    assert.equal(response.body.code, 'FST_ERR_VALIDATION', JSON.stringify(payload));
+    assert.ok(
+      Array.isArray(response.body.validation) && response.body.validation.length > 0,
+      `validation details are present for ${JSON.stringify(payload)}`,
+    );
+    assert.match(
+      String(response.body.message),
+      pattern,
+      `error names the problem for ${JSON.stringify(payload)}`,
+    );
+  }
+
+  const domainCases: { payload: unknown; pattern: RegExp }[] = [
     { payload: { scope: 'chat', authorIdentity: 'chat:520334623' }, pattern: /scope/ },
     { payload: { scope: 'chat:', authorIdentity: 'chat:520334623' }, pattern: /scope/ },
     { payload: { scope: 'chat:   ', authorIdentity: 'chat:520334623' }, pattern: /scope/ },
@@ -417,15 +463,20 @@ test('invalid blocklist input is rejected with a 400 naming the problem and stor
       pattern: /unknown/,
     },
   ];
-  for (const { payload, pattern } of cases) {
+  for (const { payload, pattern } of domainCases) {
     const response = await post(base, payload);
     assert.equal(response.status, 400, JSON.stringify(payload));
+    assert.deepEqual(Object.keys(response.body).sort(), [
+      'error',
+      'message',
+      'statusCode',
+    ]);
     assert.equal(response.body.statusCode, 400, JSON.stringify(payload));
     assert.equal(response.body.error, 'Bad Request', JSON.stringify(payload));
     assert.match(
       String(response.body.message),
       pattern,
-      `error names the problem for ${JSON.stringify(payload)}`,
+      `domain error names the problem for ${JSON.stringify(payload)}`,
     );
   }
 
@@ -439,6 +490,7 @@ test('invalid blocklist input is rejected with a 400 naming the problem and stor
     error: string;
     message: string;
   };
+  assert.deepEqual(Object.keys(badFilterBody).sort(), ['error', 'message', 'statusCode']);
   assert.equal(badFilterBody.statusCode, 400);
   assert.equal(badFilterBody.error, 'Bad Request');
   assert.match(String(badFilterBody.message), /scope/);
@@ -448,13 +500,11 @@ test('invalid blocklist input is rejected with a 400 naming the problem and stor
     { method: 'DELETE', headers: authHeaders() },
   );
   assert.equal(blankDeleteAuthor.status, 400);
-  const blankDeleteBody = (await blankDeleteAuthor.json()) as {
-    statusCode: number;
-    error: string;
-    message: string;
-  };
-  assert.equal(blankDeleteBody.statusCode, 400);
-  assert.equal(blankDeleteBody.error, 'Bad Request');
+  const blankDeleteBody = (await blankDeleteAuthor.json()) as any;
+  assert.ok(
+    isStandardValidationError(blankDeleteBody),
+    `blank delete author answers the standard validation envelope: ${JSON.stringify(blankDeleteBody)}`,
+  );
   assert.match(String(blankDeleteBody.message), /authorIdentity/);
 
   // Removed legacy routes do not act as compatibility aliases.
@@ -646,7 +696,7 @@ test('a block written through the API suppresses the very next poll without rest
   assert.equal(second.transport.requests.length, 0);
 });
 
-test('the running blocklist API keeps the first repeated query value, strict JSON string types, ignored extra fields and encoded composite keys', async (t) => {
+test('the running blocklist API rejects repeated query values, closed body fields and blank strings while keeping domain validation and encoded composite keys', async (t) => {
   const { service, base } = await runningBlocklistService(t).start();
   await post(base, { scope: 'chat:channel:-1001111', authorIdentity: 'chat:520334623' });
   await post(base, { scope: 'chat:channel:-1002222', authorIdentity: 'chat:520334623' });
@@ -654,9 +704,30 @@ test('the running blocklist API keeps the first repeated query value, strict JSO
   const repeatedFilter = new URLSearchParams();
   repeatedFilter.append('scope', 'chat:channel:-1001111');
   repeatedFilter.append('scope', 'chat:channel:-1002222');
-  const filtered = await fetch(`${base}/admin/api/blocklist-entries?${repeatedFilter.toString()}`, {
-    headers: authHeaders(),
-  });
+  for (const query of [
+    repeatedFilter.toString(),
+    'unexpected=1',
+    'scope=chat%3Achannel%3A-1001111&unexpected=1',
+    'scope=',
+    'scope=%20',
+    'scope=%20%09',
+  ]) {
+    const rejected = await fetch(`${base}/admin/api/blocklist-entries?${query}`, {
+      headers: authHeaders(),
+    });
+    assert.equal(rejected.status, 400, query);
+    assert.ok(
+      isStandardValidationError(await rejected.json()),
+      `${query} answers the standard validation envelope`,
+    );
+  }
+
+  const filtered = await fetch(
+    `${base}/admin/api/blocklist-entries?${new URLSearchParams({
+      scope: 'chat:channel:-1001111',
+    }).toString()}`,
+    { headers: authHeaders() },
+  );
   assert.equal(filtered.status, 200);
   assert.deepEqual(await filtered.json(), {
     items: [
@@ -732,26 +803,45 @@ test('the running blocklist API keeps the first repeated query value, strict JSO
     authorIdentity: 'chat:520334624',
     ignored: { nested: true },
   });
-  assert.equal(withExtra.status, 201);
-  assert.deepEqual(withExtra.body, {
-    scope: 'chat:channel:-1003333',
-    extensionId: 'chat',
-    channelKey: 'channel:-1003333',
-    authorIdentity: 'chat:520334624',
-    createdAt: '2026-01-01T00:00:00.000Z',
-  });
+  assert.equal(withExtra.status, 400);
+  assert.equal(withExtra.body.statusCode, 400);
+  assert.equal(withExtra.body.error, 'Bad Request');
+  assert.equal(withExtra.body.code, 'FST_ERR_VALIDATION');
+  assert.ok(Array.isArray(withExtra.body.validation) && withExtra.body.validation.length > 0);
+  assert.equal(
+    (await service.repository.listBlocklistEntries()).length,
+    2,
+    'the closed add body rejected the extra field without storing an entry',
+  );
 
-  // Blank strings pass JSON schema types and are rejected by Luigi's application validation.
+  // Blank strings are rejected by the schema's non-blank rule before the service.
   const blankAuthor = await rawAdd({
     scope: 'chat:channel:-1003333',
     authorIdentity: '   ',
   });
   assert.equal(blankAuthor.status, 400);
-  assert.deepEqual(blankAuthor.body, {
-    statusCode: 400,
-    error: 'Bad Request',
-    message: 'authorIdentity is required and must be a non-empty string',
+  assert.ok(
+    isStandardValidationError(blankAuthor.body),
+    `blank authorIdentity answers the standard validation envelope: ${JSON.stringify(blankAuthor.body)}`,
+  );
+  assert.match(String(blankAuthor.body.message), /authorIdentity/);
+  const blankScope = await rawAdd({
+    scope: ' \t\n ',
+    authorIdentity: 'chat:520334624',
   });
+  assert.equal(blankScope.status, 400);
+  assert.ok(
+    isStandardValidationError(blankScope.body),
+    `blank scope answers the standard validation envelope: ${JSON.stringify(blankScope.body)}`,
+  );
+  assert.match(String(blankScope.body.message), /scope/);
+  assert.equal(
+    (await service.repository.listBlocklistEntries()).length,
+    2,
+    'no blank-string payload stored an entry',
+  );
+
+  // Well-shaped strings reach the blocklist service, which keeps its domain 400 messages.
   const unknownExtension = await rawAdd({
     scope: 'unknown:channel:-1003333',
     authorIdentity: 'chat:520334624',
@@ -762,4 +852,19 @@ test('the running blocklist API keeps the first repeated query value, strict JSO
     error: 'Bad Request',
     message: 'no extension registered: unknown',
   });
+  const malformedScope = await rawAdd({
+    scope: 'chat',
+    authorIdentity: 'chat:520334624',
+  });
+  assert.equal(malformedScope.status, 400);
+  assert.deepEqual(malformedScope.body, {
+    statusCode: 400,
+    error: 'Bad Request',
+    message: 'scope must be "<extensionId>:<channelKey>", for example "chat:channel:-1001111"',
+  });
+  assert.equal(
+    (await service.repository.listBlocklistEntries()).length,
+    2,
+    'domain-rejected payloads stored no entry',
+  );
 });
