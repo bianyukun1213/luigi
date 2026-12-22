@@ -1648,10 +1648,9 @@ admin views and Tasks page show no refresh state.
 ### Operator tombstone
 
 `source_pages.tombstone_cause` records why a page is a tombstone: the closed
-values are `silo-deleted` and `operator`, a live page carries no cause, and
-schema version 18 adds the nullable column with a forward migration from
-version 17 that backfills every existing tombstone row as `silo-deleted`.
-The repository records and Admin API `sourcePage` resource expose
+values are `silo-deleted` and `operator`, and a live page carries no cause.
+The nullable column is part of the fresh version 19 baseline schema. The
+repository records and Admin API `sourcePage` resource expose
 `tombstoneCause` read-only; the public state vocabulary remains `live` and
 `tombstone`.
 
@@ -1994,7 +1993,7 @@ The operational events are:
   `mappingId`, `siloCopyUrl`, `ownSiteUrl`, and `claim`. `syndication mapping
   reading applied` records discovery's `ownSiteUrl`, `siloCopyUrls`, `claim`,
   and `state` for one own-site post. `initialized database schema` records
-  creation of the fresh version 18 schema at startup.
+  creation of the fresh version 19 schema at startup.
   Avatar work logs `avatar job enqueued`, `avatar download attempted` /
   `failed` / `recovered`, `avatar upload attempted` / `failed` / `recovered`,
   and `avatar permanently discarded`, with job, interaction, account, mode,
@@ -2049,26 +2048,26 @@ node --test src/demo/local-demo.test.ts src/service/deployment.test.ts src/servi
 
 ## Data lifetime
 
-Schema version 18 is the current schema version; version 16 remains the
-migration baseline. An empty data directory is initialized directly at the
-current single-user version 18 schema, including the `silo_posts` table, the
+Schema version 19 is the current schema version and the migration baseline. An
+empty data directory is initialized directly at the current single-user
+version 19 schema, including the `silo_posts` table, the
 `extension_registration_ledger` table that stores the per-bot language codes
 luigi registered, the `gone_at` interaction column, and the
 `source_pages.tombstone_cause` column with its live/tombstone consistency
-constraint. A populated version 16 database is upgraded in place inside a
-transaction by the explicit forward migration that adds `gone_at` (version 17)
-and then rebuilds `source_pages` for `tombstone_cause` (version 18), backfilling
-existing tombstone rows as `silo-deleted` and keeping live rows `NULL`;
-existing rows are preserved. A version 15 database, any database older than
-the version 16 baseline, and any database newer than the running build
-(version 18) are refused without modification.
+constraint.
 
-Recovering such a database means stopping the service, deleting the data
-directory, starting the service again, and connecting the silo accounts again.
-Keep `LUIGI_ENCRYPTION_KEY` available if a copy of the data directory is kept;
-the same key is required to read its stored account credentials.
+A database marked 16, 17 or 18, any older pre-19 database, and any database
+newer than the running build (version 19) is refused without modification.
+There is no upgrade path from pre-19 data: all pre-19 databases are recreated.
+Stop the service, delete the data directory, start the service again, and
+connect the silo accounts again. All pre-19 data is discarded, including data
+for deployments that have no Telegram account. Keep `LUIGI_ENCRYPTION_KEY`
+available if a copy of the data directory is kept; the same key is required to
+read its stored account credentials.
 
-From version 16 onward, every schema change must increment the version and ship
+From version 19 onward, every schema change must increment the version and ship
 an explicit forward migration script; startup applies pending migrations inside
-a transaction. See [ADR-0029](adr/0029-silo-post-vocabulary-and-schema-baseline.md)
-and [ADR-0026](adr/0026-schema-migrations-from-version-14.md).
+a transaction. See
+[ADR-0040](adr/0040-silo-account-identity-and-schema-baseline-19.md),
+[ADR-0029](adr/0029-silo-post-vocabulary-and-schema-baseline.md), and
+[ADR-0026](adr/0026-schema-migrations-from-version-14.md).

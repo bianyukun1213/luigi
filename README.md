@@ -403,10 +403,10 @@ recalculations: those skip the interaction without changing its snapshot,
 page or target set. Target retries and manual resends keep following the
 ordinary delivery rules, so receivers can still be re-notified while the page
 stays `410`. Automatic tombstones from silo deletion keep their previous
-observable behavior. Schema version 18 adds the nullable
-`source_pages.tombstone_cause` column; the forward migration from version 17
-backfills existing tombstone rows as `silo-deleted`, and live rows keep
-`NULL`. There is no tombstone CLI command; see
+observable behavior. Schema version 19 is the current baseline, and its fresh
+schema carries the nullable `source_pages.tombstone_cause` column: a tombstone
+records `silo-deleted` or `operator`, and a live page keeps `NULL`. There is
+no tombstone CLI command; see
 [operator tombstone](docs/deployment.md#operator-tombstone).
 The Blocklist tab and the shared admin API and CLI manage per-channel
 entries and extension-wide entries such as `telegram:*`, which refuses an
