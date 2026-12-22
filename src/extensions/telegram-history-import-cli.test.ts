@@ -36,7 +36,7 @@ import type { ConfiguredService } from '../service/service.ts';
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CONTRACT_DIR = join(HERE, '../../contracts/telegram-history-bundle/v1');
+const CONTRACT_DIR = join(HERE, '../../contracts/telegram-history-bundle/v2');
 const KEY_ENV = serviceEnvironment();
 const ADMIN_TOKEN = 'management-secret';
 const FIRST_BOT_TOKEN = '123456:SYNTHETIC-FIRST';

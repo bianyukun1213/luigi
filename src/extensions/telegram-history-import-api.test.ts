@@ -33,11 +33,11 @@ import { TELEGRAM_EXTENSION_ID, telegramExtension } from './telegram.ts';
 /**
  * Ticket 58: the Telegram history import resource on the RESTful Admin API.
  * Every assertion goes through the real Fastify app, the real AdminSurface and
- * the real Pipeline with the shared `telegram-history-bundle/v1` fixtures.
+ * the real Pipeline with the shared `telegram-history-bundle/v2` fixtures.
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CONTRACT_DIR = join(HERE, '../../contracts/telegram-history-bundle/v1');
+const CONTRACT_DIR = join(HERE, '../../contracts/telegram-history-bundle/v2');
 const TOKEN = 'management-secret';
 const AUTH = { authorization: `Bearer ${TOKEN}` };
 const BOT_TOKEN = '123456:SYNTHETIC-BOT-TOKEN';

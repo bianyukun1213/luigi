@@ -1,5 +1,5 @@
 /**
- * Regenerate or check the checked-in `telegram-history-bundle/v1` ZIPs.
+ * Regenerate or check the checked-in `telegram-history-bundle/v2` ZIPs.
  *
  *   node src/extensions/telegram-history-bundle/build-fixtures.ts
  *   node src/extensions/telegram-history-bundle/build-fixtures.ts --check
@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { renderCorpus } from './render-corpus.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CONTRACT_DIR = join(HERE, '../../../contracts/telegram-history-bundle/v1');
+const CONTRACT_DIR = join(HERE, '../../../contracts/telegram-history-bundle/v2');
 const checkOnly = process.argv.includes('--check');
 
 const rendered = renderCorpus(CONTRACT_DIR);

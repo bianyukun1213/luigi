@@ -1,5 +1,5 @@
 /**
- * Production ZIP reader for `telegram-history-bundle/v1`.
+ * Production ZIP reader for `telegram-history-bundle/v2`.
  *
  * The archive is untrusted input. Central-directory metadata is scanned first
  * so entry counts and every declared uncompressed budget are enforced before a

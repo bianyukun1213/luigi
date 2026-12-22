@@ -438,7 +438,7 @@ structured logging, rotation, and retention.
 ## Telegram history import
 
 luigi can import direct comments from before the bot was polling from a
-versioned `telegram-history-bundle/v1` ZIP produced by the separate
+versioned `telegram-history-bundle/v2` ZIP produced by the separate
 [telegram-history-exporter](tools/telegram-history-exporter/README.md).
 That README covers building and installing the exporter, its own Telegram
 application credentials, QR or phone login and two-factor authentication,

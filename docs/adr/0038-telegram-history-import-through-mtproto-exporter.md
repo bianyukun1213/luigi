@@ -16,13 +16,13 @@ A logged-in Telegram user account using MTProto can read the original channel po
 
 ### One import source and three responsibilities
 
-Telegram history import consumes one format: the versioned `telegram-history-bundle/v1` ZIP produced by a separate Telegram history exporter. The Telegram Desktop JSON import contract is removed. The supported path has three responsibilities:
+Telegram history import consumes one format: the versioned `telegram-history-bundle/v2` ZIP produced by a separate Telegram history exporter (ADR-0039). The Telegram Desktop JSON import contract is removed. The supported path has three responsibilities:
 
 1. **Telegram history exporter.** An operator-run Go CLI authenticates a Telegram exporter account, reads one selected channel and its linked discussion group, and writes a complete bundle. It emits Telegram facts and never luigi ids, targets or delivery state.
 2. **Telegram extension.** The extension validates and converts a bundle into the same `Fetched<TelegramItem>` values used by live polling. The existing classification and normalization rules decide what is a silo post, a direct comment or an ignored message.
 3. **Core import seam.** The generic offline import records missing interactions through the ordinary observation path. It applies blocklist admission, author records, source pages, targets and delivery, and leaves the polling cursor, last-polled time and loss windows unchanged.
 
-The exporter is a separate Go module and binary, `telegram-history-exporter`, under this repository, built directly on `gotd/td`. It is released and run independently from the Node runtime and the luigi Docker image. Its manifest schema and fixtures live under `contracts/telegram-history-bundle/v1`; its operator documentation is `tools/telegram-history-exporter/README.md`.
+The exporter is a separate Go module and binary, `telegram-history-exporter`, under this repository, built directly on `gotd/td`. It is released and run independently from the Node runtime and the luigi Docker image. Its manifest schema and fixtures live under `contracts/telegram-history-bundle/v2`; its operator documentation is `tools/telegram-history-exporter/README.md`.
 
 ### Exporter account, credentials and session
 
@@ -38,7 +38,7 @@ The default range covers the selected channel's currently visible history. Optio
 
 ### Bundle contract
 
-The bundle is one ZIP archive. Its root contains `manifest.json`; avatar images live under `avatars/<sha256>.<ext>`. Manifest timestamps are Unix seconds. A peer is its kind (`user`, `channel` or `chat`) plus its positive original MTProto id, together with its current title, optional username and other presentation facts. The extension owns conversion to Bot API dialog ids and to luigi author identities and silo item ids.
+The bundle is one ZIP archive. Its root contains `manifest.json`; avatar images live under `avatars/<sha256>.<ext>`. Manifest timestamps are Unix seconds. A peer is its typed raw MTProto id (`user:<raw id>`, `chat:<raw basic group id>`, `channel:megagroup:<raw id>` or `channel:broadcast:<raw id>`), together with its current title, optional username and other presentation facts. The extension owns conversion to Bot API dialog ids and to luigi author identities and silo item ids.
 
 The manifest carries:
 
@@ -55,7 +55,7 @@ Each distinct effective sender appearing in the selected threads has an avatar s
 
 ### Completeness, repeat runs and safety
 
-A bundle is a complete visible snapshot of its declared range. Success is written atomically only after every page of the selected channel and discussion threads has been read; a failure, flood wait, permission gap or interruption leaves no final bundle. Every run creates an independent snapshot. Incremental deltas, resumable partial bundles and export cursors are absent from version 1. A snapshot records only what Telegram made visible; missing items never imply deletion or tombstone behavior.
+A bundle is a complete visible snapshot of its declared range. Success is written atomically only after every page of the selected channel and discussion threads has been read; a failure, flood wait, permission gap or interruption leaves no final bundle. Every run creates an independent snapshot. Incremental deltas, resumable partial bundles and export cursors are absent from the bundle contract. A snapshot records only what Telegram made visible; missing items never imply deletion or tombstone behavior.
 
 The archive is untrusted input. Limits are 64 MiB compressed upload, 64 MiB uncompressed manifest, 64 MiB total avatar bytes, 1 MiB per avatar and at most 10,000 entries. Absolute paths, symbolic links, duplicate paths and unexpected entries are rejected. Exceeding an export budget fails the run and asks the operator to narrow the post range.
 

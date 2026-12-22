@@ -262,7 +262,7 @@ func readZipContents(t *testing.T, path string) (map[string][]byte, *bundle.Mani
 	if err := bundle.Validate(manifest); err != nil {
 		t.Fatalf("manifest invalid: %v", err)
 	}
-	if verified.ExportedAt != manifest.ExportedAt || verified.Channel.ID != manifest.Channel.ID {
+	if verified.ExportedAt != manifest.ExportedAt || verified.Channel.Peer != manifest.Channel.Peer {
 		t.Fatal("verified manifest differs from the archive manifest")
 	}
 	return entries, manifest
@@ -337,23 +337,23 @@ func TestExportContentAddressedAvatarsWithStaticAnimatedDedupAndFallback(t *test
 		t.Fatalf("authors = %d, want 8", len(manifest.Authors))
 	}
 	expectedStates := map[string]string{
-		"channel:2000000001":         bundle.AvatarStateAvailable,
-		"chat:supergroup:2000000002": bundle.AvatarStateAvailable,
-		"chat:basic:2000000003":      bundle.AvatarStateAvailable,
-		"user:510000001":             bundle.AvatarStateAvailable,
-		"user:510000002":             bundle.AvatarStateAvailable,
-		"user:510000003":             bundle.AvatarStateNone,
-		"user:510000004":             bundle.AvatarStateUnavailable,
-		"user:510000005":             bundle.AvatarStateAvailable,
+		"channel:broadcast:2000000001": bundle.AvatarStateAvailable,
+		"channel:megagroup:2000000002": bundle.AvatarStateAvailable,
+		"chat:2000000003":              bundle.AvatarStateAvailable,
+		"user:510000001":               bundle.AvatarStateAvailable,
+		"user:510000002":               bundle.AvatarStateAvailable,
+		"user:510000003":               bundle.AvatarStateNone,
+		"user:510000004":               bundle.AvatarStateUnavailable,
+		"user:510000005":               bundle.AvatarStateAvailable,
 	}
 	for ref, state := range expectedStates {
 		if got := manifest.Authors[ref].Avatar.State; got != state {
 			t.Fatalf("author %s avatar state = %q, want %q", ref, got, state)
 		}
 	}
-	assertAvailableAvatar(t, entries, manifest.Authors["channel:2000000001"], "image/jpeg", avatarFixtureChannelJPEG)
-	assertAvailableAvatar(t, entries, manifest.Authors["chat:supergroup:2000000002"], "image/png", avatarFixtureDiscussionPNG)
-	assertAvailableAvatar(t, entries, manifest.Authors["chat:basic:2000000003"], "image/webp", avatarFixtureBasicWebP)
+	assertAvailableAvatar(t, entries, manifest.Authors["channel:broadcast:2000000001"], "image/jpeg", avatarFixtureChannelJPEG)
+	assertAvailableAvatar(t, entries, manifest.Authors["channel:megagroup:2000000002"], "image/png", avatarFixtureDiscussionPNG)
+	assertAvailableAvatar(t, entries, manifest.Authors["chat:2000000003"], "image/webp", avatarFixtureBasicWebP)
 	assertAvailableAvatar(t, entries, manifest.Authors["user:510000001"], "image/png", avatarFixtureSharedPNG)
 	assertAvailableAvatar(t, entries, manifest.Authors["user:510000002"], "image/png", avatarFixtureSharedPNG)
 	assertAvailableAvatar(t, entries, manifest.Authors["user:510000005"], "image/gif", avatarFixtureBotGIF)
@@ -682,7 +682,7 @@ func TestFormatExportSummaryPrivateAndEmpty(t *testing.T) {
 		Format:      bundle.Format,
 		Version:     bundle.Version,
 		Exporter:    bundle.Exporter{Name: bundle.ExporterName, Version: bundle.ExporterVersion},
-		Channel:     bundle.Peer{Kind: "channel", ID: 42, Title: "Private Synthetic"},
+		Channel:     bundle.Peer{Peer: bundle.ChannelRef(42), Title: "Private Synthetic"},
 		Authors:     map[string]bundle.Author{},
 		Posts:       []bundle.Post{},
 		Threads:     []bundle.Thread{},

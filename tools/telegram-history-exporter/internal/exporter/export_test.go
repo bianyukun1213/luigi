@@ -252,7 +252,7 @@ func TestConvertEntitiesCoversEntityTypeNames(t *testing.T) {
 
 func TestThreadMessageReplyRootAndEditedRules(t *testing.T) {
 	root := setMessageFlags(&tg.Message{ID: 70, Date: 100, Message: "root", FromID: &tg.PeerChannel{ChannelID: 1}})
-	rootMessage, err := convertThreadMessage(root, 70, "channel:1")
+	rootMessage, err := convertThreadMessage(root, 70, "channel:broadcast:1")
 	if err != nil {
 		t.Fatalf("convert root: %v", err)
 	}

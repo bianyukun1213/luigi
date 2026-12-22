@@ -13,7 +13,7 @@ func UTF16Length(s string) int {
 	return len(utf16.Encode([]rune(s)))
 }
 
-// Validate checks the manifest against the telegram-history-bundle/v1
+// Validate checks the manifest against the telegram-history-bundle/v2
 // contract rules. It is the producer-side self-check; the archive verifier
 // additionally checks entry names, budgets and avatar bytes.
 func Validate(m *Manifest) error {
@@ -41,13 +41,7 @@ func Validate(m *Manifest) error {
 		add("$.exporter.version: expected non-empty trimmed text")
 	}
 
-	validatePeerFacts := func(path, kind string, id int64, title, username string) {
-		if kind != "user" && kind != "channel" && kind != "chat" {
-			add("%s.kind: unexpected peer kind %q", path, kind)
-		}
-		if !validPositiveID(id) {
-			add("%s.id: expected positive integer up to %d", path, MaxSafeInteger)
-		}
+	validatePeerFacts := func(path, title, username string) {
 		if title != "" && !isTrimmedText(title) {
 			add("%s.title: expected non-empty trimmed text when present", path)
 		}
@@ -56,23 +50,17 @@ func Validate(m *Manifest) error {
 		}
 	}
 
-	if m.ExporterAccount.Kind != "user" {
-		add("$.exporterAccount.kind: expected user")
+	if !ValidTypedID(m.ExporterAccount.Peer) || !strings.HasPrefix(m.ExporterAccount.Peer, "user:") {
+		add("$.exporterAccount.peer: expected a user:<raw id> typed peer id")
 	}
-	validatePeerFacts("$.exporterAccount", m.ExporterAccount.Kind, m.ExporterAccount.ID, m.ExporterAccount.Title, m.ExporterAccount.Username)
-	if m.Channel.Kind != "channel" {
-		add("$.channel.kind: expected channel")
+	validatePeerFacts("$.exporterAccount", m.ExporterAccount.Title, m.ExporterAccount.Username)
+	if !ValidTypedID(m.Channel.Peer) || !strings.HasPrefix(m.Channel.Peer, "channel:broadcast:") {
+		add("$.channel.peer: expected a channel:broadcast:<raw id> typed peer id")
 	}
-	validatePeerFacts("$.channel", m.Channel.Kind, m.Channel.ID, m.Channel.Title, m.Channel.Username)
+	validatePeerFacts("$.channel", m.Channel.Title, m.Channel.Username)
 	if m.Discussion != nil {
-		if m.Discussion.Kind != "chat" {
-			add("$.discussion.kind: expected chat")
-		}
-		if m.Discussion.ChatType != "supergroup" {
-			add("$.discussion.chatType: expected supergroup")
-		}
-		if !validPositiveID(m.Discussion.ID) {
-			add("$.discussion.id: expected positive integer")
+		if !ValidTypedID(m.Discussion.Peer) || !strings.HasPrefix(m.Discussion.Peer, "channel:megagroup:") {
+			add("$.discussion.peer: expected a channel:megagroup:<raw id> typed peer id")
 		}
 		if m.Discussion.Title != "" && !isTrimmedText(m.Discussion.Title) {
 			add("$.discussion.title: expected non-empty trimmed text when present")
@@ -164,10 +152,10 @@ func Validate(m *Manifest) error {
 		switch {
 		case strings.HasPrefix(key, "user:"):
 			kind = "user"
-		case strings.HasPrefix(key, "channel:"):
-			kind = "channel"
 		case strings.HasPrefix(key, "chat:"):
 			kind = "chat"
+		case strings.HasPrefix(key, "channel:"):
+			kind = "channel"
 		}
 		if !ValidTypedID(key) {
 			add("%s: invalid typed id key", path)
@@ -262,8 +250,8 @@ func Validate(m *Manifest) error {
 			if root.ReplyToMessageID != nil {
 				add("%s: the automatic-forward root replies to nothing", path)
 			}
-			if root.SenderRef != ChannelRef(m.Channel.ID) {
-				add("%s: the automatic-forward root must be sent by %s", path, ChannelRef(m.Channel.ID))
+			if root.SenderRef != m.Channel.Peer {
+				add("%s: the automatic-forward root must be sent by %s", path, m.Channel.Peer)
 			}
 		}
 		for _, message := range thread.Messages {

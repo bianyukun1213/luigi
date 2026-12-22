@@ -126,13 +126,15 @@ func exportSelectedChannel(
 		if linked == nil {
 			return nil, errors.New("Telegram did not return metadata for the linked discussion group")
 		}
-		if !linked.Megagroup {
+		linkedRef, err := classifyChannelPeer(linked)
+		if err != nil {
+			return nil, fmt.Errorf("linked discussion group: %w", err)
+		}
+		if linkedRef != bundle.SupergroupRef(linked.ID) {
 			return nil, errors.New("the linked discussion chat is not a supergroup")
 		}
 		discussion = &bundle.Discussion{
-			Kind:     "chat",
-			ID:       linked.ID,
-			ChatType: "supergroup",
+			Peer: bundle.SupergroupRef(linked.ID),
 		}
 		if title := strings.TrimSpace(linked.Title); title != "" {
 			discussion.Title = title
@@ -151,7 +153,10 @@ func exportSelectedChannel(
 
 	manifest := bundle.NewManifest()
 	manifest.ExporterAccount = peerFromUser(active.User)
-	manifest.Channel = peerFromChannel(channel)
+	manifest.Channel, err = peerFromChannel(channel)
+	if err != nil {
+		return nil, err
+	}
 	manifest.Discussion = discussion
 	manifest.Range.Requested = opts.requestedRange()
 
@@ -924,10 +929,11 @@ func senderRef(message *tg.Message, meta *metadata, selectedChannelID int64) (st
 		if channel == nil {
 			return "", fmt.Errorf("Telegram returned no metadata for the channel sender of message %d", message.ID)
 		}
-		if channel.Megagroup {
-			return bundle.SupergroupRef(peer.ChannelID), nil
+		ref, err := classifyChannelPeer(channel)
+		if err != nil {
+			return "", fmt.Errorf("sender of message %d: %w", message.ID, err)
 		}
-		return bundle.ChannelRef(peer.ChannelID), nil
+		return ref, nil
 	case *tg.PeerChat:
 		if peer == nil || peer.ChatID <= 0 {
 			return "", fmt.Errorf("message %d has an invalid chat sender", message.ID)
@@ -1018,7 +1024,7 @@ func parseRefID(ref, prefix string) (int64, bool) {
 }
 
 func peerFromUser(user *tg.User) bundle.Peer {
-	peer := bundle.Peer{Kind: "user", ID: user.ID}
+	peer := bundle.Peer{Peer: bundle.UserRef(user.ID)}
 	if title := userDisplayName(user); title != "" {
 		peer.Title = title
 	}
@@ -1028,15 +1034,38 @@ func peerFromUser(user *tg.User) bundle.Peer {
 	return peer
 }
 
-func peerFromChannel(channel *tg.Channel) bundle.Peer {
-	peer := bundle.Peer{Kind: "channel", ID: channel.ID}
+func classifyChannelPeer(channel *tg.Channel) (string, error) {
+	if channel == nil {
+		return "", errors.New("missing channel metadata")
+	}
+	if channel.Megagroup && channel.Broadcast {
+		return "", fmt.Errorf("channel %d has an ambiguous megagroup/broadcast classification", channel.ID)
+	}
+	if channel.Megagroup {
+		return bundle.SupergroupRef(channel.ID), nil
+	}
+	if channel.Broadcast {
+		return bundle.ChannelRef(channel.ID), nil
+	}
+	return "", fmt.Errorf("channel %d has no megagroup/broadcast classification", channel.ID)
+}
+
+func peerFromChannel(channel *tg.Channel) (bundle.Peer, error) {
+	ref, err := classifyChannelPeer(channel)
+	if err != nil {
+		return bundle.Peer{}, err
+	}
+	if ref != bundle.ChannelRef(channel.ID) {
+		return bundle.Peer{}, fmt.Errorf("channel %d is not a broadcast channel", channel.ID)
+	}
+	peer := bundle.Peer{Peer: ref}
 	if title := strings.TrimSpace(channel.Title); title != "" {
 		peer.Title = title
 	}
 	if name := cleanUsername(channel.Username); name != "" {
 		peer.Username = name
 	}
-	return peer
+	return peer, nil
 }
 
 func userDisplayName(user *tg.User) string {

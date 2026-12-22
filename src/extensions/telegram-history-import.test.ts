@@ -45,13 +45,13 @@ import type { ParsedTelegramHistoryBundle } from './telegram-history.ts';
 import type { BundleManifest, ContractCorpus } from './telegram-history-bundle/types.ts';
 
 /**
- * Issue #56: end-to-end pipeline imports of shared `telegram-history-bundle/v1`
+ * Issue #56: end-to-end pipeline imports of shared `telegram-history-bundle/v2`
  * fixtures through the real Pipeline, real Telegram extension rules, and
  * ordinary repositories, source pages, targets and delivery.
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CONTRACT_DIR = join(HERE, '../../contracts/telegram-history-bundle/v1');
+const CONTRACT_DIR = join(HERE, '../../contracts/telegram-history-bundle/v2');
 const OWN_SITE = 'example.test';
 const BOT_TOKEN = '123456:SYNTHETIC-BOT-TOKEN';
 

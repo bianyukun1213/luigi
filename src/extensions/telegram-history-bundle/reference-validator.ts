@@ -1,5 +1,5 @@
 /**
- * Self-contained reference validator for the `telegram-history-bundle/v1`
+ * Self-contained reference validator for the `telegram-history-bundle/v2`
  * corpus. It is a readable executable statement of the language-neutral
  * contract in README.md, used to accept every valid fixture and to reject
  * every invalid one with a stable, language-neutral violation code.
@@ -21,7 +21,7 @@ import {
 import type {
   AvailableAvatar,
   BundleManifest,
-  ChatType,
+  ChannelType,
   ManifestEntity,
   ManifestPost,
   PeerKind,
@@ -35,7 +35,10 @@ export interface ContractIssue {
 }
 
 const AVATAR_FILE_PATTERN = /^avatars\/[0-9a-f]{64}\.(jpg|png|webp|gif)$/;
-const TYPED_ID_PATTERN = /^(?:(user|channel):([1-9][0-9]*)|chat:(basic|supergroup):([1-9][0-9]*))$/;
+const TYPED_ID_PATTERN = /^(?:(user|chat):([1-9][0-9]*)|channel:(megagroup|broadcast):([1-9][0-9]*))$/;
+const USER_PEER_PATTERN = /^user:[1-9][0-9]*$/;
+const BROADCAST_PEER_PATTERN = /^channel:broadcast:[1-9][0-9]*$/;
+const MEGAGROUP_PEER_PATTERN = /^channel:megagroup:[1-9][0-9]*$/;
 const USERNAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const ENTITY_TYPE_PATTERN = /^[a-z][a-z0-9_]*$/;
 const MAX_SAFE_INTEGER = 9007199254740991;
@@ -80,7 +83,12 @@ function isUsername(value: unknown): value is string {
 }
 
 function isTypedId(value: unknown): value is string {
-  return typeof value === 'string' && TYPED_ID_PATTERN.test(value);
+  if (typeof value !== 'string') return false;
+  const match = TYPED_ID_PATTERN.exec(value);
+  if (match === null) return false;
+  const rawId = match[1] !== undefined ? match[2] : match[4];
+  const id = Number(rawId);
+  return Number.isSafeInteger(id) && id >= 1 && id <= MAX_SAFE_INTEGER;
 }
 
 function closed(
@@ -302,9 +310,10 @@ function validateManifestShape(raw: Record<string, unknown>): string[] {
   if (!isPlainObject(exporterAccount)) {
     errors.push('$.exporterAccount: expected an object');
   } else {
-    closed(exporterAccount, ['kind', 'id', 'title', 'username'], '$.exporterAccount', errors);
-    if (exporterAccount['kind'] !== 'user') errors.push('$.exporterAccount.kind: expected user');
-    if (!isPositiveId(exporterAccount['id'])) errors.push('$.exporterAccount.id: expected a positive integer');
+    closed(exporterAccount, ['peer', 'title', 'username'], '$.exporterAccount', errors);
+    if (typeof exporterAccount['peer'] !== 'string' || !USER_PEER_PATTERN.test(exporterAccount['peer'])) {
+      errors.push('$.exporterAccount.peer: expected a user:<raw id> typed peer id');
+    }
     validateOptionalPeerFacts(exporterAccount, '$.exporterAccount', errors);
   }
 
@@ -312,9 +321,10 @@ function validateManifestShape(raw: Record<string, unknown>): string[] {
   if (!isPlainObject(channel)) {
     errors.push('$.channel: expected an object');
   } else {
-    closed(channel, ['kind', 'id', 'title', 'username'], '$.channel', errors);
-    if (channel['kind'] !== 'channel') errors.push('$.channel.kind: expected channel');
-    if (!isPositiveId(channel['id'])) errors.push('$.channel.id: expected a positive integer');
+    closed(channel, ['peer', 'title', 'username'], '$.channel', errors);
+    if (typeof channel['peer'] !== 'string' || !BROADCAST_PEER_PATTERN.test(channel['peer'])) {
+      errors.push('$.channel.peer: expected a channel:broadcast:<raw id> typed peer id');
+    }
     validateOptionalPeerFacts(channel, '$.channel', errors);
   }
 
@@ -323,12 +333,10 @@ function validateManifestShape(raw: Record<string, unknown>): string[] {
     if (!isPlainObject(discussion)) {
       errors.push('$.discussion: expected an object or null');
     } else {
-      closed(discussion, ['kind', 'id', 'chatType', 'title', 'username'], '$.discussion', errors);
-      if (discussion['kind'] !== 'chat') errors.push('$.discussion.kind: expected chat');
-      if (discussion['chatType'] !== 'supergroup') {
-        errors.push('$.discussion.chatType: a linked discussion group is a supergroup');
+      closed(discussion, ['peer', 'title', 'username'], '$.discussion', errors);
+      if (typeof discussion['peer'] !== 'string' || !MEGAGROUP_PEER_PATTERN.test(discussion['peer'])) {
+        errors.push('$.discussion.peer: expected a channel:megagroup:<raw id> typed peer id');
       }
-      if (!isPositiveId(discussion['id'])) errors.push('$.discussion.id: expected a positive integer');
       validateOptionalPeerFacts(discussion, '$.discussion', errors);
     }
   }
@@ -441,15 +449,15 @@ function unsafeEntryName(name: string): boolean {
 
 function parseTypedId(
   typedId: string,
-): { readonly kind: PeerKind; readonly chatType?: ChatType; readonly id: number } {
+): { readonly kind: PeerKind; readonly channelType?: ChannelType; readonly id: number } {
   const match = TYPED_ID_PATTERN.exec(typedId);
   if (match === null) throw new Error(`not a typed id: ${typedId}`);
   if (match[1] !== undefined) {
-    return { kind: match[1] as 'user' | 'channel', id: Number(match[2]) };
+    return { kind: match[1] as 'user' | 'chat', id: Number(match[2]) };
   }
   return {
-    kind: 'chat',
-    chatType: match[3] as ChatType,
+    kind: 'channel',
+    channelType: match[3] as ChannelType,
     id: Number(match[4]),
   };
 }
@@ -595,7 +603,7 @@ function validateArchiveAndSemantics(
   const authors = bundle.authors;
   const referencedSenders = new Set<string>();
   const allDiscussionIds = new Set<number>();
-  const channelRef = `channel:${bundle.channel.id}`;
+  const channelRef = bundle.channel.peer;
   for (const [threadIndex, thread] of bundle.threads.entries()) {
     const threadPath = `$.threads[${threadIndex}]`;
     const messageById = new Map<number, ThreadMessage>();
@@ -772,7 +780,7 @@ function validateArchiveAndSemantics(
 }
 
 /**
- * Validate already-decoded ZIP entries against the complete v1 contract.
+ * Validate already-decoded ZIP entries against the complete v2 contract.
  * An empty issue list means the bundle is accepted. Budget and unsafe-entry
  * enforcement belongs to the caller's bounded archive reader.
  */
@@ -851,14 +859,14 @@ export function validateBundleEntries(entries: readonly ZipEntry[]): ContractIss
       ),
     );
   }
-  if (parsed['version'] !== 1) {
+  if (parsed['version'] !== 2) {
     issues.push(
       issue(
         typeof parsed['version'] === 'number' && Number.isInteger(parsed['version'])
           ? 'unsupported-version'
           : 'manifest-schema-invalid',
         '$.version',
-        'v1 readers accept only integer version 1',
+        'v2 readers accept only integer version 2',
       ),
     );
   }
@@ -874,7 +882,7 @@ export function validateBundleEntries(entries: readonly ZipEntry[]): ContractIss
 }
 
 /**
- * Validate one candidate bundle ZIP against the complete v1 contract.
+ * Validate one candidate bundle ZIP against the complete v2 contract.
  * An empty issue list means the bundle is accepted.
  */
 export function validateBundle(bytes: Uint8Array): ContractIssue[] {

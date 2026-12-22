@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const contractDir = "../../../../contracts/telegram-history-bundle/v1"
+const contractDir = "../../../../contracts/telegram-history-bundle/v2"
 
 type corpusIndex struct {
 	Valid []struct {
@@ -105,7 +105,7 @@ func fixtureManifest(t *testing.T, name string) *Manifest {
 
 func TestFixtureFactsEmojiTypedIDsAndNamespaces(t *testing.T) {
 	manifest := fixtureManifest(t, "complete-public-channel")
-	if manifest.Discussion == nil || manifest.Discussion.ID != 2000000002 || manifest.Discussion.ChatType != "supergroup" {
+	if manifest.Discussion == nil || manifest.Discussion.Peer != "channel:megagroup:2000000002" {
 		t.Fatalf("unexpected discussion: %+v", manifest.Discussion)
 	}
 	if got := manifest.Threads[0].PostID; got != 401 {
@@ -119,9 +119,9 @@ func TestFixtureFactsEmojiTypedIDsAndNamespaces(t *testing.T) {
 	}
 	for _, ref := range []string{
 		"user:510000001",
-		"channel:2000000001",
-		"chat:supergroup:2000000002",
-		"chat:basic:2000000003",
+		"channel:broadcast:2000000001",
+		"channel:megagroup:2000000002",
+		"chat:2000000003",
 	} {
 		author, ok := manifest.Authors[ref]
 		if !ok {
@@ -212,21 +212,30 @@ func TestValidationRulesForTypedIDsAuthorsAndRanges(t *testing.T) {
 		name   string
 		mutate func(*Manifest)
 	}{
-		{"bare chat typed id", func(m *Manifest) {
-			m.Authors["chat:2000000002"] = m.Authors["chat:supergroup:2000000002"]
-			delete(m.Authors, "chat:supergroup:2000000002")
+		{"bare channel typed id", func(m *Manifest) {
+			m.Authors["channel:2000000002"] = m.Authors["channel:megagroup:2000000002"]
+			delete(m.Authors, "channel:megagroup:2000000002")
 			thread := &m.Threads[0]
 			for i := range thread.Messages {
-				if thread.Messages[i].SenderRef == "chat:supergroup:2000000002" {
-					thread.Messages[i].SenderRef = "chat:2000000002"
+				if thread.Messages[i].SenderRef == "channel:megagroup:2000000002" {
+					thread.Messages[i].SenderRef = "channel:2000000002"
 				}
 			}
 		}},
+		{"exporter account is not a user", func(m *Manifest) {
+			m.ExporterAccount.Peer = "channel:broadcast:590000001"
+		}},
+		{"channel is not broadcast", func(m *Manifest) {
+			m.Channel.Peer = "channel:megagroup:2000000001"
+		}},
+		{"discussion is not megagroup", func(m *Manifest) {
+			m.Discussion.Peer = "channel:broadcast:2000000002"
+		}},
 		{"isBot on channel author", func(m *Manifest) {
 			v := false
-			author := m.Authors["channel:2000000001"]
+			author := m.Authors["channel:broadcast:2000000001"]
 			author.IsBot = &v
-			m.Authors["channel:2000000001"] = author
+			m.Authors["channel:broadcast:2000000001"] = author
 		}},
 		{"blank author title", func(m *Manifest) {
 			author := m.Authors["user:510000003"]
@@ -280,7 +289,7 @@ func TestValidationRulesForTypedIDsAuthorsAndRanges(t *testing.T) {
 			m.Range.Requested.Since = Int64Ptr(2)
 			m.Range.Requested.Until = Int64Ptr(1)
 		}},
-		{"unsupported version", func(m *Manifest) { m.Version = 2 }},
+		{"unsupported version", func(m *Manifest) { m.Version = 1 }},
 		{"both text and caption", func(m *Manifest) { m.Posts[1].Text = "duplicate" }},
 		{"captionEntities without caption", func(m *Manifest) {
 			post := &m.Posts[0]

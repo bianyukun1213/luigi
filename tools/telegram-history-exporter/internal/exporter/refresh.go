@@ -30,14 +30,14 @@ func parseSenderRef(ref string) (senderKind, int64, bool) {
 	case strings.HasPrefix(ref, "user:"):
 		id, ok := parseRefID(ref, "user:")
 		return senderUser, id, ok
-	case strings.HasPrefix(ref, "channel:"):
-		id, ok := parseRefID(ref, "channel:")
-		return senderChannel, id, ok
-	case strings.HasPrefix(ref, "chat:supergroup:"):
-		id, ok := parseRefID(ref, "chat:supergroup:")
+	case strings.HasPrefix(ref, "channel:megagroup:"):
+		id, ok := parseRefID(ref, "channel:megagroup:")
 		return senderSupergroup, id, ok
-	case strings.HasPrefix(ref, "chat:basic:"):
-		id, ok := parseRefID(ref, "chat:basic:")
+	case strings.HasPrefix(ref, "channel:broadcast:"):
+		id, ok := parseRefID(ref, "channel:broadcast:")
+		return senderChannel, id, ok
+	case strings.HasPrefix(ref, "chat:"):
+		id, ok := parseRefID(ref, "chat:")
 		return senderBasicGroup, id, ok
 	default:
 		return senderUnknown, 0, false

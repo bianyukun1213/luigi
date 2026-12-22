@@ -544,7 +544,7 @@ func TestLimitsEffectiveClampsToContractMaximaAndKeepsTightenedBudgets(t *testin
 	}
 
 	// A caller-provided oversized per-avatar budget must not let a payload
-	// above the v1 contract ceiling reach the output.
+	// above the v2 contract ceiling reach the output.
 	overBytes := syntheticAvatarBytes("image/png", int(MaxAvatarBytes)+1)
 	digest := sha256.Sum256(overBytes)
 	overHash := hex.EncodeToString(digest[:])

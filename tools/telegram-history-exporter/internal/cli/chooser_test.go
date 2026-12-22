@@ -246,11 +246,11 @@ func TestExportChooserSelectsPrivateBroadcastChannelByNumber(t *testing.T) {
 	}
 	assertOnlyFiles(t, outDir, "private.zip")
 	raw, manifest := readZipManifest(t, outPath)
-	wantChannel := bundle.Peer{Kind: "channel", ID: privateChannelID, Title: privateChannelTitle}
+	wantChannel := bundle.Peer{Peer: bundle.ChannelRef(privateChannelID), Title: privateChannelTitle}
 	if manifest.Channel != wantChannel {
 		t.Fatalf("manifest channel = %+v, want %+v", manifest.Channel, wantChannel)
 	}
-	wantDiscussion := &bundle.Discussion{Kind: "chat", ID: privateDiscussionID, ChatType: "supergroup", Title: privateDiscussionTitle}
+	wantDiscussion := &bundle.Discussion{Peer: bundle.SupergroupRef(privateDiscussionID), Title: privateDiscussionTitle}
 	if manifest.Discussion == nil || *manifest.Discussion != *wantDiscussion {
 		t.Fatalf("manifest discussion = %+v, want %+v", manifest.Discussion, wantDiscussion)
 	}
@@ -260,7 +260,7 @@ func TestExportChooserSelectsPrivateBroadcastChannelByNumber(t *testing.T) {
 	if len(manifest.Threads) != 1 || manifest.Threads[0].PostID != 501 || manifest.Threads[0].RootMessageID != 170 || len(manifest.Threads[0].Messages) != 2 {
 		t.Fatalf("private threads = %+v, want one 2-message thread rooted at 170", manifest.Threads)
 	}
-	if got := manifest.Threads[0].Messages[0].SenderRef; got != "channel:"+strconv.FormatInt(privateChannelID, 10) {
+	if got := manifest.Threads[0].Messages[0].SenderRef; got != bundle.ChannelRef(privateChannelID) {
 		t.Fatalf("private root sender = %q", got)
 	}
 	assertChooserPrivacy(t, result, raw)
@@ -289,7 +289,7 @@ func TestExportChooserSelectedChannelFollowsAvatarAndSummaryPipeline(t *testing.
 		t.Fatalf("chooser avatar summary mismatch:\n--- got ---\n%s--- want ---\n%s", result.stdout, wantSummary)
 	}
 	entries, manifest := readZipContents(t, outPath)
-	if manifest.Channel.ID != testChannelID || len(manifest.Posts) != 2 {
+	if manifest.Channel.Peer != bundle.ChannelRef(testChannelID) || len(manifest.Posts) != 2 {
 		t.Fatalf("chooser avatar export selected unexpected channel: %+v posts=%d", manifest.Channel, len(manifest.Posts))
 	}
 	if len(entries) != 6 {
@@ -342,7 +342,7 @@ func TestExportChooserSearchFiltersThenSelectsMatchingNumber(t *testing.T) {
 		t.Fatalf("filtered list does not show the private match at number 2:\n%s", result.stdout)
 	}
 	raw, manifest := readZipManifest(t, outPath)
-	if manifest.Channel.ID != privateChannelID || manifest.Channel.Title != privateChannelTitle || manifest.Channel.Username != "" {
+	if manifest.Channel.Peer != bundle.ChannelRef(privateChannelID) || manifest.Channel.Title != privateChannelTitle || manifest.Channel.Username != "" {
 		t.Fatalf("filtered selection exported channel %+v, want private channel %d", manifest.Channel, privateChannelID)
 	}
 	if len(manifest.Posts) != 1 || manifest.Posts[0].ID != 501 {
@@ -377,7 +377,7 @@ func TestExportChooserInvalidInputRepromptsAndCanStillSelect(t *testing.T) {
 		t.Fatal("chooser did not continue to export after invalid input")
 	}
 	raw, manifest := readZipManifest(t, outPath)
-	if manifest.Channel.ID != testChannelID {
+	if manifest.Channel.Peer != bundle.ChannelRef(testChannelID) {
 		t.Fatalf("selection after invalid input exported channel %+v, want public channel", manifest.Channel)
 	}
 	assertChooserPrivacy(t, result, raw)
@@ -473,7 +473,7 @@ func TestExportChooserPaginatesAcrossFoldersAndSelectsArchivedChannel(t *testing
 		}
 	}
 	raw, manifest := readZipManifest(t, outPath)
-	if manifest.Channel.ID != archivedBroadcastID || manifest.Channel.Title != archivedBroadcastTitle || manifest.Channel.Username != "" {
+	if manifest.Channel.Peer != bundle.ChannelRef(archivedBroadcastID) || manifest.Channel.Title != archivedBroadcastTitle || manifest.Channel.Username != "" {
 		t.Fatalf("archived selection exported channel %+v, want private archived channel %d", manifest.Channel, archivedBroadcastID)
 	}
 	if len(manifest.Posts) != 1 || manifest.Posts[0].ID != 601 || len(manifest.Threads) != 1 || manifest.Threads[0].RootMessageID != 270 {
@@ -583,7 +583,7 @@ func TestExportChooserHandlesCompleteMessagesDialogsResponse(t *testing.T) {
 		t.Fatalf("messages.getDialogs calls = %d, want one for each complete-list folder request", srv.Count("messages.getDialogs"))
 	}
 	raw, manifest := readZipManifest(t, outPath)
-	if manifest.Channel.ID != testChannelID || len(manifest.Posts) != 2 {
+	if manifest.Channel.Peer != bundle.ChannelRef(testChannelID) || len(manifest.Posts) != 2 {
 		t.Fatalf("complete dialog response selected unexpected channel: %+v posts=%d", manifest.Channel, len(manifest.Posts))
 	}
 	assertChooserPrivacy(t, result, raw)
@@ -630,7 +630,7 @@ func TestExportChooserContinuesPastPageWithOnlyNonBroadcastDialogs(t *testing.T)
 		t.Fatalf("messages.getDialogs calls = %d, want three main-folder pages plus the empty archived request", srv.Count("messages.getDialogs"))
 	}
 	raw, manifest := readZipManifest(t, outPath)
-	if manifest.Channel.ID != testChannelID || len(manifest.Posts) != 2 {
+	if manifest.Channel.Peer != bundle.ChannelRef(testChannelID) || len(manifest.Posts) != 2 {
 		t.Fatalf("user-only page stopped enumeration early: channel=%+v posts=%d", manifest.Channel, len(manifest.Posts))
 	}
 	assertChooserPrivacy(t, result, raw)
@@ -659,7 +659,7 @@ func TestExportChooserGetDialogsFloodWaitHonoredThenSucceeds(t *testing.T) {
 			t.Fatalf("messages.getDialogs attempts = %d, want the failed attempt plus main/archive pages and their empty confirmation pages", srv.Count("messages.getDialogs"))
 		}
 		raw, manifest := readZipManifest(t, outPath)
-		if manifest.Channel.ID != testChannelID || len(manifest.Posts) != 2 {
+		if manifest.Channel.Peer != bundle.ChannelRef(testChannelID) || len(manifest.Posts) != 2 {
 			t.Fatalf("FloodWait retry lost export data: channel=%+v posts=%d", manifest.Channel, len(manifest.Posts))
 		}
 		assertChooserPrivacy(t, result, raw)

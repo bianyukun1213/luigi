@@ -42,7 +42,7 @@ import { TELEGRAM_EXTENSION_ID, telegramExtension } from './telegram.ts';
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CONTRACT_DIR = join(HERE, '../../contracts/telegram-history-bundle/v1');
+const CONTRACT_DIR = join(HERE, '../../contracts/telegram-history-bundle/v2');
 const TOKEN = 'management-secret';
 const BOT_TOKEN = '123456:SYNTHETIC-BOT-TOKEN';
 const OWN_SITE = 'example.test';
