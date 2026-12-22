@@ -26,7 +26,19 @@ async function waitFor(
 
 const OWN = 'https://own.example';
 const FRIEND = 'https://friend.example';
-const INVALID_SCOPE_MESSAGE = 'scope must be "default" or "all"';
+
+function isStandardValidationError(body: unknown): boolean {
+  if (typeof body !== 'object' || body === null) return false;
+  const record = body as Record<string, unknown>;
+  return (
+    record['statusCode'] === 400 &&
+    record['error'] === 'Bad Request' &&
+    record['code'] === 'FST_ERR_VALIDATION' &&
+    typeof record['message'] === 'string' &&
+    Array.isArray(record['validation']) &&
+    record['validation'].length > 0
+  );
+}
 
 interface JsonResource {
   readonly [key: string]: unknown;
@@ -321,16 +333,18 @@ test('the API scope validates exactly default and all while the pages stay state
     'scope%5B%5D=all',
     'scope%5B0%5D=all',
     'scope%5Bscope%5D=all',
+    'unexpected=1',
+    'scope=all&unexpected=1',
   ]) {
     const response = await fetch(`${started.base}/admin/api/interactions?${query}`, {
       headers: { cookie: started.cookie },
     });
     assert.equal(response.status, 400, query);
-    assert.deepEqual(await response.json(), {
-      statusCode: 400,
-      error: 'Bad Request',
-      message: INVALID_SCOPE_MESSAGE,
-    });
+    const body = await response.json();
+    assert.ok(
+      isStandardValidationError(body),
+      `${query} answers the standard validation envelope: ${JSON.stringify(body)}`,
+    );
   }
 
   async function view(path: string): Promise<{ html: string; response: Response }> {

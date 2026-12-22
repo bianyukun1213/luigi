@@ -94,14 +94,19 @@ test('the OpenAPI document declares the admin-root-relative Tasks contract, shar
     '/api/authors/{authorId}/refreshes',
     '/api/blocklist-entries',
     '/api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}',
+    '/api/examined-interactions',
     '/api/extensions',
     '/api/extensions/{extensionId}',
+    '/api/interactions',
+    '/api/interactions/{interactionId}',
     '/api/own-sites',
     '/api/silo-accounts',
     '/api/silo-accounts/{accountId}',
     '/api/silo-accounts/{accountId}/credential',
+    '/api/source-pages/{pageId}',
     '/api/syndication-mappings',
     '/api/syndication-mappings/imports',
+    '/api/targets/{targetId}/resends',
     '/api/tasks',
     '/api/tasks/{taskId}',
     '/api/tasks/{taskId}/runs',
@@ -1176,6 +1181,367 @@ test('the OpenAPI document declares the Syndication mapping schema, statuses and
   }
 });
 
+test('the OpenAPI document declares the Interactions, examined, target and source-page schemas, statuses and validation', async () => {
+  const { document, referenceMarkdown } = await generateAdminOpenApiArtifacts();
+  const paths = document.paths ?? {};
+  const schemas = document.components?.schemas ?? {};
+  const nullable = (schema: OpenApiSchema | undefined): boolean => {
+    if (schema === undefined) return false;
+    return (
+      schema.nullable === true ||
+      (schema.anyOf ?? []).some(
+        (member) => member.nullable === true || member.type === 'null',
+      )
+    );
+  };
+  const assertAllRequired = (schema: OpenApiSchema, fields: string[]): void => {
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual(Object.keys(schema.properties ?? {}).sort(), fields);
+    assert.deepEqual([...(schema.required ?? [])].sort(), fields);
+  };
+  const enumText = (schema: OpenApiSchema): string =>
+    JSON.stringify(schema.anyOf ?? schema.oneOf ?? schema.enum ?? schema);
+
+  const account = schemaAt(schemas['InteractionAccount']);
+  const accountFields = ['accountId', 'displayName', 'extensionId', 'extensionName'];
+  assertAllRequired(account, accountFields);
+  for (const field of accountFields) {
+    assert.equal(
+      nullable(schemaAt(account.properties?.[field])),
+      true,
+      `InteractionAccount.${field} is declared nullable`,
+    );
+  }
+
+  const targetSummary = schemaAt(schemas['TargetSummary']);
+  assertAllRequired(targetSummary, ['id', 'lastReason', 'state']);
+  assert.equal(nullable(schemaAt(targetSummary.properties?.['lastReason'])), true);
+  const targetSummaryState = enumText(schemaAt(targetSummary.properties?.['state']));
+  for (const state of ['unsent', 'sent', 'skipped', 'failed', 'error']) {
+    assert.ok(targetSummaryState.includes(`"${state}"`), `target summary state ${state}`);
+  }
+
+  const sourcePage = schemaAt(schemas['SourcePage']);
+  const sourcePageFields = [
+    'createdAt',
+    'id',
+    'interactionId',
+    'localPath',
+    'opaqueId',
+    'publicUrl',
+    'state',
+    'tombstoneCause',
+    'updatedAt',
+  ];
+  assertAllRequired(sourcePage, sourcePageFields);
+  for (const field of ['publicUrl', 'tombstoneCause']) {
+    assert.equal(
+      nullable(schemaAt(sourcePage.properties?.[field])),
+      true,
+      `SourcePage.${field} is declared nullable`,
+    );
+  }
+  for (const field of ['state', 'tombstoneCause']) {
+    const text = enumText(schemaAt(sourcePage.properties?.[field]));
+    if (field === 'state') {
+      assert.ok(text.includes('"live"') && text.includes('"tombstone"'));
+    } else {
+      assert.ok(text.includes('"silo-deleted"') && text.includes('"operator"'));
+    }
+  }
+
+  const target = schemaAt(schemas['Target']);
+  const targetFields = [
+    'attempts',
+    'createdAt',
+    'endpoint',
+    'id',
+    'lastAttemptAt',
+    'lastError',
+    'lastReason',
+    'nextAttemptAt',
+    'reasonText',
+    'resendLabel',
+    'resendable',
+    'sourcePageId',
+    'state',
+    'statusCode',
+    'statusUrl',
+    'targetUrl',
+    'updatedAt',
+  ];
+  assertAllRequired(target, targetFields);
+  for (const field of [
+    'lastAttemptAt',
+    'nextAttemptAt',
+    'endpoint',
+    'statusCode',
+    'statusUrl',
+    'lastReason',
+    'lastError',
+    'resendLabel',
+  ]) {
+    assert.equal(
+      nullable(schemaAt(target.properties?.[field])),
+      true,
+      `Target.${field} is declared nullable`,
+    );
+  }
+  assert.equal(schemaAt(target.properties?.['attempts']).type, 'integer');
+  assert.equal(schemaAt(target.properties?.['statusCode']).type, 'integer');
+  assert.equal(schemaAt(target.properties?.['resendable']).type, 'boolean');
+  const targetStateText = enumText(schemaAt(target.properties?.['state']));
+  for (const state of ['unsent', 'sent', 'skipped', 'failed', 'error']) {
+    assert.ok(targetStateText.includes(`"${state}"`), `target state ${state}`);
+  }
+
+  const summary = schemaAt(schemas['InteractionSummary']);
+  const summaryFields = [
+    'account',
+    'authorIdentity',
+    'body',
+    'excerpt',
+    'gone',
+    'goneAt',
+    'id',
+    'publishedAt',
+    'siloItemId',
+    'siloPermalink',
+    'targets',
+    'type',
+  ];
+  assertAllRequired(summary, summaryFields);
+  for (const field of ['siloPermalink', 'goneAt', 'account']) {
+    assert.equal(
+      nullable(schemaAt(summary.properties?.[field])),
+      true,
+      `InteractionSummary.${field} is declared nullable`,
+    );
+  }
+  assert.ok(
+    JSON.stringify(summary.properties?.['account']).includes(
+      '#/components/schemas/InteractionAccount',
+    ),
+  );
+  assert.deepEqual(summary.properties?.['targets'], {
+    type: 'array',
+    items: { $ref: '#/components/schemas/TargetSummary' },
+  });
+  const interactionTypeText = enumText(schemaAt(summary.properties?.['type']));
+  for (const type of [
+    'in-reply-to',
+    'like-of',
+    'repost-of',
+    'bookmark-of',
+    'mention-of',
+    'rsvp',
+  ]) {
+    assert.ok(interactionTypeText.includes(`"${type}"`), `interaction type ${type}`);
+  }
+
+  const detail = schemaAt(schemas['InteractionDetail']);
+  const detailFields = [
+    'account',
+    'authorIdentity',
+    'body',
+    'createdAt',
+    'excerpt',
+    'gone',
+    'goneAt',
+    'id',
+    'links',
+    'publishedAt',
+    'siloItemId',
+    'siloPermalink',
+    'sourcePage',
+    'targets',
+    'type',
+    'updatedAt',
+  ];
+  assertAllRequired(detail, detailFields);
+  for (const field of ['account', 'sourcePage']) {
+    assert.equal(
+      nullable(schemaAt(detail.properties?.[field])),
+      true,
+      `InteractionDetail.${field} is declared nullable`,
+    );
+  }
+  assert.deepEqual(detail.properties?.['targets'], {
+    type: 'array',
+    items: { $ref: '#/components/schemas/Target' },
+  });
+  const links = schemaAt(detail.properties?.['links']);
+  assert.equal(links.type, 'array');
+  const link = schemaAt(links.items);
+  assert.equal(link.additionalProperties, false);
+  assert.deepEqual([...(link.required ?? [])].sort(), ['role', 'url']);
+
+  const examined = schemaAt(schemas['ExaminedInteraction']);
+  const examinedFields = [
+    'account',
+    'authorIdentity',
+    'body',
+    'channelScope',
+    'examinedAt',
+    'excerpt',
+    'reason',
+    'siloAccountId',
+    'siloItemId',
+    'type',
+  ];
+  assertAllRequired(examined, examinedFields);
+  for (const field of ['authorIdentity', 'channelScope', 'body', 'excerpt', 'account']) {
+    assert.equal(
+      nullable(schemaAt(examined.properties?.[field])),
+      true,
+      `ExaminedInteraction.${field} is declared nullable`,
+    );
+  }
+
+  type Operation = {
+    parameters?: Array<{ name: string; in: string; required?: boolean; schema: unknown }>;
+    requestBody?: { required?: boolean; content?: Record<string, { schema: unknown }> };
+    responses?: Record<
+      string,
+      { headers?: Record<string, unknown>; content?: Record<string, { schema: unknown }> }
+    >;
+  };
+  const operationAt = (path: string, method: string): Operation => {
+    const item = paths[path] as Record<string, unknown> | undefined;
+    const operation = item?.[method];
+    assert.ok(typeof operation === 'object' && operation !== null, `${method} ${path} exists`);
+    return operation as Operation;
+  };
+  const responseSchema = (operation: Operation, status: string): unknown =>
+    operation.responses?.[status]?.content?.['application/json']?.schema;
+  const assertErrorEnvelope = (operation: Operation, status: string): void => {
+    assert.deepEqual(responseSchema(operation, status), {
+      $ref: '#/components/schemas/ErrorEnvelope',
+    });
+  };
+  const assertPathParameter = (operation: Operation, name: string): void => {
+    assert.equal(operation.parameters?.length, 1);
+    assert.equal(operation.parameters?.[0]?.name, name);
+    assert.equal(operation.parameters?.[0]?.in, 'path');
+    assert.equal(operation.parameters?.[0]?.required, true);
+    assert.equal(schemaAt(operation.parameters?.[0]?.schema).type, 'string');
+    assert.equal(schemaAt(operation.parameters?.[0]?.schema).pattern, '\\S');
+  };
+
+  const list = operationAt('/api/interactions', 'get');
+  assert.equal(list.parameters?.length, 1);
+  assert.equal(list.parameters?.[0]?.name, 'scope');
+  assert.equal(list.parameters?.[0]?.in, 'query');
+  assert.equal(list.parameters?.[0]?.required, false);
+  const scopeSchema = schemaAt(list.parameters?.[0]?.schema);
+  const scopeVariants = scopeSchema.anyOf ?? scopeSchema.oneOf ?? [];
+  assert.equal(scopeVariants.length, 2, 'scope accepts exactly default and all');
+  const scopeText = JSON.stringify(scopeSchema);
+  assert.ok(scopeText.includes('"default"') && scopeText.includes('"all"'));
+  assert.deepEqual(Object.keys(list.responses ?? {}).sort(), ['200', '400', '401', 'default']);
+  assert.deepEqual(responseSchema(list, '200'), {
+    additionalProperties: false,
+    type: 'object',
+    required: ['items', 'scope'],
+    properties: {
+      items: { type: 'array', items: { $ref: '#/components/schemas/InteractionSummary' } },
+      scope: scopeSchema,
+    },
+  });
+  for (const status of ['400', '401', 'default']) assertErrorEnvelope(list, status);
+
+  const item = operationAt('/api/interactions/{interactionId}', 'get');
+  assertPathParameter(item, 'interactionId');
+  assert.deepEqual(Object.keys(item.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    '404',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(item, '200'), {
+    $ref: '#/components/schemas/InteractionDetail',
+  });
+  for (const status of ['400', '401', '404', 'default']) assertErrorEnvelope(item, status);
+
+  const examinedList = operationAt('/api/examined-interactions', 'get');
+  assert.equal(examinedList.parameters, undefined, 'the examined read accepts no query keys');
+  assert.deepEqual(Object.keys(examinedList.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(examinedList, '200'), {
+    additionalProperties: false,
+    type: 'object',
+    required: ['items'],
+    properties: {
+      items: { type: 'array', items: { $ref: '#/components/schemas/ExaminedInteraction' } },
+    },
+  });
+  for (const status of ['400', '401', 'default']) {
+    assertErrorEnvelope(examinedList, status);
+  }
+
+  const resend = operationAt('/api/targets/{targetId}/resends', 'post');
+  assertPathParameter(resend, 'targetId');
+  assert.deepEqual(Object.keys(resend.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    '404',
+    '409',
+    'default',
+  ]);
+  const resendBody = schemaAt(resend.requestBody?.content?.['application/json']?.schema);
+  assert.equal(resend.requestBody?.required, false, 'an absent or empty resend body is accepted');
+  assert.equal(resendBody.type, 'object');
+  assert.equal(resendBody.additionalProperties, false);
+  assert.deepEqual(Object.keys(resendBody.properties ?? {}), []);
+  assert.deepEqual(responseSchema(resend, '200'), { $ref: '#/components/schemas/Target' });
+  for (const status of ['400', '401', '404', '409', 'default']) assertErrorEnvelope(resend, status);
+
+  const tombstone = operationAt('/api/source-pages/{pageId}', 'delete');
+  assertPathParameter(tombstone, 'pageId');
+  assert.deepEqual(Object.keys(tombstone.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    '404',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(tombstone, '200'), {
+    $ref: '#/components/schemas/SourcePage',
+  });
+  assert.equal(tombstone.requestBody, undefined, 'the tombstone delete declares no request body');
+  for (const status of ['400', '401', '404', 'default']) {
+    assertErrorEnvelope(tombstone, status);
+  }
+
+  for (const text of [
+    'GET /api/interactions',
+    'GET /api/interactions/{interactionId}',
+    'GET /api/examined-interactions',
+    'POST /api/targets/{targetId}/resends',
+    'DELETE /api/source-pages/{pageId}',
+    'InteractionSummary',
+    'InteractionDetail',
+    'InteractionAccount',
+    'ExaminedInteraction',
+    'SourcePage',
+    'Target',
+    'TargetSummary',
+    'siloPermalink',
+    'tombstoneCause',
+    'resendLabel',
+    'channelScope',
+    '409',
+  ]) {
+    assert.ok(referenceMarkdown.includes(text), `the reference mentions ${text}`);
+  }
+});
+
 test('the generator stays admin-root-relative for a subdirectory deployment', async (t) => {
   const admin = stubAdminSurface({ adminRoot: '/luigi/admin' });
   const app = buildHttpApp({ pipeline: missingPages, admin, openapi: true });
@@ -1190,14 +1556,19 @@ test('the generator stays admin-root-relative for a subdirectory deployment', as
     '/api/authors/{authorId}/refreshes',
     '/api/blocklist-entries',
     '/api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}',
+    '/api/examined-interactions',
     '/api/extensions',
     '/api/extensions/{extensionId}',
+    '/api/interactions',
+    '/api/interactions/{interactionId}',
     '/api/own-sites',
     '/api/silo-accounts',
     '/api/silo-accounts/{accountId}',
     '/api/silo-accounts/{accountId}/credential',
+    '/api/source-pages/{pageId}',
     '/api/syndication-mappings',
     '/api/syndication-mappings/imports',
+    '/api/targets/{targetId}/resends',
     '/api/tasks',
     '/api/tasks/{taskId}',
     '/api/tasks/{taskId}/runs',
