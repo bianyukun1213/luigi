@@ -13,3 +13,7 @@ The five canonical triage roles use their default label strings. See `docs/agent
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` plus `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+## Admin JSON API contract
+
+An Admin JSON API change runs `npm run openapi` and then `npm test`. Never hand-edit `openapi.json`, `docs/reference/admin-json-api.md` or any other generated file: edit the TypeBox route schemas or the generator and regenerate. See `docs/adr/0041-admin-json-api-contract-from-route-schemas.md`.

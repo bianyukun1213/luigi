@@ -29,7 +29,7 @@ Every rule below is a top-level bullet followed by a `Tests:` line. Each link te
   Tests: [`the generator stays admin-root-relative for a subdirectory deployment`](../src/http/admin-openapi.test.ts)
 - Static generation is the only documentation path: `npm run openapi` builds the shared application, writes deterministic committed OpenAPI and Markdown artifacts, and the running service registers no documentation JSON route or Swagger UI.
   Tests: [`the generated OpenAPI document and Markdown reference match the committed artifacts`](../src/http/admin-openapi.test.ts); [`OpenAPI generation is deterministic and the running service registers no documentation route or Swagger UI`](../src/http/admin-openapi.test.ts)
-- Every protected `/api/*` operation declares its applicable request schemas and response schemas for every contractual status; no protected operation is exempt, and each operation declares its 401 and default error responses.
+- Every protected `/api/*` operation declares its applicable request schemas and a meaningful response schema for every contractual status, including its 401 and default error responses.
   Tests: [`every protected /api operation on the assembled app is contracted`](../src/http/admin-route-coverage.test.ts)
 
 ## Accounts and authorization flows

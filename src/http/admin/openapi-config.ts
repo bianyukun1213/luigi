@@ -14,8 +14,8 @@ import type {
  * The document is produced from the same Fastify route schemas the running
  * application validates and serializes with. Paths are rewritten to be
  * relative to the configured admin root and only operations that declare
- * response contracts enter the document while families migrate ticket by
- * ticket. No Swagger UI or documentation route is registered anywhere.
+ * response contracts enter the document; every protected `/api/*` operation
+ * declares one. No Swagger UI or documentation route is registered anywhere.
  */
 
 export const ADMIN_COOKIE_SECURITY_SCHEME = 'adminCookie';
