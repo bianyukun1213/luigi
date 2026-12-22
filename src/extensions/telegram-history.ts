@@ -77,8 +77,6 @@ export interface ParsedTelegramHistoryBundle {
 
 interface ParsedTypedId {
   readonly kind: 'user' | 'channel' | 'chat';
-  readonly channelType?: 'megagroup' | 'broadcast';
-  readonly rawId: number;
   /** Bot API dialog id and chat type derived once from the raw MTProto peer. */
   readonly dialogId: number;
   readonly chatType: TelegramAuthorKind;
@@ -226,15 +224,13 @@ function parseTypedId(typedId: string): ParsedTypedId {
     throw new Error(`invalid Telegram typed peer id: ${typedId}`);
   }
   if (kind === 'user') {
-    return { kind, rawId, dialogId: rawId, chatType: 'private' };
+    return { kind, dialogId: rawId, chatType: 'private' };
   }
   if (kind === 'chat') {
-    return { kind, rawId, dialogId: -rawId, chatType: 'group' };
+    return { kind, dialogId: -rawId, chatType: 'group' };
   }
   return {
     kind,
-    channelType,
-    rawId,
     dialogId: -(TELEGRAM_CHANNEL_DIALOG_ID_BASE + rawId),
     chatType: channelType === 'megagroup' ? 'supergroup' : 'channel',
   };
