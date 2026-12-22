@@ -247,7 +247,6 @@ test('silo-account resources list, read, create with 201 and Location, reconnect
     body: JSON.stringify({
       extensionId: 'fake',
       credential: 'second-token',
-      ignored: { nested: true },
     }),
   });
   assert.equal(connected.status, 201);
@@ -288,6 +287,9 @@ test('silo-account resources list, read, create with 201 and Location, reconnect
     { credential: 'x' },
     { extensionId: 5, credential: 'x' },
     { extensionId: 'fake', credential: true },
+    { extensionId: 'fake', credential: 'x', ignored: { nested: true } },
+    { extensionId: '   ', credential: 'x' },
+    { extensionId: 'fake', credential: '   ' },
   ]) {
     const rejected = await fetch(url('/api/silo-accounts'), {
       method: 'POST',
@@ -307,27 +309,6 @@ test('silo-account resources list, read, create with 201 and Location, reconnect
     assert.equal(body.error, 'Bad Request');
     assert.ok(Array.isArray(body.validation) && body.validation.length > 0);
   }
-
-  const blankExtension = await fetch(url('/api/silo-accounts'), {
-    method: 'POST',
-    headers: { ...AUTH, 'content-type': 'application/json' },
-    body: JSON.stringify({ extensionId: '   ', credential: 'x' }),
-  });
-  assert.equal(blankExtension.status, 400);
-  assert.equal(
-    ((await blankExtension.json()) as { message: string }).message,
-    'extensionId is required and must be a non-empty string',
-  );
-  const blankCredential = await fetch(url('/api/silo-accounts'), {
-    method: 'POST',
-    headers: { ...AUTH, 'content-type': 'application/json' },
-    body: JSON.stringify({ extensionId: 'fake', credential: '   ' }),
-  });
-  assert.equal(blankCredential.status, 400);
-  assert.equal(
-    ((await blankCredential.json()) as { message: string }).message,
-    'credential is required and must be a non-empty string',
-  );
 
   const unknownExtension = await fetch(url('/api/silo-accounts'), {
     method: 'POST',
@@ -424,7 +405,13 @@ test('authorization-flow resources start with 201 and Location and report pendin
       body: JSON.stringify(body),
     });
 
-  for (const invalid of [{}, { extensionId: 5 }, { extensionId: null }]) {
+  for (const invalid of [
+    {},
+    { extensionId: 5 },
+    { extensionId: null },
+    { extensionId: '   ' },
+    { extensionId: 'oauth', unexpected: true },
+  ]) {
     const rejected = await post(invalid);
     assert.equal(rejected.status, 400, `${JSON.stringify(invalid)} is rejected`);
     const responseBody = (await rejected.json()) as {
@@ -439,13 +426,6 @@ test('authorization-flow resources start with 201 and Location and report pendin
     assert.ok(Array.isArray(responseBody.validation));
   }
 
-  const blank = await post({ extensionId: '   ' });
-  assert.equal(blank.status, 400);
-  assert.deepEqual(await blank.json(), {
-    statusCode: 400,
-    error: 'Bad Request',
-    message: 'extensionId is required and must be a non-empty string',
-  });
   const unknown = await post({ extensionId: 'missing' });
   assert.equal(unknown.status, 404);
   assert.deepEqual(await unknown.json(), {

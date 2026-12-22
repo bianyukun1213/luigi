@@ -44,8 +44,15 @@ export interface OpenApiRequestBody {
   [key: string]: unknown;
 }
 
+export interface OpenApiHeader {
+  description?: string;
+  schema?: OpenApiSchema;
+  [key: string]: unknown;
+}
+
 export interface OpenApiResponse {
   description?: string;
+  headers?: Readonly<Record<string, OpenApiHeader>>;
   content?: Readonly<Record<string, OpenApiMediaType>>;
   [key: string]: unknown;
 }

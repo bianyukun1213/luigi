@@ -1,5 +1,6 @@
 import type {
   OpenApiDocument,
+  OpenApiHeader,
   OpenApiMediaType,
   OpenApiOperation,
   OpenApiParameter,
@@ -217,6 +218,29 @@ function statusOrder(status: string): number {
   return Number.isNaN(numeric) ? Number.MAX_SAFE_INTEGER - 1 : numeric;
 }
 
+function renderResponseHeaders(
+  lines: string[],
+  headers: Readonly<Record<string, OpenApiHeader>> | undefined,
+  components: Readonly<Record<string, OpenApiSchema>> | undefined,
+): void {
+  if (headers === undefined) return;
+  const entries = Object.entries(headers).sort(([left], [right]) =>
+    left.localeCompare(right),
+  );
+  if (entries.length === 0) return;
+  lines.push('Response headers:');
+  lines.push('');
+  lines.push('| Name | Type | Description |');
+  lines.push('| --- | --- | --- |');
+  for (const [name, header] of entries) {
+    lines.push(
+      `| ${code(name)} | ${code(cell(renderSchemaType(header.schema, components)))} | ` +
+        `${cell(header.description ?? '')} |`,
+    );
+  }
+  lines.push('');
+}
+
 function renderResponses(
   lines: string[],
   responses: Readonly<Record<string, OpenApiResponse>> | undefined,
@@ -231,6 +255,7 @@ function renderResponses(
     const description = response.description ?? 'Response';
     lines.push(`##### ${code(status)} ${description}`);
     lines.push('');
+    renderResponseHeaders(lines, response.headers, components);
     renderMediaTypes(lines, response.content, components);
   }
 }
