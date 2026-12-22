@@ -32,6 +32,10 @@ import type {
 } from './telegram.ts';
 import { TelegramHistoryBundleError } from './telegram-history-bundle/errors.ts';
 import { validateBundleEntries } from './telegram-history-bundle/reference-validator.ts';
+import {
+  TELEGRAM_CHANNEL_DIALOG_ID_BASE,
+  TELEGRAM_CHANNEL_RAW_ID_MAX,
+} from './telegram-history-bundle/types.ts';
 import type {
   AuthorFacts,
   AvatarMediaType,
@@ -47,7 +51,6 @@ import {
 export { TelegramHistoryBundleError } from './telegram-history-bundle/errors.ts';
 export type { TelegramHistoryBundleIssue } from './telegram-history-bundle/errors.ts';
 
-const DIALOG_ID_BASE = 1_000_000_000_000;
 const TYPED_ID_PATTERN =
   /^(?:(user|chat):([1-9][0-9]*)|channel:(megagroup|broadcast):([1-9][0-9]*))$/;
 const PREVIEW_IDENTITY: SiloIdentity = {
@@ -75,7 +78,10 @@ export interface ParsedTelegramHistoryBundle {
 interface ParsedTypedId {
   readonly kind: 'user' | 'channel' | 'chat';
   readonly channelType?: 'megagroup' | 'broadcast';
-  readonly id: number;
+  readonly rawId: number;
+  /** Bot API dialog id and chat type derived once from the raw MTProto peer. */
+  readonly dialogId: number;
+  readonly chatType: TelegramAuthorKind;
 }
 
 /**
@@ -209,37 +215,40 @@ export function parseTelegramHistoryBundle(zipBytes: Uint8Array): ParsedTelegram
 function parseTypedId(typedId: string): ParsedTypedId {
   const match = TYPED_ID_PATTERN.exec(typedId);
   if (match === null) throw new Error(`invalid Telegram typed peer id: ${typedId}`);
-  if (match[1] !== undefined) {
-    const id = Number(match[2]);
-    if (!Number.isSafeInteger(id) || id < 1) throw new Error(`invalid Telegram typed peer id: ${typedId}`);
-    return { kind: match[1] as 'user' | 'chat', id };
+  const kind = (match[1] ?? 'channel') as 'user' | 'chat' | 'channel';
+  const channelType = match[3] as 'megagroup' | 'broadcast' | undefined;
+  const rawId = Number(match[1] !== undefined ? match[2] : match[4]);
+  if (
+    !Number.isSafeInteger(rawId) ||
+    rawId < 1 ||
+    (kind === 'channel' && rawId > TELEGRAM_CHANNEL_RAW_ID_MAX)
+  ) {
+    throw new Error(`invalid Telegram typed peer id: ${typedId}`);
   }
-  const id = Number(match[4]);
-  if (!Number.isSafeInteger(id) || id < 1) throw new Error(`invalid Telegram typed peer id: ${typedId}`);
-  return { kind: 'channel', channelType: match[3] as 'megagroup' | 'broadcast', id };
-}
-
-function dialogIdFor(peer: ParsedTypedId): number {
-  if (peer.kind === 'user') return peer.id;
-  if (peer.kind === 'chat') return -peer.id;
-  return -(DIALOG_ID_BASE + peer.id);
-}
-
-function authorKindFor(peer: ParsedTypedId): TelegramAuthorKind {
-  if (peer.kind === 'user') return 'private';
-  if (peer.kind === 'chat') return 'group';
-  return peer.channelType === 'megagroup' ? 'supergroup' : 'channel';
+  if (kind === 'user') {
+    return { kind, rawId, dialogId: rawId, chatType: 'private' };
+  }
+  if (kind === 'chat') {
+    return { kind, rawId, dialogId: -rawId, chatType: 'group' };
+  }
+  return {
+    kind,
+    channelType,
+    rawId,
+    dialogId: -(TELEGRAM_CHANNEL_DIALOG_ID_BASE + rawId),
+    chatType: channelType === 'megagroup' ? 'supergroup' : 'channel',
+  };
 }
 
 function authorKeysFor(peer: ParsedTypedId): TelegramAuthorKeys {
-  const keys = telegramAuthorKeys(authorKindFor(peer), dialogIdFor(peer));
+  const keys = telegramAuthorKeys(peer.chatType, peer.dialogId);
   if (keys === undefined) throw new Error('invalid Telegram typed peer id for an author key');
   return keys;
 }
 
 /** The existing Bot API dialog id for one typed raw MTProto peer id. */
 export function telegramHistoryDialogId(typedId: string): number {
-  return dialogIdFor(parseTypedId(typedId));
+  return parseTypedId(typedId).dialogId;
 }
 
 /**
@@ -256,7 +265,7 @@ export function telegramHistoryAuthorNativeId(typedId: string): string {
 }
 
 function channelDialogId(manifest: BundleManifest): number {
-  return dialogIdFor(parseTypedId(manifest.channel.peer));
+  return parseTypedId(manifest.channel.peer).dialogId;
 }
 
 function discussionChat(manifest: BundleManifest): TelegramChat {
@@ -264,8 +273,8 @@ function discussionChat(manifest: BundleManifest): TelegramChat {
   if (discussion === null) throw new Error('telegram history bundle has no linked discussion');
   const peer = parseTypedId(discussion.peer);
   return {
-    id: dialogIdFor(peer),
-    type: 'supergroup',
+    id: peer.dialogId,
+    type: peer.chatType,
     ...(discussion.title === undefined ? {} : { title: discussion.title }),
     ...(discussion.username === undefined ? {} : { username: discussion.username }),
   };
@@ -290,9 +299,9 @@ function authorOf(manifest: BundleManifest, senderRef: string): AuthorFacts {
   return author;
 }
 
-function userObject(senderRef: string, author: AuthorFacts): TelegramUser {
+function userObject(peer: ParsedTypedId, author: AuthorFacts): TelegramUser {
   return {
-    id: dialogIdFor(parseTypedId(senderRef)),
+    id: peer.dialogId,
     ...(author.isBot === undefined ? {} : { is_bot: author.isBot }),
     first_name: author.title,
     ...(author.username === undefined ? {} : { username: author.username }),
@@ -301,13 +310,8 @@ function userObject(senderRef: string, author: AuthorFacts): TelegramUser {
 
 function senderChatObject(peer: ParsedTypedId, author: AuthorFacts): TelegramChat {
   return {
-    id: dialogIdFor(peer),
-    type:
-      peer.kind === 'channel'
-        ? peer.channelType === 'megagroup'
-          ? 'supergroup'
-          : 'channel'
-        : 'group',
+    id: peer.dialogId,
+    type: peer.chatType,
     title: author.title,
     ...(author.username === undefined ? {} : { username: author.username }),
   };
@@ -320,7 +324,7 @@ function messageFromThreadMessage(
 ): TelegramMessage {
   const author = authorOf(manifest, threadMessage.senderRef);
   const sender = parseTypedId(threadMessage.senderRef);
-  const from = sender.kind === 'user' ? userObject(threadMessage.senderRef, author) : undefined;
+  const from = sender.kind === 'user' ? userObject(sender, author) : undefined;
   const senderChat = sender.kind === 'user' ? undefined : senderChatObject(sender, author);
   return {
     message_id: threadMessage.id,

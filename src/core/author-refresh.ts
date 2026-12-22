@@ -227,7 +227,9 @@ export type AuthorRefreshTrigger = 'manual' | 'scheduled';
  * What one author refresh did. `ok` is true only when the silo answered with a
  * profile and it was applied; `reason` explains every other outcome.
  * `updatedPages` counts the live interaction snapshots rewritten by the text
- * fan-out; `avatar` reports what happened to the author avatar job.
+ * fan-out; `avatar` reports what happened to the author avatar job. An
+ * `unavailable` outcome reports `cancelled` when a pending avatar job was
+ * stopped and keeps the established `skipped` outcome when none was pending.
  */
 export interface AuthorRefreshSummary {
   readonly ok: boolean;
@@ -581,6 +583,15 @@ export class AuthorRefreshService {
     attemptedAt: Date,
     trigger: AuthorRefreshTrigger,
   ): Promise<AuthorRefreshSummary> {
+    // Stop any pending avatar download or upload through the ordinary author
+    // avatar lifecycle: a newer "no avatar" observation deletes the job,
+    // advances the avatar version so in-flight work goes stale, and leaves the
+    // last uploaded avatar URL and every text snapshot in place. With nothing
+    // pending the summary keeps its established `skipped` outcome.
+    const avatarObservation = await this.#avatarObserver.observeAuthorAvatar(
+      author.id,
+      undefined,
+    );
     const now = this.#clock.now();
     const latest = (await this.#repo.getAuthor(author.id)) ?? author;
     // Permanent absence keeps every stored snapshot: only the unavailable mark
@@ -610,7 +621,10 @@ export class AuthorRefreshService {
       author: updated,
       updatedPages: 0,
       profileChanged: false,
-      avatar: { outcome: 'skipped' },
+      avatar:
+        avatarObservation.outcome === 'cancelled'
+          ? avatarObservation
+          : { outcome: 'skipped' },
       reason,
     });
   }

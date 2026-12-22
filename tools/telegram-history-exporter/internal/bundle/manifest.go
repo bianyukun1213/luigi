@@ -26,6 +26,12 @@ const (
 	// MaxSafeInteger is the largest integer that survives a JavaScript
 	// number round-trip exactly (2^53 - 1).
 	MaxSafeInteger int64 = 9007199254740991
+	// ChannelDialogIDBase is the Bot API dialog id offset added to a raw
+	// PeerChannel id for supergroups and broadcast channels.
+	ChannelDialogIDBase int64 = 1000000000000
+	// MaxChannelRawID is the largest raw channel id whose Bot API dialog id
+	// (-(ChannelDialogIDBase + raw id)) stays a JSON-safe integer.
+	MaxChannelRawID int64 = MaxSafeInteger - ChannelDialogIDBase
 
 	// Budgets from the v2 contract, shared by producer and importer.
 	MaxCompressedArchiveBytes int64 = 64 << 20
@@ -262,14 +268,21 @@ func SupergroupRef(id int64) string { return fmt.Sprintf("channel:megagroup:%d",
 func BasicGroupRef(id int64) string { return fmt.Sprintf("chat:%d", id) }
 
 // ValidTypedID reports whether value is a canonical typed peer id with a
-// positive JSON-safe raw MTProto id.
+// positive JSON-safe raw MTProto id. A channel raw id is additionally bounded
+// so its Bot API dialog id stays a JSON-safe integer.
 func ValidTypedID(value string) bool {
 	if !typedIDPattern.MatchString(value) {
 		return false
 	}
 	rawID := value[strings.LastIndexByte(value, ':')+1:]
 	id, err := strconv.ParseInt(rawID, 10, 64)
-	return err == nil && id >= 1 && id <= MaxSafeInteger
+	if err != nil || id < 1 {
+		return false
+	}
+	if strings.HasPrefix(value, "channel:") {
+		return id <= MaxChannelRawID
+	}
+	return id <= MaxSafeInteger
 }
 
 // ValidUsername reports whether value is a canonical Telegram username

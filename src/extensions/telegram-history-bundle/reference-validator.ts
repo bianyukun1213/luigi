@@ -18,6 +18,10 @@ import {
   sha256Hex,
   sniffImageMediaType,
 } from './integrity.ts';
+import {
+  TELEGRAM_CHANNEL_RAW_ID_MAX,
+  TELEGRAM_JSON_MAX_INTEGER,
+} from './types.ts';
 import type {
   AvailableAvatar,
   BundleManifest,
@@ -36,12 +40,9 @@ export interface ContractIssue {
 
 const AVATAR_FILE_PATTERN = /^avatars\/[0-9a-f]{64}\.(jpg|png|webp|gif)$/;
 const TYPED_ID_PATTERN = /^(?:(user|chat):([1-9][0-9]*)|channel:(megagroup|broadcast):([1-9][0-9]*))$/;
-const USER_PEER_PATTERN = /^user:[1-9][0-9]*$/;
-const BROADCAST_PEER_PATTERN = /^channel:broadcast:[1-9][0-9]*$/;
-const MEGAGROUP_PEER_PATTERN = /^channel:megagroup:[1-9][0-9]*$/;
 const USERNAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const ENTITY_TYPE_PATTERN = /^[a-z][a-z0-9_]*$/;
-const MAX_SAFE_INTEGER = 9007199254740991;
+const MAX_SAFE_INTEGER = TELEGRAM_JSON_MAX_INTEGER;
 const MAX_AVATAR_BYTES = 1_048_576;
 
 function issue(code: string, path: string, message: string): ContractIssue {
@@ -82,13 +83,44 @@ function isUsername(value: unknown): value is string {
   return typeof value === 'string' && USERNAME_PATTERN.test(value);
 }
 
-function isTypedId(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
+interface ParsedTypedId {
+  readonly kind: PeerKind;
+  readonly channelType?: ChannelType;
+  readonly id: number;
+}
+
+/**
+ * Parse one typed peer id once. This is the single place that knows both the
+ * four-form grammar and the raw-id bound: a channel raw id must leave its Bot
+ * API dialog id (`-(1000000000000 + raw id)`) a JSON-safe integer.
+ */
+function typedIdInfo(value: unknown): ParsedTypedId | undefined {
+  if (typeof value !== 'string') return undefined;
   const match = TYPED_ID_PATTERN.exec(value);
-  if (match === null) return false;
+  if (match === null) return undefined;
   const rawId = match[1] !== undefined ? match[2] : match[4];
   const id = Number(rawId);
-  return Number.isSafeInteger(id) && id >= 1 && id <= MAX_SAFE_INTEGER;
+  if (!Number.isSafeInteger(id) || id < 1 || id > MAX_SAFE_INTEGER) return undefined;
+  if (match[1] !== undefined) {
+    return { kind: match[1] as 'user' | 'chat', id };
+  }
+  if (id > TELEGRAM_CHANNEL_RAW_ID_MAX) return undefined;
+  return { kind: 'channel', channelType: match[3] as ChannelType, id };
+}
+
+function isTypedId(value: unknown): value is string {
+  return typedIdInfo(value) !== undefined;
+}
+
+function isTypedPeer(value: unknown, kind: PeerKind, channelType?: ChannelType): boolean {
+  const parsed = typedIdInfo(value);
+  return parsed !== undefined && parsed.kind === kind && parsed.channelType === channelType;
+}
+
+function parseTypedId(typedId: string): ParsedTypedId {
+  const parsed = typedIdInfo(typedId);
+  if (parsed === undefined) throw new Error(`not a typed id: ${typedId}`);
+  return parsed;
 }
 
 function closed(
@@ -311,7 +343,7 @@ function validateManifestShape(raw: Record<string, unknown>): string[] {
     errors.push('$.exporterAccount: expected an object');
   } else {
     closed(exporterAccount, ['peer', 'title', 'username'], '$.exporterAccount', errors);
-    if (typeof exporterAccount['peer'] !== 'string' || !USER_PEER_PATTERN.test(exporterAccount['peer'])) {
+    if (!isTypedPeer(exporterAccount['peer'], 'user')) {
       errors.push('$.exporterAccount.peer: expected a user:<raw id> typed peer id');
     }
     validateOptionalPeerFacts(exporterAccount, '$.exporterAccount', errors);
@@ -322,7 +354,7 @@ function validateManifestShape(raw: Record<string, unknown>): string[] {
     errors.push('$.channel: expected an object');
   } else {
     closed(channel, ['peer', 'title', 'username'], '$.channel', errors);
-    if (typeof channel['peer'] !== 'string' || !BROADCAST_PEER_PATTERN.test(channel['peer'])) {
+    if (!isTypedPeer(channel['peer'], 'channel', 'broadcast')) {
       errors.push('$.channel.peer: expected a channel:broadcast:<raw id> typed peer id');
     }
     validateOptionalPeerFacts(channel, '$.channel', errors);
@@ -334,7 +366,7 @@ function validateManifestShape(raw: Record<string, unknown>): string[] {
       errors.push('$.discussion: expected an object or null');
     } else {
       closed(discussion, ['peer', 'title', 'username'], '$.discussion', errors);
-      if (typeof discussion['peer'] !== 'string' || !MEGAGROUP_PEER_PATTERN.test(discussion['peer'])) {
+      if (!isTypedPeer(discussion['peer'], 'channel', 'megagroup')) {
         errors.push('$.discussion.peer: expected a channel:megagroup:<raw id> typed peer id');
       }
       validateOptionalPeerFacts(discussion, '$.discussion', errors);
@@ -445,21 +477,6 @@ function unsafeEntryName(name: string): boolean {
   if (name.length === 0 || name.includes('\0') || name.includes('\\')) return true;
   if (name.startsWith('/') || /^[A-Za-z]:/.test(name)) return true;
   return name.split('/').some((segment) => segment === '' || segment === '..');
-}
-
-function parseTypedId(
-  typedId: string,
-): { readonly kind: PeerKind; readonly channelType?: ChannelType; readonly id: number } {
-  const match = TYPED_ID_PATTERN.exec(typedId);
-  if (match === null) throw new Error(`not a typed id: ${typedId}`);
-  if (match[1] !== undefined) {
-    return { kind: match[1] as 'user' | 'chat', id: Number(match[2]) };
-  }
-  return {
-    kind: 'channel',
-    channelType: match[3] as ChannelType,
-    id: Number(match[4]),
-  };
 }
 
 function checkEntityRanges(

@@ -356,6 +356,80 @@ test('v2 typed ids convert to Bot API dialog ids and the shared typed author key
   }
 });
 
+test('channel raw ids at the JSON-safe dialog-id boundary import and one above is a 400 contract error', () => {
+  const corpus = readJson<ContractCorpus>('corpus.json');
+  const fixture = corpus.valid.find((candidate) => candidate.name === 'complete-public-channel');
+  assert.ok(fixture !== undefined);
+  const original = parseTelegramHistoryBundle(readBytes(fixture.bundle));
+  const entries = decodeZip(readBytes(fixture.bundle));
+  const boundaryRawId = 9006199254740991;
+  const overflowRawId = 9006199254740992;
+  assert.equal(telegramHistoryDialogId(`channel:broadcast:${boundaryRawId}`), -9007199254740991);
+  assert.ok(Number.isSafeInteger(telegramHistoryDialogId(`channel:megagroup:${boundaryRawId}`)));
+  assert.equal(
+    telegramHistoryAuthorNativeId(`channel:broadcast:${boundaryRawId}`),
+    'channel:-9007199254740991',
+  );
+  assert.equal(
+    telegramHistoryAuthorNativeId(`channel:megagroup:${boundaryRawId}`),
+    'supergroup:-9007199254740991',
+  );
+  for (const malformed of [
+    `channel:broadcast:${overflowRawId}`,
+    `channel:megagroup:${overflowRawId}`,
+  ]) {
+    assert.throws(() => telegramHistoryDialogId(malformed), /typed peer id/, malformed);
+  }
+
+  const rewrite = (from: string, to: string): Uint8Array =>
+    encodeStoredZip(
+      entries.map((entry) =>
+        entry.name === 'manifest.json'
+          ? {
+              name: entry.name,
+              data: new TextEncoder().encode(JSON.stringify(original.manifest).replaceAll(from, to)),
+            }
+          : { name: entry.name, data: entry.data },
+      ),
+    );
+  for (const [from, prefix, expectedChannelDialogId, expectedDiscussionDialogId] of [
+    [
+      'channel:broadcast:2000000001',
+      'channel:broadcast:',
+      -9007199254740991,
+      -1002000000002,
+    ],
+    [
+      'channel:megagroup:2000000002',
+      'channel:megagroup:',
+      -1002000000001,
+      -9007199254740991,
+    ],
+  ] as const) {
+    const parsed = parseTelegramHistoryBundle(rewrite(from, `${prefix}${boundaryRawId}`));
+    const observations = telegramHistoryObservations(parsed);
+    const post = observations.find((entry) => entry.item.kind === 'channel-post');
+    assert.ok(post !== undefined && post.item.kind === 'channel-post');
+    assert.equal(post.item.post.channelChatId, expectedChannelDialogId);
+    for (const entry of observations) {
+      if (entry.item.kind !== 'comment') continue;
+      assert.equal(
+        entry.item.message.chat.id,
+        expectedDiscussionDialogId,
+        `the discussion dialog id for ${prefix}${boundaryRawId}`,
+      );
+      if (entry.item.message.sender_chat !== undefined) {
+        assert.ok(Number.isSafeInteger(entry.item.message.sender_chat.id));
+      }
+    }
+    expectBundleError(
+      () => parseTelegramHistoryBundle(rewrite(from, `${prefix}${overflowRawId}`)),
+      400,
+      'manifest-schema-invalid',
+    );
+  }
+});
+
 test('parsing every valid shared fixture returns its manifest and content-addressed avatar bytes', () => {
   const corpus = readJson<ContractCorpus>('corpus.json');
   for (const fixture of corpus.valid) {
