@@ -948,3 +948,38 @@ function patchCentralSizes(zip: Uint8Array, patches: readonly CentralPatch[]): B
   assert.deepEqual(remaining, [], 'every central patch matched an entry');
   return bytes;
 }
+
+test('history import commit reclassifies against the current mappings after the preview', async (t) => {
+  const f = await fixture(t);
+  const bytes = fixtureBytes('bounded-private-channel');
+  const created = await postBundle(f.app, bytes, { accountId: f.accountId });
+  assert.equal(created.statusCode, 201);
+  const preview = created.json() as {
+    id: string;
+    summary: Record<string, unknown>;
+  };
+  assert.equal(preview.summary['targetsToCreate'], 2);
+  assert.equal(preview.summary['sourcePagesToCreate'], 1);
+
+  // The preview's snapshot is not a frozen write plan: a mapping claimed after
+  // the preview adds its own-site target when the same preview is committed.
+  await f.pipeline.importSyndicationMappings([
+    {
+      siloCopyUrl: 'https://t.me/c/2000000012/91',
+      ownSiteUrl: 'https://example.test/mapped/91',
+    },
+  ]);
+  const committed = await commitImport(
+    f.app,
+    `/admin/api/telegram-imports/${preview.id}`,
+  );
+  assert.equal(committed.statusCode, 200, committed.body);
+  assert.deepEqual((committed.json() as { summary: unknown }).summary, {
+    created: 1,
+    skippedExisting: 0,
+    blocked: 0,
+    ignored: 1,
+    sourcePagesCreated: 1,
+    targetsQueued: 3,
+  });
+});

@@ -560,20 +560,26 @@ boundary:
   JSON-typed zero-byte body answers `400`. A request with neither body nor
   content type still reaches its handler with no body; the task run
   subresource treats that as an empty input object.
-- **Schemas and validation.** JSON API schemas enforce the object shape, required
-  fields, primitive types and enums with Ajv type coercion disabled, so
-  booleans, numbers and strings are never converted into one another. Extra
-  JSON object fields remain accepted and ignored. Trimming, non-empty checks
-  after trimming, cross-field meaning and domain validation stay in
-  application code. Browser clients show the API `message` on a rejected
-  request and keep the submitted form input; there are no server-rendered
-  Admin data forms to re-render.
-- **Repeated fields and query values.** Where a management edge reads one
-  value, the first submitted value of a repeated query key wins, and absent
-  and present-but-empty stay distinct. The interactions list is stricter:
-  only `scope=default` or `scope=all` is accepted, an absent `scope` means
-  `default`, and any other value, a repeated key, an unexpected query key or
-  an array shape answers `400`.
+- **Schemas and validation.** JSON API request schemas enforce closed object
+  shapes, required fields, primitive types and enums with Ajv type coercion
+  disabled, so booleans, numbers and strings are never converted into one
+  another. Unknown fields, unknown or repeated query keys, blank required
+  strings and wrong-typed values answer Fastify's standard `400` error with
+  `code` and `validation`. Trimming and other domain normalization stay in
+  application code, as do existence, state-conflict, account-binding,
+  registered-extension, blocklist and archive checks. The generated
+  [Admin JSON API reference](reference/admin-json-api.md) is the field-level
+  lookup; behavior rules live in [`docs/admin-json-api.md`](admin-json-api.md).
+  Browser clients show the API `message` on a rejected request and keep the
+  submitted form input; there are no server-rendered Admin data forms to
+  re-render.
+- **Repeated fields and query values.** Every management query key is
+  single-valued: a repeated query key, an unknown query key or an array-shaped
+  value answers `400` with the standard validation envelope. Absent and
+  present-but-empty stay distinct at the query parser; an empty or
+  whitespace-only value for a required non-blank string fails the schema. The
+  interactions list accepts exactly `scope=default` or `scope=all`, with an
+  absent `scope` meaning `default`.
 
 The source-page `ETag`, `304`, `410`, Cookie, OAuth and redirect semantics are
 unchanged by this boundary; see
@@ -585,7 +591,8 @@ All management resources live under `<admin root>/api` and use the cookie or
 bearer authentication and the standard error envelope above. The Admin pages'
 native ES module clients and the CLI call the same resources. Single
 resources are returned directly and collections are `{"items": [...]}` with
-the metadata listed in the accepted contract,
+the metadata listed in the generated
+[Admin JSON API reference](reference/admin-json-api.md); behavior rules live in
 [`docs/admin-json-api.md`](admin-json-api.md). Resource ids are server-issued
 ids; blocklist entries use their encoded composite key. There is no
 pagination. Standard statuses are `200` for reads and soft deletes, `201`
@@ -658,10 +665,10 @@ The JSON API resources are:
 
 - `GET <admin root>/api/authors[?extensionId=<id>]` lists recorded authors in
   `{"items": [Author, ...]}`; filtering uses `extensionId` (the old
-  `extension` query alias is removed). The selected value is trimmed; a blank
-  filter answers `400` with
-  `{"statusCode":400,"error":"Bad Request","message":"extensionId must be a non-empty string"}`.
-  Each entry has this shape:
+  `extension` query alias is removed). The selected value is trimmed by the
+  application; a blank or whitespace-only filter fails the non-blank query
+  schema with the standard Fastify validation error envelope. Each entry has
+  this shape:
 
   ```json
   {
@@ -1099,13 +1106,13 @@ shell; the module and the CLI call the same RESTful resources below.
   removes only the extension-wide entry; per-channel entries for the same
   author stay stored.
 
-Malformed JSON, a missing or wrong-type field, a blank field, a malformed scope
-and an unknown extension id answer `400` in the standard error envelope and
-perform no write. Schema failures carry `code` and a `validation` array; the
-JSON fields must have their declared string types, extra JSON fields are
-ignored, and the first value of a repeated query key is used. Unsupported
-methods and other unknown paths answer Fastify's standard JSON `404` without
-an `Allow` header.
+Malformed JSON, a missing or wrong-type field, a blank required field, an
+unknown field, an unexpected or repeated query key, a malformed scope and an
+unknown extension id answer `400` in the standard error envelope and perform no
+write. Schema failures carry `code` and a `validation` array; JSON fields keep
+their declared types, while domain validation keeps its own messages.
+Unsupported methods and other unknown paths answer Fastify's standard JSON
+`404` without an `Allow` header.
 
 ### CLI
 
@@ -1542,9 +1549,10 @@ The luigi-side workflow is:
    API message. Cancelling at the prompt prints
    `telegram history import cancelled` and exits 0 without writing.
 
-The resource contract is also listed under [Telegram history
+The behavior rules are under [Telegram history
 imports](admin-json-api.md#telegram-history-imports) in the Admin JSON API
-contract:
+behavior document; the field-level contract is in the generated
+[Admin JSON API reference](reference/admin-json-api.md):
 
 - `POST <admin root>/api/telegram-imports?accountId={siloAccountId}` uploads
   the raw ZIP as `application/zip` and answers `201` with a `Location` header
