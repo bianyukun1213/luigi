@@ -1,4 +1,7 @@
 import type { ScheduledLoopStatus, ScheduledLoopWakeOptions } from './scheduled-loop.ts';
+import type { TaskJson } from '../http/admin/schemas/tasks.ts';
+
+export type { TaskJson };
 
 /**
  * The admin-facing scheduled tasks: one descriptor per background loop, plus
@@ -70,26 +73,6 @@ export interface TaskView {
   readonly lastSummary: string | undefined;
   readonly lastError: string | undefined;
   /** Why a disabled task has no loop; null when there is no explanation. */
-  readonly disabledReason: string | null;
-}
-
-/** The exact JSON shape of one task resource in `GET <admin root>/api/tasks`. */
-export interface TaskJson {
-  readonly id: TaskId;
-  readonly label: string;
-  readonly enabled: boolean;
-  readonly forceSupported: boolean;
-  readonly kind: TaskKind;
-  readonly intervalMs: number;
-  readonly running: boolean;
-  readonly pendingWake: boolean;
-  readonly pendingForce: boolean;
-  readonly nextCheckAt: string | null;
-  readonly nextDueAt: string | null;
-  readonly lastStartedAt: string | null;
-  readonly lastFinishedAt: string | null;
-  readonly lastSummary: string | null;
-  readonly lastError: string | null;
   readonly disabledReason: string | null;
 }
 

@@ -1,5 +1,4 @@
-import type { FastifyInstance } from 'fastify';
-
+import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 import type { AdminRouteSurface } from '../surface.ts';
 
 /**
@@ -15,6 +14,6 @@ export interface AdminRouteContext {
 }
 
 export type AdminRouteRegistrar = (
-  plugin: FastifyInstance,
+  plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ) => void;

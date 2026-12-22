@@ -1,11 +1,10 @@
-import type { FastifyInstance } from 'fastify';
-
 import { AdminHttpError } from '../errors.ts';
+import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 import type { AdminRouteContext } from './context.ts';
 
 /** The read-only registered-extension collection and item resources. */
 export function registerExtensionsRoutes(
-  plugin: FastifyInstance,
+  plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
   const { admin } = context;

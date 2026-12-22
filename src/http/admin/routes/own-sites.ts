@@ -1,11 +1,10 @@
-import type { FastifyInstance } from 'fastify';
-
+import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 import { renderOwnSitesShell } from '../views/own-sites-shell.ts';
 import type { AdminRouteContext } from './context.ts';
 
 /** The own-sites family: the browser shell and its read-only JSON collection. */
 export function registerOwnSitesRoutes(
-  plugin: FastifyInstance,
+  plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
   const { admin, adminRoot } = context;

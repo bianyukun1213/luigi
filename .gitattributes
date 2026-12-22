@@ -6,3 +6,8 @@
 contracts/telegram-history-bundle/**/*.json text eol=lf
 contracts/telegram-history-bundle/**/*.md text eol=lf
 contracts/telegram-history-bundle/**/*.zip binary
+
+# Generated Admin JSON API artifacts are compared byte for byte; keep LF on
+# every platform so regeneration produces no line-ending diff.
+openapi.json text eol=lf
+docs/reference/admin-json-api.md text eol=lf

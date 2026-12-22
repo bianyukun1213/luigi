@@ -1,6 +1,5 @@
-import type { FastifyInstance } from 'fastify';
-
 import { AdminHttpError } from '../errors.ts';
+import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 import { renderAuthorsShell } from '../views/authors-shell.ts';
 import type { AdminRouteContext } from './context.ts';
 import { firstRequestValue } from './request-values.ts';
@@ -21,7 +20,7 @@ interface AuthorsListQuery {
 }
 
 export function registerAuthorsRoutes(
-  plugin: FastifyInstance,
+  plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
   const { admin, adminRoot } = context;

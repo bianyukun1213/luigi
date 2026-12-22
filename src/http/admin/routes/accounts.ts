@@ -1,8 +1,9 @@
 import { STATUS_CODES } from 'node:http';
 
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyReply } from 'fastify';
 
 import { AdminHttpError } from '../errors.ts';
+import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 import { renderAccountsShell } from '../views/accounts-shell.ts';
 import type { AdminRouteContext } from './context.ts';
 
@@ -13,7 +14,7 @@ import type { AdminRouteContext } from './context.ts';
  * before body parsing, schema validation or a handler.
  */
 export function registerAccountsRoutes(
-  plugin: FastifyInstance,
+  plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
   const { admin, adminRoot } = context;

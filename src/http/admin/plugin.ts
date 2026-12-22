@@ -1,5 +1,4 @@
-import type { FastifyInstance } from 'fastify';
-
+import type { LuigiFastifyInstance } from '../fastify-instance.ts';
 import { createAdminOnRequestHook } from './auth.ts';
 import { registerProtectedAdminRoutes, registerPublicAdminRoutes } from './routes/index.ts';
 import type { AdminRouteSurface } from './surface.ts';
@@ -13,7 +12,7 @@ import type { AdminRouteSurface } from './surface.ts';
  * routes registered here. Paths no registered route matches stay Fastify's
  * native 404 and never enter this guard or a handler.
  */
-export function registerAdminRoutes(app: FastifyInstance, admin: AdminRouteSurface): void {
+export function registerAdminRoutes(app: LuigiFastifyInstance, admin: AdminRouteSurface): void {
   const context = { admin, adminRoot: admin.adminRoot };
   // The public OAuth callback shares the configured administration root but
   // stays outside the protected plugin's `onRequest` credential hook; its
