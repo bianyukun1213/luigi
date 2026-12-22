@@ -390,13 +390,17 @@ export function telegramExtension(
         throw new Error('Telegram getMe returned no bot identity');
       }
       const user = result as unknown as TelegramUser;
+      const keys = telegramAuthorKeys('private', user.id);
+      if (keys === undefined) {
+        throw new Error('Telegram getMe returned no bot identity');
+      }
       const username = nonEmptyString(user.username);
       const fullName = [nonEmptyString(user.first_name), nonEmptyString(user.last_name)]
         .filter((part): part is string => part !== undefined)
         .join(' ');
       const display = username === undefined ? fullName : `@${username}`;
       return {
-        accountId: telegramAccountId(user.id),
+        accountId: keys.authorIdentity,
         displayName: display === '' ? `Telegram bot ${user.id}` : display,
         ...(username === undefined ? {} : { profileUrl: `https://t.me/${username}` }),
       };
@@ -979,10 +983,6 @@ export function telegramNormalize(
  */
 function telegramInteractionIsPublic(): boolean {
   return true;
-}
-
-export function telegramAccountId(userId: number): string {
-  return `telegram:${userId}`;
 }
 
 /**
@@ -1681,9 +1681,11 @@ export interface TelegramAuthorKeys {
 
 /**
  * The one shared sender-to-key interpretation for every Telegram author path:
- * live observation, history import and author native-id parsing. A Bot API
- * dialog id becomes `<kind>:<dialog id>` as the native id, and the comparable
- * author identity prefixes that with `telegram:`.
+ * live observation, history import, author native-id parsing and connected
+ * account identity derivation. A Bot API dialog id becomes `<kind>:<dialog id>`
+ * as the native id, and the comparable author identity prefixes that with
+ * `telegram:`. The bot's account identity takes the `authorIdentity` of kind
+ * `private` with its user id.
  */
 export function telegramAuthorKeys(
   kind: TelegramAuthorKind,

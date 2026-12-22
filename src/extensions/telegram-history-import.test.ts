@@ -167,7 +167,7 @@ async function telegramWalkthrough(
     extensionId: TELEGRAM_EXTENSION_ID,
     credential: BOT_TOKEN,
   });
-  assert.equal(account.identity.accountId, 'telegram:900000000');
+  assert.equal(account.identity.accountId, 'telegram:private:900000000');
   return {
     repo,
     pipeline,
