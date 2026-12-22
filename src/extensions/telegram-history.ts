@@ -20,8 +20,10 @@ import {
   siloItemId,
 } from '../extension/interface.ts';
 import type { Fetched, NormalizedItem, SiloIdentity, SiloItemId } from '../extension/interface.ts';
-import { telegramClassify, telegramNormalize } from './telegram.ts';
+import { telegramAuthorKeys, telegramClassify, telegramNormalize } from './telegram.ts';
 import type {
+  TelegramAuthorKind,
+  TelegramAuthorKeys,
   TelegramChat,
   TelegramItem,
   TelegramMessage,
@@ -223,31 +225,34 @@ function dialogIdFor(peer: ParsedTypedId): number {
   return -(DIALOG_ID_BASE + peer.id);
 }
 
+function authorKindFor(peer: ParsedTypedId): TelegramAuthorKind {
+  if (peer.kind === 'user') return 'private';
+  if (peer.kind === 'chat') return 'group';
+  return peer.channelType === 'megagroup' ? 'supergroup' : 'channel';
+}
+
+function authorKeysFor(peer: ParsedTypedId): TelegramAuthorKeys {
+  const keys = telegramAuthorKeys(authorKindFor(peer), dialogIdFor(peer));
+  if (keys === undefined) throw new Error('invalid Telegram typed peer id for an author key');
+  return keys;
+}
+
 /** The existing Bot API dialog id for one typed raw MTProto peer id. */
 export function telegramHistoryDialogId(typedId: string): number {
   return dialogIdFor(parseTypedId(typedId));
 }
 
 /**
- * The luigi author identity for one typed raw MTProto peer id under the
- * attribution rules retained for this slice: users keep their private chat
- * identity, channel senders use the channel identity, and group senders use
- * the chat identity. Shared chat-sender authors arrive in the follow-up slice.
+ * The luigi author identity for one typed raw MTProto peer id: `telegram:`
+ * plus the shared typed author native id for that sender kind.
  */
 export function telegramHistoryAuthorIdentity(typedId: string): string {
-  const peer = parseTypedId(typedId);
-  const dialogId = dialogIdFor(peer);
-  if (peer.kind === 'user') return `telegram:${dialogId}`;
-  if (peer.kind === 'channel' && peer.channelType === 'broadcast') {
-    return `telegram:channel:${dialogId}`;
-  }
-  return `telegram:chat:${dialogId}`;
+  return authorKeysFor(parseTypedId(typedId)).authorIdentity;
 }
 
-/** The stable native author id under the attribution rules retained for this slice. */
-export function telegramHistoryAuthorNativeId(typedId: string): string | undefined {
-  const peer = parseTypedId(typedId);
-  return peer.kind === 'user' ? String(peer.id) : undefined;
+/** The stable native author id for one typed raw MTProto peer id. */
+export function telegramHistoryAuthorNativeId(typedId: string): string {
+  return authorKeysFor(parseTypedId(typedId)).authorNativeId;
 }
 
 function channelDialogId(manifest: BundleManifest): number {

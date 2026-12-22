@@ -55,12 +55,12 @@
       "postId": 401,
       "messageId": 71,
       "senderRef": "user:510000001",
-      "authorIdentity": "telegram:510000001",
+      "authorIdentity": "telegram:private:510000001",
       "classification": "in-reply-to",
       "siloItemId": "comment:-1002000000002:71",
       "normalized": {
-        "authorIdentity": "telegram:510000001",
-        "authorNativeId": "510000001",
+        "authorIdentity": "telegram:private:510000001",
+        "authorNativeId": "private:510000001",
         "authorProfile": {
           "displayName": "Ada Synthetic",
           "handle": "@ada_synthetic",
@@ -112,6 +112,7 @@
       "siloItemId": "comment:-1002000000002:72",
       "normalized": {
         "authorIdentity": "telegram:channel:-1002000000001",
+        "authorNativeId": "channel:-1002000000001",
         "authorProfile": {
           "displayName": "Synthetic Channel",
           "handle": "@synthetic_channel",
@@ -154,12 +155,12 @@
       "postId": 401,
       "messageId": 73,
       "senderRef": "user:510000003",
-      "authorIdentity": "telegram:510000003",
+      "authorIdentity": "telegram:private:510000003",
       "classification": "in-reply-to",
       "siloItemId": "comment:-1002000000002:73",
       "normalized": {
-        "authorIdentity": "telegram:510000003",
-        "authorNativeId": "510000003",
+        "authorIdentity": "telegram:private:510000003",
+        "authorNativeId": "private:510000003",
         "authorProfile": {
           "displayName": "Cy Synthetic"
         },
@@ -189,11 +190,12 @@
       "postId": 401,
       "messageId": 74,
       "senderRef": "channel:megagroup:2000000002",
-      "authorIdentity": "telegram:chat:-1002000000002",
+      "authorIdentity": "telegram:supergroup:-1002000000002",
       "classification": "in-reply-to",
       "siloItemId": "comment:-1002000000002:74",
       "normalized": {
-        "authorIdentity": "telegram:chat:-1002000000002",
+        "authorIdentity": "telegram:supergroup:-1002000000002",
+        "authorNativeId": "supergroup:-1002000000002",
         "authorProfile": {
           "displayName": "Synthetic Discussion",
           "handle": "@synthetic_discussion",
@@ -236,7 +238,7 @@
       "postId": 401,
       "messageId": 75,
       "senderRef": "user:510000002",
-      "authorIdentity": "telegram:510000002",
+      "authorIdentity": "telegram:private:510000002",
       "classification": null,
       "ignoredReason": "nested-reply"
     },
@@ -245,12 +247,12 @@
       "postId": 401,
       "messageId": 76,
       "senderRef": "user:510000004",
-      "authorIdentity": "telegram:510000004",
+      "authorIdentity": "telegram:private:510000004",
       "classification": "in-reply-to",
       "siloItemId": "comment:-1002000000002:76",
       "normalized": {
-        "authorIdentity": "telegram:510000004",
-        "authorNativeId": "510000004",
+        "authorIdentity": "telegram:private:510000004",
+        "authorNativeId": "private:510000004",
         "authorProfile": {
           "displayName": "Dana Synthetic",
           "handle": "@dana_synthetic",
@@ -282,12 +284,12 @@
       "postId": 401,
       "messageId": 77,
       "senderRef": "user:510000005",
-      "authorIdentity": "telegram:510000005",
+      "authorIdentity": "telegram:private:510000005",
       "classification": "in-reply-to",
       "siloItemId": "comment:-1002000000002:77",
       "normalized": {
-        "authorIdentity": "telegram:510000005",
-        "authorNativeId": "510000005",
+        "authorIdentity": "telegram:private:510000005",
+        "authorNativeId": "private:510000005",
         "authorProfile": {
           "displayName": "Synthetic Notify Bot",
           "handle": "@synthetic_notify_bot",
@@ -330,12 +332,12 @@
       "postId": 401,
       "messageId": 78,
       "senderRef": "user:510000002",
-      "authorIdentity": "telegram:510000002",
+      "authorIdentity": "telegram:private:510000002",
       "classification": "in-reply-to",
       "siloItemId": "comment:-1002000000002:78",
       "normalized": {
-        "authorIdentity": "telegram:510000002",
-        "authorNativeId": "510000002",
+        "authorIdentity": "telegram:private:510000002",
+        "authorNativeId": "private:510000002",
         "authorProfile": {
           "displayName": "Ben Synthetic",
           "handle": "@ben_synthetic",
@@ -378,11 +380,12 @@
       "postId": 401,
       "messageId": 79,
       "senderRef": "chat:2000000003",
-      "authorIdentity": "telegram:chat:-2000000003",
+      "authorIdentity": "telegram:group:-2000000003",
       "classification": "in-reply-to",
       "siloItemId": "comment:-1002000000002:79",
       "normalized": {
-        "authorIdentity": "telegram:chat:-2000000003",
+        "authorIdentity": "telegram:group:-2000000003",
+        "authorNativeId": "group:-2000000003",
         "authorProfile": {
           "displayName": "Synthetic Basic Group"
         },
@@ -441,12 +444,12 @@
       "postId": 402,
       "messageId": 81,
       "senderRef": "user:510000001",
-      "authorIdentity": "telegram:510000001",
+      "authorIdentity": "telegram:private:510000001",
       "classification": "in-reply-to",
       "siloItemId": "comment:-1002000000002:81",
       "normalized": {
-        "authorIdentity": "telegram:510000001",
-        "authorNativeId": "510000001",
+        "authorIdentity": "telegram:private:510000001",
+        "authorNativeId": "private:510000001",
         "authorProfile": {
           "displayName": "Ada Synthetic",
           "handle": "@ada_synthetic",
@@ -485,7 +488,7 @@
       "postId": 402,
       "messageId": 82,
       "senderRef": "user:510000004",
-      "authorIdentity": "telegram:510000004",
+      "authorIdentity": "telegram:private:510000004",
       "classification": null,
       "ignoredReason": "nested-reply"
     },
@@ -494,12 +497,12 @@
       "postId": 402,
       "messageId": 83,
       "senderRef": "user:510000002",
-      "authorIdentity": "telegram:510000002",
+      "authorIdentity": "telegram:private:510000002",
       "classification": "in-reply-to",
       "siloItemId": "comment:-1002000000002:83",
       "normalized": {
-        "authorIdentity": "telegram:510000002",
-        "authorNativeId": "510000002",
+        "authorIdentity": "telegram:private:510000002",
+        "authorNativeId": "private:510000002",
         "authorProfile": {
           "displayName": "Ben Synthetic",
           "handle": "@ben_synthetic",
@@ -538,7 +541,7 @@
     {
       "typedId": "channel:broadcast:2000000001",
       "authorIdentity": "telegram:channel:-1002000000001",
-      "authorNativeId": null,
+      "authorNativeId": "channel:-1002000000001",
       "profile": {
         "displayName": "Synthetic Channel",
         "handle": "@synthetic_channel",
@@ -555,8 +558,8 @@
     },
     {
       "typedId": "channel:megagroup:2000000002",
-      "authorIdentity": "telegram:chat:-1002000000002",
-      "authorNativeId": null,
+      "authorIdentity": "telegram:supergroup:-1002000000002",
+      "authorNativeId": "supergroup:-1002000000002",
       "profile": {
         "displayName": "Synthetic Discussion",
         "handle": "@synthetic_discussion",
@@ -573,8 +576,8 @@
     },
     {
       "typedId": "chat:2000000003",
-      "authorIdentity": "telegram:chat:-2000000003",
-      "authorNativeId": null,
+      "authorIdentity": "telegram:group:-2000000003",
+      "authorNativeId": "group:-2000000003",
       "profile": {
         "displayName": "Synthetic Basic Group"
       },
@@ -585,8 +588,8 @@
     },
     {
       "typedId": "user:510000001",
-      "authorIdentity": "telegram:510000001",
-      "authorNativeId": "510000001",
+      "authorIdentity": "telegram:private:510000001",
+      "authorNativeId": "private:510000001",
       "profile": {
         "displayName": "Ada Synthetic",
         "handle": "@ada_synthetic",
@@ -603,8 +606,8 @@
     },
     {
       "typedId": "user:510000002",
-      "authorIdentity": "telegram:510000002",
-      "authorNativeId": "510000002",
+      "authorIdentity": "telegram:private:510000002",
+      "authorNativeId": "private:510000002",
       "profile": {
         "displayName": "Ben Synthetic",
         "handle": "@ben_synthetic",
@@ -621,8 +624,8 @@
     },
     {
       "typedId": "user:510000003",
-      "authorIdentity": "telegram:510000003",
-      "authorNativeId": "510000003",
+      "authorIdentity": "telegram:private:510000003",
+      "authorNativeId": "private:510000003",
       "profile": {
         "displayName": "Cy Synthetic"
       },
@@ -633,8 +636,8 @@
     },
     {
       "typedId": "user:510000004",
-      "authorIdentity": "telegram:510000004",
-      "authorNativeId": "510000004",
+      "authorIdentity": "telegram:private:510000004",
+      "authorNativeId": "private:510000004",
       "profile": {
         "displayName": "Dana Synthetic",
         "handle": "@dana_synthetic",
@@ -647,8 +650,8 @@
     },
     {
       "typedId": "user:510000005",
-      "authorIdentity": "telegram:510000005",
-      "authorNativeId": "510000005",
+      "authorIdentity": "telegram:private:510000005",
+      "authorNativeId": "private:510000005",
       "profile": {
         "displayName": "Synthetic Notify Bot",
         "handle": "@synthetic_notify_bot",

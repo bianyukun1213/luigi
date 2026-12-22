@@ -258,9 +258,8 @@ For a Bot API message the manifest's `captionEntities` field becomes
 `caption_entities`; the main fixture's caption comment therefore includes its
 caption-derived in-body link.
 
-An `authors[]` entry has `typedId`, `authorIdentity`, `authorNativeId`
-(`null` for channel and chat senders), `profile` (text profile fields only) and
-`avatar`:
+An `authors[]` entry has `typedId`, `authorIdentity`, `authorNativeId`,
+`profile` (text profile fields only) and `avatar`:
 
 - `available` → `{ state: "available", action: "set-from-bundle", mediaType,
   sha256, size, path }`;
@@ -272,25 +271,35 @@ each field is used as-is for a new author.
 
 ### Identity conversion used by expected outcomes
 
-This slice keeps the existing attribution behavior while adopting the v2 peer
-grammar. Given raw id `r`:
+Given raw id `r`, every typed peer converts to one Bot API dialog id and the
+same typed author native id used by live observation. `authorIdentity` is
+`telegram:` plus that native id; there are no legacy numeric native-id aliases.
 
-- `user:<r>`: Bot API dialog id `r`; author identity `telegram:<r>`; author
-  native id `"<r>"`.
-- `chat:<r>` (basic group): Bot API dialog id `-r`; author identity
-  `telegram:chat:<dialog id>`; no author native id. For example
-  `chat:2000000003` becomes dialog id `-2000000003` and identity
-  `telegram:chat:-2000000003`.
+- `user:<r>`: Bot API dialog id `r`; author native id `private:<r>`; author
+  identity `telegram:private:<r>`. For example `user:510000001` becomes
+  dialog id `510000001`, native id `private:510000001` and identity
+  `telegram:private:510000001`.
+- `chat:<r>` (basic group): Bot API dialog id `-r`; author native id
+  `group:<dialog id>`; author identity `telegram:group:<dialog id>`. For
+  example `chat:2000000003` becomes dialog id `-2000000003`, native id
+  `group:-2000000003` and identity `telegram:group:-2000000003`.
 - `channel:megagroup:<r>`: Bot API dialog id `-(1000000000000 + r)`; author
-  identity `telegram:chat:<dialog id>`; no author native id. For example
-  `channel:megagroup:2000000002` becomes dialog id `-1002000000002` and
-  identity `telegram:chat:-1002000000002`.
+  native id `supergroup:<dialog id>`; author identity
+  `telegram:supergroup:<dialog id>`. For example
+  `channel:megagroup:2000000002` becomes dialog id `-1002000000002`, native
+  id `supergroup:-1002000000002` and identity
+  `telegram:supergroup:-1002000000002`.
 - `channel:broadcast:<r>`: Bot API dialog id `-(1000000000000 + r)`; author
-  identity `telegram:channel:<dialog id>`; no author native id.
+  native id `channel:<dialog id>`; author identity
+  `telegram:channel:<dialog id>`. For example
+  `channel:broadcast:2000000001` becomes dialog id `-1002000000001`, native
+  id `channel:-1002000000001` and identity
+  `telegram:channel:-1002000000001`.
 
-Users keep their numeric native id and chat senders still receive no shared
-author record in this slice; the typed shared-author keys follow in the next
-ticket.
+Every effective sender of a recorded direct comment receives a shared author.
+Channel posts and automatic-forward roots keep their attribution identities
+without creating a shared author of their own. A missing effective sender
+keeps `telegram:unknown` with no author native id.
 
 Every comment's `channelKey` is `channel:<channel dialog id>`, never the
 discussion group's id. Permalinks use `https://t.me/<username>/<message id>`

@@ -51,12 +51,12 @@
       "postId": 501,
       "messageId": 91,
       "senderRef": "user:510000011",
-      "authorIdentity": "telegram:510000011",
+      "authorIdentity": "telegram:private:510000011",
       "classification": "in-reply-to",
       "siloItemId": "comment:-1002000000012:91",
       "normalized": {
-        "authorIdentity": "telegram:510000011",
-        "authorNativeId": "510000011",
+        "authorIdentity": "telegram:private:510000011",
+        "authorNativeId": "private:510000011",
         "authorProfile": {
           "displayName": "Eve Synthetic"
         },
@@ -86,7 +86,7 @@
     {
       "typedId": "channel:broadcast:2000000011",
       "authorIdentity": "telegram:channel:-1002000000011",
-      "authorNativeId": null,
+      "authorNativeId": "channel:-1002000000011",
       "profile": {
         "displayName": "Synthetic Private Channel"
       },
@@ -97,8 +97,8 @@
     },
     {
       "typedId": "user:510000011",
-      "authorIdentity": "telegram:510000011",
-      "authorNativeId": "510000011",
+      "authorIdentity": "telegram:private:510000011",
+      "authorNativeId": "private:510000011",
       "profile": {
         "displayName": "Eve Synthetic"
       },

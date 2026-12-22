@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 
@@ -42,9 +42,9 @@ const BOT: TelegramUser = {
 const BOB: TelegramUser = { id: 501, is_bot: false, first_name: 'Bob' };
 const CAROL: TelegramUser = { id: 502, is_bot: false, first_name: 'Carol' };
 const DAVE: TelegramUser = { id: 777, is_bot: false, first_name: 'Dave' };
-const BOB_IDENTITY = 'telegram:501';
-const CAROL_IDENTITY = 'telegram:502';
-const DAVE_IDENTITY = 'telegram:777';
+const BOB_IDENTITY = 'telegram:private:501';
+const CAROL_IDENTITY = 'telegram:private:502';
+const DAVE_IDENTITY = 'telegram:private:777';
 const CHANNEL_A: TelegramChat = {
   id: -1001111,
   type: 'channel',
@@ -420,11 +420,11 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
 
   // The CLI uses the same service and accepts the wildcard scope.
   const cliAdded = await cli(
-    ['blocklist', 'add', 'telegram:*', 'telegram:888', '--config', first.configPath],
+    ['blocklist', 'add', 'telegram:*', 'telegram:private:888', '--config', first.configPath],
     { cwd: running.directory },
   );
   assert.equal(cliAdded.code, 0, cliAdded.stderr);
-  assert.equal(cliAdded.stdout, 'added blocklist entry telegram:* telegram:888\n');
+  assert.equal(cliAdded.stdout, 'added blocklist entry telegram:* telegram:private:888\n');
   const cliListed = await cli(
     ['blocklist', 'list', 'telegram:*', '--config', first.configPath],
     { cwd: running.directory },
@@ -435,15 +435,15 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
     [
       `telegram:* ${BOB_IDENTITY}`,
       `telegram:* ${DAVE_IDENTITY}`,
-      'telegram:* telegram:888',
+      'telegram:* telegram:private:888',
     ].join('\n') + '\n',
   );
   const cliRemoved = await cli(
-    ['blocklist', 'remove', 'telegram:*', 'telegram:888', '--config', first.configPath],
+    ['blocklist', 'remove', 'telegram:*', 'telegram:private:888', '--config', first.configPath],
     { cwd: running.directory },
   );
   assert.equal(cliRemoved.code, 0, cliRemoved.stderr);
-  assert.equal(cliRemoved.stdout, 'removed blocklist entry telegram:* telegram:888\n');
+  assert.equal(cliRemoved.stdout, 'removed blocklist entry telegram:* telegram:private:888\n');
   const cliRejected = await cli(
     ['blocklist', 'add', 'mastodon:*', 'mastodon:instance.example:123', '--config', first.configPath],
     { cwd: running.directory },

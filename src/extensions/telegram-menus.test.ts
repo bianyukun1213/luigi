@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 
@@ -1084,10 +1084,10 @@ test('command tokens /webmention_off and /webmention_on stay fixed English synta
     entries
       .map((entry) => `${entry.scope.extensionId}:${entry.scope.channelKey} ${entry.authorIdentity}`)
       .sort(),
-    [`telegram:* telegram:${BOB.id}`, `telegram:* telegram:${DAVE.id}`].sort(),
+    [`telegram:* telegram:private:${BOB.id}`, `telegram:* telegram:private:${DAVE.id}`].sort(),
   );
   assert.equal(
-    entries.some((entry) => entry.authorIdentity === `telegram:${CAROL.id}`),
+    entries.some((entry) => entry.authorIdentity === `telegram:private:${CAROL.id}`),
     false,
     'translated verbs change nothing',
   );

@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 
@@ -39,9 +39,9 @@ const TOKEN = '123456:TEST-bot-token';
 const BOB: TelegramUser = { id: 501, is_bot: false, first_name: 'Bob' };
 const CAROL: TelegramUser = { id: 502, is_bot: false, first_name: 'Carol' };
 const DAVE: TelegramUser = { id: 777, is_bot: false, first_name: 'Dave' };
-const BOB_IDENTITY = 'telegram:501';
-const CAROL_IDENTITY = 'telegram:502';
-const DAVE_IDENTITY = 'telegram:777';
+const BOB_IDENTITY = 'telegram:private:501';
+const CAROL_IDENTITY = 'telegram:private:502';
+const DAVE_IDENTITY = 'telegram:private:777';
 const CHANNEL_A: TelegramChat = {
   id: -1001111,
   type: 'channel',
@@ -316,7 +316,7 @@ async function runAcceptedCommandGrammar(
   if (spec.effect === 'enables' || spec.effect === 'reports-status') {
     for (const entry of cases) {
       assert.equal(
-        (await apiAdd(started.base, 'telegram:*', `telegram:${entry.id}`)).status,
+        (await apiAdd(started.base, 'telegram:*', `telegram:private:${entry.id}`)).status,
         200,
         `${entry.text}: seeds the sender's wildcard entry`,
       );
@@ -351,13 +351,13 @@ async function runAcceptedCommandGrammar(
       (entries.body.entries as EntryJson[])
         .map((entry) => `${entry.scope} ${entry.authorIdentity} ${entry.createdAt}`)
         .sort(),
-      cases.map((entry) => `telegram:* telegram:${entry.id} ${NOW}`).sort(),
+      cases.map((entry) => `telegram:* telegram:private:${entry.id} ${NOW}`).sort(),
       `${spec.command}: each accepted form disables its own sender`,
     );
   } else if (spec.effect === 'reports-status') {
     assert.deepEqual(
       await entryLabels(started.base),
-      cases.map((entry) => `telegram:* telegram:${entry.id}`).sort(),
+      cases.map((entry) => `telegram:* telegram:private:${entry.id}`).sort(),
       `${spec.command}: reading status leaves every sender's entry unchanged`,
     );
   } else {
@@ -931,7 +931,7 @@ test('a bot without a username accepts only the bare command and rejects the suf
     (entries.body.entries as EntryJson[]).map(
       (entry) => `${entry.scope} ${entry.authorIdentity}`,
     ),
-    ['telegram:* telegram:3001'],
+    ['telegram:* telegram:private:3001'],
   );
   const sends = sendMessageCalls(api);
   assert.equal(sends.length, 2);
@@ -980,7 +980,7 @@ test('within one Telegram batch a comment before /webmention_off is admitted und
     (entries.body.entries as EntryJson[]).map(
       (entry) => `${entry.scope} ${entry.authorIdentity}`,
     ),
-    ['telegram:* telegram:501'],
+    ['telegram:* telegram:private:501'],
   );
 });
 
@@ -1337,7 +1337,7 @@ test('a blocklist transition write failure sends no confirmation, leaves the cur
     (entries.body.entries as EntryJson[]).map(
       (entry) => `${entry.scope} ${entry.authorIdentity}`,
     ),
-    ['telegram:* telegram:501'],
+    ['telegram:* telegram:private:501'],
   );
 });
 
@@ -2204,15 +2204,15 @@ test('every transition in the four-row table reports and confirms its outcome, i
     readonly reply: string;
     readonly entries: readonly string[];
   }> = [
-    { text: '/webmention_off', reply: REPLY_DISABLED, entries: ['telegram:* telegram:501'] },
+    { text: '/webmention_off', reply: REPLY_DISABLED, entries: ['telegram:* telegram:private:501'] },
     {
       text: '/webmention_off',
       reply: REPLY_ALREADY_DISABLED,
-      entries: ['telegram:* telegram:501'],
+      entries: ['telegram:* telegram:private:501'],
     },
     { text: '/webmention_on', reply: REPLY_ENABLED, entries: [] },
     { text: '/webmention_on', reply: REPLY_ALREADY_ENABLED, entries: [] },
-    { text: '/webmention_off', reply: REPLY_DISABLED, entries: ['telegram:* telegram:501'] },
+    { text: '/webmention_off', reply: REPLY_DISABLED, entries: ['telegram:* telegram:private:501'] },
     { text: '/webmention_on', reply: REPLY_ENABLED, entries: [] },
   ];
   for (const step of sequence) {
@@ -2271,7 +2271,7 @@ test('on removes the sender wildcard and every per-channel Telegram row, includi
   // Rows that must survive the sender's enable command.
   await added('telegram:*', DAVE_IDENTITY);
   await added(SCOPE_A, CAROL_IDENTITY);
-  await added('telegram:*', 'telegram:5010');
+  await added('telegram:*', 'telegram:private:5010');
   await added('telegram:*', 'Telegram:501');
   await added('fake:channel:-1001111', BOB_IDENTITY);
   await repository.addBlocklistEntry({
@@ -2281,7 +2281,7 @@ test('on removes the sender wildcard and every per-channel Telegram row, includi
   const kept = [
     `telegram:* ${DAVE_IDENTITY}`,
     `telegram:* Telegram:501`,
-    `telegram:* telegram:5010`,
+    `telegram:* telegram:private:5010`,
     `${SCOPE_A} ${CAROL_IDENTITY}`,
     `fake:channel:-1001111 ${BOB_IDENTITY}`,
     `mastodon:mastodon:instance.example:123 ${BOB_IDENTITY}`,

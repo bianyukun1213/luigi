@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
@@ -488,7 +488,7 @@ test('transient and rate-limited delete failures retry only the failed language 
         (await started.service.repository.listBlocklistEntries()).map(
           (entry) => `${entry.scope.extensionId}:${entry.scope.channelKey} ${entry.authorIdentity}`,
         ),
-        [`telegram:* telegram:${BOB.id}`],
+        [`telegram:* telegram:private:${BOB.id}`],
         'the blocklist transition still commits',
       );
       assert.deepEqual(

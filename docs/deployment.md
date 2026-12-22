@@ -813,10 +813,17 @@ extension id `telegram`, native channel key `*`, the canonical author identity
 and a creation time. Adding it immediately refuses that author identity's newly
 observed direct comments in every Telegram broadcast channel tracked by the
 instance, including channels tracked later. The author identity match remains
-exact and case-sensitive: for example `telegram:520334623` matches only that
+exact and case-sensitive: for example `telegram:private:520334623` matches only that
 numeric user id. A per-channel Telegram entry such as
 `telegram:channel:-1001111` remains supported and keeps covering only its own
 channel, independently of the extension-wide entry.
+
+Telegram operator entries use the four canonical author identities:
+`telegram:private:<user id>` for users and bots,
+`telegram:group:<dialog id>` for basic groups,
+`telegram:supergroup:<dialog id>` for supergroups, and
+`telegram:channel:<dialog id>` for broadcast channels. Older bare numeric
+identities such as `telegram:520334623` are not aliases and match nothing.
 
 Telegram is the only built-in extension that accepts wildcard management input.
 Wildcard scopes for Mastodon and every other extension (`mastodon:*`, a
@@ -839,7 +846,7 @@ later observations propagate; it does not backfill comments refused while the
 entry existed.
 
 Entries match the extension's canonical author identity exactly and
-case-sensitively: for example `telegram:520334623` or
+case-sensitively: for example `telegram:private:520334623` or
 `mastodon:instance.example:123`. A display name, username, differently-cased
 value or pattern never matches.
 Management input trims the author identity; blank author identities, empty or
@@ -852,7 +859,8 @@ A real Telegram user can send the bot a newly sent, non-forwarded private
 message containing `/webmention_off`, `/webmention_on`, `/webmention_status`
 or `/help`, or tap the matching private-chat menu entry. The two blocklist
 commands use the sender's own canonical author
-identity (`telegram:<numeric user id>`) and operate the same account blocklist
+identity (`telegram:private:<numeric user id>`), matching that user's comment
+author identity, and operate the same account blocklist
 as the admin page, API and CLI; no separate author preference is stored. An
 operator can use the commands for their own Telegram author identity.
 `/webmention_off` adds the extension-wide `telegram:*` entry when it is absent
@@ -1032,15 +1040,24 @@ blocklist.
   One entry covers the account's future public self-replies, self-favourites
   and self-boosts in that scope. A top-level post by the same account remains
   classified as `silo-post` either way.
-- **Telegram.** The connected identity is the bot, whose author identity is
-  `telegram:<bot user id>`. Your personal account is a different author,
-  `telegram:<personal user id>`; blocking one never blocks the other. The scope
-  is per channel, `telegram:channel:<channelChatId>` (for example
-  `telegram:channel:-1001111`), so add an entry in each channel where you want
-  bot-authored or personal-authored comments suppressed, or add the
-  extension-wide scope `telegram:*` to cover every tracked Telegram channel at
-  once, including channels tracked later. A bot comment in one channel stays
-  unaffected by an entry under another channel's scope. The connected bot's
+- **Telegram.** Telegram authors use one of four canonical author identities:
+  `telegram:private:<user id>` for users and bots,
+  `telegram:group:<dialog id>` for basic groups,
+  `telegram:supergroup:<dialog id>` for supergroups (including anonymous
+  administrators), and `telegram:channel:<dialog id>` for broadcast channels.
+  Each is `telegram:` plus the shared author native id. Older bare numeric
+  author identities such as `telegram:900` name no author and have no
+  compatibility alias. The connected bot's **silo-account identity** stays
+  `telegram:<bot user id>` for account binding and credentials, while its
+  author identity is `telegram:private:<bot user id>`. Your personal account is
+  a different author, `telegram:private:<personal user id>`; blocking one never
+  blocks the other. The scope is per channel,
+  `telegram:channel:<channelChatId>` (for example `telegram:channel:-1001111`),
+  so add an entry in each channel where you want bot-authored,
+  personal-authored, group-authored or channel-authored comments suppressed,
+  or add the extension-wide scope `telegram:*` to cover every tracked Telegram
+  channel at once, including channels tracked later. A comment stays unaffected
+  by an entry under another channel's scope. The connected bot's author
   identity and your personal identity remain separate entries under either
   scope.
 
@@ -1062,7 +1079,7 @@ shell; the module and the CLI call the same RESTful resources below.
 - `GET <admin root>/api/blocklist-entries[?scope=<scope>]` lists stored entries in
   deterministic `(extensionId, channelKey, authorIdentity)` order, optionally
   filtered to one channel scope:
-  `{"items":[{"scope":"telegram:channel:-1001111","extensionId":"telegram","channelKey":"channel:-1001111","authorIdentity":"telegram:520334623","createdAt":"2026-01-01T00:00:00.000Z"}]}`.
+  `{"items":[{"scope":"telegram:channel:-1001111","extensionId":"telegram","channelKey":"channel:-1001111","authorIdentity":"telegram:private:520334623","createdAt":"2026-01-01T00:00:00.000Z"}]}`.
   Filtering by `scope=telegram:*` returns only the extension-wide entries.
 - `POST <admin root>/api/blocklist-entries` with JSON
   `{"scope":"...","authorIdentity":"..."}` stores the entry idempotently. A new
@@ -1072,7 +1089,7 @@ shell; the module and the CLI call the same RESTful resources below.
   above. Adding an existing tuple answers `200` with the existing entry and its
   original creation time. The scope's extension id must be registered in the
   running service's configured registry. Posting
-  `{"scope":"telegram:*","authorIdentity":"telegram:520334623"}` stores the
+  `{"scope":"telegram:*","authorIdentity":"telegram:private:520334623"}` stores the
   extension-wide entry. A wildcard scope for any other registered extension is
   rejected with `400` and writes nothing.
 - `DELETE <admin root>/api/blocklist-entries/{extensionId}/{channelKey}/{authorIdentity}`
@@ -1096,13 +1113,13 @@ The CLI sends the same requests to the running service, so the single service
 process owns every write:
 
 ```sh
-node src/cli.ts blocklist add 'telegram:channel:-1001111' 'telegram:520334623' --config ./luigi.config.json
+node src/cli.ts blocklist add 'telegram:channel:-1001111' 'telegram:private:520334623' --config ./luigi.config.json
 node src/cli.ts blocklist list 'telegram:channel:-1001111' --config ./luigi.config.json
 node src/cli.ts blocklist list --config ./luigi.config.json
-node src/cli.ts blocklist remove 'telegram:channel:-1001111' 'telegram:520334623' --config ./luigi.config.json
-node src/cli.ts blocklist add 'telegram:*' 'telegram:520334623' --config ./luigi.config.json
+node src/cli.ts blocklist remove 'telegram:channel:-1001111' 'telegram:private:520334623' --config ./luigi.config.json
+node src/cli.ts blocklist add 'telegram:*' 'telegram:private:520334623' --config ./luigi.config.json
 node src/cli.ts blocklist list 'telegram:*' --config ./luigi.config.json
-node src/cli.ts blocklist remove 'telegram:*' 'telegram:520334623' --config ./luigi.config.json
+node src/cli.ts blocklist remove 'telegram:*' 'telegram:private:520334623' --config ./luigi.config.json
 ```
 
 `blocklist list [<scope>]` prints one line per entry as
@@ -1394,12 +1411,22 @@ rules.
 
 An author is the message's `sender_chat` when present and its `from` user
 otherwise. A chat-sent message may also carry a placeholder `from` user; luigi
-ignores it for identity, profile and avatar. A channel sender becomes
-`telegram:channel:<chat id>` and a group sender `telegram:chat:<chat id>`, with
-the chat title and `@username` as its text profile, the chat photo from
-`getChat`'s ChatFullInfo as its avatar, and no shared author record. Comments
-without `sender_chat` carry the commenter's first and last name, `@username`,
-and `https://t.me/<username>` profile link when Telegram supplies them. The bot token stays in the Bot API URL and configured credential only:
+ignores it for identity, profile and avatar. Every effective sender of a
+recorded direct comment becomes a shared author with one canonical native id:
+`private:<user id>` and `telegram:private:<user id>` for a user or bot,
+`group:<dialog id>` and `telegram:group:<dialog id>` for a basic group,
+`supergroup:<dialog id>` and `telegram:supergroup:<dialog id>` for a
+supergroup or anonymous administrator, and `channel:<dialog id>` and
+`telegram:channel:<dialog id>` for a broadcast channel. There are no legacy
+numeric native-id aliases. A chat sender keeps the chat title and `@username`
+as its text profile and the chat photo from `getChat`'s ChatFullInfo as its
+avatar candidate; imported and live available avatar bytes follow the ordinary
+author avatar job and reach every live source page. Comments without
+`sender_chat` carry the commenter's first and last name, `@username`, and
+`https://t.me/<username>` profile link when Telegram supplies them. A channel
+post keeps its own `telegram:channel:<dialog id>` identity without creating a
+shared author by itself; automatic-forward roots, nested replies, refused
+observations and unrecorded messages create no shared author. The bot token stays in the Bot API URL and configured credential only:
 it is redacted from errors and never appears in source pages, avatar
 descriptors, jobs, or logs. With avatar storage configured, the extension lists
 the commenter's current photo, tries its sizes from largest to smallest, and
