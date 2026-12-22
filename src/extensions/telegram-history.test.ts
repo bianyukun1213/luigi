@@ -765,6 +765,7 @@ test('preview reports structural counters, range coverage, avatar availability a
   const completePreview = await previewTelegramHistoryImport(
     complete.parsed,
     previewContext(),
+    IDENTITY,
   );
   assert.equal(completePreview.messages, 14);
   assert.equal(completePreview.threads, 2);
@@ -792,6 +793,7 @@ test('preview reports structural counters, range coverage, avatar availability a
   const boundedPreview = await previewTelegramHistoryImport(
     bounded.parsed,
     previewContext({ countTargets: () => 2 }),
+    IDENTITY,
   );
   assert.equal(boundedPreview.messages, 2);
   assert.equal(boundedPreview.threads, 1);
@@ -814,7 +816,11 @@ test('preview reports structural counters, range coverage, avatar availability a
   });
 
   const empty = load('empty-complete-snapshot');
-  const emptyPreview = await previewTelegramHistoryImport(empty.parsed, previewContext());
+  const emptyPreview = await previewTelegramHistoryImport(
+    empty.parsed,
+    previewContext(),
+    IDENTITY,
+  );
   assert.deepEqual(
     { ...emptyPreview, rangeCoverage: undefined, avatarAvailability: undefined },
     {
@@ -846,17 +852,21 @@ test('preview reports structural counters, range coverage, avatar availability a
 
   const seenExisting: string[] = [];
   const seenBlocked: string[] = [];
-  const skippedPreview = await previewTelegramHistoryImport(complete.parsed, {
-    interactionExists: (id) => {
-      seenExisting.push(String(id));
-      return String(id) === 'comment:-1002000000002:71';
+  const skippedPreview = await previewTelegramHistoryImport(
+    complete.parsed,
+    {
+      interactionExists: (id) => {
+        seenExisting.push(String(id));
+        return String(id) === 'comment:-1002000000002:71';
+      },
+      isBlocked: (input) => {
+        seenBlocked.push(input.authorIdentity);
+        return input.authorIdentity === 'telegram:private:510000002';
+      },
+      countTargets: () => 4,
     },
-    isBlocked: (input) => {
-      seenBlocked.push(input.authorIdentity);
-      return input.authorIdentity === 'telegram:private:510000002';
-    },
-    countTargets: () => 4,
-  });
+    IDENTITY,
+  );
   assert.equal(skippedPreview.directComments, 10);
   assert.equal(skippedPreview.skippedExisting, 1);
   assert.equal(skippedPreview.blocked, 2, 'both direct comments by user:510000002 are blocked');
