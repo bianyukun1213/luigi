@@ -394,11 +394,12 @@ test('a fresh database is version 19 with the gone state and tombstone cause col
 });
 
 /**
- * A populated current-shape database carrying an older marker, as a pre-baseline
- * build left it. Refusal must leave the marker, schema and rows exactly as they
- * were found.
+ * A marker-only fixture: a populated database with the current version 19 schema
+ * whose schema marker is stamped with an older version. It does not recreate a
+ * historical schema shape. Refusal must leave the marker, schema and rows
+ * exactly as they were found.
  */
-async function writePreBaselineDatabase(
+async function writeMarkerOnlyDatabase(
   t: TestContext,
   version: number,
 ): Promise<{ dataDirectory: string; file: string }> {
@@ -434,8 +435,8 @@ async function writePreBaselineDatabase(
 }
 
 for (const version of [16, 17, 18]) {
-  test(`a version ${version} database is refused unchanged with the delete-the-data-directory instruction`, async (t) => {
-    const { dataDirectory, file } = await writePreBaselineDatabase(t, version);
+  test(`a current-shape database with a version ${version} marker is refused unchanged with the delete-the-data-directory instruction`, async (t) => {
+    const { dataDirectory, file } = await writeMarkerOnlyDatabase(t, version);
     const tables = tableNames(file);
     const rowsBefore = rawTableRows(file, tables);
     const objectsBefore = schemaObjects(file);
