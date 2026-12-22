@@ -480,3 +480,27 @@ func TestPublishBudgetErrorsSuggestNarrowingTheRange(t *testing.T) {
 		t.Fatalf("single-entry archive should fit one entry: %v", err)
 	}
 }
+
+func TestValidTypedIDEnforcesJSONSafeChannelDialogIDs(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"user:9007199254740991", true},
+		{"user:9007199254740992", false},
+		{"chat:9007199254740991", true},
+		{"channel:broadcast:9006199254740991", true},
+		{"channel:megagroup:9006199254740991", true},
+		{"channel:broadcast:9006199254740992", false},
+		{"channel:megagroup:9006199254740992", false},
+		{"channel:broadcast:9007199254740991", false},
+		{"channel:megagroup:9007199254740991", false},
+	} {
+		if got := ValidTypedID(tc.value); got != tc.want {
+			t.Errorf("ValidTypedID(%q) = %v, want %v", tc.value, got, tc.want)
+		}
+	}
+	if MaxChannelRawID != 9006199254740991 {
+		t.Fatalf("MaxChannelRawID = %d, want 9006199254740991", MaxChannelRawID)
+	}
+}

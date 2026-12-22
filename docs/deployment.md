@@ -1480,9 +1480,10 @@ that writes no profile fields and leaves the author available for ordinary
 backoff retries. A definitive missing chat, deactivated account, or Telegram
 report that the bot was kicked, removed or is not a member of a group,
 supergroup or channel marks the author unavailable: snapshots are preserved,
-automatic refresh stops and no new avatar work is enqueued, while a later
-successful observation or manual refresh clears the mark and resumes the
-normal schedule. Rate limits, server failures, invalid tokens and unknown
+automatic refresh stops, any pending avatar download or upload job is cancelled
+so automatic avatar retries stop too, and no new avatar work is enqueued, while
+a later successful observation or manual refresh clears the mark and resumes
+the normal schedule. Rate limits, server failures, invalid tokens and unknown
 permission errors stay thrown retryable failures under the ordinary backoff.
 Profile and avatar updates reach every live source page without staging
 Webmention redelivery, and tombstoned pages keep their stored snapshots.

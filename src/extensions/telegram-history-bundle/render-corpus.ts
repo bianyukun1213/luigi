@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { encodeStoredZip } from './archive.ts';
 import type { ZipEntryInput } from './archive.ts';
 import { AVATAR_EXTENSION_BY_MEDIA_TYPE, crc32, sha256Hex } from './integrity.ts';
+import { TELEGRAM_CHANNEL_RAW_ID_MAX } from './types.ts';
 import type {
   AvailableAvatar,
   BundleManifest,
@@ -163,6 +164,22 @@ function availableAvatarOf(manifest: MutableManifest, typedId: string): Mutable<
   return avatar;
 }
 
+function replaceTypedPeerId(manifest: MutableManifest, from: string, to: string): void {
+  if (manifest.exporterAccount.peer === from) manifest.exporterAccount.peer = to;
+  if (manifest.channel.peer === from) manifest.channel.peer = to;
+  if (manifest.discussion !== null && manifest.discussion.peer === from) manifest.discussion.peer = to;
+  const author = manifest.authors[from];
+  if (author !== undefined) {
+    delete manifest.authors[from];
+    manifest.authors[to] = author;
+  }
+  for (const thread of manifest.threads) {
+    for (const message of thread.messages) {
+      if (message.senderRef === from) message.senderRef = to;
+    }
+  }
+}
+
 function invalidArtifact(
   invalid: InvalidCaseRef,
   baseName: string,
@@ -203,6 +220,20 @@ function invalidArtifact(
       break;
     case 'misplaced-subtype-token':
       messageAt(manifest, 401, 74).senderRef = 'chat:megagroup:2000000002';
+      break;
+    case 'channel-broadcast-raw-id-overflow':
+      replaceTypedPeerId(
+        manifest,
+        'channel:broadcast:2000000001',
+        `channel:broadcast:${TELEGRAM_CHANNEL_RAW_ID_MAX + 1}`,
+      );
+      break;
+    case 'channel-megagroup-raw-id-overflow':
+      replaceTypedPeerId(
+        manifest,
+        'channel:megagroup:2000000002',
+        `channel:megagroup:${TELEGRAM_CHANNEL_RAW_ID_MAX + 1}`,
+      );
       break;
     case 'exporter-account-not-user':
       manifest.exporterAccount.peer = 'channel:broadcast:590000001';

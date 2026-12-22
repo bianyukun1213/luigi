@@ -89,6 +89,10 @@ function readJson<T>(relativePath: string): T {
   return JSON.parse(readFileSync(join(CONTRACT_DIR, relativePath), 'utf8')) as T;
 }
 
+function uploadKey(avatar: { readonly path: string }): string {
+  return avatar.path.slice('avatars/'.length);
+}
+
 function fixtureBytes(name: string): Uint8Array {
   return new Uint8Array(readFileSync(join(CONTRACT_DIR, 'valid', name, 'bundle.zip')));
 }
@@ -1041,8 +1045,6 @@ test('available avatars enter the ordinary job/version flow, reuse one upload fo
   assert.equal(summary.succeeded, 5, 'all five available authors receive an uploaded avatar URL');
   assert.equal(summary.failed, 0);
   assert.equal(uploader.uploads.length, 4, 'each distinct avatar byte set is uploaded once');
-  const uploadKey = (avatar: { readonly path: string }): string =>
-    avatar.path.slice('avatars/'.length);
   assert.deepEqual(
     uploader.uploads.map((upload) => upload.key).sort(),
     [
@@ -1292,8 +1294,6 @@ test('imported avatar jobs and none/unavailable preservation persist across a SQ
   assert.equal(summary.succeeded, 5);
   assert.equal(summary.failed, 0);
   assert.equal(uploader.uploads.length, 4, 'the persisted jobs share one upload per distinct avatar byte set');
-  const uploadKey = (avatar: { readonly path: string }): string =>
-    avatar.path.slice('avatars/'.length);
   const sharedUrl = uploader.publicUrl(uploadKey(sharedPngAvatar));
   const botUrl = uploader.publicUrl(uploadKey(botWebpAvatar));
   const channelUrl = uploader.publicUrl(uploadKey(channelJpegAvatar));

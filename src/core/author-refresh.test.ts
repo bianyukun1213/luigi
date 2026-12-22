@@ -606,6 +606,211 @@ test('a permanent unavailable answer keeps every snapshot and marks the author; 
   assert.equal((await authorOf(w)).refresh.nextDueAt?.getTime(), scheduledDue?.getTime());
 });
 
+test('a definitive unavailable answer cancels a pending avatar job, preserves uploaded and text snapshots, and stops automatic and forced avatar retries', async () => {
+  const uploader = new FakeUploader();
+  const f = await setup({
+    items: [bobItem('reply-1')],
+    avatarStorage: uploader,
+    random: () => 0.5,
+  });
+  const { w } = f;
+  await w.pipeline.recordPoll(w.account.id);
+  const bob = await authorOf(w);
+  const firstBytes = jpegBytes(1);
+  f.setLookup(() =>
+    ok({ ...BOB_PROFILE, avatar: { kind: 'bytes', bytes: firstBytes, mediaType: 'image/jpeg' } }),
+  );
+  w.clock.advance(60_000);
+  const firstRefresh = await w.pipeline.authorRefresh.refreshAuthor(bob.id);
+  assert.equal(firstRefresh.ok, true);
+  assert.equal(firstRefresh.avatar.outcome, 'enqueued');
+  assert.equal((await w.pipeline.runAvatarJobs()).succeeded, 1);
+  const uploaded = await authorOf(w);
+  const uploadedUrl = uploaded.avatarUrl;
+  assert.ok(uploadedUrl !== undefined);
+  assert.equal(await w.repo.getAvatarJob(bob.id), undefined);
+
+  const pendingBytes = jpegBytes(2);
+  f.setLookup(() =>
+    ok({ ...BOB_PROFILE, avatar: { kind: 'bytes', bytes: pendingBytes, mediaType: 'image/jpeg' } }),
+  );
+  w.clock.advance(60_000);
+  const pendingRefresh = await w.pipeline.authorRefresh.refreshAuthor(bob.id);
+  assert.equal(pendingRefresh.ok, true);
+  assert.equal(pendingRefresh.avatar.outcome, 'enqueued');
+  const pendingJob = await w.repo.getAvatarJob(bob.id);
+  assert.ok(pendingJob !== undefined);
+  assert.equal(pendingJob.mode, 'upload');
+  assert.equal(pendingJob.attempts, 0);
+  const beforeUnavailable = await authorOf(w);
+  assert.equal(beforeUnavailable.avatarUrl, uploadedUrl);
+  assert.equal(beforeUnavailable.avatarVersion, pendingJob.snapshotVersion);
+
+  f.setLookup(() => ({ kind: 'unavailable' }));
+  w.clock.advance(60_000);
+  const unavailableAt = w.clock.now();
+  const unavailable = await w.pipeline.authorRefresh.refreshAuthor(bob.id);
+  assert.equal(unavailable.ok, false);
+  assert.equal(unavailable.outcome, 'unavailable');
+  assert.equal(unavailable.updatedPages, 0);
+  assert.equal(unavailable.profileChanged, false);
+  assert.equal(unavailable.avatar.outcome, 'cancelled');
+  assert.match(unavailable.avatar.reason ?? '', /no avatar/);
+
+  const marked = await authorOf(w);
+  assert.equal(marked.refresh.unavailableAt?.getTime(), unavailableAt.getTime());
+  assert.equal(marked.refresh.consecutiveFailures, 0);
+  assert.equal(await w.repo.getAvatarJob(bob.id), undefined, 'the pending avatar job is stopped');
+  assert.equal(marked.avatarUrl, uploadedUrl, 'the uploaded avatar URL is preserved');
+  assert.equal(
+    marked.avatarVersion,
+    beforeUnavailable.avatarVersion + 1,
+    'cancelling pending avatar work advances the author avatar version',
+  );
+  assert.equal(marked.displayName, BOB_PROFILE.displayName, 'stored text is preserved');
+  assert.equal(marked.handle, BOB_PROFILE.handle);
+  assert.equal(marked.profileUrl, BOB_PROFILE.profileUrl);
+  const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1');
+  assert.ok(interaction !== undefined);
+  assert.equal(interaction.authorAvatarUrl, uploadedUrl, 'the live avatar snapshot is preserved');
+  assert.equal(interaction.authorDisplayName, BOB_PROFILE.displayName);
+  assert.equal(interaction.authorHandle, BOB_PROFILE.handle);
+  assert.equal(interaction.authorProfileUrl, BOB_PROFILE.profileUrl);
+  assert.equal(interaction.avatarVersion, marked.avatarVersion);
+
+  const uploadsBefore = uploader.uploads.length;
+  const requestsBefore = deliveries(w);
+  const ordinary = await w.pipeline.runAvatarJobs();
+  assert.equal(ordinary.attempted, 0, 'an ordinary avatar pass attempts nothing');
+  assert.equal(ordinary.succeeded, 0);
+  const forced = await w.pipeline.runAvatarJobs({ force: true });
+  assert.equal(forced.attempted, 0, 'a forced avatar pass still attempts nothing');
+  assert.equal(forced.succeeded, 0);
+  assert.equal(uploader.uploads.length, uploadsBefore, 'no new upload is made');
+  assert.equal(deliveries(w), requestsBefore);
+  assert.equal(await w.repo.getAvatarJob(bob.id), undefined, 'no replacement job appears');
+
+  const lookupsBefore = f.lookups.length;
+  w.clock.advance(AUTHOR_REFRESH_INTERVAL_MS);
+  const tick = await w.pipeline.authorRefresh.tick(w.clock.now());
+  assert.equal(tick.attempted.length, 0, 'automatic author refresh skips the unavailable author');
+  assert.equal(f.lookups.length, lookupsBefore);
+
+  // A later manual refresh remains available. A success clears the mark and
+  // enqueues fresh avatar work for the new candidate.
+  const recoveredBytes = jpegBytes(3);
+  f.setLookup(() =>
+    ok({
+      ...BOB_PROFILE,
+      avatar: { kind: 'bytes', bytes: recoveredBytes, mediaType: 'image/jpeg' },
+    }),
+  );
+  w.clock.advance(60_000);
+  const recovered = await w.pipeline.authorRefresh.refreshAuthor(bob.id);
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.avatar.outcome, 'enqueued');
+  const recoveredAuthor = await authorOf(w);
+  assert.equal(recoveredAuthor.refresh.unavailableAt, undefined, 'a successful manual refresh clears the mark');
+  assert.ok(recoveredAuthor.refresh.nextDueAt !== undefined);
+  const freshJob = await w.repo.getAvatarJob(bob.id);
+  assert.ok(freshJob !== undefined, 'fresh avatar work is enqueued after recovery');
+  assert.equal(freshJob.mode, 'upload');
+  assert.equal((await w.pipeline.runAvatarJobs()).succeeded, 1);
+  const finalAuthor = await authorOf(w);
+  assert.ok(finalAuthor.avatarUrl !== undefined);
+  assert.notEqual(finalAuthor.avatarUrl, uploadedUrl, 'the recovered refresh publishes a new avatar');
+});
+
+test('an ordinary observation after unavailable clears the mark and enqueues fresh avatar work', async () => {
+  const uploader = new FakeUploader();
+  const f = await setup({
+    items: [bobItem('reply-1')],
+    avatarStorage: uploader,
+    random: () => 0.5,
+  });
+  const { w } = f;
+  await w.pipeline.recordPoll(w.account.id);
+  const bob = await authorOf(w);
+  f.setLookup(() => ({ kind: 'unavailable' }));
+  w.clock.advance(60_000);
+  const unavailable = await w.pipeline.authorRefresh.refreshAuthor(bob.id);
+  assert.equal(unavailable.outcome, 'unavailable');
+  assert.equal((await authorOf(w)).refresh.unavailableAt?.getTime(), w.clock.now().getTime());
+  assert.equal(await w.repo.getAvatarJob(bob.id), undefined);
+
+  const bytes = jpegBytes(5);
+  f.setItems([
+    bobItem('reply-1', {
+      ...BOB_PROFILE,
+      avatar: { kind: 'bytes', bytes, mediaType: 'image/jpeg' },
+    }),
+  ]);
+  w.clock.advance(60_000);
+  await w.pipeline.recordPoll(w.account.id);
+  const observed = await authorOf(w);
+  assert.equal(observed.refresh.unavailableAt, undefined, 'the successful observation clears the mark');
+  assert.equal(observed.refresh.consecutiveFailures, 0);
+  assert.ok(observed.refresh.nextDueAt !== undefined);
+  const job = await w.repo.getAvatarJob(bob.id);
+  assert.ok(job !== undefined, 'the recovered observation enqueues fresh avatar work');
+  assert.equal(job.mode, 'upload');
+  assert.equal((await w.pipeline.runAvatarJobs()).succeeded, 1);
+  assert.ok((await authorOf(w)).avatarUrl !== undefined);
+});
+
+test('a temporary refresh failure keeps the pending avatar job and its retry while recording backoff', async () => {
+  const uploader = new FakeUploader();
+  const f = await setup({
+    items: [bobItem('reply-1')],
+    avatarStorage: uploader,
+    random: () => 0.5,
+  });
+  const { w } = f;
+  await w.pipeline.recordPoll(w.account.id);
+  const bob = await authorOf(w);
+  f.setLookup(() =>
+    ok({
+      ...BOB_PROFILE,
+      avatar: { kind: 'bytes', bytes: jpegBytes(6), mediaType: 'image/jpeg' },
+    }),
+  );
+  w.clock.advance(60_000);
+  const enqueued = await w.pipeline.authorRefresh.refreshAuthor(bob.id);
+  assert.equal(enqueued.avatar.outcome, 'enqueued');
+  const pendingJob = await w.repo.getAvatarJob(bob.id);
+  assert.ok(pendingJob !== undefined);
+
+  f.setLookup(() => {
+    throw new SiloError('temporary outage', 503);
+  });
+  w.clock.advance(60_000);
+  const failedAt = w.clock.now();
+  const failed = await w.pipeline.authorRefresh.refreshAuthor(bob.id);
+  assert.equal(failed.ok, false);
+  assert.equal(failed.outcome, 'failed');
+  assert.equal(failed.avatar.outcome, 'skipped');
+  const authorAfterFailure = await authorOf(w);
+  assert.equal(authorAfterFailure.refresh.unavailableAt, undefined);
+  assert.equal(authorAfterFailure.refresh.consecutiveFailures, 1);
+  assert.equal(
+    authorAfterFailure.refresh.nextDueAt?.getTime(),
+    failedAt.getTime() + authorRefreshRetryDelayMs(1),
+  );
+  assert.equal(
+    authorAfterFailure.avatarVersion,
+    pendingJob.snapshotVersion,
+    'a temporary failure does not advance or cancel avatar work',
+  );
+  const kept = await w.repo.getAvatarJob(bob.id);
+  assert.ok(kept !== undefined);
+  assert.equal(kept.id, pendingJob.id);
+  assert.equal(kept.mode, pendingJob.mode);
+  assert.equal(kept.attempts, pendingJob.attempts);
+  assert.equal(kept.snapshotVersion, pendingJob.snapshotVersion);
+  assert.equal((await w.pipeline.runAvatarJobs()).succeeded, 1, 'the kept avatar job still retries');
+  assert.ok((await authorOf(w)).avatarUrl !== undefined);
+});
+
 test('temporary failures double from one minute to a 24-hour cap without an attempt limit, and a success resets them', async () => {
   const f = await setup({ items: [bobItem('reply-1')], random: () => 0.5 });
   const { w } = f;

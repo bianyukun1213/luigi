@@ -86,6 +86,24 @@
       "description": "Message 74 names sender chat:megagroup:2000000002; the megagroup subtype belongs only to channel peers."
     },
     {
+      "name": "channel-broadcast-raw-id-overflow",
+      "bundle": "invalid/channel-broadcast-raw-id-overflow.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "The broadcast channel raw id 9006199254740992 would map to a Bot API dialog id above the JSON-safe integer range."
+    },
+    {
+      "name": "channel-megagroup-raw-id-overflow",
+      "bundle": "invalid/channel-megagroup-raw-id-overflow.zip",
+      "base": "complete-public-channel",
+      "category": "references",
+      "violation": "manifest-schema-invalid",
+      "expectedStatus": 400,
+      "description": "The megagroup raw id 9006199254740992 would map to a Bot API dialog id above the JSON-safe integer range."
+    },
+    {
       "name": "exporter-account-not-user",
       "bundle": "invalid/exporter-account-not-user.zip",
       "base": "complete-public-channel",

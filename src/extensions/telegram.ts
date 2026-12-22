@@ -663,6 +663,8 @@ export function telegramExtension(
         if (telegramAuthorLookupIsUnavailable(error)) return { kind: 'unavailable' };
         throw error;
       }
+      let profile: AuthorProfile;
+      let photo: unknown;
       if (author.kind === 'private') {
         if (
           !isRecord(chat) ||
@@ -679,61 +681,59 @@ export function telegramExtension(
           ...(typeof chat['last_name'] === 'string' ? { last_name: chat['last_name'] } : {}),
           ...(typeof chat['username'] === 'string' ? { username: chat['username'] } : {}),
         };
-        let profile = telegramUserAuthorProfile(user);
-        if (ctx.avatarsEnabled === true) {
-          // The ChatFullInfo photo is used when present; a server that omits it
-          // falls back to the user's profile photo listing, the same source
-          // comment avatars use. With avatar storage unconfigured no photo,
-          // file or download request is made.
-          const avatar = await resolveTelegramAuthorLookupAvatar(
-            ctx,
-            apiBase,
-            credential,
-            author.dialogId,
-            chat['photo'],
+        profile = telegramUserAuthorProfile(user);
+        photo = chat['photo'];
+      } else {
+        // A group, supergroup or channel lookup requires the returned
+        // ChatFullInfo id and type to agree with the author key and a text
+        // title; a mismatch or malformed answer is retryable and writes no
+        // profile fields.
+        const title = isRecord(chat) ? chat['title'] : undefined;
+        const username = isRecord(chat) ? chat['username'] : undefined;
+        if (
+          !isRecord(chat) ||
+          !isSafeInteger(chat['id']) ||
+          chat['id'] !== author.dialogId ||
+          chat['type'] !== author.kind ||
+          typeof title !== 'string' ||
+          (username !== undefined && typeof username !== 'string')
+        ) {
+          throw new SiloError(
+            `Telegram author lookup returned a chat that does not match ${authorNativeId} (502)`,
+            502,
           );
-          if (avatar !== undefined) profile = { ...profile, avatar };
         }
-        return { kind: 'ok', profile };
+        profile = telegramChatAuthorProfile({
+          title,
+          ...(username === undefined ? {} : { username }),
+        });
+        photo = chat['photo'];
       }
-
-      // A group, supergroup or channel lookup requires the returned
-      // ChatFullInfo id and type to agree with the author key and a text
-      // title; a mismatch or malformed answer is retryable and writes no
-      // profile fields.
-      const title = isRecord(chat) ? chat['title'] : undefined;
-      const username = isRecord(chat) ? chat['username'] : undefined;
-      if (
-        !isRecord(chat) ||
-        !isSafeInteger(chat['id']) ||
-        chat['id'] !== author.dialogId ||
-        chat['type'] !== author.kind ||
-        typeof title !== 'string' ||
-        (username !== undefined && typeof username !== 'string')
-      ) {
-        throw new SiloError(
-          `Telegram author lookup returned a chat that does not match ${authorNativeId} (502)`,
-          502,
-        );
-      }
-      let profile = telegramChatAuthorProfile({
-        title,
-        ...(username === undefined ? {} : { username }),
-      });
-      if (ctx.avatarsEnabled === true) {
-        // Chat kinds take only the returned ChatFullInfo photo. A missing
-        // photo returns no avatar candidate, so the core keeps the last
-        // uploaded avatar, and user profile photos are never consulted.
-        const avatar = await resolveTelegramChatAuthorLookupAvatar(
-          ctx,
-          apiBase,
-          credential,
-          author.dialogId,
-          chat['photo'],
-        );
-        if (avatar !== undefined) profile = { ...profile, avatar };
-      }
-      return { kind: 'ok', profile };
+      // With avatar storage unconfigured no photo, file or download request is
+      // made. The private chat photo, or the user profile photo listing when
+      // omitted, is the user fallback; chat kinds take only the returned
+      // ChatFullInfo photo, so a missing photo keeps the last uploaded avatar.
+      if (ctx.avatarsEnabled !== true) return { kind: 'ok', profile };
+      const avatar =
+        author.kind === 'private'
+          ? await resolveTelegramAuthorLookupAvatar(
+              ctx,
+              apiBase,
+              credential,
+              author.dialogId,
+              photo,
+            )
+          : await resolveTelegramChatAuthorLookupAvatar(
+              ctx,
+              apiBase,
+              credential,
+              author.dialogId,
+              photo,
+            );
+      return {
+        kind: 'ok',
+        profile: avatar === undefined ? profile : { ...profile, avatar },
+      };
     },
 
     async writeAccountControlConfirmation(
@@ -2230,9 +2230,7 @@ async function resolveTelegramAuthorLookupAvatar(
     fileIds.length > 0
       ? fetchTelegramChatPhotoAvatar(ctx, apiBase, credential, fileIds)
       : fetchTelegramUserAvatar(ctx, apiBase, credential, userId);
-  return authorAvatarFromAttempt(
-    await settleTelegramAvatarAttempt(ctx, credential, subject, attempt),
-  );
+  return resolveTelegramLookupAvatar(ctx, credential, subject, attempt);
 }
 
 /**
@@ -2252,6 +2250,16 @@ async function resolveTelegramChatAuthorLookupAvatar(
   if (fileIds.length === 0) return undefined;
   const subject = `chat:${chatId}`;
   const attempt = fetchTelegramChatPhotoAvatar(ctx, apiBase, credential, fileIds);
+  return resolveTelegramLookupAvatar(ctx, credential, subject, attempt);
+}
+
+/** Settle one lookup avatar attempt into the `AuthorAvatar` seam shape. */
+async function resolveTelegramLookupAvatar(
+  ctx: ExtensionContext,
+  credential: string,
+  subject: string,
+  attempt: Promise<TelegramAvatarAttempt>,
+): Promise<AuthorAvatar | undefined> {
   return authorAvatarFromAttempt(
     await settleTelegramAvatarAttempt(ctx, credential, subject, attempt),
   );

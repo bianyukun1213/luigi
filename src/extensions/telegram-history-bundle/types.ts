@@ -10,6 +10,14 @@ export type ChannelType = 'megagroup' | 'broadcast';
 export type AvatarState = 'available' | 'none' | 'unavailable';
 export type AvatarMediaType = 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
 
+/** Largest integer that round-trips exactly through JSON and JavaScript numbers. */
+export const TELEGRAM_JSON_MAX_INTEGER = 9_007_199_254_740_991;
+/** Bot API dialog id offset added to a raw `PeerChannel` id. */
+export const TELEGRAM_CHANNEL_DIALOG_ID_BASE = 1_000_000_000_000;
+/** Largest raw channel id whose Bot API dialog id stays a JSON-safe integer. */
+export const TELEGRAM_CHANNEL_RAW_ID_MAX =
+  TELEGRAM_JSON_MAX_INTEGER - TELEGRAM_CHANNEL_DIALOG_ID_BASE;
+
 export interface ManifestEntity {
   readonly type: string;
   readonly offset: number;

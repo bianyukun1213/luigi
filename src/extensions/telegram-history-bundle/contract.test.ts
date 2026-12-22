@@ -20,7 +20,7 @@ import type {
   NormalizedItem,
   SiloIdentity,
 } from '../../extension/interface.ts';
-import { decodeZip } from './archive.ts';
+import { decodeZip, encodeStoredZip } from './archive.ts';
 import {
   AVATAR_EXTENSION_BY_MEDIA_TYPE,
   crc32,
@@ -920,6 +920,8 @@ test('the JSON Schema and reference validator agree on structural acceptance and
     'bare-channel-peer',
     'malformed-peer-id',
     'misplaced-subtype-token',
+    'channel-broadcast-raw-id-overflow',
+    'channel-megagroup-raw-id-overflow',
     'exporter-account-not-user',
     'channel-peer-not-broadcast',
     'discussion-peer-not-megagroup',
@@ -938,6 +940,57 @@ test('the JSON Schema and reference validator agree on structural acceptance and
       new TextDecoder('utf-8', { fatal: true }).decode(manifestEntry.data),
     ) as unknown;
     assert.equal(validate(parsedManifest), false, `schema-only consumers must reject ${name}`);
+  }
+});
+
+test('channel raw ids at the JSON-safe dialog-id boundary validate and one above is rejected', () => {
+  const schema = readJson<Record<string, unknown>>('manifest.schema.json');
+  const ajv = new Ajv2020({ allErrors: true, strict: false });
+  const validate = ajv.compile(schema);
+  const corpus = loadCorpus();
+  const fixture = corpus.valid.find((candidate) => candidate.name === 'complete-public-channel');
+  assert.ok(fixture);
+  const manifest = readJson<BundleManifest>(fixture.manifest);
+  const bytes = readBytes(fixture.bundle);
+  const entries = decodeZip(bytes);
+  const maxRawId = '9006199254740991';
+  const overflowRawId = '9006199254740992';
+  const replacePeer = (from: string, to: string): BundleManifest =>
+    JSON.parse(JSON.stringify(manifest).replaceAll(from, to)) as BundleManifest;
+  const archiveFor = (rewritten: BundleManifest): Uint8Array =>
+    encodeStoredZip(
+      entries.map((entry) =>
+        entry.name === 'manifest.json'
+          ? { name: entry.name, data: new TextEncoder().encode(JSON.stringify(rewritten)) }
+          : { name: entry.name, data: entry.data },
+      ),
+    );
+
+  for (const [from, prefix] of [
+    ['channel:broadcast:2000000001', 'channel:broadcast:'],
+    ['channel:megagroup:2000000002', 'channel:megagroup:'],
+  ] as const) {
+    const atBoundary = replacePeer(from, `${prefix}${maxRawId}`);
+    assert.equal(
+      validate(atBoundary),
+      true,
+      `the schema must accept ${prefix}${maxRawId}: ${JSON.stringify(validate.errors)}`,
+    );
+    assert.deepEqual(
+      validateBundle(archiveFor(atBoundary)),
+      [],
+      `the reference validator must accept ${prefix}${maxRawId}`,
+    );
+
+    const overflow = replacePeer(from, `${prefix}${overflowRawId}`);
+    assert.equal(validate(overflow), false, `the schema must reject ${prefix}${overflowRawId}`);
+    const issues = validateBundle(archiveFor(overflow));
+    assert.ok(
+      issues.some((issue) => issue.code === 'manifest-schema-invalid'),
+      `${prefix}${overflowRawId} must report manifest-schema-invalid; got ${issues
+        .map((issue) => issue.code)
+        .join(', ')}`,
+    );
   }
 });
 

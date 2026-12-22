@@ -47,8 +47,7 @@ func TestExportFailsOnMissingOrAmbiguousChannelPeerClassification(t *testing.T) 
 			if result.code != 1 {
 				t.Fatalf("export exit = %d, want 1; stdout: %s; stderr: %s", result.code, result.stdout, result.stderr)
 			}
-			if !strings.Contains(result.stderr, "megagroup/broadcast classification") &&
-				!strings.Contains(result.stderr, "megagroup/broadcast") {
+			if !strings.Contains(result.stderr, "megagroup/broadcast classification") {
 				t.Fatalf("export error does not explain the missing classification: %s", result.stderr)
 			}
 			assertOnlyFiles(t, filepath.Dir(outPath))
@@ -75,8 +74,7 @@ func TestExportFailsOnAmbiguousLinkedDiscussionClassification(t *testing.T) {
 	if result.code != 1 {
 		t.Fatalf("export exit = %d, want 1; stdout: %s; stderr: %s", result.code, result.stdout, result.stderr)
 	}
-	if !strings.Contains(result.stderr, "megagroup/broadcast classification") &&
-		!strings.Contains(result.stderr, "megagroup/broadcast") {
+	if !strings.Contains(result.stderr, "megagroup/broadcast classification") {
 		t.Fatalf("export error does not explain the ambiguous discussion classification: %s", result.stderr)
 	}
 	assertOnlyFiles(t, filepath.Dir(outPath))

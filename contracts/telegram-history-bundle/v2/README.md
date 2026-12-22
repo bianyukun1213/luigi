@@ -53,6 +53,12 @@ normative and are checked against every valid fixture by
   same unit.
 - All ids are positive JSON-safe integers (`1..9007199254740991`) in Telegram's
   raw MTProto namespace. They are never Bot API dialog ids and never luigi ids.
+- A raw channel id in `channel:megagroup:<raw channel id>` or
+  `channel:broadcast:<raw channel id>` is at most `9006199254740991`
+  (`9007199254740991 - 1000000000000`), so its Bot API dialog id
+  `-(1000000000000 + raw id)` stays a JSON-safe integer. `user:` and `chat:`
+  keep the full `1..9007199254740991` raw range: a `chat:` dialog id `-raw id`
+  is safe for every positive safe raw id.
 - A typed peer id is a string with exactly one of four forms:
   `user:<raw user id>`, `chat:<raw basic group id>`,
   `channel:megagroup:<raw channel id>` and
@@ -318,7 +324,7 @@ report that code among its reasons:
 | --- | --- |
 | `version` | `unsupported-version` (version 1 or a future version), `unsupported-format`, `manifest-schema-invalid` (version is a string) |
 | `completeness` | `incomplete-coverage`, `coverage-bounds-mismatch`, `post-outside-requested-range`, `post-without-thread` |
-| `references` | `dangling-author-reference`, `unreferenced-author`, `manifest-schema-invalid` (author missing title; `isBot` on a channel author; bare `channel:<id>`; malformed id; misplaced subtype token; invalid top-level peer kind), `dangling-reply-reference`, `reply-target-not-earlier`, `thread-root-mismatch`, `dangling-post-reference`, `missing-automatic-forward-root`, `root-sender-not-channel` |
+| `references` | `dangling-author-reference`, `unreferenced-author`, `manifest-schema-invalid` (author missing title; `isBot` on a channel author; bare `channel:<id>`; malformed id; misplaced subtype token; invalid top-level peer kind; raw channel id above the `9006199254740991` dialog-id bound), `dangling-reply-reference`, `reply-target-not-earlier`, `thread-root-mismatch`, `dangling-post-reference`, `missing-automatic-forward-root`, `root-sender-not-channel` |
 | `hashes` | `avatar-content-hash-mismatch`, `avatar-path-mismatch`, `avatar-size-mismatch`, `avatar-media-type-mismatch`, `avatar-unsupported-bytes` |
 | `archive` | `archive-missing-manifest`, `archive-missing-root-manifest`, `archive-unexpected-entry`, `archive-unreferenced-avatar`, `archive-missing-avatar`, `archive-duplicate-entry`, `archive-unsafe-path`, `archive-symlink-entry`, `archive-crc-mismatch`, `manifest-malformed-json`, `manifest-schema-invalid`, `archive-malformed` |
 

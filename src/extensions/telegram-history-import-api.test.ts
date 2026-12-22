@@ -429,7 +429,13 @@ test('the route accepts only ZIP bodies and preserves domain and budget errors',
   }
   assert.equal((await f.repo.listInteractions(f.accountId)).length, 0);
 
-  for (const name of ['not-a-zip', 'incomplete-coverage', 'avatar-unsupported-bytes']) {
+  for (const name of [
+    'not-a-zip',
+    'incomplete-coverage',
+    'avatar-unsupported-bytes',
+    'channel-broadcast-raw-id-overflow',
+    'channel-megagroup-raw-id-overflow',
+  ]) {
     const bytes = invalidBytes(name);
     let expectedMessage = '';
     try {
