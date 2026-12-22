@@ -300,7 +300,7 @@ test('bounded-private-channel imports its missing direct comment end to end with
   assert.ok(interaction !== undefined);
   assert.equal(interaction.siloItemId, 'comment:-1002000000012:91');
   assert.equal(interaction.type, 'in-reply-to');
-  assert.equal(interaction.authorIdentity, 'telegram:510000011');
+  assert.equal(interaction.authorIdentity, 'telegram:private:510000011');
   assert.equal(interaction.authorDisplayName, 'Eve Synthetic');
   assert.equal(interaction.authorHandle, undefined);
   assert.equal(interaction.authorProfileUrl, undefined);
@@ -314,7 +314,7 @@ test('bounded-private-channel imports its missing direct comment end to end with
     { url: 'https://example.test/eve/91', role: 'in-body' },
   ]);
   assert.ok(interaction.authorId !== undefined);
-  const author = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000011');
+  const author = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000011');
   assert.ok(author !== undefined);
   assert.equal(author.id, interaction.authorId);
   assert.equal(author.displayName, 'Eve Synthetic');
@@ -341,6 +341,11 @@ test('bounded-private-channel imports its missing direct comment end to end with
   assert.equal(targets.length, 2);
   assert.deepEqual(targets.map((target) => target.state).sort(), ['sent', 'sent']);
   assert.equal((await w.repo.listAuthors({ extensionId: TELEGRAM_EXTENSION_ID })).length, 1);
+  assert.equal(
+    await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'channel:-1002000000011'),
+    undefined,
+    'the selected channel appearing only in its posts and automatic-forward root creates no author',
+  );
 
   assert.deepEqual(await w.repo.getSiloAccount(w.accountId), accountBefore);
   assert.equal(expected.observations.filter((entry) => entry.classification === 'in-reply-to').length, result.created);
@@ -358,8 +363,8 @@ test('complete-public-channel imports every direct comment as the accepted fixtu
   const { parsed, expected } = loadFixture('complete-public-channel');
   const staleAda = await w.repo.createAuthor({
     extensionId: TELEGRAM_EXTENSION_ID,
-    authorNativeId: '510000001',
-    authorIdentity: 'telegram:510000001',
+    authorNativeId: 'private:510000001',
+    authorIdentity: 'telegram:private:510000001',
     displayName: 'Stale Ada',
     handle: '@stale_ada',
     profileUrl: 'https://t.me/stale_ada',
@@ -397,12 +402,12 @@ test('complete-public-channel imports every direct comment as the accepted fixtu
   assert.equal(result.delivery.attempted, preview.targetsToCreate);
   assert.equal(result.delivery.sent, preview.targetsToCreate);
   assert.equal(w.transport.requests.length, preview.targetsToCreate);
-  assert.equal(wakes, 5, 'available avatar candidates wake the ordinary avatar loop');
+  assert.equal(wakes, 7, 'available avatar candidates on seven interactions wake the ordinary avatar loop');
   assert.equal(uploader.uploads.length, 0);
   assert.equal(
     await w.repo.listAllAvatarJobs().then((jobs) => jobs.length),
-    3,
-    'Ada, Ben and the bot each have one pending upload job; none/unavailable have none',
+    5,
+    'every available user or chat author has one pending upload job; none/unavailable have none',
   );
 
   const interactions = await w.repo.listInteractions(w.accountId);
@@ -426,13 +431,10 @@ test('complete-public-channel imports every direct comment as the accepted fixtu
     assert.equal(interaction.publishedAt.getTime(), normalized.publishedAt * 1_000);
     assert.deepEqual(interaction.links, normalized.links);
     assert.equal(interaction.authorAvatarUrl, undefined);
-    if (normalized.authorNativeId !== undefined) {
-      assert.ok(interaction.authorId !== undefined);
-      const author = await w.repo.getAuthor(interaction.authorId);
-      assert.equal(author?.authorNativeId, normalized.authorNativeId);
-    } else {
-      assert.equal(interaction.authorId, undefined, `${interaction.siloItemId} has no shared author`);
-    }
+    assert.ok(normalized.authorNativeId !== undefined);
+    assert.ok(interaction.authorId !== undefined, `${interaction.siloItemId} has a shared author`);
+    const author = await w.repo.getAuthor(interaction.authorId);
+    assert.equal(author?.authorNativeId, normalized.authorNativeId);
   }
 
   const mediaOnly = interactions.find(
@@ -440,7 +442,7 @@ test('complete-public-channel imports every direct comment as the accepted fixtu
   );
   assert.ok(mediaOnly !== undefined);
   assert.equal(mediaOnly.body, '');
-  assert.equal(mediaOnly.authorIdentity, 'telegram:510000003');
+  assert.equal(mediaOnly.authorIdentity, 'telegram:private:510000003');
   assert.equal(mediaOnly.authorDisplayName, 'Cy Synthetic');
 
   const channelAuthored = interactions.find(
@@ -451,33 +453,52 @@ test('complete-public-channel imports every direct comment as the accepted fixtu
   assert.equal(channelAuthored.authorDisplayName, 'Synthetic Channel');
   assert.equal(channelAuthored.authorHandle, '@synthetic_channel');
   assert.equal(channelAuthored.authorProfileUrl, 'https://t.me/synthetic_channel');
-  assert.equal(channelAuthored.authorId, undefined);
+  assert.ok(channelAuthored.authorId !== undefined);
+  const channelAuthor = await w.repo.getAuthor(channelAuthored.authorId);
+  assert.equal(channelAuthor?.authorNativeId, 'channel:-1002000000001');
+  assert.equal(channelAuthor?.authorIdentity, 'telegram:channel:-1002000000001');
+  assert.ok(channelAuthor?.avatarUrl === undefined);
+  assert.ok((await w.repo.getAvatarJob(channelAuthored.authorId)) !== undefined);
 
   const discussionAuthored = interactions.find(
     (interaction) => interaction.siloItemId === 'comment:-1002000000002:74',
   );
   assert.ok(discussionAuthored !== undefined);
-  assert.equal(discussionAuthored.authorIdentity, 'telegram:chat:-1002000000002');
+  assert.equal(discussionAuthored.authorIdentity, 'telegram:supergroup:-1002000000002');
   assert.equal(discussionAuthored.authorDisplayName, 'Synthetic Discussion');
   assert.equal(discussionAuthored.authorHandle, '@synthetic_discussion');
+  assert.ok(discussionAuthored.authorId !== undefined);
+  const discussionAuthor = await w.repo.getAuthor(discussionAuthored.authorId);
+  assert.equal(discussionAuthor?.authorNativeId, 'supergroup:-1002000000002');
+  assert.equal(discussionAuthor?.authorIdentity, 'telegram:supergroup:-1002000000002');
 
   const basicGroupAuthored = interactions.find(
     (interaction) => interaction.siloItemId === 'comment:-1002000000002:79',
   );
   assert.ok(basicGroupAuthored !== undefined);
-  assert.equal(basicGroupAuthored.authorIdentity, 'telegram:chat:-2000000003');
+  assert.equal(basicGroupAuthored.authorIdentity, 'telegram:group:-2000000003');
   assert.equal(basicGroupAuthored.authorDisplayName, 'Synthetic Basic Group');
   assert.equal(basicGroupAuthored.authorHandle, undefined);
+  assert.ok(basicGroupAuthored.authorId !== undefined);
+  const basicGroupAuthor = await w.repo.getAuthor(basicGroupAuthored.authorId);
+  assert.equal(basicGroupAuthor?.authorNativeId, 'group:-2000000003');
+  assert.equal(basicGroupAuthor?.authorIdentity, 'telegram:group:-2000000003');
+  assert.equal(await w.repo.getAvatarJob(basicGroupAuthor!.id), undefined);
+  assert.equal(
+    (await w.repo.listAuthors({ extensionId: TELEGRAM_EXTENSION_ID })).length,
+    8,
+    'all eight bundle effective senders get shared authors; channel posts and roots add none',
+  );
 
   const botAuthored = interactions.find(
     (interaction) => interaction.siloItemId === 'comment:-1002000000002:77',
   );
   assert.ok(botAuthored?.authorId !== undefined);
   const botAuthor = await w.repo.getAuthor(botAuthored.authorId);
-  assert.equal(botAuthor?.authorNativeId, '510000005');
+  assert.equal(botAuthor?.authorNativeId, 'private:510000005');
   assert.equal(botAuthor?.displayName, 'Synthetic Notify Bot');
 
-  const updatedAda = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000001');
+  const updatedAda = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000001');
   assert.ok(updatedAda !== undefined);
   assert.equal(updatedAda.id, staleAda.id, 'the existing author record is reused');
   assert.equal(updatedAda.displayName, 'Ada Synthetic');
@@ -630,7 +651,7 @@ test('an existing interaction stays untouched by another import, including a tom
   assert.ok(interaction !== undefined);
   const page = await w.repo.findSourcePageByInteraction(interaction.id);
   assert.ok(page !== undefined);
-  const author = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000011');
+  const author = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000011');
   assert.ok(author !== undefined);
 
   // Pretend a live observation later stored a different profile for this author.
@@ -711,8 +732,8 @@ test('profile facts merge additively and unavailable avatars preserve the stored
   const { parsed } = loadFixture('bounded-private-channel');
   const existing = await w.repo.createAuthor({
     extensionId: TELEGRAM_EXTENSION_ID,
-    authorNativeId: '510000011',
-    authorIdentity: 'telegram:510000011',
+    authorNativeId: 'private:510000011',
+    authorIdentity: 'telegram:private:510000011',
     displayName: 'Stored Eve',
     handle: '@stored_eve',
     profileUrl: 'https://t.me/stored_eve',
@@ -730,7 +751,7 @@ test('profile facts merge additively and unavailable avatars preserve the stored
     siloAccountId: w.accountId,
     siloItemId: 'existing-live-comment',
     type: 'in-reply-to',
-    authorIdentity: 'telegram:510000011',
+    authorIdentity: 'telegram:private:510000011',
     authorId: existing.id,
     authorDisplayName: 'Stored Eve',
     authorHandle: '@stored_eve',
@@ -819,14 +840,22 @@ test('available avatars enter the ordinary job/version flow, reuse one upload fo
   assert.ok(botManifestAvatar !== undefined && botManifestAvatar.state === 'available');
   const botWebpFile = parsed.avatarFiles.get(botManifestAvatar.path);
   assert.ok(botWebpFile !== undefined);
+  const channelManifestAvatar = parsed.manifest.authors['channel:broadcast:2000000001']?.avatar;
+  assert.ok(channelManifestAvatar !== undefined && channelManifestAvatar.state === 'available');
+  const channelJpegFile = parsed.avatarFiles.get(channelManifestAvatar.path);
+  assert.ok(channelJpegFile !== undefined);
+  const superManifestAvatar = parsed.manifest.authors['channel:megagroup:2000000002']?.avatar;
+  assert.ok(superManifestAvatar !== undefined && superManifestAvatar.state === 'available');
+  const superGifFile = parsed.avatarFiles.get(superManifestAvatar.path);
+  assert.ok(superGifFile !== undefined);
 
   const oldAdaUrl = 'https://avatars.example/avatars/old-ada';
   const oldCyUrl = 'https://avatars.example/avatars/old-cy';
   const oldDanaUrl = 'https://avatars.example/avatars/old-dana';
   const ada = await w.repo.createAuthor({
     extensionId: TELEGRAM_EXTENSION_ID,
-    authorNativeId: '510000001',
-    authorIdentity: 'telegram:510000001',
+    authorNativeId: 'private:510000001',
+    authorIdentity: 'telegram:private:510000001',
     displayName: 'Stored Ada',
     handle: '@stored_ada',
     profileUrl: 'https://t.me/stored_ada',
@@ -844,7 +873,7 @@ test('available avatars enter the ordinary job/version flow, reuse one upload fo
     siloAccountId: w.accountId,
     siloItemId: 'existing-live-ada',
     type: 'in-reply-to',
-    authorIdentity: 'telegram:510000001',
+    authorIdentity: 'telegram:private:510000001',
     authorId: ada.id,
     authorDisplayName: 'Stored Ada',
     authorHandle: '@stored_ada',
@@ -869,8 +898,8 @@ test('available avatars enter the ordinary job/version flow, reuse one upload fo
 
   const cy = await w.repo.createAuthor({
     extensionId: TELEGRAM_EXTENSION_ID,
-    authorNativeId: '510000003',
-    authorIdentity: 'telegram:510000003',
+    authorNativeId: 'private:510000003',
+    authorIdentity: 'telegram:private:510000003',
     displayName: 'Stored Cy',
     handle: '@stored_cy',
     profileUrl: 'https://t.me/stored_cy',
@@ -886,8 +915,8 @@ test('available avatars enter the ordinary job/version flow, reuse one upload fo
   });
   const dana = await w.repo.createAuthor({
     extensionId: TELEGRAM_EXTENSION_ID,
-    authorNativeId: '510000004',
-    authorIdentity: 'telegram:510000004',
+    authorNativeId: 'private:510000004',
+    authorIdentity: 'telegram:private:510000004',
     displayName: 'Stored Dana',
     handle: '@stored_dana',
     profileUrl: 'https://t.me/stored_dana',
@@ -900,12 +929,12 @@ test('available avatars enter the ordinary job/version flow, reuse one upload fo
   const result = await importBundle(w, parsed);
   assert.equal(result.created, 10);
   assert.equal(result.delivery.attempted, preview.targetsToCreate);
-  assert.equal(wakes, 5, 'available authors queue and re-observe ordinary upload work');
+  assert.equal(wakes, 7, 'available avatar candidates on seven interactions wake the ordinary avatar loop');
   assert.equal(uploader.uploads.length, 0);
   assert.equal(
     (await w.repo.listAllAvatarJobs()).length,
-    4,
-    'Ada, Ben and the bot have jobs; only the preserved Cy job remains for none',
+    6,
+    'all five available authors have jobs plus the preserved Cy job; Dana has none',
   );
 
   const adaAfterImport = await w.repo.getAuthor(ada.id);
@@ -961,18 +990,40 @@ test('available avatars enter the ordinary job/version flow, reuse one upload fo
     'profile fan-out and avatar intent never redeliver the existing target',
   );
 
-  const ben = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000002');
+  const ben = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000002');
   assert.ok(ben !== undefined);
   const benJob = await w.repo.getAvatarJob(ben.id);
   assert.ok(benJob !== undefined);
   assert.equal(benJob.snapshotVersion, 1);
   assert.equal(benJob.contentHash, adaManifestAvatar.sha256, 'Ben shares Ada bytes and content hash');
-  const bot = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000005');
+  const bot = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000005');
   assert.ok(bot !== undefined);
   const botJob = await w.repo.getAvatarJob(bot.id);
   assert.ok(botJob !== undefined);
   assert.equal(botJob.snapshotVersion, 1);
   assert.equal(botJob.contentHash, botManifestAvatar.sha256);
+  const channelAuthor = await w.repo.findAuthorByNativeId(
+    TELEGRAM_EXTENSION_ID,
+    'channel:-1002000000001',
+  );
+  const superAuthor = await w.repo.findAuthorByNativeId(
+    TELEGRAM_EXTENSION_ID,
+    'supergroup:-1002000000002',
+  );
+  const basicAuthor = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'group:-2000000003');
+  assert.ok(channelAuthor && superAuthor && basicAuthor);
+  assert.equal(channelAuthor.authorIdentity, 'telegram:channel:-1002000000001');
+  assert.equal(superAuthor.authorIdentity, 'telegram:supergroup:-1002000000002');
+  assert.equal(basicAuthor.authorIdentity, 'telegram:group:-2000000003');
+  const channelJob = await w.repo.getAvatarJob(channelAuthor.id);
+  assert.ok(channelJob !== undefined);
+  assert.equal(channelJob.contentHash, channelManifestAvatar.sha256);
+  assert.deepEqual(channelJob.bytes, channelJpegFile.bytes);
+  const superJob = await w.repo.getAvatarJob(superAuthor.id);
+  assert.ok(superJob !== undefined);
+  assert.equal(superJob.contentHash, superManifestAvatar.sha256);
+  assert.deepEqual(superJob.bytes, superGifFile.bytes);
+  assert.equal(await w.repo.getAvatarJob(basicAuthor.id), undefined);
 
   const cyInteraction = await w.repo.findInteractionBySiloItem(
     w.accountId,
@@ -987,18 +1038,24 @@ test('available avatars enter the ordinary job/version flow, reuse one upload fo
 
   const requestsBeforeUpload = w.transport.requests.length;
   const summary = await w.pipeline.runAvatarJobs();
-  assert.equal(summary.succeeded, 3, 'Ada, Ben and the bot all receive an uploaded avatar URL');
+  assert.equal(summary.succeeded, 5, 'all five available authors receive an uploaded avatar URL');
   assert.equal(summary.failed, 0);
-  assert.equal(uploader.uploads.length, 2, 'the shared PNG is uploaded once and the bot WEBP once');
+  assert.equal(uploader.uploads.length, 4, 'each distinct avatar byte set is uploaded once');
+  const uploadKey = (avatar: { readonly path: string }): string =>
+    avatar.path.slice('avatars/'.length);
   assert.deepEqual(
     uploader.uploads.map((upload) => upload.key).sort(),
     [
-      `${botManifestAvatar.sha256}.webp`,
-      `${adaManifestAvatar.sha256}.png`,
-    ],
+      uploadKey(botManifestAvatar),
+      uploadKey(superManifestAvatar),
+      uploadKey(adaManifestAvatar),
+      uploadKey(channelManifestAvatar),
+    ].sort(),
   );
-  const sharedUrl = uploader.publicUrl(`${adaManifestAvatar.sha256}.png`);
-  const botUrl = uploader.publicUrl(`${botManifestAvatar.sha256}.webp`);
+  const sharedUrl = uploader.publicUrl(uploadKey(adaManifestAvatar));
+  const botUrl = uploader.publicUrl(uploadKey(botManifestAvatar));
+  const channelUrl = uploader.publicUrl(uploadKey(channelManifestAvatar));
+  const superUrl = uploader.publicUrl(uploadKey(superManifestAvatar));
   assert.deepEqual(uploader.uploads.find((upload) => upload.key.endsWith('.png'))?.bytes, sharedPngFile.bytes);
 
   const adaAfterUpload = await w.repo.getAuthor(ada.id);
@@ -1010,6 +1067,15 @@ test('available avatars enter the ordinary job/version flow, reuse one upload fo
   const botAfterUpload = await w.repo.getAuthor(bot.id);
   assert.equal(botAfterUpload?.avatarUrl, botUrl);
   assert.equal(botAfterUpload?.avatarVersion, 1);
+  const channelAfterUpload = await w.repo.getAuthor(channelAuthor.id);
+  assert.equal(channelAfterUpload?.avatarUrl, channelUrl);
+  assert.equal(channelAfterUpload?.avatarVersion, 1);
+  const superAfterUpload = await w.repo.getAuthor(superAuthor.id);
+  assert.equal(superAfterUpload?.avatarUrl, superUrl);
+  assert.equal(superAfterUpload?.avatarVersion, 1);
+  const basicAfterUpload = await w.repo.getAuthor(basicAuthor.id);
+  assert.equal(basicAfterUpload?.avatarUrl, undefined);
+  assert.equal(basicAfterUpload?.avatarVersion, 0);
   const cyAfterUpload = await w.repo.getAuthor(cy.id);
   assert.equal(cyAfterUpload?.avatarUrl, oldCyUrl);
   assert.equal(cyAfterUpload?.avatarVersion, 3);
@@ -1044,6 +1110,14 @@ test('available avatars enter the ordinary job/version flow, reuse one upload fo
   assert.ok(botInteraction !== undefined);
   assert.equal(botInteraction.authorAvatarUrl, botUrl);
   assert.equal(botInteraction.avatarVersion, 1);
+  const channelInteraction = await w.repo.findInteractionBySiloItem(w.accountId, 'comment:-1002000000002:72');
+  assert.ok(channelInteraction !== undefined);
+  assert.equal(channelInteraction.authorAvatarUrl, channelUrl);
+  assert.equal(channelInteraction.avatarVersion, 1);
+  const superInteraction = await w.repo.findInteractionBySiloItem(w.accountId, 'comment:-1002000000002:74');
+  assert.ok(superInteraction !== undefined);
+  assert.equal(superInteraction.authorAvatarUrl, superUrl);
+  assert.equal(superInteraction.avatarVersion, 1);
   const cyInteractionAfterUpload = await w.repo.getInteraction(cyInteraction.id);
   assert.equal(cyInteractionAfterUpload?.authorAvatarUrl, oldCyUrl);
   assert.equal(cyInteractionAfterUpload?.avatarVersion, 3);
@@ -1081,12 +1155,12 @@ test('with avatar storage unconfigured, imported available avatar bytes leave or
   assert.equal(w.transport.requests.length, preview.targetsToCreate);
   assert.deepEqual(await w.repo.listAllAvatarJobs(), []);
   const authors = await w.repo.listAuthors({ extensionId: TELEGRAM_EXTENSION_ID });
-  assert.equal(authors.length, 5);
+  assert.equal(authors.length, 8, 'users, channel, supergroup and basic group all become authors');
   for (const author of authors) {
     assert.equal(author.avatarUrl, undefined, `${author.authorNativeId} has no uploaded avatar`);
     assert.equal(author.avatarVersion, 0, `${author.authorNativeId} has no avatar intent version`);
   }
-  const ada = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000001');
+  const ada = await w.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000001');
   assert.ok(ada !== undefined);
   assert.equal(ada.displayName, 'Ada Synthetic');
   assert.equal(ada.handle, '@ada_synthetic');
@@ -1129,12 +1203,20 @@ test('imported avatar jobs and none/unavailable preservation persist across a SQ
   assert.ok(sharedPngFile !== undefined);
   const botWebpAvatar = parsed.manifest.authors['user:510000005']?.avatar;
   assert.ok(botWebpAvatar !== undefined && botWebpAvatar.state === 'available');
+  const channelJpegAvatar = parsed.manifest.authors['channel:broadcast:2000000001']?.avatar;
+  assert.ok(channelJpegAvatar !== undefined && channelJpegAvatar.state === 'available');
+  const channelJpegFile = parsed.avatarFiles.get(channelJpegAvatar.path);
+  assert.ok(channelJpegFile !== undefined);
+  const superGifAvatar = parsed.manifest.authors['channel:megagroup:2000000002']?.avatar;
+  assert.ok(superGifAvatar !== undefined && superGifAvatar.state === 'available');
+  const superGifFile = parsed.avatarFiles.get(superGifAvatar.path);
+  assert.ok(superGifFile !== undefined);
   const oldCyUrl = 'https://avatars.example/avatars/persisted-old-cy';
   const oldDanaUrl = 'https://avatars.example/avatars/persisted-old-dana';
   await first.repo.createAuthor({
     extensionId: TELEGRAM_EXTENSION_ID,
-    authorNativeId: '510000003',
-    authorIdentity: 'telegram:510000003',
+    authorNativeId: 'private:510000003',
+    authorIdentity: 'telegram:private:510000003',
     displayName: 'Stored Cy',
     handle: '@stored_cy',
     profileUrl: 'https://t.me/stored_cy',
@@ -1143,8 +1225,8 @@ test('imported avatar jobs and none/unavailable preservation persist across a SQ
   });
   await first.repo.createAuthor({
     extensionId: TELEGRAM_EXTENSION_ID,
-    authorNativeId: '510000004',
-    authorIdentity: 'telegram:510000004',
+    authorNativeId: 'private:510000004',
+    authorIdentity: 'telegram:private:510000004',
     displayName: 'Stored Dana',
     avatarUrl: oldDanaUrl,
     avatarVersion: 5,
@@ -1152,28 +1234,35 @@ test('imported avatar jobs and none/unavailable preservation persist across a SQ
 
   const imported = await importBundle(first, parsed);
   assert.equal(imported.created, 10);
-  assert.equal(firstWakes, 5);
+  assert.equal(firstWakes, 7);
   const jobsAfterImport = await first.repo.listAllAvatarJobs();
-  assert.equal(jobsAfterImport.length, 3, 'Ada, Ben and the bot queued uploads; none/unavailable queued nothing');
+  assert.equal(jobsAfterImport.length, 5, 'all five available authors queued uploads; none/unavailable queued nothing');
+  const expectedJobAvatars = new Map<
+    string,
+    { readonly bytes: Uint8Array; readonly mediaType: string }
+  >([
+    [sharedPngAvatar.sha256, { bytes: sharedPngFile.bytes, mediaType: sharedPngAvatar.mediaType }],
+    [botWebpAvatar.sha256, { bytes: parsed.avatarFiles.get(botWebpAvatar.path)!.bytes, mediaType: botWebpAvatar.mediaType }],
+    [channelJpegAvatar.sha256, { bytes: channelJpegFile.bytes, mediaType: channelJpegAvatar.mediaType }],
+    [superGifAvatar.sha256, { bytes: superGifFile.bytes, mediaType: superGifAvatar.mediaType }],
+  ]);
   for (const job of jobsAfterImport) {
     assert.equal(job.mode, 'upload');
     assert.equal(job.snapshotVersion, 1);
-    if (job.contentHash === sharedPngAvatar.sha256) {
-      assert.deepEqual(job.bytes, sharedPngFile.bytes);
-      assert.equal(job.mediaType, sharedPngAvatar.mediaType);
-    } else {
-      assert.equal(job.contentHash, botWebpAvatar.sha256);
-    }
+    const avatar = expectedJobAvatars.get(job.contentHash ?? '');
+    assert.ok(avatar !== undefined, `unexpected job hash ${job.contentHash ?? 'undefined'}`);
+    assert.deepEqual(job.bytes, avatar.bytes);
+    assert.equal(job.mediaType, avatar.mediaType);
   }
   const authorsBeforeRestart = await first.repo.listAuthors({ extensionId: TELEGRAM_EXTENSION_ID });
   const interactionsBeforeRestart = await first.repo.listInteractions(first.accountId);
-  const cyBeforeRestart = authorsBeforeRestart.find((author) => author.authorNativeId === '510000003');
+  const cyBeforeRestart = authorsBeforeRestart.find((author) => author.authorNativeId === 'private:510000003');
   assert.ok(cyBeforeRestart !== undefined);
   assert.equal(cyBeforeRestart.avatarUrl, oldCyUrl);
   assert.equal(cyBeforeRestart.avatarVersion, 3);
   assert.equal(cyBeforeRestart.displayName, 'Cy Synthetic');
   assert.equal(cyBeforeRestart.handle, '@stored_cy');
-  const danaBeforeRestart = authorsBeforeRestart.find((author) => author.authorNativeId === '510000004');
+  const danaBeforeRestart = authorsBeforeRestart.find((author) => author.authorNativeId === 'private:510000004');
   assert.ok(danaBeforeRestart !== undefined);
   assert.equal(danaBeforeRestart.avatarUrl, oldDanaUrl);
   assert.equal(danaBeforeRestart.avatarVersion, 5);
@@ -1200,24 +1289,40 @@ test('imported avatar jobs and none/unavailable preservation persist across a SQ
   assert.equal(secondWakes, 0);
 
   const summary = await second.pipeline.runAvatarJobs();
-  assert.equal(summary.succeeded, 3);
+  assert.equal(summary.succeeded, 5);
   assert.equal(summary.failed, 0);
-  assert.equal(uploader.uploads.length, 2, 'the persisted jobs share one PNG upload and one WEBP upload');
-  const sharedUrl = uploader.publicUrl(`${sharedPngAvatar.sha256}.png`);
-  const botUrl = uploader.publicUrl(`${botWebpAvatar.sha256}.webp`);
-  const adaAfterRestart = await second.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000001');
+  assert.equal(uploader.uploads.length, 4, 'the persisted jobs share one upload per distinct avatar byte set');
+  const uploadKey = (avatar: { readonly path: string }): string =>
+    avatar.path.slice('avatars/'.length);
+  const sharedUrl = uploader.publicUrl(uploadKey(sharedPngAvatar));
+  const botUrl = uploader.publicUrl(uploadKey(botWebpAvatar));
+  const channelUrl = uploader.publicUrl(uploadKey(channelJpegAvatar));
+  const superUrl = uploader.publicUrl(uploadKey(superGifAvatar));
+  const adaAfterRestart = await second.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000001');
   assert.equal(adaAfterRestart?.avatarUrl, sharedUrl);
   assert.equal(adaAfterRestart?.avatarVersion, 1);
-  const benAfterRestart = await second.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000002');
+  const benAfterRestart = await second.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000002');
   assert.equal(benAfterRestart?.avatarUrl, sharedUrl);
   assert.equal(benAfterRestart?.avatarVersion, 1);
-  const botAfterRestart = await second.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000005');
+  const botAfterRestart = await second.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000005');
   assert.equal(botAfterRestart?.avatarUrl, botUrl);
   assert.equal(botAfterRestart?.avatarVersion, 1);
-  const cyAfterRestart = await second.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000003');
+  const channelAfterRestart = await second.repo.findAuthorByNativeId(
+    TELEGRAM_EXTENSION_ID,
+    'channel:-1002000000001',
+  );
+  assert.equal(channelAfterRestart?.avatarUrl, channelUrl);
+  assert.equal(channelAfterRestart?.avatarVersion, 1);
+  const superAfterRestart = await second.repo.findAuthorByNativeId(
+    TELEGRAM_EXTENSION_ID,
+    'supergroup:-1002000000002',
+  );
+  assert.equal(superAfterRestart?.avatarUrl, superUrl);
+  assert.equal(superAfterRestart?.avatarVersion, 1);
+  const cyAfterRestart = await second.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000003');
   assert.equal(cyAfterRestart?.avatarUrl, oldCyUrl);
   assert.equal(cyAfterRestart?.avatarVersion, 3);
-  const danaAfterRestart = await second.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000004');
+  const danaAfterRestart = await second.repo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000004');
   assert.equal(danaAfterRestart?.avatarUrl, oldDanaUrl);
   assert.equal(danaAfterRestart?.avatarVersion, 5);
   assert.deepEqual(await second.repo.listAllAvatarJobs(), []);
@@ -1228,6 +1333,18 @@ test('imported avatar jobs and none/unavailable preservation persist across a SQ
   );
   assert.equal(adaInteractionAfterRestart?.authorAvatarUrl, sharedUrl);
   assert.equal(adaInteractionAfterRestart?.avatarVersion, 1);
+  const channelInteractionAfterRestart = await second.repo.findInteractionBySiloItem(
+    second.accountId,
+    'comment:-1002000000002:72',
+  );
+  assert.equal(channelInteractionAfterRestart?.authorAvatarUrl, channelUrl);
+  assert.equal(channelInteractionAfterRestart?.avatarVersion, 1);
+  const superInteractionAfterRestart = await second.repo.findInteractionBySiloItem(
+    second.accountId,
+    'comment:-1002000000002:74',
+  );
+  assert.equal(superInteractionAfterRestart?.authorAvatarUrl, superUrl);
+  assert.equal(superInteractionAfterRestart?.avatarVersion, 1);
   const cyInteractionAfterRestart = await second.repo.findInteractionBySiloItem(
     second.accountId,
     'comment:-1002000000002:73',
@@ -1243,14 +1360,14 @@ test('imported avatar jobs and none/unavailable preservation persist across a SQ
   await secondRepo.close();
 
   const thirdRepo = openRepository('rec3');
-  const adaAfterReopen = await thirdRepo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000001');
+  const adaAfterReopen = await thirdRepo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000001');
   assert.equal(adaAfterReopen?.avatarUrl, sharedUrl);
   assert.equal(adaAfterReopen?.avatarVersion, 1);
-  const botAfterReopen = await thirdRepo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000005');
+  const botAfterReopen = await thirdRepo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000005');
   assert.equal(botAfterReopen?.avatarUrl, botUrl);
-  const cyAfterReopen = await thirdRepo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000003');
+  const cyAfterReopen = await thirdRepo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000003');
   assert.equal(cyAfterReopen?.avatarUrl, oldCyUrl);
-  const danaAfterReopen = await thirdRepo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, '510000004');
+  const danaAfterReopen = await thirdRepo.findAuthorByNativeId(TELEGRAM_EXTENSION_ID, 'private:510000004');
   assert.equal(danaAfterReopen?.avatarUrl, oldDanaUrl);
   assert.deepEqual(await thirdRepo.listAllAvatarJobs(), []);
   const persistedInteraction = await thirdRepo.findInteractionBySiloItem(

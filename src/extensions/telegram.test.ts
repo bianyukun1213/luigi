@@ -930,8 +930,8 @@ test('a direct comment normalizes as a reply to the channel post links while nes
     { url: OWN_POST_URL, role: 'in-body' },
     { url: 'https://example.org/notes/1', role: 'in-body' },
   ]);
-  assert.equal(directNormalized.authorIdentity, 'telegram:501');
-  assert.equal(directNormalized.authorNativeId, '501');
+  assert.equal(directNormalized.authorIdentity, 'telegram:private:501');
+  assert.equal(directNormalized.authorNativeId, 'private:501');
   assert.equal(directNormalized.body, 'Thanks! My notes are at https://example.org/notes/1');
   assert.equal(directNormalized.publishedAt.toISOString(), new Date(1_002_000).toISOString());
 
@@ -1028,7 +1028,7 @@ test('a private non-command message that resolves a stored channel post through 
     normalized.body,
     'A private note that is not a command, replying to the tracked post.',
   );
-  assert.equal(normalized.authorIdentity, 'telegram:501');
+  assert.equal(normalized.authorIdentity, 'telegram:private:501');
   assert.ok(
     normalized.links.some(
       (link) => link.url === 'https://t.me/own_channel/10' && link.role === 'reply-to',
@@ -1087,7 +1087,7 @@ test('a recognized /help is a configured-reply stream entry at its ascending upd
   );
   const firstReply = fetched.stream?.[1];
   assert.ok(firstReply !== undefined && firstReply.kind === 'configured-reply');
-  assert.equal(firstReply.request.authorIdentity, 'telegram:501');
+  assert.equal(firstReply.request.authorIdentity, 'telegram:private:501');
   assert.equal(firstReply.request.replyKind, 'help');
   assert.deepEqual(JSON.parse(firstReply.request.replyRef ?? '{}'), {
     chatId: 501,
@@ -1095,7 +1095,7 @@ test('a recognized /help is a configured-reply stream entry at its ascending upd
   });
   const secondReply = fetched.stream?.[2];
   assert.ok(secondReply !== undefined && secondReply.kind === 'configured-reply');
-  assert.equal(secondReply.request.authorIdentity, 'telegram:502');
+  assert.equal(secondReply.request.authorIdentity, 'telegram:private:502');
   assert.equal(secondReply.request.replyKind, 'help');
   assert.deepEqual(JSON.parse(secondReply.request.replyRef ?? '{}'), {
     chatId: 502,
@@ -1154,14 +1154,14 @@ test('a recognized /webmention_status is an account-status stream entry and its 
   assert.deepEqual(fetched.items, [], 'recognized status commands never become ordinary items');
   const first = fetched.stream?.[0];
   assert.ok(first !== undefined && first.kind === 'account-status');
-  assert.equal(first.request.authorIdentity, 'telegram:501');
+  assert.equal(first.request.authorIdentity, 'telegram:private:501');
   assert.deepEqual(JSON.parse(first.request.replyRef ?? '{}'), {
     chatId: 501,
     languageCode: 'zh-hans',
   });
   const second = fetched.stream?.[1];
   assert.ok(second !== undefined && second.kind === 'account-status');
-  assert.equal(second.request.authorIdentity, 'telegram:502');
+  assert.equal(second.request.authorIdentity, 'telegram:private:502');
   assert.deepEqual(JSON.parse(second.request.replyRef ?? '{}'), {
     chatId: 502,
     languageCode: 'en-GB',
@@ -2535,20 +2535,20 @@ test('a mixed Telegram poll records and delivers direct comments by any author w
   const botInteraction = interactions.find((entry) => entry.siloItemId === 'comment:-1002222:503');
   assert.ok(interaction !== undefined && botInteraction !== undefined);
   assert.equal(interaction.type, 'in-reply-to');
-  assert.equal(interaction.authorIdentity, 'telegram:501');
+  assert.equal(interaction.authorIdentity, 'telegram:private:501');
   assert.equal(botInteraction.type, 'in-reply-to');
-  assert.equal(botInteraction.authorIdentity, 'telegram:900');
+  assert.equal(botInteraction.authorIdentity, 'telegram:private:900');
   assert.equal(botInteraction.body, 'A direct reply written by the bot itself.');
-  const humanAuthor = await repo.findAuthorByNativeId('telegram', '501');
-  const botAuthor = await repo.findAuthorByNativeId('telegram', '900');
+  const humanAuthor = await repo.findAuthorByNativeId('telegram', 'private:501');
+  const botAuthor = await repo.findAuthorByNativeId('telegram', 'private:900');
   assert.ok(humanAuthor !== undefined && botAuthor !== undefined);
   assert.equal(interaction.authorId, humanAuthor.id);
-  assert.equal(botAuthor.authorIdentity, 'telegram:900');
+  assert.equal(botAuthor.authorIdentity, 'telegram:private:900');
   assert.equal(botAuthor.displayName, 'Luigi');
   assert.equal(botAuthor.handle, '@luigi_test_bot');
   assert.equal(botInteraction.authorId, botAuthor.id);
   assert.equal(
-    interactions.some((interaction) => interaction.authorIdentity === 'telegram:900'),
+    interactions.some((interaction) => interaction.authorIdentity === 'telegram:private:900'),
     true,
     'the direct bot comment is an ordinary stored interaction',
   );
@@ -2664,9 +2664,9 @@ test('Telegram admits direct bot-authored comments with text, caption or no cont
     interactions.map((entry) => entry.siloItemId).sort(),
     ['comment:-1002222:503', 'comment:-1002222:504', 'comment:-1002222:508'],
   );
-  const author = await repo.findAuthorByNativeId('telegram', '900');
+  const author = await repo.findAuthorByNativeId('telegram', 'private:900');
   assert.ok(author !== undefined, 'the bot has an ordinary author record');
-  assert.equal(author.authorIdentity, 'telegram:900');
+  assert.equal(author.authorIdentity, 'telegram:private:900');
   assert.equal(author.displayName, 'Luigi');
   assert.equal(author.handle, '@luigi_test_bot');
   assert.equal((await repo.listAuthors()).length, 1, 'both bot comments share one author record');
@@ -2678,7 +2678,7 @@ test('Telegram admits direct bot-authored comments with text, caption or no cont
   ]);
   for (const interaction of interactions) {
     assert.equal(interaction.type, 'in-reply-to');
-    assert.equal(interaction.authorIdentity, 'telegram:900');
+    assert.equal(interaction.authorIdentity, 'telegram:private:900');
     assert.equal(interaction.authorId, author.id);
     assert.equal(interaction.body, expectedBodies.get(interaction.siloItemId));
     const page = await repo.findSourcePageByInteraction(interaction.id);
@@ -2752,9 +2752,9 @@ test('a bot-authored Telegram direct comment resolves the bot avatar through the
   assert.equal(poll.suppressed, 0);
   assert.equal(transport.requests.length, 3);
 
-  const botAuthor = await repo.findAuthorByNativeId('telegram', '900');
+  const botAuthor = await repo.findAuthorByNativeId('telegram', 'private:900');
   assert.ok(botAuthor !== undefined, 'the bot has an ordinary author record');
-  assert.equal(botAuthor.authorIdentity, 'telegram:900');
+  assert.equal(botAuthor.authorIdentity, 'telegram:private:900');
   assert.equal(botAuthor.displayName, 'Luigi');
   const interactions = await repo.listInteractions(account.id);
   assert.deepEqual(
@@ -2763,7 +2763,7 @@ test('a bot-authored Telegram direct comment resolves the bot avatar through the
   );
   for (const interaction of interactions) {
     assert.equal(interaction.type, 'in-reply-to');
-    assert.equal(interaction.authorIdentity, 'telegram:900');
+    assert.equal(interaction.authorIdentity, 'telegram:private:900');
     assert.equal(interaction.authorId, botAuthor.id);
   }
   for (const excluded of ['505', '507']) {
@@ -2838,7 +2838,7 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
   );
   await pipeline.blocklist.add({
     scope: 'telegram:channel:-1001111',
-    authorIdentity: 'telegram:900',
+    authorIdentity: 'telegram:private:900',
   });
 
   const first = await pipeline.recordPoll(account.id);
@@ -2860,7 +2860,7 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
   );
   const secondChannelBot = admissions.find((entry) => entry.siloItemId === 'comment:-1002222:520');
   assert.ok(secondChannelBot !== undefined);
-  assert.equal(secondChannelBot.authorIdentity, 'telegram:900');
+  assert.equal(secondChannelBot.authorIdentity, 'telegram:private:900');
   assert.equal(secondChannelBot.type, 'in-reply-to');
   const secondChannelBotPage = await repo.findSourcePageByInteraction(secondChannelBot.id);
   assert.ok(secondChannelBotPage !== undefined);
@@ -2876,7 +2876,7 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
   let examined = pipeline.examinedWithoutWebmention();
   assert.equal(examined.length, 1);
   assert.equal(examined[0]?.siloItemId, 'comment:-1002222:503');
-  assert.equal(examined[0]?.authorIdentity, 'telegram:900');
+  assert.equal(examined[0]?.authorIdentity, 'telegram:private:900');
   assert.equal(examined[0]?.reason, 'author is blocklisted for this channel');
   assert.equal(examined[0]?.channelScope, 'telegram:channel:-1001111');
   const refusalLogs = () =>
@@ -2884,7 +2884,7 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
   assert.equal(refusalLogs().length, 1);
   const firstRefusal = refusalLogs()[0]?.data as Record<string, unknown>;
   assert.equal(firstRefusal.siloItemId, 'comment:-1002222:503');
-  assert.equal(firstRefusal.authorIdentity, 'telegram:900');
+  assert.equal(firstRefusal.authorIdentity, 'telegram:private:900');
   assert.equal(firstRefusal.reason, 'author is blocklisted for this channel');
   assert.equal(firstRefusal.channelScope, 'telegram:channel:-1001111');
   assert.equal(JSON.stringify(examined).includes('own action'), false);
@@ -2894,7 +2894,7 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
   // of the bot identity in the same channel scope.
   await pipeline.blocklist.add({
     scope: 'telegram:channel:-1001111',
-    authorIdentity: 'telegram:777',
+    authorIdentity: 'telegram:private:777',
   });
   fake.state.updates.push(
     { update_id: 107, message: directCommentMessage(511, { from: BOT }) },
@@ -2933,8 +2933,8 @@ test('Telegram blocklist entries for the bot and personal identities suppress on
   examined = pipeline.examinedWithoutWebmention();
   assert.equal(examined.length, 3);
   for (const [id, authorIdentity] of [
-    ['comment:-1002222:511', 'telegram:900'],
-    ['comment:-1002222:512', 'telegram:777'],
+    ['comment:-1002222:511', 'telegram:private:900'],
+    ['comment:-1002222:512', 'telegram:private:777'],
   ] as const) {
     const entry = examined.find((item) => item.siloItemId === id);
     assert.ok(entry !== undefined);
@@ -2972,7 +2972,7 @@ test('a stored Telegram bot blocklist entry survives reopening SQLite and suppre
   const account = await pipeline.connectAccount({ extensionId: 'telegram', credential: TOKEN });
   const saved = await pipeline.blocklist.add({
     scope: 'telegram:channel:-1001111',
-    authorIdentity: 'telegram:900',
+    authorIdentity: 'telegram:private:900',
   });
   const initial = await pipeline.recordPoll(account.id);
   assert.equal(initial.siloPosts, 1);
@@ -3015,18 +3015,18 @@ test('a stored Telegram bot blocklist entry survives reopening SQLite and suppre
   );
   const personal = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:510');
   assert.ok(personal !== undefined);
-  assert.equal(personal.authorIdentity, 'telegram:777');
+  assert.equal(personal.authorIdentity, 'telegram:private:777');
   assert.deepEqual(
     (await repo.listAuthors()).map((author) => [author.authorNativeId, author.authorIdentity]),
-    [['777', 'telegram:777']],
+    [['private:777', 'telegram:private:777']],
     'the blocked bot observation creates no author record',
   );
-  assert.equal(await repo.findAuthorByNativeId('telegram', '900'), undefined);
+  assert.equal(await repo.findAuthorByNativeId('telegram', 'private:900'), undefined);
   assert.deepEqual(await repo.listDueAvatarJobs(clock.now()), [], 'no avatar job is created');
   const examined = pipeline.examinedWithoutWebmention();
   assert.equal(examined.length, 1);
   assert.equal(examined[0]?.siloItemId, 'comment:-1002222:503');
-  assert.equal(examined[0]?.authorIdentity, 'telegram:900');
+  assert.equal(examined[0]?.authorIdentity, 'telegram:private:900');
   assert.equal(examined[0]?.reason, 'author is blocklisted for this channel');
   assert.equal(examined[0]?.channelScope, 'telegram:channel:-1001111');
   const refusalLogs = logger.entries.filter(
@@ -3035,7 +3035,7 @@ test('a stored Telegram bot blocklist entry survives reopening SQLite and suppre
   assert.equal(refusalLogs.length, 1);
   const refusal = refusalLogs[0]?.data as Record<string, unknown>;
   assert.equal(refusal.siloItemId, 'comment:-1002222:503');
-  assert.equal(refusal.authorIdentity, 'telegram:900');
+  assert.equal(refusal.authorIdentity, 'telegram:private:900');
   assert.equal(refusal.reason, 'author is blocklisted for this channel');
   assert.equal(refusal.channelScope, 'telegram:channel:-1001111');
   assert.equal(JSON.stringify(examined).includes('own action'), false);
@@ -3045,7 +3045,7 @@ test('a stored Telegram bot blocklist entry survives reopening SQLite and suppre
   // the interaction recorded before the entry stays untouched.
   await pipeline.blocklist.add({
     scope: 'telegram:channel:-1001111',
-    authorIdentity: 'telegram:777',
+    authorIdentity: 'telegram:private:777',
   });
   fake.state.updates.push({
     update_id: 104,
@@ -3657,8 +3657,8 @@ test('Telegram comment authors map display name, @username handle and t.me profi
         ...base,
         from: { id: 601, first_name: ' Alice ', last_name: ' Smith ', username: 'Alice_User' },
       },
-      authorIdentity: 'telegram:601',
-      authorNativeId: '601',
+      authorIdentity: 'telegram:private:601',
+      authorNativeId: 'private:601',
       expected: {
         displayName: 'Alice Smith',
         handle: '@Alice_User',
@@ -3668,29 +3668,29 @@ test('Telegram comment authors map display name, @username handle and t.me profi
     {
       name: 'first name only without username has no handle or link',
       message: { ...base, from: { id: 602, first_name: 'Bob' } },
-      authorIdentity: 'telegram:602',
-      authorNativeId: '602',
+      authorIdentity: 'telegram:private:602',
+      authorNativeId: 'private:602',
       expected: { displayName: 'Bob' },
     },
     {
       name: 'last name only with blank first name',
       message: { ...base, from: { id: 603, first_name: '   ', last_name: 'Jones' } },
-      authorIdentity: 'telegram:603',
-      authorNativeId: '603',
+      authorIdentity: 'telegram:private:603',
+      authorNativeId: 'private:603',
       expected: { displayName: 'Jones' },
     },
     {
       name: 'username only leaves the display name for the renderer fallback',
       message: { ...base, from: { id: 604, username: 'handle_only' } },
-      authorIdentity: 'telegram:604',
-      authorNativeId: '604',
+      authorIdentity: 'telegram:private:604',
+      authorNativeId: 'private:604',
       expected: { handle: '@handle_only', profileUrl: 'https://t.me/handle_only' },
     },
     {
       name: 'no name fields and no username leaves the profile empty',
       message: { ...base, from: { id: 605 } },
-      authorIdentity: 'telegram:605',
-      authorNativeId: '605',
+      authorIdentity: 'telegram:private:605',
+      authorNativeId: 'private:605',
       expected: undefined,
     },
     {
@@ -3699,8 +3699,8 @@ test('Telegram comment authors map display name, @username handle and t.me profi
         ...base,
         from: { id: 606, is_bot: true, first_name: 'Luigi', username: 'luigi_test_bot' },
       },
-      authorIdentity: 'telegram:606',
-      authorNativeId: '606',
+      authorIdentity: 'telegram:private:606',
+      authorNativeId: 'private:606',
       expected: {
         displayName: 'Luigi',
         handle: '@luigi_test_bot',
@@ -3713,7 +3713,8 @@ test('Telegram comment authors map display name, @username handle and t.me profi
         ...base,
         sender_chat: { id: -1003333, type: 'supergroup', title: ' Announcements ', username: 'announce' },
       },
-      authorIdentity: 'telegram:chat:-1003333',
+      authorIdentity: 'telegram:supergroup:-1003333',
+      authorNativeId: 'supergroup:-1003333',
       expected: {
         displayName: 'Announcements',
         handle: '@announce',
@@ -3727,6 +3728,7 @@ test('Telegram comment authors map display name, @username handle and t.me profi
         sender_chat: { id: -1003334, type: 'channel', title: 'Channel Name' },
       },
       authorIdentity: 'telegram:channel:-1003334',
+      authorNativeId: 'channel:-1003334',
       expected: { displayName: 'Channel Name' },
     },
     {
@@ -3736,7 +3738,18 @@ test('Telegram comment authors map display name, @username handle and t.me profi
         sender_chat: { id: -1003335, type: 'channel', username: 'chan' },
       },
       authorIdentity: 'telegram:channel:-1003335',
+      authorNativeId: 'channel:-1003335',
       expected: { handle: '@chan', profileUrl: 'https://t.me/chan' },
+    },
+    {
+      name: 'basic group sender_chat title',
+      message: {
+        ...base,
+        sender_chat: { id: -2000000003, type: 'group', title: 'Basic Group' },
+      },
+      authorIdentity: 'telegram:group:-2000000003',
+      authorNativeId: 'group:-2000000003',
+      expected: { displayName: 'Basic Group' },
     },
   ];
 
@@ -3791,7 +3804,7 @@ test('Telegram comment authors map display name, @username handle and t.me profi
     identity,
   );
   assert.equal(comment52.authorIdentity, 'telegram:channel:-1002771961083');
-  assert.equal(comment52.authorNativeId, undefined, 'the placeholder user supplies no author native id');
+  assert.equal(comment52.authorNativeId, 'channel:-1002771961083');
   assert.deepEqual(comment52.authorProfile, {
     displayName: 'His 2nd Life',
     handle: '@his2ndlife',
@@ -3815,7 +3828,7 @@ test('Telegram comment authors map display name, @username handle and t.me profi
     identity,
   );
   assert.equal(both.authorIdentity, 'telegram:channel:-1009999');
-  assert.equal(both.authorNativeId, undefined, 'the placeholder user supplies no author native id');
+  assert.equal(both.authorNativeId, 'channel:-1009999');
   assert.deepEqual(both.authorProfile, { displayName: 'Chat' });
 
   // An anonymous group administrator's group `sender_chat` wins over the
@@ -3833,8 +3846,8 @@ test('Telegram comment authors map display name, @username handle and t.me profi
     },
     identity,
   );
-  assert.equal(anonymousAdmin.authorIdentity, 'telegram:chat:-1008888');
-  assert.equal(anonymousAdmin.authorNativeId, undefined);
+  assert.equal(anonymousAdmin.authorIdentity, 'telegram:supergroup:-1008888');
+  assert.equal(anonymousAdmin.authorNativeId, 'supergroup:-1008888');
   assert.deepEqual(anonymousAdmin.authorProfile, { displayName: 'Discussion Group' });
 
   // Downloaded avatar bytes ride on the item into normalization.
@@ -3853,29 +3866,99 @@ test('Telegram comment authors map display name, @username handle and t.me profi
     displayName: 'Photo Person',
     avatar: { kind: 'bytes', bytes: avatarBytes, mediaType: 'image/png' },
   });
-  assert.equal(withAvatar.authorNativeId, '611');
+  assert.equal(withAvatar.authorNativeId, 'private:611');
 
   // Channel posts remain silo posts with their existing identity and no profile.
   const post = telegramNormalize({ kind: 'channel-post', post: subject }, identity);
   assert.equal(post.authorIdentity, 'telegram:channel:-1001111');
   assert.equal(post.authorProfile, undefined);
   assert.equal(post.authorNativeId, undefined);
-  assert.equal(
-    telegramNormalize(
+  const channelComment = telegramNormalize(
+    {
+      kind: 'comment',
+      message: {
+        ...base,
+        sender_chat: { id: -1003333, type: 'channel', title: 'Announcements' },
+      },
+      subject,
+      direct: true,
+    },
+    identity,
+  );
+  assert.equal(channelComment.authorNativeId, 'channel:-1003333');
+
+  // Two sender kinds with the same numeric dialog id stay separate authors,
+  // and a rename keeps the native id and identity stable.
+  const sameIdSupergroup = telegramNormalize(
+    {
+      kind: 'comment',
+      message: {
+        ...base,
+        sender_chat: { id: -1003333, type: 'supergroup', title: 'Announcements' },
+      },
+      subject,
+      direct: true,
+    },
+    identity,
+  );
+  assert.equal(sameIdSupergroup.authorNativeId, 'supergroup:-1003333');
+  assert.equal(sameIdSupergroup.authorIdentity, 'telegram:supergroup:-1003333');
+  assert.notEqual(sameIdSupergroup.authorIdentity, channelComment.authorIdentity);
+  const sameNameOtherChannel = telegramNormalize(
+    {
+      kind: 'comment',
+      message: {
+        ...base,
+        sender_chat: { id: -1003334, type: 'channel', title: 'Announcements' },
+      },
+      subject,
+      direct: true,
+    },
+    identity,
+  );
+  assert.equal(sameNameOtherChannel.authorNativeId, 'channel:-1003334');
+  assert.notEqual(sameNameOtherChannel.authorIdentity, channelComment.authorIdentity);
+
+  const renamed = telegramNormalize(
+    {
+      kind: 'comment',
+      message: {
+        ...base,
+        sender_chat: { id: -1003333, type: 'channel', title: 'Renamed Channel', username: 'renamed' },
+      },
+      subject,
+      direct: true,
+    },
+    identity,
+  );
+  assert.equal(renamed.authorNativeId, channelComment.authorNativeId);
+  assert.equal(renamed.authorIdentity, channelComment.authorIdentity);
+  assert.deepEqual(renamed.authorProfile, {
+    displayName: 'Renamed Channel',
+    handle: '@renamed',
+    profileUrl: 'https://t.me/renamed',
+  });
+
+  // No valid effective sender keeps the unknown fallback and has no author key.
+  for (const invalidSender of [
+    {},
+    { from: { id: 0, first_name: 'Zero' } },
+    { sender_chat: { id: 123, type: 'channel', title: 'Positive Channel' } },
+    { sender_chat: { id: -1003333, type: 'private', title: 'Not a chat sender' } },
+  ]) {
+    const unknown = telegramNormalize(
       {
         kind: 'comment',
-        message: {
-          ...base,
-          sender_chat: { id: -1003333, type: 'channel', title: 'Announcements' },
-        },
+        message: { ...base, ...invalidSender },
         subject,
         direct: true,
       },
       identity,
-    ).authorNativeId,
-    undefined,
-    'channel and group sender identities carry no author native id',
-  );
+    );
+    assert.equal(unknown.authorIdentity, 'telegram:unknown');
+    assert.equal(unknown.authorNativeId, undefined);
+    assert.equal(unknown.authorProfile, undefined);
+  }
 
   // The exported mapping function is pure and agrees with normalize.
   assert.deepEqual(telegramAuthorProfile(cases[0]!.message), {
@@ -3996,17 +4079,17 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
     );
   }
 
-  assert.equal(direct.authorIdentity, 'telegram:701');
+  assert.equal(direct.authorIdentity, 'telegram:private:701');
   assert.equal(direct.authorDisplayName, 'Dana Dee');
   assert.equal(direct.authorHandle, '@dana_dee');
   assert.equal(direct.authorProfileUrl, 'https://t.me/dana_dee');
 
-  assert.equal(carol.authorIdentity, 'telegram:502');
+  assert.equal(carol.authorIdentity, 'telegram:private:502');
   assert.equal(carol.authorDisplayName, 'Carol');
   assert.equal(carol.authorHandle, '@carol');
   assert.equal(carol.authorProfileUrl, 'https://t.me/carol');
 
-  assert.equal(handleOnly.authorIdentity, 'telegram:703');
+  assert.equal(handleOnly.authorIdentity, 'telegram:private:703');
   assert.equal(handleOnly.authorDisplayName, undefined);
   assert.equal(handleOnly.authorHandle, '@justhandle');
   assert.equal(handleOnly.authorProfileUrl, 'https://t.me/justhandle');
@@ -4015,7 +4098,8 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   assert.equal(senderChat.authorDisplayName, 'Announcements');
   assert.equal(senderChat.authorHandle, '@announce');
   assert.equal(senderChat.authorProfileUrl, 'https://t.me/announce');
-  assert.equal(senderChat.authorAvatarUrl, undefined, 'a channel sender has no author record and so no avatar work');
+  assert.ok(senderChat.authorId !== undefined, 'a channel sender gets a shared author record');
+  assert.equal(senderChat.authorAvatarUrl, undefined, 'the uploaded avatar URL follows the avatar job');
   assert.equal(chatBytes.byteLength > 0, true);
   // The sender chat's ChatFullInfo came from getChat, then the big chat photo
   // was fetched, so the small one was never requested.
@@ -4035,27 +4119,37 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
     ['photos/chat_big.png'],
   );
 
-  assert.equal(nameless.authorIdentity, 'telegram:704');
+  assert.equal(nameless.authorIdentity, 'telegram:private:704');
   assert.equal(nameless.authorDisplayName, undefined);
   assert.equal(nameless.authorHandle, undefined);
   assert.equal(nameless.authorProfileUrl, undefined);
-  assert.equal(botComment.authorIdentity, 'telegram:900');
+  assert.equal(botComment.authorIdentity, 'telegram:private:900');
   assert.equal(botComment.authorDisplayName, 'Luigi');
   assert.equal(botComment.authorHandle, '@luigi_test_bot');
   assert.equal(botComment.authorProfileUrl, 'https://t.me/luigi_test_bot');
   const authors = await repo.listAuthors();
   assert.deepEqual(
     authors.map((author) => author.authorNativeId).sort(),
-    ['502', '701', '703', '704', '900'],
-    'only Telegram user authors create author records; the channel sender is excluded',
+    ['channel:-1003333', 'private:502', 'private:701', 'private:703', 'private:704', 'private:900'],
+    'every recorded direct comment sender, including the channel, creates a shared author',
   );
+  const channelAuthor = authors.find((author) => author.authorNativeId === 'channel:-1003333');
+  assert.ok(channelAuthor !== undefined);
+  assert.equal(channelAuthor.authorIdentity, 'telegram:channel:-1003333');
   for (const author of authors) {
-    assert.equal(await repo.getAvatarJob(author.id), undefined, 'no user has an avatar photo here');
+    if (author.id === channelAuthor.id) {
+      const job = await repo.getAvatarJob(author.id);
+      assert.ok(job !== undefined);
+      assert.equal(job.mode, 'upload');
+      assert.deepEqual(Buffer.from(job.bytes ?? []), Buffer.from(chatBytes));
+    } else {
+      assert.equal(await repo.getAvatarJob(author.id), undefined, 'no user has an avatar photo here');
+    }
   }
   assert.deepEqual(
-    await repo.listDueAvatarJobs(clock.now()),
-    [],
-    'the excluded channel sender runs no avatar work and no user has a photo',
+    (await repo.listDueAvatarJobs(clock.now())).map((job) => job.authorId),
+    [channelAuthor.id],
+    'the channel sender queues ordinary author avatar work',
   );
 
   const page = async (interactionId: string) => {
@@ -4093,8 +4187,8 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   assert.equal(hasElementWithClass(handleOnlyPage.rendered.html, 'p-nickname'), false);
 
   const namelessPage = await page(nameless.id);
-  assert.ok(namelessPage.rendered.html.includes('<span class="p-name">telegram:704</span>'));
-  assert.ok(namelessPage.rendered.html.includes('<title>Interaction from telegram:704</title>'));
+  assert.ok(namelessPage.rendered.html.includes('<span class="p-name">telegram:private:704</span>'));
+  assert.ok(namelessPage.rendered.html.includes('<title>Interaction from telegram:private:704</title>'));
   assert.equal(hasElementWithClass(namelessPage.rendered.html, 'p-nickname'), false);
 
   const chatPageBefore = await page(senderChat.id);
@@ -4103,12 +4197,19 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   assert.equal(chatPageBefore.rendered.html.includes('<img'), false);
 
   const summary = await pipeline.runAvatarJobs();
-  assert.equal(summary.attempted, 0, 'an excluded channel sender runs no avatar work');
-  assert.equal(summary.succeeded, 0);
-  assert.equal(uploader.uploads.length, 0);
+  assert.equal(summary.attempted, 1);
+  assert.equal(summary.succeeded, 1);
+  assert.equal(uploader.uploads.length, 1);
   const chatPageAfter = await page(senderChat.id);
-  assert.equal(chatPageAfter.rendered.etag, chatPageBefore.rendered.etag, 'the page stays text-only');
-  assert.equal(chatPageAfter.rendered.html.includes('<img'), false);
+  assert.notEqual(chatPageAfter.rendered.etag, chatPageBefore.rendered.etag);
+  const channelAuthorAfter = await repo.getAuthor(channelAuthor.id);
+  assert.ok(channelAuthorAfter?.avatarUrl !== undefined);
+  assert.ok(
+    chatPageAfter.rendered.html.includes(
+      `<img class="u-photo" src="${channelAuthorAfter.avatarUrl}" alt="">`,
+    ),
+    'the uploaded channel avatar reaches its live source page',
+  );
   assert.equal(transport.requests.length, 6, 'avatar upload never redelivers Webmentions');
 
   // Only the user and chat photo lookups this poll needed were made.
@@ -4123,6 +4224,263 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   const allLogs = JSON.stringify(logger.entries);
   assert.equal(allLogs.includes(TOKEN), false);
   assert.equal(allLogs.includes('/file/bot'), false);
+});
+
+test('Telegram live comments from channels, supergroups, basic groups and users create one typed shared author per sender with avatars on every live page', async (t) => {
+  const ALPHA_CHANNEL: TelegramChat = {
+    id: -1007777001,
+    type: 'channel',
+    title: 'Alpha Channel',
+    username: 'alpha_channel',
+  };
+  const ALPHA_RENAMED: TelegramChat = {
+    id: ALPHA_CHANNEL.id,
+    type: 'channel',
+    title: 'Alpha Renamed',
+    username: 'alpha_renamed',
+  };
+  const ANON_SUPERGROUP: TelegramChat = {
+    id: -1007777002,
+    type: 'supergroup',
+    title: 'Anon Supergroup',
+    username: 'anon_group',
+  };
+  const ANON_RENAMED: TelegramChat = {
+    id: ANON_SUPERGROUP.id,
+    type: 'supergroup',
+    title: 'Anon Renamed',
+    username: 'anon_group',
+  };
+  const BASIC_GROUP: TelegramChat = { id: -2000000003, type: 'group', title: 'Basic Group' };
+  const NESTED_CHANNEL: TelegramChat = { id: -1007777003, type: 'channel', title: 'Nested Channel' };
+  const BLOCKED_CHANNEL: TelegramChat = { id: -1007777004, type: 'channel', title: 'Blocked Channel' };
+  const alphaBytes = pngBytes(211);
+  const anonBytes = jpegBytes(212);
+  const basicBytes = pngBytes(213);
+
+  const anonymousAdminFollowUp = senderChatCommentMessage(708, ANON_RENAMED);
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      { update_id: 101, channel_post: channelPostMessage() },
+      { update_id: 102, message: senderChatCommentMessage(701, ALPHA_CHANNEL) },
+      { update_id: 103, message: senderChatCommentMessage(702, ALPHA_RENAMED) },
+      { update_id: 104, message: senderChatCommentMessage(703, ANON_SUPERGROUP) },
+      { update_id: 105, message: senderChatCommentMessage(704, BASIC_GROUP) },
+      {
+        update_id: 106,
+        message: directCommentMessage(705, {
+          from: { id: 811, first_name: 'Eve', username: 'eve' },
+        }),
+      },
+      {
+        update_id: 107,
+        message: replyToCommentMessage(706, discussionMessage(701), {
+          sender_chat: NESTED_CHANNEL,
+        }),
+      },
+      { update_id: 108, message: senderChatCommentMessage(707, BLOCKED_CHANNEL) },
+      {
+        update_id: 109,
+        message: {
+          ...anonymousAdminFollowUp,
+          from: {
+            id: 1087968824,
+            is_bot: true,
+            first_name: 'GroupAnonymousBot',
+            username: 'GroupAnonymousBot',
+          },
+        },
+      },
+      {
+        update_id: 110,
+        message: directCommentMessage(709, {
+          from: undefined,
+          sender_chat: undefined,
+          text: 'A malformed comment without an effective sender.',
+        }),
+      },
+    ],
+  });
+  fake.state.chatPhotos[String(ALPHA_CHANNEL.id)] = {
+    big_file_id: 'alpha-big',
+    small_file_id: 'alpha-small',
+  };
+  fake.state.files['alpha-big'] = {
+    filePath: 'photos/alpha.png',
+    bytes: alphaBytes,
+    contentType: 'image/png',
+  };
+  fake.state.chatPhotos[String(ANON_SUPERGROUP.id)] = {
+    big_file_id: 'anon-big',
+    small_file_id: 'anon-small',
+  };
+  fake.state.files['anon-big'] = {
+    filePath: 'photos/anon.jpg',
+    bytes: anonBytes,
+    contentType: 'image/jpeg',
+  };
+  fake.state.chatPhotos[String(BASIC_GROUP.id)] = {
+    big_file_id: 'basic-big',
+    small_file_id: 'basic-small',
+  };
+  fake.state.files['basic-big'] = {
+    filePath: 'photos/basic.png',
+    bytes: basicBytes,
+    contentType: 'image/png',
+  };
+
+  const clock = new FakeClock('2026-01-03T00:00:00.000Z');
+  const uploader = new FakeAvatarUploader();
+  const { repo, transport, pipeline, account } = await telegramPipelineHarness(fake, clock, {
+    avatarStorage: uploader,
+  });
+  await pipeline.blocklist.add({
+    scope: 'telegram:channel:-1001111',
+    authorIdentity: 'telegram:channel:-1007777004',
+  });
+
+  const poll = await pipeline.recordPoll(account.id);
+  assert.equal(poll.siloPosts, 1);
+  assert.equal(poll.created, 7, 'the admitted direct comments from all four sender kinds and the missing-sender item are recorded');
+  assert.equal(poll.dropped, 1, 'the nested channel reply is not a recorded direct comment');
+  assert.equal(poll.suppressed, 1, 'the refused channel comment is not recorded');
+  assert.equal(transport.requests.length, 7);
+  const storedAccount = await repo.getSiloAccount(account.id);
+  assert.equal(storedAccount?.identity.accountId, 'telegram:900', 'the connected silo account keeps its own identity');
+
+  const interaction = async (id: number) => {
+    const found = await repo.findInteractionBySiloItem(account.id, `comment:-1002222:${id}`);
+    assert.ok(found !== undefined, `comment ${id} is recorded`);
+    return found;
+  };
+  const alphaFirst = await interaction(701);
+  const alphaSecond = await interaction(702);
+  const superFirst = await interaction(703);
+  const superSecond = await interaction(708);
+  const basic = await interaction(704);
+  const user = await interaction(705);
+  const missingSender = await interaction(709);
+  assert.equal(alphaFirst.authorIdentity, 'telegram:channel:-1007777001');
+  assert.equal(alphaSecond.authorIdentity, 'telegram:channel:-1007777001');
+  assert.equal(alphaFirst.authorId, alphaSecond.authorId, 'repeated channel comments share one author');
+  assert.equal(alphaFirst.authorDisplayName, 'Alpha Renamed', 'the rename reaches every live snapshot');
+  assert.equal(alphaSecond.authorHandle, '@alpha_renamed');
+  assert.equal(alphaSecond.authorProfileUrl, 'https://t.me/alpha_renamed');
+
+  assert.equal(superFirst.authorIdentity, 'telegram:supergroup:-1007777002');
+  assert.equal(superSecond.authorIdentity, 'telegram:supergroup:-1007777002');
+  assert.equal(superFirst.authorId, superSecond.authorId, 'anonymous administrators share the supergroup author');
+  assert.equal(superFirst.authorDisplayName, 'Anon Renamed', 'the anonymous supergroup keeps its real title');
+  assert.equal(superFirst.authorHandle, '@anon_group');
+  assert.equal(superFirst.authorProfileUrl, 'https://t.me/anon_group');
+
+  assert.equal(basic.authorIdentity, 'telegram:group:-2000000003');
+  assert.equal(basic.authorDisplayName, 'Basic Group');
+  assert.equal(basic.authorHandle, undefined);
+  assert.equal(user.authorIdentity, 'telegram:private:811');
+  assert.equal(user.authorDisplayName, 'Eve');
+  assert.equal(user.authorHandle, '@eve');
+  assert.equal(missingSender.authorIdentity, 'telegram:unknown');
+  assert.equal(missingSender.authorId, undefined, 'a missing effective sender creates no shared author');
+  assert.equal(missingSender.authorDisplayName, undefined);
+
+  const authors = await repo.listAuthors();
+  assert.deepEqual(
+    authors.map((author) => author.authorNativeId).sort(),
+    [
+      'channel:-1007777001',
+      'group:-2000000003',
+      'private:811',
+      'supergroup:-1007777002',
+    ],
+    'only recorded direct comment senders create shared authors',
+  );
+  const byNativeId = new Map(authors.map((author) => [author.authorNativeId, author] as const));
+  assert.equal(byNativeId.get('channel:-1007777001')?.authorIdentity, 'telegram:channel:-1007777001');
+  assert.equal(byNativeId.get('supergroup:-1007777002')?.authorIdentity, 'telegram:supergroup:-1007777002');
+  assert.equal(byNativeId.get('group:-2000000003')?.authorIdentity, 'telegram:group:-2000000003');
+  assert.equal(byNativeId.get('private:811')?.authorIdentity, 'telegram:private:811');
+  for (const absent of [
+    'channel:-1001111',
+    'supergroup:-1002222',
+    'channel:-1007777003',
+    'channel:-1007777004',
+  ]) {
+    assert.equal(await repo.findAuthorByNativeId('telegram', absent), undefined, `${absent} creates no author`);
+  }
+
+  const alphaAuthor = byNativeId.get('channel:-1007777001')!;
+  const superAuthor = byNativeId.get('supergroup:-1007777002')!;
+  const basicAuthor = byNativeId.get('group:-2000000003')!;
+  const dueJobs = await repo.listDueAvatarJobs(new Date(clock.now().getTime() + 60_000));
+  assert.deepEqual(
+    dueJobs.map((job) => job.authorId).sort(),
+    [alphaAuthor.id, superAuthor.id, basicAuthor.id].sort(),
+    'chat sender avatars enter the ordinary author avatar job lifecycle',
+  );
+
+  const summary = await pipeline.runAvatarJobs();
+  assert.equal(summary.attempted, 3);
+  assert.equal(summary.succeeded, 3);
+  assert.equal(summary.failed, 0);
+  assert.equal(uploader.uploads.length, 3);
+  const alphaAfterUpload = await repo.getAuthor(alphaAuthor.id);
+  const superAfterUpload = await repo.getAuthor(superAuthor.id);
+  const basicAfterUpload = await repo.getAuthor(basicAuthor.id);
+  assert.ok(alphaAfterUpload?.avatarUrl !== undefined);
+  assert.ok(superAfterUpload?.avatarUrl !== undefined);
+  assert.ok(basicAfterUpload?.avatarUrl !== undefined);
+  assert.ok(superAfterUpload?.handle !== undefined);
+  assert.equal(transport.requests.length, 7, 'avatar uploads never redeliver Webmentions');
+
+  const pageFor = async (id: string) => {
+    const stored = await repo.findSourcePageByInteraction(id);
+    assert.ok(stored !== undefined);
+    const rendered = await pipeline.renderSourcePage(stored.opaqueId);
+    assert.ok(rendered !== undefined);
+    return rendered.html;
+  };
+  const alphaPageOne = await pageFor(alphaFirst.id);
+  const alphaPageTwo = await pageFor(alphaSecond.id);
+  for (const html of [alphaPageOne, alphaPageTwo]) {
+    assert.ok(html.includes('Alpha Renamed'));
+    assert.ok(html.includes('<span class="p-nickname">@alpha_renamed</span>'));
+    assert.ok(html.includes(`<img class="u-photo" src="${alphaAfterUpload.avatarUrl}" alt="">`));
+  }
+  for (const id of [superFirst.id, superSecond.id]) {
+    const html = await pageFor(id);
+    assert.ok(html.includes('Anon Renamed'));
+    assert.ok(html.includes('<span class="p-nickname">@anon_group</span>'));
+    assert.ok(html.includes(`<img class="u-photo" src="${superAfterUpload.avatarUrl}" alt="">`));
+  }
+  const basicHtml = await pageFor(basic.id);
+  assert.ok(basicHtml.includes('Basic Group'));
+  assert.ok(basicHtml.includes(`<img class="u-photo" src="${basicAfterUpload.avatarUrl}" alt="">`));
+  const userHtml = await pageFor(user.id);
+  assert.ok(userHtml.includes('Eve'));
+  assert.equal(userHtml.includes('<img'), false, 'a user without a photo keeps a text-only page');
+  const unknownHtml = await pageFor(missingSender.id);
+  assert.ok(unknownHtml.includes('<span class="p-name">telegram:unknown</span>'));
+
+  const chatLookups = [
+    ...new Set(
+      fake.calls
+        .filter((call) => call.method === 'getChat')
+        .map((call) => call.params.get('chat_id')),
+    ),
+  ];
+  for (const id of [ALPHA_CHANNEL.id, ANON_SUPERGROUP.id, BASIC_GROUP.id]) {
+    assert.ok(chatLookups.includes(String(id)), `each observed chat sender resolves its photo once through getChat`);
+  }
+  assert.equal(
+    chatLookups.includes(String(NESTED_CHANNEL.id)),
+    false,
+    'a nested reply that stays unrecorded makes no avatar lookup',
+  );
+  assert.deepEqual(
+    [...new Set(fake.calls.filter((call) => call.method === 'getUserProfilePhotos').map((call) => call.params.get('user_id')))].sort(),
+    ['811'],
+  );
 });
 
 test('Telegram considers photo sizes largest to smallest, skips oversized and invalid candidates, and uses the largest valid one under the ceiling', async (t) => {
@@ -4371,7 +4729,7 @@ test('a transient sender_chat getChat failure records a credential-free chat des
   assert.ok(comment !== undefined);
   const normalized = extension.normalize(comment.item, identity);
   assert.equal(normalized.authorIdentity, 'telegram:channel:-1003333');
-  assert.equal(normalized.authorNativeId, undefined, 'channel sender identities create no author record');
+  assert.equal(normalized.authorNativeId, 'channel:-1003333');
   assert.equal(normalized.authorProfile?.displayName, 'Announcements');
   assert.equal(normalized.authorProfile?.handle, '@announce');
   assert.equal(normalized.authorProfile?.profileUrl, 'https://t.me/announce');
@@ -4529,19 +4887,28 @@ test('a chat-sent comment with a placeholder from resolves its profile and avata
   const comment52 = await repo.findInteractionBySiloItem(account.id, 'comment:-1005935775419:52');
   assert.ok(comment52 !== undefined);
   assert.equal(comment52.authorIdentity, 'telegram:channel:-1002771961083');
-  assert.equal(comment52.authorId, undefined);
+  assert.ok(comment52.authorId !== undefined, 'the channel sender becomes a shared author');
   assert.equal(comment52.authorDisplayName, 'His 2nd Life');
   assert.equal(comment52.authorHandle, '@his2ndlife');
   assert.equal(comment52.authorProfileUrl, 'https://t.me/his2ndlife');
+  assert.equal(comment52.authorAvatarUrl, undefined);
 
   const admin = await repo.findInteractionBySiloItem(account.id, 'comment:-1005935775419:53');
   assert.ok(admin !== undefined);
-  assert.equal(admin.authorIdentity, 'telegram:chat:-1005935775419');
-  assert.equal(admin.authorId, undefined);
+  assert.equal(admin.authorIdentity, 'telegram:supergroup:-1005935775419');
+  assert.ok(admin.authorId !== undefined, 'the anonymous supergroup becomes a shared author');
   assert.equal(admin.authorDisplayName, 'h2l_comments');
   assert.equal(admin.authorAvatarUrl, undefined);
 
-  assert.deepEqual(await repo.listAuthors(), [], 'no placeholder user becomes a shared author');
+  const authors = await repo.listAuthors();
+  assert.deepEqual(
+    authors.map((author) => [author.authorNativeId, author.authorIdentity]),
+    [
+      ['channel:-1002771961083', 'telegram:channel:-1002771961083'],
+      ['supergroup:-1005935775419', 'telegram:supergroup:-1005935775419'],
+    ],
+    'the real chat senders share their authors while no placeholder user becomes one',
+  );
   assert.ok(
     fake.calls.some(
       (call) =>
@@ -4569,9 +4936,16 @@ test('a chat-sent comment with a placeholder from resolves its profile and avata
     false,
     'no placeholder user photo is downloaded',
   );
+  const summary = await pipeline.runAvatarJobs();
+  assert.equal(summary.attempted, 1);
+  assert.equal(summary.succeeded, 1);
+  assert.equal(uploader.uploads.length, 1);
+  const uploaded = await repo.getInteraction(comment52.id);
+  assert.ok(uploaded?.authorAvatarUrl !== undefined);
+  assert.equal((await repo.getInteraction(admin.id))?.authorAvatarUrl, undefined);
 });
 
-test('a sender_chat avatar candidate is not author work: no author record, no job and no upload', async (t) => {
+test('a sender_chat avatar candidate enters the ordinary author avatar job and uploads to the live source page', async (t) => {
   const fake = await startFakeTelegram(t, {
     updates: [
       { update_id: 101, channel_post: channelPostMessage() },
@@ -4615,13 +4989,30 @@ test('a sender_chat avatar candidate is not author work: no author record, no jo
   const interaction = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:605');
   assert.ok(interaction !== undefined);
   assert.equal(interaction.authorIdentity, 'telegram:channel:-1003333');
-  assert.equal(interaction.authorId, undefined);
+  assert.ok(interaction.authorId !== undefined);
   assert.equal(interaction.authorAvatarUrl, undefined);
-  assert.deepEqual(await repo.listAuthors(), [], 'excluded channel sender identities create no author record');
-  assert.deepEqual(await repo.listDueAvatarJobs(clock.now()), [], 'no author-scoped avatar job exists');
+  const authors = await repo.listAuthors();
+  assert.deepEqual(
+    authors.map((author) => [author.authorNativeId, author.authorIdentity]),
+    [['channel:-1003333', 'telegram:channel:-1003333']],
+  );
+  const job = await repo.getAvatarJob(interaction.authorId);
+  assert.ok(job !== undefined, 'the ordinary author-scoped avatar job exists');
+  assert.equal(job.mode, 'upload');
+  assert.deepEqual(Buffer.from(job.bytes ?? []), Buffer.from(chatBytes));
   const summary = await pipeline.runAvatarJobs();
-  assert.equal(summary.attempted, 0);
-  assert.equal(uploader.uploads.length, 0);
+  assert.equal(summary.attempted, 1);
+  assert.equal(summary.succeeded, 1);
+  assert.equal(uploader.uploads.length, 1);
+  const uploaded = await repo.getInteraction(interaction.id);
+  assert.ok(uploaded?.authorAvatarUrl !== undefined);
+  const storedPage = await repo.findSourcePageByInteraction(interaction.id);
+  assert.ok(storedPage !== undefined);
+  const rendered = await pipeline.renderSourcePage(storedPage.opaqueId);
+  assert.ok(rendered !== undefined);
+  assert.ok(
+    rendered.html.includes(`<img class="u-photo" src="${uploaded.authorAvatarUrl}" alt="">`),
+  );
   assert.equal(
     fake.downloads.some((call) => call.filePath === 'photos/chat_big.png'),
     true,
@@ -4666,8 +5057,17 @@ test('a sender_chat with no chat photo leaves the text profile, no avatar, and n
   assert.equal(interaction.authorHandle, '@announce');
   assert.equal(interaction.authorProfileUrl, 'https://t.me/announce');
   assert.equal(interaction.authorAvatarUrl, undefined);
-  assert.deepEqual(await repo.listAuthors(), [], 'a channel sender identity creates no author record');
-  assert.deepEqual(await repo.listDueAvatarJobs(clock.now()), [], 'no retry job without a photo or author');
+  const authors = await repo.listAuthors();
+  assert.deepEqual(
+    authors.map((author) => [author.authorNativeId, author.authorIdentity]),
+    [['channel:-1003333', 'telegram:channel:-1003333']],
+    'a chat sender without a photo still creates its shared author',
+  );
+  assert.deepEqual(
+    await repo.listDueAvatarJobs(clock.now()),
+    [],
+    'a missing chat photo queues no retry job',
+  );
   assert.ok(
     fake.calls.some(
       (call) =>
@@ -4704,7 +5104,7 @@ test('Telegram fetchAvatar re-lists or re-downloads safely from a descriptor, re
   const userResult = await extension.fetchAvatar!(
     context(),
     identity,
-    'telegram:501',
+    'telegram:private:501',
     userDescriptor,
     TOKEN,
   );
@@ -4744,7 +5144,7 @@ test('Telegram fetchAvatar re-lists or re-downloads safely from a descriptor, re
     '{"kind":"chat","chatId":1.5}',
   ]) {
     assert.deepEqual(
-      await extension.fetchAvatar!(context(), identity, 'telegram:501', descriptor, TOKEN),
+      await extension.fetchAvatar!(context(), identity, 'telegram:private:501', descriptor, TOKEN),
       { kind: 'unavailable' },
       descriptor,
     );
@@ -4758,7 +5158,7 @@ test('Telegram fetchAvatar re-lists or re-downloads safely from a descriptor, re
     await extension.fetchAvatar!(
       context(),
       identity,
-      'telegram:777',
+      'telegram:private:777',
       JSON.stringify({ kind: 'user', userId: 777 }),
       TOKEN,
     ),
@@ -4770,7 +5170,7 @@ test('Telegram fetchAvatar re-lists or re-downloads safely from a descriptor, re
     await extension.fetchAvatar!(
       context(),
       identity,
-      'telegram:778',
+      'telegram:private:778',
       JSON.stringify({ kind: 'user', userId: 778 }),
       TOKEN,
     ),
@@ -4780,7 +5180,7 @@ test('Telegram fetchAvatar re-lists or re-downloads safely from a descriptor, re
   // A transient binary download throws a retryable, token-free error.
   fake.state.downloadError = { status: 503, remaining: 1 };
   await assert.rejects(
-    () => extension.fetchAvatar!(context(), identity, 'telegram:501', userDescriptor, TOKEN),
+    () => extension.fetchAvatar!(context(), identity, 'telegram:private:501', userDescriptor, TOKEN),
     (error: unknown) =>
       error instanceof SiloError &&
       error.status === 503 &&
@@ -4796,7 +5196,7 @@ test('Telegram fetchAvatar re-lists or re-downloads safely from a descriptor, re
     remaining: 1,
   };
   await assert.rejects(
-    () => extension.fetchAvatar!(context(), identity, 'telegram:501', userDescriptor, TOKEN),
+    () => extension.fetchAvatar!(context(), identity, 'telegram:private:501', userDescriptor, TOKEN),
     (error: unknown) =>
       error instanceof SiloError &&
       error.status === 503 &&
@@ -4817,7 +5217,7 @@ test('Telegram fetchAvatar re-lists or re-downloads safely from a descriptor, re
     },
   };
   await assert.rejects(
-    () => extension.fetchAvatar!(context(), identity, 'telegram:501', userDescriptor, TOKEN),
+    () => extension.fetchAvatar!(context(), identity, 'telegram:private:501', userDescriptor, TOKEN),
     (error: unknown) =>
       error instanceof SiloError &&
       error.status === 429 &&
@@ -4834,7 +5234,7 @@ test('Telegram fetchAvatar re-lists or re-downloads safely from a descriptor, re
       extension.fetchAvatar!(
         { ...context(), fetch: failingFetch },
         identity,
-        'telegram:501',
+        'telegram:private:501',
         fileDescriptor,
         TOKEN,
       ),
@@ -4974,7 +5374,7 @@ test('Telegram performs no photo, getChat, getFile or download work without the 
   const deferred = await extension.fetchAvatar!(
     disabled,
     identity,
-    'telegram:501',
+    'telegram:private:501',
     JSON.stringify({ kind: 'user', userId: 501 }),
     TOKEN,
   );
@@ -5132,7 +5532,7 @@ test('with avatars enabled, excluded Telegram comments cause no profile or chat 
   assert.equal(interactions.length, 1);
   const direct = interactions[0]!;
   assert.equal(direct.siloItemId, 'comment:-1002222:501');
-  assert.equal(direct.authorIdentity, 'telegram:811');
+  assert.equal(direct.authorIdentity, 'telegram:private:811');
   assert.equal(direct.authorDisplayName, 'Dana');
   assert.equal(direct.authorHandle, '@dana');
   assert.equal(direct.authorProfileUrl, 'https://t.me/dana');
@@ -6019,7 +6419,7 @@ test('Telegram fetchAuthorProfile looks a numeric user id up with getChat, maps 
     avatarsEnabled: true,
   };
 
-  const result = await extension.fetchAuthorProfile!(enabled, identity, '501', TOKEN);
+  const result = await extension.fetchAuthorProfile!(enabled, identity, 'private:501', TOKEN);
   assert.equal(result.kind, 'ok');
   if (result.kind !== 'ok') return;
   assert.equal(result.profile.displayName, 'Bob Builder');
@@ -6057,7 +6457,7 @@ test('Telegram fetchAuthorProfile looks a numeric user id up with getChat, maps 
   // photo listing, the same source comment avatars already use.
   fake.calls.length = 0;
   fake.downloads.length = 0;
-  const second = await extension.fetchAuthorProfile!(enabled, identity, '502', TOKEN);
+  const second = await extension.fetchAuthorProfile!(enabled, identity, 'private:502', TOKEN);
   assert.equal(second.kind, 'ok');
   if (second.kind !== 'ok') return;
   assert.equal(second.profile.displayName, 'Carol');
@@ -6085,7 +6485,7 @@ test('Telegram fetchAuthorProfile looks a numeric user id up with getChat, maps 
   const disabled = await extension.fetchAuthorProfile!(
     { ...enabled, avatarsEnabled: false },
     identity,
-    '501',
+    'private:501',
     TOKEN,
   );
   assert.equal(disabled.kind, 'ok');
@@ -6106,7 +6506,7 @@ test('Telegram fetchAuthorProfile looks a numeric user id up with getChat, maps 
       logger: LOGGER,
     },
     identity,
-    '502',
+    'private:502',
     TOKEN,
   );
   assert.equal(absentFlag.kind, 'ok');
@@ -6146,7 +6546,7 @@ test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deact
     };
     const callsBefore = fake.calls.length;
     assert.deepEqual(
-      await extension.fetchAuthorProfile!(ctx, identity, '501', TOKEN),
+      await extension.fetchAuthorProfile!(ctx, identity, 'private:501', TOKEN),
       { kind: 'unavailable' },
       `${status} ${description}`,
     );
@@ -6167,7 +6567,7 @@ test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deact
       body: { ok: false, error_code: status, description },
     };
     await assert.rejects(
-      () => extension.fetchAuthorProfile!(ctx, identity, '501', TOKEN),
+      () => extension.fetchAuthorProfile!(ctx, identity, 'private:501', TOKEN),
       (error: unknown) => {
         assert.ok(error instanceof SiloError, description);
         assert.equal(error.status, status);
@@ -6191,7 +6591,7 @@ test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deact
     },
   };
   await assert.rejects(
-    () => extension.fetchAuthorProfile!(ctx, identity, '501', TOKEN),
+    () => extension.fetchAuthorProfile!(ctx, identity, 'private:501', TOKEN),
     (error: unknown) => {
       assert.ok(error instanceof SiloError);
       assert.equal(error.status, 503);
@@ -6215,7 +6615,7 @@ test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deact
     },
   };
   await assert.rejects(
-    () => extension.fetchAuthorProfile!(ctx, identity, '501', TOKEN),
+    () => extension.fetchAuthorProfile!(ctx, identity, 'private:501', TOKEN),
     (error: unknown) => {
       assert.ok(error instanceof SiloError);
       assert.equal(error.status, 429);
@@ -6229,7 +6629,7 @@ test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deact
 
   fake.state.rejectToken = true;
   await assert.rejects(
-    () => extension.fetchAuthorProfile!(ctx, identity, '501', TOKEN),
+    () => extension.fetchAuthorProfile!(ctx, identity, 'private:501', TOKEN),
     (error: unknown) => {
       assert.ok(error instanceof SiloError);
       assert.equal(error.status, 401, 'an invalid token is a thrown failure, not unavailable');
@@ -6243,7 +6643,7 @@ test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deact
     throw new Error(`request to ${String(input)} failed with ${TOKEN}`);
   };
   await assert.rejects(
-    () => extension.fetchAuthorProfile!({ ...ctx, fetch: failingFetch }, identity, '501', TOKEN),
+    () => extension.fetchAuthorProfile!({ ...ctx, fetch: failingFetch }, identity, 'private:501', TOKEN),
     (error: unknown) => {
       assert.ok(error instanceof SiloError);
       assert.equal(error.status, 503);
@@ -6258,7 +6658,7 @@ test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deact
   // private chat is a malformed answer, so it stays a retryable thrown error.
   fake.state.userChats['777'] = { type: 'channel', first_name: 'Not a user' };
   await assert.rejects(
-    () => extension.fetchAuthorProfile!(ctx, identity, '777', TOKEN),
+    () => extension.fetchAuthorProfile!(ctx, identity, 'private:777', TOKEN),
     (error: unknown) =>
       error instanceof SiloError &&
       error.status === 502 &&
@@ -6266,22 +6666,32 @@ test('Telegram fetchAuthorProfile maps only permanent missing, blocked and deact
       !error.message.includes(TOKEN),
   );
 
-  // Malformed, prefixed, signed, zero and out-of-range ids can never name a
-  // Telegram user, so they are unavailable without a Bot API request.
+  // Legacy bare numeric ids, malformed ids and chat-kind native ids cannot
+  // name a refreshable user in this ticket, so they are unavailable without a
+  // Bot API request. Chat-kind refresh follows in ticket #67.
   fake.state.forcedError = undefined;
   const callsBefore = fake.calls.length;
   const downloadsBefore = fake.downloads.length;
   for (const nativeId of [
     '',
     ' ',
+    '501',
     '501 ',
     ' 501',
+    'private:0501',
+    'private:0',
+    'private:-1',
+    'private:+501',
+    'private:501 ',
     '0501',
     '0',
     '-1001111',
     'channel:-1001111',
+    'supergroup:-1001111',
+    'group:-1001111',
     'chat:-1002222',
-    'telegram:501',
+    'user:501',
+    'telegram:private:501',
     'bob',
     '1.5',
     '+501',
@@ -6418,9 +6828,9 @@ test('admin API refresh of a Telegram user author updates every live page and up
   const s3 = await startHeldS3(t);
   const started = await startTelegramAuthorService(t, fake, s3);
   const { service, transport, base, logger } = started;
-  const author = await service.repository.findAuthorByNativeId('telegram', '501');
+  const author = await service.repository.findAuthorByNativeId('telegram', 'private:501');
   assert.ok(author !== undefined);
-  assert.equal(author.authorIdentity, 'telegram:501');
+  assert.equal(author.authorIdentity, 'telegram:private:501');
   assert.equal(author.displayName, 'Bob');
   assert.equal(author.handle, '@bob');
   assert.equal(author.profileUrl, 'https://t.me/bob');
@@ -6464,8 +6874,8 @@ test('admin API refresh of a Telegram user author updates every live page and up
   assert.equal(refresh.body['outcome'], 'updated');
   assert.equal(refresh.body['updatedPages'], 2);
   assert.equal(refresh.body['profileChanged'], true);
-  assert.equal(refresh.body['authorNativeId'], '501');
-  assert.equal(refresh.body['authorIdentity'], 'telegram:501');
+  assert.equal(refresh.body['authorNativeId'], 'private:501');
+  assert.equal(refresh.body['authorIdentity'], 'telegram:private:501');
   const refreshAvatar = refresh.body['avatar'] as Record<string, unknown>;
   assert.equal(refreshAvatar['outcome'], 'enqueued');
   assert.equal(refreshAvatar['mode'], 'upload');
@@ -6473,7 +6883,7 @@ test('admin API refresh of a Telegram user author updates every live page and up
 
   // The synchronous part has written the text to the author and every live
   // snapshot, and left the upload job durable while the fake S3 holds it.
-  const stored = await service.repository.findAuthorByNativeId('telegram', '501');
+  const stored = await service.repository.findAuthorByNativeId('telegram', 'private:501');
   assert.equal(stored?.displayName, 'Bobby Builder');
   assert.equal(stored?.handle, '@bobby');
   assert.equal(stored?.profileUrl, 'https://t.me/bobby');
@@ -6524,10 +6934,10 @@ test('admin API refresh of a Telegram user author updates every live page and up
   const expectedUrl = `https://bucket-eo.hollisdevhub.com/avatars/${inspection.avatar.key}`;
   await waitUntil(
     async () =>
-      (await service.repository.findAuthorByNativeId('telegram', '501'))?.avatarUrl === expectedUrl,
+      (await service.repository.findAuthorByNativeId('telegram', 'private:501'))?.avatarUrl === expectedUrl,
     'the Telegram author avatar completion',
   );
-  const completed = await service.repository.findAuthorByNativeId('telegram', '501');
+  const completed = await service.repository.findAuthorByNativeId('telegram', 'private:501');
   assert.equal(completed?.avatarVersion, 1);
   assert.equal(completed?.displayName, 'Bobby Builder');
   assert.equal(await service.repository.getAvatarJob(author.id), undefined);
@@ -6555,7 +6965,7 @@ test('admin API refresh keeps Telegram snapshots on an unavailable user and repo
   const s3 = await startHeldS3(t);
   const started = await startTelegramAuthorService(t, fake, s3);
   const { service, clock, transport, base } = started;
-  const author = await service.repository.findAuthorByNativeId('telegram', '501');
+  const author = await service.repository.findAuthorByNativeId('telegram', 'private:501');
   assert.ok(author !== undefined);
   const interactions = await service.repository.listInteractionsByAuthor(author.id);
   assert.equal(interactions.length, 2);
@@ -6605,7 +7015,7 @@ test('admin API refresh keeps Telegram snapshots on an unavailable user and repo
   assert.equal(unavailable.body['profileChanged'], false);
   assert.equal((unavailable.body['avatar'] as Record<string, unknown>)['outcome'], 'skipped');
   assert.match(String(unavailable.body['reason']), /unavailable/);
-  const marked = await service.repository.findAuthorByNativeId('telegram', '501');
+  const marked = await service.repository.findAuthorByNativeId('telegram', 'private:501');
   assert.equal(marked?.displayName, 'Bob');
   assert.equal(marked?.handle, '@bob');
   assert.equal(marked?.refresh.unavailableAt?.toISOString(), unavailableAt.toISOString());
@@ -6647,7 +7057,7 @@ test('admin API refresh keeps Telegram snapshots on an unavailable user and repo
   assert.match(reason, /Service Unavailable/);
   assert.equal(reason.includes(TOKEN), false, 'the failure reason never carries the bot token');
   assert.equal(reason.includes(encodeURIComponent(TOKEN)), false);
-  const retrying = await service.repository.findAuthorByNativeId('telegram', '501');
+  const retrying = await service.repository.findAuthorByNativeId('telegram', 'private:501');
   assert.equal(retrying?.refresh.consecutiveFailures, 1);
   assert.equal(retrying?.refresh.lastError, reason);
   assert.equal(retrying?.refresh.unavailableAt?.toISOString(), unavailableAt.toISOString());
@@ -6673,7 +7083,7 @@ test('admin API refresh keeps Telegram snapshots on an unavailable user and repo
   assert.equal(recovered.body['updatedPages'], 2);
   assert.equal(recovered.body['profileChanged'], true);
   assert.equal((recovered.body['avatar'] as Record<string, unknown>)['outcome'], 'none');
-  const cleared = await service.repository.findAuthorByNativeId('telegram', '501');
+  const cleared = await service.repository.findAuthorByNativeId('telegram', 'private:501');
   assert.equal(cleared?.displayName, 'Bobby');
   assert.equal(cleared?.handle, '@bobby');
   assert.equal(cleared?.profileUrl, 'https://t.me/bobby');
@@ -6706,7 +7116,7 @@ test('the authors refresh resource updates a Telegram user author through the ru
   const s3 = await startHeldS3(t);
   const started = await startTelegramAuthorService(t, fake, s3);
   const { service, transport, base, logger } = started;
-  const author = await service.repository.findAuthorByNativeId('telegram', '501');
+  const author = await service.repository.findAuthorByNativeId('telegram', 'private:501');
   assert.ok(author !== undefined);
   const interactions = await service.repository.listInteractionsByAuthor(author.id);
   assert.equal(interactions.length, 2);
@@ -6743,8 +7153,8 @@ test('the authors refresh resource updates a Telegram user author through the ru
   assert.equal(refreshed.body['outcome'], 'updated');
   assert.equal(refreshed.body['updatedPages'], 2);
   assert.equal(refreshed.body['profileChanged'], true);
-  assert.equal(refreshed.body['authorNativeId'], '501');
-  assert.equal(refreshed.body['authorIdentity'], 'telegram:501');
+  assert.equal(refreshed.body['authorNativeId'], 'private:501');
+  assert.equal(refreshed.body['authorIdentity'], 'telegram:private:501');
   const refreshAvatar = refreshed.body['avatar'] as Record<string, unknown>;
   assert.equal(refreshAvatar['outcome'], 'enqueued');
   assert.equal(refreshAvatar['mode'], 'upload');
@@ -6752,7 +7162,7 @@ test('the authors refresh resource updates a Telegram user author through the ru
 
   // The resource returned after the synchronous text write and the durable
   // avatar job; the fake S3 still holds the background upload.
-  const stored = await service.repository.findAuthorByNativeId('telegram', '501');
+  const stored = await service.repository.findAuthorByNativeId('telegram', 'private:501');
   assert.equal(stored?.displayName, 'Bobby Builder');
   assert.equal(stored?.handle, '@bobby');
   assert.equal(stored?.profileUrl, 'https://t.me/bobby');
@@ -6800,10 +7210,10 @@ test('the authors refresh resource updates a Telegram user author through the ru
   const expectedUrl = `https://bucket-eo.hollisdevhub.com/avatars/${inspection.avatar.key}`;
   await waitUntil(
     async () =>
-      (await service.repository.findAuthorByNativeId('telegram', '501'))?.avatarUrl === expectedUrl,
+      (await service.repository.findAuthorByNativeId('telegram', 'private:501'))?.avatarUrl === expectedUrl,
     'the CLI-triggered Telegram avatar upload completion',
   );
-  const completed = await service.repository.findAuthorByNativeId('telegram', '501');
+  const completed = await service.repository.findAuthorByNativeId('telegram', 'private:501');
   assert.equal(completed?.avatarVersion, 1);
   assert.equal(completed?.displayName, 'Bobby Builder');
   assert.equal(await service.repository.getAvatarJob(author.id), undefined);

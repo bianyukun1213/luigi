@@ -233,11 +233,9 @@ function expectedNormalizedFrom(
 function effectiveAuthorIdentity(item: Extract<TelegramItem, { kind: 'comment' }>): string {
   const sender = item.message.sender_chat;
   if (sender !== undefined) {
-    return sender.type === 'channel'
-      ? `telegram:channel:${sender.id}`
-      : `telegram:chat:${sender.id}`;
+    return `telegram:${sender.type}:${sender.id}`;
   }
-  return `telegram:${item.message.from?.id}`;
+  return `telegram:private:${item.message.from?.id}`;
 }
 
 function previewContext(
@@ -311,30 +309,36 @@ function expectBundleError(
   return thrown;
 }
 
-test('v2 typed ids convert to Bot API dialog ids and keep this slice author attribution behavior', () => {
+test('v2 typed ids convert to Bot API dialog ids and the shared typed author keys', () => {
   assert.equal(telegramHistoryDialogId('user:510000001'), 510_000_001);
   assert.equal(telegramHistoryDialogId('channel:broadcast:2000000001'), -1_002_000_000_001);
   assert.equal(telegramHistoryDialogId('channel:megagroup:2000000002'), -1_002_000_000_002);
   assert.equal(telegramHistoryDialogId('chat:2000000003'), -2_000_000_003);
 
-  assert.equal(telegramHistoryAuthorIdentity('user:510000001'), 'telegram:510000001');
+  assert.equal(telegramHistoryAuthorIdentity('user:510000001'), 'telegram:private:510000001');
   assert.equal(
     telegramHistoryAuthorIdentity('channel:broadcast:2000000001'),
     'telegram:channel:-1002000000001',
   );
   assert.equal(
     telegramHistoryAuthorIdentity('channel:megagroup:2000000002'),
-    'telegram:chat:-1002000000002',
+    'telegram:supergroup:-1002000000002',
   );
   assert.equal(
     telegramHistoryAuthorIdentity('chat:2000000003'),
-    'telegram:chat:-2000000003',
+    'telegram:group:-2000000003',
   );
 
-  assert.equal(telegramHistoryAuthorNativeId('user:510000001'), '510000001');
-  assert.equal(telegramHistoryAuthorNativeId('channel:broadcast:2000000001'), undefined);
-  assert.equal(telegramHistoryAuthorNativeId('channel:megagroup:2000000002'), undefined);
-  assert.equal(telegramHistoryAuthorNativeId('chat:2000000003'), undefined);
+  assert.equal(telegramHistoryAuthorNativeId('user:510000001'), 'private:510000001');
+  assert.equal(
+    telegramHistoryAuthorNativeId('channel:broadcast:2000000001'),
+    'channel:-1002000000001',
+  );
+  assert.equal(
+    telegramHistoryAuthorNativeId('channel:megagroup:2000000002'),
+    'supergroup:-1002000000002',
+  );
+  assert.equal(telegramHistoryAuthorNativeId('chat:2000000003'), 'group:-2000000003');
 
   for (const malformed of [
     'channel:2000000001',
@@ -539,7 +543,8 @@ test('the complete fixture keeps channel-post ids, automatic-forward roots, capt
   assert.equal(mediaOnly.item.direct, true);
   const normalized = telegramNormalize(mediaOnly.item, IDENTITY);
   assert.equal(normalized.body, '');
-  assert.equal(normalized.authorIdentity, 'telegram:510000003');
+  assert.equal(normalized.authorIdentity, 'telegram:private:510000003');
+  assert.equal(normalized.authorNativeId, 'private:510000003');
   assert.deepEqual(normalized.authorProfile, { displayName: 'Cy Synthetic' });
   assert.equal(normalized.channelKey, 'channel:-1002000000001');
   assert.equal(normalized.links[0]?.role, 'reply-to');
@@ -550,7 +555,8 @@ test('the complete fixture keeps channel-post ids, automatic-forward roots, capt
   assert.ok(caption !== undefined && caption.item.kind === 'comment');
   assert.equal(caption.item.message.caption_entities?.[0]?.type, 'url');
   const captionNormalized = telegramNormalize(caption.item, IDENTITY);
-  assert.equal(captionNormalized.authorIdentity, 'telegram:chat:-1002000000002');
+  assert.equal(captionNormalized.authorIdentity, 'telegram:supergroup:-1002000000002');
+  assert.equal(captionNormalized.authorNativeId, 'supergroup:-1002000000002');
   assert.ok(
     captionNormalized.links.some(
       (link) => link.url === 'https://example.test/caption/74' && link.role === 'in-body',
@@ -773,7 +779,7 @@ test('preview reports structural counters, range coverage, avatar availability a
     },
     isBlocked: (input) => {
       seenBlocked.push(input.authorIdentity);
-      return input.authorIdentity === 'telegram:510000002';
+      return input.authorIdentity === 'telegram:private:510000002';
     },
     countTargets: () => 4,
   });
@@ -784,5 +790,5 @@ test('preview reports structural counters, range coverage, avatar availability a
   assert.equal(skippedPreview.targetsToCreate, 28);
   assert.equal(skippedPreview.ignored, 4);
   assert.ok(seenExisting.includes('comment:-1002000000002:71'));
-  assert.ok(seenBlocked.includes('telegram:510000002'));
+  assert.ok(seenBlocked.includes('telegram:private:510000002'));
 });

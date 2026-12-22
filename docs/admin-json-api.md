@@ -71,6 +71,11 @@ Each author resource has `id`, `extensionId`, `authorNativeId`,
 `nextDueAt`, `consecutiveFailures`, `lastError`, `unavailableAt`), `createdAt`
 and `updatedAt`. Optional values are `null` when absent.
 
+Telegram author native ids use the four typed forms `private:<user id>`,
+`group:<dialog id>`, `supergroup:<dialog id>` and `channel:<dialog id>`; the
+matching author identity is `telegram:` plus that native id. Older bare numeric
+Telegram native ids are not aliases.
+
 ### Interactions, source pages and targets
 
 - `GET /api/interactions?scope=default|all` ->

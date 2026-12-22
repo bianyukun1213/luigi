@@ -11,4 +11,4 @@ export const BLOCKLIST_SCOPE_EXAMPLE = 'telegram:channel:-1001111';
 export const BLOCKLIST_EXTENSION_WIDE_SCOPE_EXAMPLE = 'telegram:*';
 
 /** Example canonical author identity. */
-export const BLOCKLIST_AUTHOR_EXAMPLE = 'telegram:520334623';
+export const BLOCKLIST_AUTHOR_EXAMPLE = 'telegram:private:520334623';

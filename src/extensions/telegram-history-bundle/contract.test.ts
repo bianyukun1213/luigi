@@ -130,7 +130,7 @@ interface ExpectedAvatar {
 interface ExpectedAuthor {
   readonly typedId: string;
   readonly authorIdentity: string;
-  readonly authorNativeId: string | null;
+  readonly authorNativeId: string;
   readonly profile: {
     readonly displayName?: string;
     readonly handle?: string;
@@ -255,10 +255,18 @@ function authorIdentityFor(
   rawId: number,
   channelType?: ChannelType,
 ): string {
+  return `telegram:${authorNativeIdFor(kind, rawId, channelType)}`;
+}
+
+function authorNativeIdFor(
+  kind: PeerKind,
+  rawId: number,
+  channelType?: ChannelType,
+): string {
   const dialog = dialogId(kind, rawId);
-  if (kind === 'user') return `telegram:${dialog}`;
-  if (kind === 'channel' && channelType === 'broadcast') return `telegram:channel:${dialog}`;
-  return `telegram:chat:${dialog}`;
+  if (kind === 'user') return `private:${dialog}`;
+  if (kind === 'chat') return `group:${dialog}`;
+  return channelType === 'megagroup' ? `supergroup:${dialog}` : `channel:${dialog}`;
 }
 
 function userObject(id: number, author: AuthorFacts): TelegramUser {
@@ -704,7 +712,10 @@ test('expected outcomes agree with the manifest and the existing Telegram rules'
         expectedAuthor.authorIdentity,
         authorIdentityFor(parsed.kind, parsed.id, parsed.channelType),
       );
-      assert.equal(expectedAuthor.authorNativeId, parsed.kind === 'user' ? String(parsed.id) : null);
+      assert.equal(
+        expectedAuthor.authorNativeId,
+        authorNativeIdFor(parsed.kind, parsed.id, parsed.channelType),
+      );
       const profile = telegramAuthorProfile(representativeMessageForAuthor(manifest, typedId));
       assert.deepEqual(profile, expectedAuthor.profile);
       assert.equal('avatar' in profile, false);

@@ -7,6 +7,7 @@ import type { TestContext } from 'node:test';
 import type { FastifyInstance } from 'fastify';
 
 import { Pipeline } from '../core/pipeline.ts';
+import type { AvatarUploader } from '../core/avatar-storage.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { InMemoryRepository } from '../repository/memory.ts';
 import type { Repository, SiloAccountRecord } from '../repository/interface.ts';
@@ -18,6 +19,7 @@ import {
 import {
   CollectingLogger,
   FakeClock,
+  FakeUploader,
   ScriptedTransport,
 } from '../fixtures/test-doubles.ts';
 import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
@@ -91,7 +93,10 @@ interface TelegramImportFixture {
   readonly transport: ScriptedTransport;
 }
 
-async function fixture(t: TestContext): Promise<TelegramImportFixture> {
+async function fixture(
+  t: TestContext,
+  options: { readonly avatarStorage?: AvatarUploader } = {},
+): Promise<TelegramImportFixture> {
   const clock = new FakeClock('2026-01-01T00:00:00.000Z');
   const repo = new InMemoryRepository({ clock, newId: countingIds('rec') });
   const registry = new ExtensionRegistry();
@@ -109,6 +114,7 @@ async function fixture(t: TestContext): Promise<TelegramImportFixture> {
     fetch: getMeFetch,
     credentialCipher: testCredentialCipher(),
     sourcePageRenderer: renderSourcePageHtml,
+    ...(options.avatarStorage === undefined ? {} : { avatarStorage: options.avatarStorage }),
   });
   const account = await pipeline.connectAccount({
     extensionId: TELEGRAM_EXTENSION_ID,
@@ -508,7 +514,7 @@ test('commit applies blocked admission to new observations only, skips existing 
   const bytes = fixtureBytes('bounded-private-channel');
   const blockedEntry = {
     scope: 'telegram:channel:-1002000000011',
-    authorIdentity: 'telegram:510000011',
+    authorIdentity: 'telegram:private:510000011',
   };
   await f.admin.addBlocklistEntry(blockedEntry);
 
@@ -618,6 +624,126 @@ test('commit applies blocked admission to new observations only, skips existing 
   assert.deepEqual(await f.repo.getSourcePage(page.id), tombstonedPage);
   assert.deepEqual(await f.repo.getInteraction(interaction.id), tombstonedInteraction);
   assert.deepEqual(await f.repo.listTargets(page.id), tombstonedTargets);
+});
+
+test('admin API import records typed shared authors for channel and anonymous-supergroup comments with real profiles and imported avatars', async (t) => {
+  const uploader = new FakeUploader();
+  const f = await fixture(t, { avatarStorage: uploader });
+  const created = await postBundle(f.app, fixtureBytes('complete-public-channel'), {
+    accountId: f.accountId,
+  });
+  assert.equal(created.statusCode, 201);
+  const preview = created.json() as { id: string; summary: Record<string, unknown> };
+  assert.equal(preview.summary['directComments'], 10);
+  const committed = await commitImport(f.app, `/admin/api/telegram-imports/${preview.id}`);
+  assert.equal(committed.statusCode, 200);
+  assert.deepEqual((committed.json() as { summary: unknown }).summary, {
+    created: 10,
+    skippedExisting: 0,
+    blocked: 0,
+    ignored: 4,
+    sourcePagesCreated: 10,
+    targetsQueued: 26,
+  });
+
+  const authors = await f.repo.listAuthors({ extensionId: TELEGRAM_EXTENSION_ID });
+  assert.deepEqual(
+    authors.map((author) => author.authorNativeId).sort(),
+    [
+      'channel:-1002000000001',
+      'group:-2000000003',
+      'private:510000001',
+      'private:510000002',
+      'private:510000003',
+      'private:510000004',
+      'private:510000005',
+      'supergroup:-1002000000002',
+    ],
+    'every effective direct-comment sender kind creates its typed shared author',
+  );
+  const byNativeId = new Map(authors.map((author) => [author.authorNativeId, author] as const));
+  const channelAuthor = byNativeId.get('channel:-1002000000001');
+  const superAuthor = byNativeId.get('supergroup:-1002000000002');
+  const groupAuthor = byNativeId.get('group:-2000000003');
+  const ada = byNativeId.get('private:510000001');
+  assert.ok(channelAuthor && superAuthor && groupAuthor && ada);
+  assert.equal(channelAuthor.authorIdentity, 'telegram:channel:-1002000000001');
+  assert.equal(channelAuthor.displayName, 'Synthetic Channel');
+  assert.equal(channelAuthor.handle, '@synthetic_channel');
+  assert.equal(channelAuthor.profileUrl, 'https://t.me/synthetic_channel');
+  assert.equal(superAuthor.authorIdentity, 'telegram:supergroup:-1002000000002');
+  assert.equal(superAuthor.displayName, 'Synthetic Discussion');
+  assert.equal(superAuthor.handle, '@synthetic_discussion');
+  assert.equal(superAuthor.profileUrl, 'https://t.me/synthetic_discussion');
+  assert.equal(groupAuthor.authorIdentity, 'telegram:group:-2000000003');
+  assert.equal(groupAuthor.displayName, 'Synthetic Basic Group');
+  assert.equal(groupAuthor.handle, undefined);
+  assert.equal(ada.authorIdentity, 'telegram:private:510000001');
+
+  const interaction = async (id: number) => {
+    const found = await f.repo.findInteractionBySiloItem(
+      f.accountId,
+      `comment:-1002000000002:${id}`,
+    );
+    assert.ok(found !== undefined, `comment ${id} is recorded`);
+    return found;
+  };
+  const channelAuthored = await interaction(72);
+  assert.equal(channelAuthored.authorIdentity, 'telegram:channel:-1002000000001');
+  assert.equal(channelAuthored.authorId, channelAuthor.id);
+  assert.equal(channelAuthored.authorDisplayName, 'Synthetic Channel');
+  assert.equal(channelAuthored.authorHandle, '@synthetic_channel');
+  assert.equal(channelAuthored.authorProfileUrl, 'https://t.me/synthetic_channel');
+  const anonymousSupergroup = await interaction(74);
+  assert.equal(anonymousSupergroup.authorIdentity, 'telegram:supergroup:-1002000000002');
+  assert.equal(anonymousSupergroup.authorId, superAuthor.id);
+  assert.equal(anonymousSupergroup.authorDisplayName, 'Synthetic Discussion');
+  assert.equal(anonymousSupergroup.authorHandle, '@synthetic_discussion');
+  assert.equal(anonymousSupergroup.authorProfileUrl, 'https://t.me/synthetic_discussion');
+  const basicGroupAuthored = await interaction(79);
+  assert.equal(basicGroupAuthored.authorIdentity, 'telegram:group:-2000000003');
+  assert.equal(basicGroupAuthored.authorId, groupAuthor.id);
+  assert.equal(basicGroupAuthored.authorDisplayName, 'Synthetic Basic Group');
+  assert.equal((await interaction(71)).authorId, ada.id, 'repeated user comments share one author');
+  assert.equal((await interaction(81)).authorId, ada.id);
+
+  const deliveriesBefore = f.transport.requests.length;
+  const summary = await f.pipeline.runAvatarJobs();
+  assert.equal(summary.attempted, 4, 'the shared PNG bytes are uploaded once');
+  assert.equal(summary.succeeded, 5);
+  assert.equal(summary.failed, 0);
+  assert.equal(uploader.uploads.length, 4, 'available imported avatars upload once per distinct byte set');
+  const channelAfter = await f.repo.getAuthor(channelAuthor.id);
+  const superAfter = await f.repo.getAuthor(superAuthor.id);
+  assert.ok(channelAfter?.avatarUrl !== undefined);
+  assert.ok(superAfter?.avatarUrl !== undefined);
+  assert.equal(f.transport.requests.length, deliveriesBefore, 'avatar upload never redelivers imported Webmentions');
+
+  const htmlFor = async (id: string) => {
+    const page = await f.repo.findSourcePageByInteraction(id);
+    assert.ok(page !== undefined);
+    const rendered = await f.pipeline.renderSourcePage(page.opaqueId);
+    assert.ok(rendered !== undefined);
+    return rendered.html;
+  };
+  const channelHtml = await htmlFor(channelAuthored.id);
+  assert.ok(channelHtml.includes('Synthetic Channel'));
+  assert.ok(channelHtml.includes('<span class="p-nickname">@synthetic_channel</span>'));
+  assert.ok(channelHtml.includes(`<img class="u-photo" src="${channelAfter.avatarUrl}" alt="">`));
+  const superHtml = await htmlFor(anonymousSupergroup.id);
+  assert.ok(superHtml.includes('Synthetic Discussion'));
+  assert.ok(superHtml.includes('<span class="p-nickname">@synthetic_discussion</span>'));
+  assert.ok(superHtml.includes(`<img class="u-photo" src="${superAfter.avatarUrl}" alt="">`));
+  const adaAfter = await f.repo.getAuthor(ada.id);
+  assert.ok(adaAfter?.avatarUrl !== undefined);
+  for (const id of [71, 81]) {
+    assert.ok(
+      (await htmlFor((await interaction(id)).id)).includes(
+        `<img class="u-photo" src="${adaAfter.avatarUrl}" alt="">`,
+      ),
+      `both live pages of the repeated user author receive its uploaded avatar (${id})`,
+    );
+  }
 });
 
 test('commit revalidates the bound account and refuses a preview whose account was disconnected', async (t) => {

@@ -645,11 +645,12 @@ export function telegramExtension(
       credential: string,
     ): Promise<AuthorProfileResult> {
       void identity;
-      // Only Telegram user authors carry a numeric native id. Channel and
-      // group sender identities, and malformed ids, can never name a user
-      // author this extension can look up, so they make no Bot API request.
-      const userId = parseTelegramUserAuthorNativeId(authorNativeId);
-      if (userId === undefined) return { kind: 'unavailable' };
+      // Private-user refresh works under `private:<user id>`. Chat-kind
+      // refresh (group, supergroup, channel) follows in ticket #67, and
+      // malformed or legacy numeric native ids name no author here.
+      const author = parseTelegramAuthorNativeId(authorNativeId);
+      if (author === undefined || author.kind !== 'private') return { kind: 'unavailable' };
+      const userId = author.dialogId;
 
       let chat: unknown;
       try {
@@ -1202,7 +1203,8 @@ async function telegramCommandRequest(
   const username = needsUsername ? await botUsername() : undefined;
   const verb = recognizedTelegramCommandVerb(tokens, username);
   if (verb === undefined) return undefined;
-  const authorIdentity = telegramAccountId(message.from.id);
+  const authorIdentity = telegramAuthorKeys('private', message.from.id)?.authorIdentity;
+  if (authorIdentity === undefined) return undefined;
   const replyRef = telegramCommandReplyRef(message.chat.id, message.from.language_code);
   if (verb === 'help') {
     return {
@@ -1629,6 +1631,57 @@ type TelegramEffectiveSender =
   | { readonly kind: 'user'; readonly user: TelegramUser }
   | { readonly kind: 'chat'; readonly chat: TelegramChat };
 
+/** The four Bot API chat kinds that can be an effective Telegram sender. */
+export type TelegramAuthorKind = 'private' | 'group' | 'supergroup' | 'channel';
+
+export interface TelegramAuthorKeys {
+  readonly authorNativeId: string;
+  readonly authorIdentity: string;
+}
+
+/**
+ * The one shared sender-to-key interpretation for every Telegram author path:
+ * live observation, history import and author native-id parsing. A Bot API
+ * dialog id becomes `<kind>:<dialog id>` as the native id, and the comparable
+ * author identity prefixes that with `telegram:`.
+ */
+export function telegramAuthorKeys(
+  kind: TelegramAuthorKind,
+  dialogId: number,
+): TelegramAuthorKeys | undefined {
+  if (!isSafeInteger(dialogId) || dialogId === 0) return undefined;
+  if (kind === 'private' ? dialogId <= 0 : dialogId >= 0) return undefined;
+  const authorNativeId = `${kind}:${dialogId}`;
+  return { authorNativeId, authorIdentity: `telegram:${authorNativeId}` };
+}
+
+export interface TelegramParsedAuthorNativeId {
+  readonly kind: TelegramAuthorKind;
+  readonly dialogId: number;
+}
+
+/**
+ * Parse one canonical Telegram author native id (`private:<user id>`,
+ * `group:<dialog id>`, `supergroup:<dialog id>` or `channel:<dialog id>`).
+ * Non-canonical spellings and legacy bare numeric ids are not accepted.
+ */
+export function parseTelegramAuthorNativeId(
+  raw: string,
+): TelegramParsedAuthorNativeId | undefined {
+  const match = /^(private|group|supergroup|channel):(-?[1-9][0-9]*)$/.exec(raw);
+  if (match === null) return undefined;
+  const kind = match[1] as TelegramAuthorKind;
+  const dialogId = Number(match[2]);
+  if (!Number.isSafeInteger(dialogId) || String(dialogId) !== match[2]) return undefined;
+  const keys = telegramAuthorKeys(kind, dialogId);
+  if (keys === undefined || keys.authorNativeId !== raw) return undefined;
+  return { kind, dialogId };
+}
+
+function telegramChatAuthorKind(type: string | undefined): TelegramAuthorKind | undefined {
+  return type === 'group' || type === 'supergroup' || type === 'channel' ? type : undefined;
+}
+
 /**
  * The one effective-sender rule for a message's author, shared by identity,
  * native id, text profile and avatar resolution. The Bot API states that a
@@ -1639,31 +1692,45 @@ type TelegramEffectiveSender =
  */
 function telegramEffectiveSender(message: TelegramMessage): TelegramEffectiveSender | undefined {
   if (isRecord(message.sender_chat) && isSafeInteger(message.sender_chat.id)) {
+    // A sender chat is valid only when it names one of the three chat kinds
+    // and its Bot API dialog id has the negative chat spelling.
+    if (
+      telegramChatAuthorKind(message.sender_chat.type) === undefined ||
+      message.sender_chat.id >= 0
+    ) {
+      return undefined;
+    }
     return { kind: 'chat', chat: message.sender_chat as unknown as TelegramChat };
   }
-  if (isRecord(message.from) && isSafeInteger(message.from.id)) {
+  if (isRecord(message.from) && isSafeInteger(message.from.id) && message.from.id > 0) {
     return { kind: 'user', user: message.from as unknown as TelegramUser };
   }
   return undefined;
 }
 
-function telegramAuthorIdentity(message: TelegramMessage): string {
+function telegramEffectiveSenderKeys(
+  sender: TelegramEffectiveSender,
+): TelegramAuthorKeys | undefined {
+  if (sender.kind === 'user') return telegramAuthorKeys('private', sender.user.id);
+  const kind = telegramChatAuthorKind(sender.chat.type);
+  return kind === undefined ? undefined : telegramAuthorKeys(kind, sender.chat.id);
+}
+
+function telegramMessageAuthorKeys(message: TelegramMessage): TelegramAuthorKeys | undefined {
   const sender = telegramEffectiveSender(message);
-  if (sender === undefined) return 'telegram:unknown';
-  if (sender.kind === 'user') return telegramAccountId(sender.user.id);
-  return sender.chat.type === 'channel'
-    ? `telegram:channel:${sender.chat.id}`
-    : `telegram:chat:${sender.chat.id}`;
+  return sender === undefined ? undefined : telegramEffectiveSenderKeys(sender);
+}
+
+function telegramAuthorIdentity(message: TelegramMessage): string {
+  return telegramMessageAuthorKeys(message)?.authorIdentity ?? 'telegram:unknown';
 }
 
 /**
- * The stable native id of a Telegram user author: the numeric user id as a
- * string. Channel and group `sender_chat` identities are excluded from author
- * records in this version, so they supply none.
+ * The stable native id for one effective sender: `private:`, `group:`,
+ * `supergroup:` or `channel:` followed by its Bot API dialog id.
  */
 function telegramAuthorNativeId(message: TelegramMessage): string | undefined {
-  const sender = telegramEffectiveSender(message);
-  return sender?.kind === 'user' ? String(sender.user.id) : undefined;
+  return telegramMessageAuthorKeys(message)?.authorNativeId;
 }
 
 // -- author profiles and avatars ----------------------------------------------
@@ -1707,19 +1774,6 @@ function telegramUserAuthorProfile(user: TelegramUser): AuthorProfile {
       ? {}
       : { handle: `@${username}`, profileUrl: `https://t.me/${username}` }),
   };
-}
-
-/**
- * A Telegram author native id names a user only when it is the canonical
- * decimal spelling of a positive safe integer. Channel/group ids are negative
- * or carry a prefix, and the canonical author identity spelling is not a
- * native id.
- */
-function parseTelegramUserAuthorNativeId(raw: string): number | undefined {
-  if (!/^[1-9][0-9]*$/.test(raw)) return undefined;
-  const value = Number(raw);
-  if (!Number.isSafeInteger(value) || String(value) !== raw) return undefined;
-  return value;
 }
 
 /**
