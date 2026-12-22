@@ -366,6 +366,412 @@
             "type": "string"
           }
         }
+      },
+      "Extension": {
+        "title": "Extension",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "displayName",
+          "credentialFlow"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "credentialFlow": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "kind",
+                  "startUrl",
+                  "scopes"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "redirect"
+                    ]
+                  },
+                  "startUrl": {
+                    "type": "string"
+                  },
+                  "scopes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "kind",
+                  "label"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "pasteToken"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "hint": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "kind",
+                  "label",
+                  "registrationUrl"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "pasteBotToken"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "hint": {
+                    "type": "string"
+                  },
+                  "registrationUrl": {
+                    "type": "string"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "OwnSite": {
+        "title": "OwnSite",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "domain"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string"
+          }
+        }
+      },
+      "Author": {
+        "title": "Author",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "extensionId",
+          "authorNativeId",
+          "authorIdentity",
+          "displayName",
+          "handle",
+          "profileUrl",
+          "avatarUrl",
+          "avatarVersion",
+          "refresh",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "extensionId": {
+            "type": "string"
+          },
+          "authorNativeId": {
+            "type": "string"
+          },
+          "authorIdentity": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string",
+            "nullable": true
+          },
+          "handle": {
+            "type": "string",
+            "nullable": true
+          },
+          "profileUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "avatarUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "avatarVersion": {
+            "type": "integer"
+          },
+          "refresh": {
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "state",
+              "lastAttemptAt",
+              "lastSuccessAt",
+              "nextDueAt",
+              "consecutiveFailures",
+              "lastError",
+              "unavailableAt"
+            ],
+            "properties": {
+              "state": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "never"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "scheduled"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "retrying"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "unavailable"
+                    ]
+                  }
+                ]
+              },
+              "lastAttemptAt": {
+                "type": "string",
+                "nullable": true
+              },
+              "lastSuccessAt": {
+                "type": "string",
+                "nullable": true
+              },
+              "nextDueAt": {
+                "type": "string",
+                "nullable": true
+              },
+              "consecutiveFailures": {
+                "type": "integer"
+              },
+              "lastError": {
+                "type": "string",
+                "nullable": true
+              },
+              "unavailableAt": {
+                "type": "string",
+                "nullable": true
+              }
+            }
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "AuthorRefreshResult": {
+        "title": "AuthorRefreshResult",
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ok",
+          "outcome",
+          "trigger",
+          "extensionId",
+          "authorId",
+          "authorNativeId",
+          "authorIdentity",
+          "updatedPages",
+          "profileChanged",
+          "avatar",
+          "reason",
+          "author"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "updated"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "unchanged"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "failed"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "rejected"
+                ]
+              }
+            ]
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "manual"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "scheduled"
+                ]
+              }
+            ]
+          },
+          "extensionId": {
+            "type": "string"
+          },
+          "authorId": {
+            "type": "string"
+          },
+          "authorNativeId": {
+            "type": "string"
+          },
+          "authorIdentity": {
+            "type": "string"
+          },
+          "updatedPages": {
+            "type": "integer"
+          },
+          "profileChanged": {
+            "type": "boolean"
+          },
+          "avatar": {
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "outcome"
+            ],
+            "properties": {
+              "outcome": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "enqueued"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "kept"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "cancelled"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "discarded"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "none"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "skipped"
+                    ]
+                  }
+                ]
+              },
+              "mode": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "download"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "upload"
+                    ]
+                  }
+                ]
+              },
+              "jobId": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          },
+          "author": {
+            "$ref": "#/components/schemas/Author"
+          }
+        }
       }
     }
   },
@@ -812,6 +1218,440 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AuthorizationFlow"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/authors": {
+      "get": {
+        "operationId": "listAuthors",
+        "summary": "List recorded authors",
+        "tags": [
+          "Authors"
+        ],
+        "description": "Returns recorded authors in deterministic (extensionId, authorNativeId) order, optionally filtered by extensionId. The filter is trimmed by the application.",
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "query",
+            "name": "extensionId",
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Author"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/authors/{authorId}": {
+      "get": {
+        "operationId": "getAuthor",
+        "summary": "Read one recorded author",
+        "tags": [
+          "Authors"
+        ],
+        "description": "Returns one recorded author by its server-issued resource id.",
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "authorId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Author"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/authors/{authorId}/refreshes": {
+      "post": {
+        "operationId": "refreshAuthor",
+        "summary": "Refresh one recorded author",
+        "tags": [
+          "Authors"
+        ],
+        "description": "Refreshes one recorded author by its server-issued resource id and returns the refresh result with the updated author. Every recorded author answers 200, including an ok:false result with a reason; an unknown author answers 404.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "authorId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorRefreshResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/own-sites": {
+      "get": {
+        "operationId": "listOwnSites",
+        "summary": "List configured own sites",
+        "tags": [
+          "Own sites"
+        ],
+        "description": "Returns every canonical own-site domain from configuration in configuration order.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/OwnSite"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/extensions": {
+      "get": {
+        "operationId": "listExtensions",
+        "summary": "List registered extensions",
+        "tags": [
+          "Extensions"
+        ],
+        "description": "Returns every registered extension in registry order.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Extension"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/extensions/{extensionId}": {
+      "get": {
+        "operationId": "getExtension",
+        "summary": "Read one registered extension",
+        "tags": [
+          "Extensions"
+        ],
+        "description": "Returns one registered extension by id.",
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "extensionId",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Extension"
                 }
               }
             }

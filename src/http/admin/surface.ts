@@ -1,5 +1,4 @@
 import type { BlocklistEntryInput } from '../../core/blocklist.ts';
-import type { CredentialFlow } from '../../extension/interface.ts';
 import type {
   AccountBlocklistEntryRecord,
   AddBlocklistEntryResult,
@@ -25,6 +24,7 @@ import type {
   InteractionScope,
 } from './views/interactions.ts';
 import type { AuthorizationFlowResource } from './schemas/accounts.ts';
+import type { ExtensionResource } from './schemas/extensions.ts';
 
 /**
  * The administration surface the protected Fastify plugin depends on. The
@@ -32,11 +32,11 @@ import type { AuthorizationFlowResource } from './schemas/accounts.ts';
  * operations it needs from this contract.
  */
 
-export interface AdminExtensionView {
-  readonly id: string;
-  readonly displayName: string;
-  readonly credentialFlow: CredentialFlow;
-}
+/**
+ * One registered extension resource as the JSON API exposes it. The type is
+ * inferred from the registered `Extension` TypeBox schema.
+ */
+export type AdminExtensionView = ExtensionResource;
 
 /**
  * One OAuth authorization flow resource as the JSON API exposes it. The type
@@ -90,7 +90,7 @@ export interface AdminRouteSurface {
   listExtensionViews(): AdminExtensionView[];
   /**
    * The recorded authors as the JSON API exposes them. `rawFilter` is the
-   * first submitted `extensionId` value, untrimmed; the application trims it
+   * submitted `extensionId` value, untrimmed; the application trims it
    * and rejects a blank filter with a public 400.
    */
   listAuthorViews(rawFilter?: string): Promise<AdminAuthorView[]>;

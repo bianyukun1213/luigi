@@ -89,6 +89,12 @@ test('the OpenAPI document declares the admin-root-relative Tasks contract, shar
   assert.deepEqual(Object.keys(paths).sort(), [
     '/api/authorization-flows',
     '/api/authorization-flows/{flowId}',
+    '/api/authors',
+    '/api/authors/{authorId}',
+    '/api/authors/{authorId}/refreshes',
+    '/api/extensions',
+    '/api/extensions/{extensionId}',
+    '/api/own-sites',
     '/api/silo-accounts',
     '/api/silo-accounts/{accountId}',
     '/api/silo-accounts/{accountId}/credential',
@@ -522,6 +528,383 @@ test('the OpenAPI document declares the Accounts and authorization-flow schemas,
   }
 });
 
+test('the OpenAPI document declares the Extensions, own-sites and Authors schemas, statuses and validation', async () => {
+  const { document, referenceMarkdown } = await generateAdminOpenApiArtifacts();
+  const paths = document.paths ?? {};
+  const schemas = document.components?.schemas ?? {};
+  const nullable = (schema: OpenApiSchema | undefined): boolean => {
+    if (schema === undefined) return false;
+    return (
+      schema.nullable === true ||
+      (schema.anyOf ?? []).some(
+        (member) => member.nullable === true || member.type === 'null',
+      )
+    );
+  };
+
+  const extension = schemaAt(schemas['Extension']);
+  assert.equal(extension.additionalProperties, false);
+  assert.deepEqual(Object.keys(extension.properties ?? {}).sort(), [
+    'credentialFlow',
+    'displayName',
+    'id',
+  ]);
+  assert.deepEqual([...(extension.required ?? [])].sort(), [
+    'credentialFlow',
+    'displayName',
+    'id',
+  ]);
+  assert.equal(schemaAt(extension.properties?.['id']).type, 'string');
+  assert.equal(schemaAt(extension.properties?.['displayName']).type, 'string');
+  const flow = schemaAt(extension.properties?.['credentialFlow']);
+  const flowVariants = flow.anyOf ?? flow.oneOf ?? [];
+  assert.equal(flowVariants.length, 3, 'the three credential flow kinds are declared');
+  const flowText = JSON.stringify(flowVariants);
+  for (const kind of ['redirect', 'pasteToken', 'pasteBotToken']) {
+    assert.ok(flowText.includes(`"${kind}"`), `credential flow kind ${kind} is documented`);
+  }
+  const flowWithKind = (kind: string): OpenApiSchema => {
+    const variant = flowVariants.find((candidate) =>
+      JSON.stringify(candidate.properties?.['kind']).includes(`"${kind}"`),
+    );
+    assert.ok(variant !== undefined, `${kind} credential flow variant exists`);
+    return schemaAt(variant);
+  };
+
+  const redirect = flowWithKind('redirect');
+  assert.equal(redirect.additionalProperties, false);
+  assert.deepEqual(Object.keys(redirect.properties ?? {}).sort(), [
+    'kind',
+    'scopes',
+    'startUrl',
+  ]);
+  assert.deepEqual([...(redirect.required ?? [])].sort(), ['kind', 'scopes', 'startUrl']);
+  const scopes = schemaAt(redirect.properties?.['scopes']);
+  assert.equal(scopes.type, 'array');
+  assert.equal(schemaAt(scopes.items).type, 'string');
+
+  const pasteToken = flowWithKind('pasteToken');
+  assert.equal(pasteToken.additionalProperties, false);
+  assert.deepEqual(Object.keys(pasteToken.properties ?? {}).sort(), ['hint', 'kind', 'label']);
+  assert.deepEqual([...(pasteToken.required ?? [])].sort(), ['kind', 'label']);
+  assert.equal(schemaAt(pasteToken.properties?.['hint']).type, 'string');
+
+  const pasteBotToken = flowWithKind('pasteBotToken');
+  assert.equal(pasteBotToken.additionalProperties, false);
+  assert.deepEqual(Object.keys(pasteBotToken.properties ?? {}).sort(), [
+    'hint',
+    'kind',
+    'label',
+    'registrationUrl',
+  ]);
+  assert.deepEqual([...(pasteBotToken.required ?? [])].sort(), [
+    'kind',
+    'label',
+    'registrationUrl',
+  ]);
+  assert.equal(schemaAt(pasteBotToken.properties?.['registrationUrl']).type, 'string');
+  assert.equal(schemaAt(pasteBotToken.properties?.['hint']).type, 'string');
+
+  const ownSite = schemaAt(schemas['OwnSite']);
+  assert.equal(ownSite.additionalProperties, false);
+  assert.deepEqual(Object.keys(ownSite.properties ?? {}), ['domain']);
+  assert.deepEqual(ownSite.required, ['domain']);
+  assert.equal(schemaAt(ownSite.properties?.['domain']).type, 'string');
+
+  const author = schemaAt(schemas['Author']);
+  assert.equal(author.additionalProperties, false);
+  const authorFields = [
+    'authorIdentity',
+    'authorNativeId',
+    'avatarUrl',
+    'avatarVersion',
+    'createdAt',
+    'displayName',
+    'extensionId',
+    'handle',
+    'id',
+    'profileUrl',
+    'refresh',
+    'updatedAt',
+  ];
+  assert.deepEqual(Object.keys(author.properties ?? {}).sort(), authorFields);
+  assert.deepEqual([...(author.required ?? [])].sort(), authorFields);
+  for (const nullableField of ['displayName', 'handle', 'profileUrl', 'avatarUrl']) {
+    assert.equal(
+      nullable(schemaAt(author.properties?.[nullableField])),
+      true,
+      `${nullableField} is declared nullable`,
+    );
+  }
+  assert.equal(schemaAt(author.properties?.['avatarVersion']).type, 'integer');
+  const refreshState = schemaAt(author.properties?.['refresh']);
+  assert.equal(refreshState.additionalProperties, false);
+  const refreshFields = [
+    'consecutiveFailures',
+    'lastAttemptAt',
+    'lastError',
+    'lastSuccessAt',
+    'nextDueAt',
+    'state',
+    'unavailableAt',
+  ];
+  assert.deepEqual(Object.keys(refreshState.properties ?? {}).sort(), refreshFields);
+  assert.deepEqual([...(refreshState.required ?? [])].sort(), refreshFields);
+  for (const nullableField of [
+    'lastAttemptAt',
+    'lastSuccessAt',
+    'nextDueAt',
+    'lastError',
+    'unavailableAt',
+  ]) {
+    assert.equal(
+      nullable(schemaAt(refreshState.properties?.[nullableField])),
+      true,
+      `refresh.${nullableField} is declared nullable`,
+    );
+  }
+  const refreshStateText = JSON.stringify(schemaAt(refreshState.properties?.['state']));
+  for (const state of ['never', 'scheduled', 'retrying', 'unavailable']) {
+    assert.ok(refreshStateText.includes(`"${state}"`), `refresh state ${state} is documented`);
+  }
+
+  const resultSchema = schemaAt(schemas['AuthorRefreshResult']);
+  assert.equal(resultSchema.additionalProperties, false);
+  const resultFields = [
+    'author',
+    'authorId',
+    'authorIdentity',
+    'authorNativeId',
+    'avatar',
+    'extensionId',
+    'ok',
+    'outcome',
+    'profileChanged',
+    'reason',
+    'trigger',
+    'updatedPages',
+  ];
+  assert.deepEqual(Object.keys(resultSchema.properties ?? {}).sort(), resultFields);
+  assert.deepEqual([...(resultSchema.required ?? [])].sort(), resultFields);
+  assert.equal(schemaAt(resultSchema.properties?.['ok']).type, 'boolean');
+  assert.equal(schemaAt(resultSchema.properties?.['profileChanged']).type, 'boolean');
+  assert.equal(schemaAt(resultSchema.properties?.['updatedPages']).type, 'integer');
+  assert.equal(nullable(schemaAt(resultSchema.properties?.['reason'])), true);
+  assert.deepEqual(schemaAt(resultSchema.properties?.['author']), {
+    $ref: '#/components/schemas/Author',
+  });
+  const resultOutcomeText = JSON.stringify(schemaAt(resultSchema.properties?.['outcome']));
+  for (const outcome of ['updated', 'unchanged', 'unavailable', 'failed', 'rejected']) {
+    assert.ok(
+      resultOutcomeText.includes(`"${outcome}"`),
+      `refresh outcome ${outcome} is documented`,
+    );
+  }
+  const triggerText = JSON.stringify(schemaAt(resultSchema.properties?.['trigger']));
+  for (const trigger of ['manual', 'scheduled']) {
+    assert.ok(triggerText.includes(`"${trigger}"`), `refresh trigger ${trigger} is documented`);
+  }
+  const avatar = schemaAt(resultSchema.properties?.['avatar']);
+  assert.equal(avatar.additionalProperties, false);
+  assert.deepEqual(Object.keys(avatar.properties ?? {}).sort(), [
+    'jobId',
+    'mode',
+    'outcome',
+    'reason',
+    'version',
+  ]);
+  assert.deepEqual(avatar.required, ['outcome']);
+  const avatarOutcomeText = JSON.stringify(schemaAt(avatar.properties?.['outcome']));
+  for (const outcome of ['enqueued', 'kept', 'cancelled', 'discarded', 'none', 'skipped']) {
+    assert.ok(
+      avatarOutcomeText.includes(`"${outcome}"`),
+      `avatar outcome ${outcome} is documented`,
+    );
+  }
+  const avatarModeText = JSON.stringify(schemaAt(avatar.properties?.['mode']));
+  for (const mode of ['download', 'upload']) {
+    assert.ok(avatarModeText.includes(`"${mode}"`), `avatar mode ${mode} is documented`);
+  }
+  assert.equal(schemaAt(avatar.properties?.['jobId']).type, 'string');
+  assert.equal(schemaAt(avatar.properties?.['version']).type, 'integer');
+  assert.equal(schemaAt(avatar.properties?.['reason']).type, 'string');
+
+  type Operation = {
+    parameters?: Array<{ name: string; in: string; required?: boolean; schema: unknown }>;
+    requestBody?: { required?: boolean; content?: Record<string, { schema: unknown }> };
+    responses?: Record<string, { content?: Record<string, { schema: unknown }> }>;
+  };
+  const operationAt = (path: string, method: string): Operation => {
+    const item = paths[path] as Record<string, unknown> | undefined;
+    const operation = item?.[method];
+    assert.ok(typeof operation === 'object' && operation !== null, `${method} ${path} exists`);
+    return operation as Operation;
+  };
+  const responseSchema = (operation: Operation, status: string): unknown =>
+    operation.responses?.[status]?.content?.['application/json']?.schema;
+  const assertErrorEnvelope = (operation: Operation, status: string): void => {
+    assert.deepEqual(responseSchema(operation, status), {
+      $ref: '#/components/schemas/ErrorEnvelope',
+    });
+  };
+
+  const listExtensions = operationAt('/api/extensions', 'get');
+  assert.deepEqual(Object.keys(listExtensions.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(listExtensions, '200'), {
+    additionalProperties: false,
+    type: 'object',
+    required: ['items'],
+    properties: {
+      items: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/Extension' },
+      },
+    },
+  });
+  for (const status of ['400', '401', 'default']) assertErrorEnvelope(listExtensions, status);
+
+  const readExtension = operationAt('/api/extensions/{extensionId}', 'get');
+  assert.deepEqual(Object.keys(readExtension.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    '404',
+    'default',
+  ]);
+  assert.equal(readExtension.parameters?.length, 1);
+  assert.equal(readExtension.parameters?.[0]?.name, 'extensionId');
+  assert.equal(readExtension.parameters?.[0]?.in, 'path');
+  assert.equal(readExtension.parameters?.[0]?.required, true);
+  assert.equal(schemaAt(readExtension.parameters?.[0]?.schema).pattern, '\\S');
+  assert.deepEqual(responseSchema(readExtension, '200'), {
+    $ref: '#/components/schemas/Extension',
+  });
+  for (const status of ['400', '401', '404', 'default']) {
+    assertErrorEnvelope(readExtension, status);
+  }
+
+  const ownSites = operationAt('/api/own-sites', 'get');
+  assert.deepEqual(Object.keys(ownSites.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(ownSites, '200'), {
+    additionalProperties: false,
+    type: 'object',
+    required: ['items'],
+    properties: {
+      items: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/OwnSite' },
+      },
+    },
+  });
+  for (const status of ['400', '401', 'default']) assertErrorEnvelope(ownSites, status);
+
+  const listAuthors = operationAt('/api/authors', 'get');
+  assert.equal(listAuthors.parameters?.length, 1);
+  assert.equal(listAuthors.parameters?.[0]?.name, 'extensionId');
+  assert.equal(listAuthors.parameters?.[0]?.in, 'query');
+  assert.equal(listAuthors.parameters?.[0]?.required, false);
+  assert.equal(schemaAt(listAuthors.parameters?.[0]?.schema).type, 'string');
+  assert.equal(schemaAt(listAuthors.parameters?.[0]?.schema).pattern, '\\S');
+  assert.deepEqual(Object.keys(listAuthors.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    'default',
+  ]);
+  assert.deepEqual(responseSchema(listAuthors, '200'), {
+    additionalProperties: false,
+    type: 'object',
+    required: ['items'],
+    properties: {
+      items: {
+        type: 'array',
+        items: { $ref: '#/components/schemas/Author' },
+      },
+    },
+  });
+  for (const status of ['400', '401', 'default']) assertErrorEnvelope(listAuthors, status);
+
+  const readAuthor = operationAt('/api/authors/{authorId}', 'get');
+  assert.deepEqual(Object.keys(readAuthor.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    '404',
+    'default',
+  ]);
+  assert.equal(readAuthor.parameters?.length, 1);
+  assert.equal(readAuthor.parameters?.[0]?.name, 'authorId');
+  assert.equal(readAuthor.parameters?.[0]?.in, 'path');
+  assert.equal(readAuthor.parameters?.[0]?.required, true);
+  assert.equal(schemaAt(readAuthor.parameters?.[0]?.schema).pattern, '\\S');
+  assert.deepEqual(responseSchema(readAuthor, '200'), {
+    $ref: '#/components/schemas/Author',
+  });
+  for (const status of ['400', '401', '404', 'default']) {
+    assertErrorEnvelope(readAuthor, status);
+  }
+
+  const refreshAuthor = operationAt('/api/authors/{authorId}/refreshes', 'post');
+  assert.deepEqual(Object.keys(refreshAuthor.responses ?? {}).sort(), [
+    '200',
+    '400',
+    '401',
+    '404',
+    'default',
+  ]);
+  assert.equal(refreshAuthor.parameters?.length, 1);
+  assert.equal(refreshAuthor.parameters?.[0]?.name, 'authorId');
+  assert.equal(refreshAuthor.parameters?.[0]?.in, 'path');
+  assert.equal(refreshAuthor.parameters?.[0]?.required, true);
+  assert.equal(schemaAt(refreshAuthor.parameters?.[0]?.schema).pattern, '\\S');
+  const refreshBody = schemaAt(refreshAuthor.requestBody?.content?.['application/json']?.schema);
+  assert.equal(
+    refreshAuthor.requestBody?.required,
+    false,
+    'an absent or empty refresh body is accepted',
+  );
+  assert.equal(refreshBody.type, 'object');
+  assert.equal(refreshBody.additionalProperties, false);
+  assert.equal((refreshBody.required ?? []).length, 0);
+  assert.deepEqual(responseSchema(refreshAuthor, '200'), {
+    $ref: '#/components/schemas/AuthorRefreshResult',
+  });
+  for (const status of ['400', '401', '404', 'default']) {
+    assertErrorEnvelope(refreshAuthor, status);
+  }
+
+  for (const text of [
+    'GET /api/extensions',
+    'GET /api/extensions/{extensionId}',
+    'GET /api/own-sites',
+    'GET /api/authors',
+    'GET /api/authors/{authorId}',
+    'POST /api/authors/{authorId}/refreshes',
+    'Extension',
+    'OwnSite',
+    'Author',
+    'AuthorRefreshResult',
+    'extensionId',
+    'credentialFlow',
+    'refresh',
+    'unavailableAt',
+    'avatar',
+    'reason',
+  ]) {
+    assert.ok(referenceMarkdown.includes(text), `the reference mentions ${text}`);
+  }
+});
+
 test('the generator stays admin-root-relative for a subdirectory deployment', async (t) => {
   const admin = stubAdminSurface({ adminRoot: '/luigi/admin' });
   const app = buildHttpApp({ pipeline: missingPages, admin, openapi: true });
@@ -531,6 +914,12 @@ test('the generator stays admin-root-relative for a subdirectory deployment', as
   assert.deepEqual(Object.keys(document.paths ?? {}).sort(), [
     '/api/authorization-flows',
     '/api/authorization-flows/{flowId}',
+    '/api/authors',
+    '/api/authors/{authorId}',
+    '/api/authors/{authorId}/refreshes',
+    '/api/extensions',
+    '/api/extensions/{extensionId}',
+    '/api/own-sites',
     '/api/silo-accounts',
     '/api/silo-accounts/{accountId}',
     '/api/silo-accounts/{accountId}/credential',

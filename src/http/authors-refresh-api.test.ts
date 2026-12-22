@@ -421,6 +421,28 @@ test('references and ambiguous handles are not author resource ids: unknown and 
   );
   assert.equal(withEmptyObject.status, 200);
   assert.equal(((await withEmptyObject.json()) as Record<string, unknown>)['outcome'], 'rejected');
+
+  // The refresh body is a closed empty object: an unknown field answers the
+  // standard validation envelope before any refresh or silo lookup.
+  const lookupsBeforeInvalidBody = lookups.length;
+  const withUnknownField = await fetch(
+    `${base}/admin/api/authors/${encodeURIComponent(twins[0]!.id)}/refreshes`,
+    {
+      method: 'POST',
+      headers: authHeaders({ 'content-type': 'application/json' }),
+      body: '{"unexpected":true}',
+    },
+  );
+  assert.equal(withUnknownField.status, 400);
+  const validationError = (await withUnknownField.json()) as Record<string, unknown>;
+  assert.equal(validationError['statusCode'], 400);
+  assert.equal(validationError['error'], 'Bad Request');
+  assert.equal(validationError['code'], 'FST_ERR_VALIDATION');
+  assert.equal(typeof validationError['message'], 'string');
+  assert.ok(
+    Array.isArray(validationError['validation']) && validationError['validation'].length > 0,
+  );
+  assert.equal(lookups.length, lookupsBeforeInvalidBody);
 });
 
 test('unavailable and transient-failure refreshes return 200 with their reason and state, and manual retry by resource id clears the mark', async (t) => {

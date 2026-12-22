@@ -31,11 +31,6 @@ const HISTORY_IMPORT_PATH = `/api/${HISTORY_IMPORT_COLLECTION}`;
  */
 const UNCONTRACTED_OPERATIONS = new Set<string>([
   'GET /api/health',
-  'GET /api/extensions',
-  'GET /api/extensions/:extensionId',
-  'GET /api/authors',
-  'GET /api/authors/:authorId',
-  'POST /api/authors/:authorId/refreshes',
   'GET /api/interactions',
   'GET /api/interactions/:interactionId',
   'GET /api/examined-interactions',
@@ -46,7 +41,6 @@ const UNCONTRACTED_OPERATIONS = new Set<string>([
   'DELETE /api/blocklist-entries/:extensionId/:channelKey/:authorIdentity',
   'GET /api/syndication-mappings',
   'POST /api/syndication-mappings/imports',
-  'GET /api/own-sites',
   `POST ${HISTORY_IMPORT_PATH}`,
   `GET ${HISTORY_IMPORT_PATH}/:importId`,
   `POST ${HISTORY_IMPORT_PATH}/:importId/commits`,
@@ -62,6 +56,12 @@ const CONTRACTED_OPERATIONS = [
   'DELETE /api/silo-accounts/:accountId/credential',
   'POST /api/authorization-flows',
   'GET /api/authorization-flows/:flowId',
+  'GET /api/extensions',
+  'GET /api/extensions/:extensionId',
+  'GET /api/own-sites',
+  'GET /api/authors',
+  'GET /api/authors/:authorId',
+  'POST /api/authors/:authorId/refreshes',
 ] as const;
 
 interface CollectedRoute {

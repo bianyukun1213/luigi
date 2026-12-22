@@ -13,6 +13,23 @@ Every operation accepts one of these credentials:
 
 ## Schemas
 
+### `Author`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes |  |
+| `extensionId` | `string` | yes |  |
+| `authorNativeId` | `string` | yes |  |
+| `authorIdentity` | `string` | yes |  |
+| `displayName` | `string \| null` | yes |  |
+| `handle` | `string \| null` | yes |  |
+| `profileUrl` | `string \| null` | yes |  |
+| `avatarUrl` | `string \| null` | yes |  |
+| `avatarVersion` | `integer` | yes |  |
+| `refresh` | `{ state: "never" \| "scheduled" \| "retrying" \| "unavailable"; lastAttemptAt: string \| null; lastSuccessAt: string \| null; nextDueAt: string \| null; consecutiveFailures: integer; lastError: string \| null; unavailableAt: string \| null }` | yes |  |
+| `createdAt` | `string` | yes |  |
+| `updatedAt` | `string` | yes |  |
+
 ### `AuthorizationFlow`
 
 | Field | Type | Required | Description |
@@ -26,6 +43,23 @@ Every operation accepts one of these credentials:
 | `account` | `SiloAccount` | no |  |
 | `error` | `string` | no |  |
 
+### `AuthorRefreshResult`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ok` | `boolean` | yes |  |
+| `outcome` | `"updated" \| "unchanged" \| "unavailable" \| "failed" \| "rejected"` | yes |  |
+| `trigger` | `"manual" \| "scheduled"` | yes |  |
+| `extensionId` | `string` | yes |  |
+| `authorId` | `string` | yes |  |
+| `authorNativeId` | `string` | yes |  |
+| `authorIdentity` | `string` | yes |  |
+| `updatedPages` | `integer` | yes |  |
+| `profileChanged` | `boolean` | yes |  |
+| `avatar` | `{ outcome: "enqueued" \| "kept" \| "cancelled" \| "discarded" \| "none" \| "skipped"; mode?: "download" \| "upload"; jobId?: string; version?: integer; reason?: string }` | yes |  |
+| `reason` | `string \| null` | yes |  |
+| `author` | `Author` | yes |  |
+
 ### `ErrorEnvelope`
 
 | Field | Type | Required | Description |
@@ -35,6 +69,20 @@ Every operation accepts one of these credentials:
 | `message` | `string` | yes |  |
 | `code` | `string` | no |  |
 | `validation` | `Array<{ instancePath: string; schemaPath: string; keyword: string; params: unknown; message?: string }>` | no |  |
+
+### `Extension`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes |  |
+| `displayName` | `string` | yes |  |
+| `credentialFlow` | `{ kind: "redirect"; startUrl: string; scopes: Array<string> } \| { kind: "pasteToken"; label: string; hint?: string } \| { kind: "pasteBotToken"; label: string; hint?: string; registrationUrl: string }` | yes |  |
+
+### `OwnSite`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `domain` | `string` | yes |  |
 
 ### `SiloAccount`
 
@@ -175,6 +223,266 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 ##### `404` Not Found
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `GET /api/authors`
+
+**List recorded authors**
+
+Returns recorded authors in deterministic (extensionId, authorNativeId) order, optionally filtered by extensionId. The filter is trimmed by the application.
+
+Operation ID: `listAuthors` · Tags: `Authors`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `extensionId` | query | no | `string` |  |
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | `Array<Author>` | yes |  |
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `GET /api/authors/{authorId}`
+
+**Read one recorded author**
+
+Returns one recorded author by its server-issued resource id.
+
+Operation ID: `getAuthor` · Tags: `Authors`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `authorId` | path | yes | `string` |  |
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+Schema: `Author` (see [Schemas](#schemas)).
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `404` Not Found
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `POST /api/authors/{authorId}/refreshes`
+
+**Refresh one recorded author**
+
+Refreshes one recorded author by its server-issued resource id and returns the refresh result with the updated author. Every recorded author answers 200, including an ok:false result with a reason; an unknown author answers 404.
+
+Operation ID: `refreshAuthor` · Tags: `Authors`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `authorId` | path | yes | `string` |  |
+
+#### Request body
+
+Optional.
+
+`application/json`
+
+Type: `object`.
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+Schema: `AuthorRefreshResult` (see [Schemas](#schemas)).
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `404` Not Found
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `GET /api/extensions`
+
+**List registered extensions**
+
+Returns every registered extension in registry order.
+
+Operation ID: `listExtensions` · Tags: `Extensions`
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | `Array<Extension>` | yes |  |
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `GET /api/extensions/{extensionId}`
+
+**Read one registered extension**
+
+Returns one registered extension by id.
+
+Operation ID: `getExtension` · Tags: `Extensions`
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `extensionId` | path | yes | `string` |  |
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+Schema: `Extension` (see [Schemas](#schemas)).
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `404` Not Found
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `default` Unexpected server error
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+### `GET /api/own-sites`
+
+**List configured own sites**
+
+Returns every canonical own-site domain from configuration in configuration order.
+
+Operation ID: `listOwnSites` · Tags: `Own sites`
+
+#### Responses
+
+##### `200` OK
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | `Array<OwnSite>` | yes |  |
+
+##### `400` Bad Request
+
+`application/json`
+
+Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
+
+##### `401` Unauthorized
 
 `application/json`
 
