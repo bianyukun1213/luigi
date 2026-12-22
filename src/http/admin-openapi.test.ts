@@ -2,8 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
+import type { RouteOptions } from 'fastify';
+
 import { stubAdminSurface } from '../fixtures/admin-surface.ts';
 import { HISTORY_IMPORT_COLLECTION } from '../extensions/history-import-names.ts';
+import { collectProtectedAdminApiRoutes } from './admin-contract-coverage.ts';
 import { adminOpenApiSwaggerOptions, generateAdminOpenApiArtifacts } from './admin/openapi.ts';
 import { buildHttpApp } from './app.ts';
 import type { SourcePageRenderer } from './app.ts';
@@ -71,11 +74,52 @@ test('OpenAPI generation is deterministic and the running service registers no d
     '/admin/swagger',
     '/admin/swagger/json',
     '/admin/docs',
+    '/admin/swagger-ui',
+    '/admin/api/openapi.yaml',
+    '/documentation/yaml',
   ]) {
     for (const requestHeaders of [{}, headers]) {
       const response = await app.inject({ method: 'GET', url, headers: requestHeaders });
       assert.equal(response.statusCode, 404, `GET ${url} has no documentation route`);
     }
+  }
+});
+
+test('the generated OpenAPI document and reference cover every protected /api operation on the assembled app', async (t) => {
+  const routes: RouteOptions[] = [];
+  const app = buildHttpApp({
+    pipeline: missingPages,
+    admin: stubAdminSurface(),
+    onRoute(route) {
+      routes.push(route);
+    },
+  });
+  t.after(() => app.close());
+  await app.ready();
+
+  const expected = collectProtectedAdminApiRoutes(routes)
+    .map(
+      (route) =>
+        `${route.method} ${route.path.replace(/:([A-Za-z0-9_]+)/g, '{$1}')}`,
+    )
+    .sort();
+  assert.equal(expected.length, 29, 'the assembled app registers all 29 protected operations');
+
+  const { document, referenceMarkdown } = await generateAdminOpenApiArtifacts();
+  const documented: string[] = [];
+  for (const [path, item] of Object.entries(document.paths ?? {})) {
+    for (const method of Object.keys(item ?? {})) {
+      if (method === 'parameters') continue;
+      documented.push(`${method.toUpperCase()} ${path}`);
+    }
+  }
+  assert.deepEqual(
+    documented.sort(),
+    expected,
+    'the generated document covers every protected operation and no route outside the API',
+  );
+  for (const operation of expected) {
+    assert.ok(referenceMarkdown.includes(operation), `the generated reference covers ${operation}`);
   }
 });
 
