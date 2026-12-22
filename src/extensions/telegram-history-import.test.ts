@@ -185,22 +185,26 @@ async function previewFor(
 ): Promise<Awaited<ReturnType<typeof previewTelegramHistoryImport>>> {
   const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
   const ownDomains = ownSiteDomainsFrom([OWN_SITE]);
-  return previewTelegramHistoryImport(parsed, {
-    interactionExists: async (siloItemId) =>
-      (await w.repo.findInteractionBySiloItem(w.accountId, siloItemId)) !== undefined,
-    isBlocked: async ({ channelKey, authorIdentity }) =>
-      w.repo.isBlocklistedIncludingExtensionWide({
-        scope: resolveChannelScope(TELEGRAM_EXTENSION_ID, w.identity.accountId, channelKey),
-        authorIdentity,
-      }),
-    countTargets: (normalized) =>
-      computeTargets(normalized.links, ownDomains, {
-        siloPermalink: normalized.siloPermalink,
-        mappings,
-        canonicalizeSiloUrl: (url) => canonicalizeTelegramUrl(url),
-        expandLinkUrl: (url) => expandTelegramLinkUrl(url),
-      }).length,
-  });
+  return previewTelegramHistoryImport(
+    parsed,
+    {
+      interactionExists: async (siloItemId) =>
+        (await w.repo.findInteractionBySiloItem(w.accountId, siloItemId)) !== undefined,
+      isBlocked: async ({ channelKey, authorIdentity }) =>
+        w.repo.isBlocklistedIncludingExtensionWide({
+          scope: resolveChannelScope(TELEGRAM_EXTENSION_ID, w.identity.accountId, channelKey),
+          authorIdentity,
+        }),
+      countTargets: (normalized) =>
+        computeTargets(normalized.links, ownDomains, {
+          siloPermalink: normalized.siloPermalink,
+          mappings,
+          canonicalizeSiloUrl: (url) => canonicalizeTelegramUrl(url),
+          expandLinkUrl: (url) => expandTelegramLinkUrl(url),
+        }).length,
+    },
+    w.identity,
+  );
 }
 
 function importBundle(

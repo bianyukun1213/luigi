@@ -53,10 +53,6 @@ export type { TelegramHistoryBundleIssue } from './telegram-history-bundle/error
 
 const TYPED_ID_PATTERN =
   /^(?:(user|chat):([1-9][0-9]*)|channel:(megagroup|broadcast):([1-9][0-9]*))$/;
-const PREVIEW_IDENTITY: SiloIdentity = {
-  accountId: 'telegram:history-preview',
-  displayName: 'Telegram history preview',
-};
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 /** One validated avatar file from the bundle archive, ready for the avatar seam. */
@@ -473,11 +469,13 @@ function avatarAvailability(parsed: ParsedTelegramHistoryBundle): TelegramHistor
 /**
  * Compute the preview counters for one validated bundle without writing any
  * state. The caller supplies repository/blocklist/target callbacks so this
- * module stays independent of core storage types.
+ * module stays independent of core storage types, and the bound account's
+ * identity so preview evaluates against the same account commit will use.
  */
 export async function previewTelegramHistoryImport(
   parsed: ParsedTelegramHistoryBundle,
   context: TelegramHistoryPlanContext,
+  identity: SiloIdentity,
 ): Promise<TelegramHistoryImportPreview> {
   const manifest = parsed.manifest;
   const observations = telegramHistoryObservations(parsed);
@@ -494,7 +492,7 @@ export async function previewTelegramHistoryImport(
   let targetsToCreate = 0;
 
   for (const fetched of observations) {
-    const classification = telegramClassify(fetched.item, PREVIEW_IDENTITY);
+    const classification = telegramClassify(fetched.item, identity);
     if (classification === 'silo-post') {
       recognizedPosts += 1;
       continue;
@@ -509,7 +507,7 @@ export async function previewTelegramHistoryImport(
       continue;
     }
     directComments += 1;
-    const normalized = telegramNormalize(fetched.item, PREVIEW_IDENTITY);
+    const normalized = telegramNormalize(fetched.item, identity);
     const admission = await decideObservationAdmission({
       existing: () => context.interactionExists(fetched.itemId),
       normalized,
