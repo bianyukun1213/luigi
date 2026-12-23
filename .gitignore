@@ -145,3 +145,6 @@ dist
 /tools/telegram-history-exporter/bin/
 /tools/telegram-history-exporter/*.exe
 /tools/telegram-history-exporter/**/*.session
+
+# Local scratch reports, notes and tickets
+/.scratch/
