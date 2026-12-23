@@ -179,3 +179,20 @@ test('test title extraction reads single, double and static template literals an
     'it title',
   ]);
 });
+
+test('Markdown link extraction reads code-span labels and ignores code-span examples', () => {
+  const links = extractMarkdownLinks(
+    [
+      'Tests: [`accepts [] and still links`](../tests/fake.test.ts)',
+      'Example: `[not a link](missing.md)`',
+      'Reference: [guide](<docs/guide.md#setup> "Guide")',
+    ].join('\n'),
+  );
+  assert.deepEqual(
+    links.map(({ text, href, line }) => ({ text, href, line })),
+    [
+      { text: 'accepts [] and still links', href: '../tests/fake.test.ts', line: 1 },
+      { text: 'guide', href: 'docs/guide.md#setup', line: 3 },
+    ],
+  );
+});

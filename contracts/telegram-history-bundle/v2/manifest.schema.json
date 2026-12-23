@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:luigi:telegram-history-bundle:v2:manifest",
   "title": "telegram-history-bundle/v2 manifest",
-  "description": "Structural contract for the root manifest.json of a telegram-history-bundle/v2 ZIP. Semantic rules that JSON Schema cannot express are normative in README.md and are checked by the shared fixture corpus.",
+  "description": "Structural contract for the root manifest.json of a telegram-history-bundle/v2 ZIP. Semantic rules that JSON Schema cannot express are normative in CONTRACT.md and are checked by the shared fixture corpus.",
   "type": "object",
   "additionalProperties": false,
   "required": [

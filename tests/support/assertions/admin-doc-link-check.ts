@@ -29,7 +29,8 @@ export interface DocCheckEnvironment {
 }
 
 const TEST_CALL = /^[ \t]*(?:test|it)(?:\.[A-Za-z]+)?\s*\(/gm;
-const INLINE_LINK = /\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+const INLINE_LINK =
+  /\[((?:\\.|`+[^`\n]*?`+|[^\[\]`\\])*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)/g;
 
 /** Remove one Markdown code-span wrapper from link text, when present. */
 function linkText(raw: string): string {
@@ -42,6 +43,42 @@ function linkText(raw: string): string {
     }
   }
   return text;
+}
+
+/** Locate inline code spans so links shown as Markdown examples are ignored. */
+function inlineCodeRanges(line: string): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] !== '`') {
+      index += 1;
+      continue;
+    }
+    let ticks = 1;
+    while (line[index + ticks] === '`') ticks += 1;
+    let closing = index + ticks;
+    let found = -1;
+    while (closing < line.length) {
+      if (line[closing] !== '`') {
+        closing += 1;
+        continue;
+      }
+      let run = 1;
+      while (line[closing + run] === '`') run += 1;
+      if (run === ticks) {
+        found = closing;
+        break;
+      }
+      closing += run;
+    }
+    if (found === -1) {
+      index += ticks;
+      continue;
+    }
+    ranges.push({ start: index, end: found + ticks });
+    index = found + ticks;
+  }
+  return ranges;
 }
 
 /** Read one JavaScript string literal starting at `start` and return its value. */
@@ -105,11 +142,14 @@ export function extractMarkdownLinks(markdown: string): MarkdownLink[] {
       continue;
     }
     if (inFence) continue;
+    const codeRanges = inlineCodeRanges(line);
     INLINE_LINK.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = INLINE_LINK.exec(line)) !== null) {
+      const start = match.index;
+      if (codeRanges.some((range) => start >= range.start && start < range.end)) continue;
       const text = match[1] ?? '';
-      const href = match[2] ?? '';
+      const href = match[2] ?? match[3] ?? '';
       links.push({ text: linkText(text), href, line: index + 1 });
     }
   }
@@ -175,7 +215,7 @@ export function extractBehaviorRules(markdown: string): BehaviorRule[] {
       while ((match = INLINE_LINK.exec(rest)) !== null) {
         links.push({
           text: linkText(match[1] ?? ''),
-          href: match[2] ?? '',
+          href: match[2] ?? match[3] ?? '',
           line: index + 1,
         });
       }

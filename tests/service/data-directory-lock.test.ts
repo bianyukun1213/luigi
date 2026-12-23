@@ -26,16 +26,29 @@ function scratch(t: TestContext): string {
   return directory;
 }
 
+function assertLockHeldByAnotherProcess(dataDirectory: string): void {
+  let unexpected: DataDirectoryLock | undefined;
+  let failure: unknown;
+  try {
+    unexpected = DataDirectoryLock.acquire(dataDirectory);
+  } catch (error) {
+    failure = error;
+  }
+  // Release an unexpected acquisition so a failed assertion cannot block the
+  // scratch-directory cleanup on Windows.
+  if (unexpected !== undefined) unexpected.release();
+  assert.ok(
+    failure instanceof DataDirectoryInUseError && /in use/i.test(failure.message),
+    `expected DataDirectoryInUseError mentioning "in use", got ${failure instanceof Error ? failure.message : String(failure)}`,
+  );
+}
+
 test('a data directory has one holder at a time, and release allows the next', (t) => {
   const dataDirectory = join(scratch(t), 'data');
   const first = DataDirectoryLock.acquire(dataDirectory);
   try {
     assert.ok(first.lockFile.endsWith(DATA_DIRECTORY_LOCK_FILE));
-    assert.throws(
-      () => DataDirectoryLock.acquire(dataDirectory),
-      (error: unknown) =>
-        error instanceof DataDirectoryInUseError && /in use/i.test(error.message),
-    );
+    assertLockHeldByAnotherProcess(dataDirectory);
   } finally {
     first.release();
   }
@@ -47,8 +60,16 @@ test('a data directory has one holder at a time, and release allows the next', (
 });
 
 test('killing the holder releases the lock with its process', async (t) => {
-  const dataDirectory = join(scratch(t), 'data');
-  const directory = scratch(t);
+  const dataDirectoryParent = mkdtempSync(join(tmpdir(), 'luigi-lock-'));
+  const dataDirectory = join(dataDirectoryParent, 'data');
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-lock-'));
+  let stopHolder = async (): Promise<void> => {};
+  // Stop the child before removing scratch directories; t.after hooks run FIFO.
+  t.after(async () => {
+    await stopHolder();
+    await removeScratchDirectory(dataDirectoryParent);
+    await removeScratchDirectory(directory);
+  });
   const script = join(directory, 'hold.mjs');
   const moduleUrl = pathToFileURL(
     join(import.meta.dirname, '..', '..', 'src', 'service', 'data-directory-lock.ts'),
@@ -59,8 +80,8 @@ test('killing the holder releases the lock with its process', async (t) => {
       `import { DataDirectoryLock } from ${JSON.stringify(moduleUrl)};`,
       'const lock = DataDirectoryLock.acquire(process.argv[2]);',
       "process.stdout.write('locked\\n');",
-      'setInterval(() => {}, 1000);',
-      'void lock;',
+      // The interval callback retains the lock connection across garbage collection.
+      'setInterval(() => { void lock; }, 1000);',
     ].join('\n'),
     'utf8',
   );
@@ -68,20 +89,36 @@ test('killing the holder releases the lock with its process', async (t) => {
   const child = spawn(process.execPath, [script, dataDirectory], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  t.after(() => {
-    if (child.exitCode === null) child.kill('SIGKILL');
-  });
+  const exited = once(child, 'exit');
+  stopHolder = async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+      await exited;
+    }
+  };
 
-  await once(child.stdout, 'data');
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => (stdout += chunk));
+  child.stderr.on('data', (chunk: string) => (stderr += chunk));
+  const deadline = Date.now() + 8_000;
+  while (!stdout.includes('locked\n')) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`lock holder exited before reporting readiness: ${stderr}`);
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`lock holder did not report readiness: ${stderr || stdout}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
   await new Promise((resolve) => setTimeout(resolve, 50));
 
-  assert.throws(
-    () => DataDirectoryLock.acquire(dataDirectory),
-    (error: unknown) => error instanceof DataDirectoryInUseError,
-  );
+  assertLockHeldByAnotherProcess(dataDirectory);
 
   child.kill('SIGKILL');
-  await once(child, 'exit');
+  await exited;
 
   const next = DataDirectoryLock.acquire(dataDirectory);
   next.release();

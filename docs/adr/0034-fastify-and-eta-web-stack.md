@@ -6,8 +6,7 @@ Accepted. Replaces Luigi's hand-written HTTP dispatch and HTML string assembly
 with Fastify and Eta. It accepts the HTTP boundary changes listed below while
 keeping ADR-0007's single process, ADR-0012's token-guarded administration,
 ADR-0014 and ADR-0015's route layout, and ADR-0025 and ADR-0032's source page
-semantics. The research behind the choice is in
-[`docs/research/fastify-eta-web-stack.md`](../research/fastify-eta-web-stack.md).
+semantics.
 
 ## Context
 

@@ -16,8 +16,10 @@ Single-context: one `GLOSSARY.md` plus `docs/adr/` at the repo root. See `docs/a
 
 ## Repository layout
 
+**README files are concise entry points**: purpose, quick start, and next links. Keep detailed behavior and implementation notes in `docs/` or a contract specification, and link them from the README.
+
 - Contracts start at `contracts/README.md`; tests live under `tests/` and mirror `src/`. Shared test code lives under `tests/support/`.
 - Application-specific production code and names belong under `src/extensions/`; `tests/extension/boundary.test.ts` scans production `src/` only. `tests/structure.test.ts` keeps tests and support code under `tests/` and prevents production code from importing them.
 - Extension work: `src/extension/interface.ts` is authoritative; `docs/extension-author-guide.md` is the worked guide.
-- Run `npm test` before finishing; targeted test runs skip cross-tree checks such as the boundary and contract link checks.
+- Run `npm test` before finishing; `npm run test:quiet` gives a compact run and keeps the full log in `.scratch/test-output.log`. Targeted test runs skip cross-tree checks such as the boundary and contract link checks.
 - Test conventions: before changing tests or test fixtures, read `docs/agents/testing.md` (Fetch-safe listeners, scratch cleanup, `t.after` order, flake acceptance).

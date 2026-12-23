@@ -1,7 +1,7 @@
 /**
  * Self-contained reference validator for the `telegram-history-bundle/v2`
  * corpus. It is a readable executable statement of the language-neutral
- * contract in README.md, used to accept every valid fixture and to reject
+ * contract in CONTRACT.md, used to accept every valid fixture and to reject
  * every invalid one with a stable, language-neutral violation code.
  *
  * `validateBundle` is the fixture-tooling entry point that decodes a ZIP
