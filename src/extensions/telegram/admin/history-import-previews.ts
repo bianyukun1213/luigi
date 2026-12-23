@@ -9,14 +9,12 @@ import {
 } from './names.ts';
 import { selectHistoryImportAccount } from './account-selection.ts';
 import {
-  TelegramHistoryBundleError as HistoryImportBundleError,
-  telegramHistoryObservations as historyImportObservations,
-  parseTelegramHistoryBundle as parseHistoryImportBundle,
-  previewTelegramHistoryImport as previewHistoryImport,
+  TelegramHistoryBundleError,
+  telegramHistoryObservations,
+  parseTelegramHistoryBundle,
+  previewTelegramHistoryImport,
 } from '../../telegram-history.ts';
-import type {
-  ParsedTelegramHistoryBundle as ParsedHistoryImport,
-} from '../../telegram-history.ts';
+import type { ParsedTelegramHistoryBundle } from '../../telegram-history.ts';
 import { historyImportPlanContext } from './history-imports.ts';
 import type {
   AdminHistoryImportCommitSummary,
@@ -43,7 +41,7 @@ interface HistoryImportEntry {
   status: 'previewed' | 'committed';
   commitSummary?: AdminHistoryImportCommitSummary;
   /** Parsed snapshot and avatar bytes stay only until the one successful commit. */
-  snapshot?: ParsedHistoryImport;
+  snapshot?: ParsedTelegramHistoryBundle;
   committing: boolean;
 }
 
@@ -56,9 +54,10 @@ export interface HistoryImportPreviewsOptions {
 }
 
 /**
- * Owns the process-local history import preview/TTL state, account binding,
- * one-shot commit transition and public resource shapes. `AdminSurface`
- * resolves these operations and owns no preview state itself.
+ * Owns the process-local Telegram history import preview/TTL state, account
+ * binding, one-shot commit transition and public resource shapes. The
+ * Telegram admin routes construct it (or inject their own operations double)
+ * when they register; the core admin surface owns no preview state.
  */
 export class HistoryImportPreviews {
   readonly #pipeline: Pipeline;
@@ -88,11 +87,11 @@ export class HistoryImportPreviews {
     const now = this.#now();
     this.#purgeExpired(now);
     const account = await this.#selectAccount(input.accountId);
-    let parsed: ParsedHistoryImport;
+    let parsed: ParsedTelegramHistoryBundle;
     try {
-      parsed = parseHistoryImportBundle(input.zipBytes);
+      parsed = parseTelegramHistoryBundle(input.zipBytes);
     } catch (error) {
-      if (error instanceof HistoryImportBundleError) {
+      if (error instanceof TelegramHistoryBundleError) {
         throw new AdminHttpError(error.statusCode, error.message);
       }
       throw error;
@@ -104,7 +103,7 @@ export class HistoryImportPreviews {
       account,
       ownSites: this.#ownSites,
     });
-    const summary = await previewHistoryImport(
+    const summary = await previewTelegramHistoryImport(
       parsed,
       planContext,
       account.identity,
@@ -181,7 +180,7 @@ export class HistoryImportPreviews {
       }
       const result = await this.#pipeline.importObservedItems(
         entry.accountId,
-        historyImportObservations(snapshot),
+        telegramHistoryObservations(snapshot),
       );
       const summary: AdminHistoryImportCommitSummary = {
         created: result.created,

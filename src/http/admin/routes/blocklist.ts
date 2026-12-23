@@ -18,6 +18,7 @@ import type {
 } from '../schemas/blocklist.ts';
 import { renderBlocklistShell } from '../views/blocklist.ts';
 import type { AdminRouteContext } from './context.ts';
+import { sendCoreAdminShell } from './context.ts';
 
 /**
  * The Blocklist family: the Eta shell and the RESTful blocklist-entry
@@ -39,9 +40,7 @@ export function registerBlocklistRoutes(
   const { admin, adminRoot } = context;
 
   plugin.get('/blocklist', async (_request, reply) =>
-    reply
-      .type('text/html; charset=utf-8')
-      .send(renderBlocklistShell(adminRoot, admin.navigation?.tabs)),
+    sendCoreAdminShell(reply, context, renderBlocklistShell),
   );
 
   plugin.get(

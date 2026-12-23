@@ -71,7 +71,9 @@ test('the core wraps the Telegram page in the shared layout with its own tab cur
   const registry = new ExtensionRegistry();
   registry.register(telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES }));
   const navigation = buildAdminNavigation(registry);
-  const page = navigation.page('telegram', 'history-import');
+  const page = navigation.pages.find(
+    (entry) => entry.extensionId === 'telegram' && entry.pageId === 'history-import',
+  );
   assert.ok(page !== undefined);
   const html = renderExtensionPageShell('/luigi/admin', navigation.tabs, page);
 

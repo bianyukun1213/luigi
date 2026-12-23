@@ -122,6 +122,8 @@ test('an explicit help request with an unreadable or invalid configuration lists
     [],
     ['--config', 'missing.json', '--help'],
     ['--config', invalidPath, '--help'],
+    ['--config', 'missing.json', 'telegram', '--help'],
+    ['telegram', 'import', '--help', '--config', invalidPath],
   ]) {
     const result = await capture(argv, { cwd: directory, env: serviceEnvironment() });
     assert.equal(result.code, 0, argv.join(' '));
@@ -131,6 +133,41 @@ test('an explicit help request with an unreadable or invalid configuration lists
     assert.doesNotMatch(result.stdout, /^\s+telegram\b/m, argv.join(' '));
     assert.match(result.stdout, /extension commands could not be listed/i, argv.join(' '));
   }
+});
+
+test('a concrete extension command with an unreadable or invalid configuration surfaces the configuration error', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-extension-config-error-'));
+  t.after(() => removeScratchDirectory(directory));
+  const invalidPath = join(directory, 'invalid.json');
+  writeFileSync(invalidPath, '{not json', 'utf8');
+
+  const unreadable = await capture(
+    ['telegram', 'import', 'bundle.zip', '--yes', '--config', 'missing.json'],
+    { cwd: directory, env: serviceEnvironment() },
+  );
+  assert.equal(unreadable.code, 1);
+  assert.equal(unreadable.stdout, '');
+  assert.equal(
+    unreadable.stderr.startsWith(
+      `luigi: cannot read configuration file ${join(directory, 'missing.json')}: `,
+    ),
+    true,
+    unreadable.stderr,
+  );
+  assert.equal(unreadable.stderr.includes('unknown command'), false);
+
+  const invalid = await capture(
+    ['telegram', 'import', 'bundle.zip', '--yes', '--config', invalidPath],
+    { cwd: directory, env: serviceEnvironment() },
+  );
+  assert.equal(invalid.code, 1);
+  assert.equal(invalid.stdout, '');
+  assert.equal(
+    invalid.stderr.startsWith(`luigi: configuration file (${invalidPath}) contains invalid JSON: `),
+    true,
+    invalid.stderr,
+  );
+  assert.equal(invalid.stderr.includes('unknown command'), false);
 });
 
 test('a registry without Telegram omits telegram from help and treats it as an unknown command', async (t) => {

@@ -115,9 +115,19 @@ test('core orders extension admin tabs after their anchor, in registry order, wi
       ['second', 'second-end', 'second/second-end'],
     ],
   );
-  assert.equal(navigation.page('first', 'zeta')?.title, 'Zeta');
-  assert.equal(navigation.page('first', 'missing'), undefined);
-  assert.equal(navigation.page('plain', 'zeta'), undefined);
+  assert.equal(
+    navigation.pages.find((entry) => entry.extensionId === 'first' && entry.pageId === 'zeta')
+      ?.title,
+    'Zeta',
+  );
+  assert.equal(
+    navigation.pages.some((entry) => entry.extensionId === 'first' && entry.pageId === 'missing'),
+    false,
+  );
+  assert.equal(
+    navigation.pages.some((entry) => entry.extensionId === 'plain' && entry.pageId === 'zeta'),
+    false,
+  );
 });
 
 test('duplicate extension admin page ids or paths fail startup', () => {

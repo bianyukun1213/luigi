@@ -13,6 +13,13 @@
  * preview summary and commits only after an explicit confirmation. A successful
  * commit calls the optional supplied callback before the queued-target success
  * notice appears; no state is updated optimistically.
+ *
+ * The generic request, notice and DOM helpers below are a deliberate copy of
+ * `src/http/client/shared.js`. Core serves only the declared page entry under
+ * the extension's own client URL, so a sibling `shared.js` route would widen
+ * the page contract; a browser-relative import of the core toolkit depends on
+ * the configured admin root while this source file is also imported directly
+ * by its tests. Keep these helpers consistent with the core toolkit.
  */
 
 /** The failure of one admin JSON request, carrying the standard API fields. */

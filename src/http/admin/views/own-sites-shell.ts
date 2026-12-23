@@ -1,5 +1,5 @@
 import { renderTemplate } from '../../template-engine.ts';
-import { adminClientModuleHref, adminPageShell } from '../shell.ts';
+import { coreAdminPageShell } from '../shell.ts';
 import type { AdminTab } from '../shell.ts';
 
 /**
@@ -12,13 +12,14 @@ export function renderOwnSitesShell(
   adminRoot = '/admin',
   tabs?: readonly AdminTab[],
 ): string {
-  return renderTemplate('admin/own-sites-shell', {
-    ...adminPageShell({
+  return renderTemplate(
+    'admin/own-sites-shell',
+    coreAdminPageShell({
       title: 'Own sites',
       adminRoot,
       activeTab: 'own-sites',
-      clientModule: adminClientModuleHref('own-sites', adminRoot),
-      ...(tabs === undefined ? {} : { tabs }),
+      clientModule: 'own-sites',
+      tabs,
     }),
-  });
+  );
 }

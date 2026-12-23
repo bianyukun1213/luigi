@@ -11,6 +11,7 @@ import type {
 import type { ExtensionRegistry } from '../../extension/registry.ts';
 import type { Pipeline } from '../../core/pipeline.ts';
 import type { Repository } from '../../repository/interface.ts';
+import { isSafeAdminPathSegment } from './path-segments.ts';
 
 /**
  * Extension-owned admin JSON routes (ADR-0042).
@@ -66,7 +67,7 @@ export function extensionAdminAvailabilityDescription(extensionId: string): stri
   return `Owned by the \`${extensionId}\` extension; available while the \`${extensionId}\` extension is enabled.`;
 }
 
-/** The operation tag core adds to every route of one extension. */
+/** The authoritative ownership tag core adds to every route of one extension. */
 export function extensionAdminOwnershipTag(extensionId: string): string {
   return `extension:${extensionId}`;
 }
@@ -120,7 +121,7 @@ export function buildExtensionAdminRoutes(
 }
 
 function assertNamespaceSegment(extensionId: string): void {
-  if (extensionId === '' || extensionId === '.' || extensionId === '..' || /[\\/?#%\s]/.test(extensionId)) {
+  if (!isSafeAdminPathSegment(extensionId)) {
     throw new Error(`invalid extension admin route namespace: ${JSON.stringify(extensionId)}`);
   }
 }
@@ -174,8 +175,10 @@ function bindRoute(
     }
   }
   const ownershipTag = extensionAdminOwnershipTag(extensionId);
+  // Extension ownership is structural: a declared `extension:*` tag never gets
+  // to name another extension and misattribute the operation in OpenAPI.
   const tags = [
-    ...(declared.tags ?? []).filter((tag) => tag !== ownershipTag),
+    ...(declared.tags ?? []).filter((tag) => !tag.startsWith('extension:')),
     ownershipTag,
   ];
   const availability = extensionAdminAvailabilityDescription(extensionId);
@@ -217,12 +220,7 @@ function assertRoutePath(extensionId: string, path: string): void {
     );
   }
   for (const segment of path.slice(1).split('/')) {
-    if (
-      segment === '' ||
-      segment === '.' ||
-      segment === '..' ||
-      /[\\?#%\s]/.test(segment)
-    ) {
+    if (!isSafeAdminPathSegment(segment)) {
       throw new Error(
         `${label}: registers outside its /api/${extensionId}/ namespace: ${JSON.stringify(path)}`,
       );

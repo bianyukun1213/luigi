@@ -14,6 +14,7 @@ import { ErrorEnvelopeRef } from '../schemas/common.ts';
 import { renderTasksShell } from '../views/tasks-shell.ts';
 import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
 import type { AdminRouteContext } from './context.ts';
+import { sendCoreAdminShell } from './context.ts';
 
 /**
  * The scheduled-tasks family (ticket 48): the Tasks Eta shell, the RESTful
@@ -31,13 +32,11 @@ export function registerTasksRoutes(
   plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
-  const { admin, adminRoot } = context;
+  const { admin } = context;
 
-  plugin.get('/tasks', async (_request, reply) => {
-    return reply
-      .type('text/html; charset=utf-8')
-      .send(renderTasksShell(adminRoot, admin.navigation?.tabs));
-  });
+  plugin.get('/tasks', async (_request, reply) =>
+    sendCoreAdminShell(reply, context, renderTasksShell),
+  );
 
   plugin.get(
     '/api/tasks',

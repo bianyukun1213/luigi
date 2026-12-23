@@ -4,7 +4,7 @@ import {
   BLOCKLIST_SCOPE_EXAMPLE,
 } from '../../../extensions/blocklist-examples.ts';
 import { renderTemplate } from '../../template-engine.ts';
-import { adminClientModuleHref, adminPageShell } from '../shell.ts';
+import { coreAdminPageShell } from '../shell.ts';
 import type { AdminTab } from '../shell.ts';
 
 /**
@@ -19,12 +19,12 @@ export function renderBlocklistShell(
   tabs?: readonly AdminTab[],
 ): string {
   return renderTemplate('admin/blocklist-shell', {
-    ...adminPageShell({
+    ...coreAdminPageShell({
       title: 'Blocklist',
       adminRoot,
       activeTab: 'blocklist',
-      clientModule: adminClientModuleHref('blocklist', adminRoot),
-      ...(tabs === undefined ? {} : { tabs }),
+      clientModule: 'blocklist',
+      tabs,
     }),
     interactionsHref: `${adminRoot}/interactions`,
     examples: {

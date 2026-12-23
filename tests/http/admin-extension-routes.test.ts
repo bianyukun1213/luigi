@@ -8,6 +8,7 @@ import type { ExtensionAdmin, SiloExtension } from '../../src/extension/interfac
 import { ExtensionRegistry } from '../../src/extension/registry.ts';
 import { AdminSurface } from '../../src/http/admin.ts';
 import { buildHttpApp } from '../../src/http/app.ts';
+import { buildExtensionAdminRoutes } from '../../src/http/admin/extension-routes.ts';
 import { ErrorEnvelopeRef } from '../../src/http/admin/schemas/common.ts';
 import { fakeExtension } from '../support/doubles/fake-extension.ts';
 import { walkthrough } from '../support/harness/harness.ts';
@@ -344,6 +345,43 @@ test('extension admin routes reject out-of-namespace paths and duplicate routes 
         });
       }),
     /declares response schemas/,
+  );
+});
+
+test('the owning extension tag replaces every declared extension ownership tag', async () => {
+  const w = await walkthrough();
+  const registry = new ExtensionRegistry();
+  registry.register(
+    extensionWithAdmin('demo', {
+      directory: '/unused',
+      pages: [],
+      routes(host) {
+        host.registerRoute({
+          method: 'GET',
+          path: '/widgets',
+          schema: {
+            tags: ['extension:other', 'extension:demo', 'Demo widgets'],
+            querystring: Type.Object({}, { additionalProperties: false }),
+            response: { 200: Type.Object({ ok: Type.Boolean() }) },
+          },
+          handler: () => ({ ok: true }),
+        });
+      },
+    }),
+  );
+  const { routes } = buildExtensionAdminRoutes(registry, {
+    adminRoot: '/admin',
+    pipeline: w.pipeline,
+    repository: w.repo,
+    registry,
+    ownSites: [],
+    now: () => new Date(0),
+  });
+  assert.equal(routes.length, 1);
+  assert.deepEqual(
+    routes[0]?.schema.tags,
+    ['Demo widgets', 'extension:demo'],
+    'only the core-injected ownership tag survives, so docs cannot attribute the route to another extension',
   );
 });
 

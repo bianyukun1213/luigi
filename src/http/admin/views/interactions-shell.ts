@@ -1,5 +1,5 @@
 import { renderTemplate } from '../../template-engine.ts';
-import { adminClientModuleHref, adminPageShell } from '../shell.ts';
+import { coreAdminPageShell } from '../shell.ts';
 import type { AdminTab } from '../shell.ts';
 
 /**
@@ -13,28 +13,30 @@ export function renderInteractionsShell(
   adminRoot = '/admin',
   tabs?: readonly AdminTab[],
 ): string {
-  return renderTemplate('admin/interactions-shell', {
-    ...adminPageShell({
+  return renderTemplate(
+    'admin/interactions-shell',
+    coreAdminPageShell({
       title: 'Interactions',
       adminRoot,
       activeTab: 'interactions',
-      clientModule: adminClientModuleHref('interactions', adminRoot),
-      ...(tabs === undefined ? {} : { tabs }),
+      clientModule: 'interactions',
+      tabs,
     }),
-  });
+  );
 }
 
 export function renderInteractionDetailShell(
   adminRoot = '/admin',
   tabs?: readonly AdminTab[],
 ): string {
-  return renderTemplate('admin/interaction-detail-shell', {
-    ...adminPageShell({
+  return renderTemplate(
+    'admin/interaction-detail-shell',
+    coreAdminPageShell({
       title: 'Interaction',
       adminRoot,
       activeTab: 'interactions',
-      clientModule: adminClientModuleHref('interactions', adminRoot),
-      ...(tabs === undefined ? {} : { tabs }),
+      clientModule: 'interactions',
+      tabs,
     }),
-  });
+  );
 }
