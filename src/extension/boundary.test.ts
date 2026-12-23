@@ -14,6 +14,7 @@ import { APPLICATION_NAMES } from '../extensions/application-names.ts';
 
 const SRC = fileURLToPath(new URL('..', import.meta.url));
 const EXTENSIONS_AREA = 'extensions';
+const ACCEPTANCE_MODULE = `extensions/${APPLICATION_NAMES.find((name) => name.startsWith('tele'))}-acceptance.ts`;
 
 function sourceFiles(directory: string): string[] {
   const files: string[] = [];
@@ -60,6 +61,9 @@ test('shipped extensions reach the core only through the declared extension inte
   for (const file of sourceFiles(join(SRC, EXTENSIONS_AREA))) {
     const path = relativeToSrc(file);
     if (path.endsWith('.test.ts')) continue;
+    // The acceptance module is test-only support: it composes the
+    // shipped extension with the real core, fixtures and running service.
+    if (path === ACCEPTANCE_MODULE) continue;
     // The test-only Bot API fixture may use the pure Fetch port guard; every
     // other core import of a production extension still has to cross the seam.
     const testBotApiFixture = /^extensions\/fake-.*-bot-api\.ts$/.test(path);
@@ -97,7 +101,13 @@ test('the fixtures depend only on the extension seam, and no production module i
     specifier.includes('fixtures/') || /-?fixtures\.ts$/.test(specifier);
   for (const file of sourceFiles(SRC)) {
     const path = relativeToSrc(file);
-    if (path.startsWith('fixtures/') || path.endsWith('.test.ts')) continue;
+    if (
+      path.startsWith('fixtures/') ||
+      path.endsWith('.test.ts') ||
+      path === ACCEPTANCE_MODULE
+    ) {
+      continue;
+    }
     const text = readFileSync(file, 'utf8');
     for (const match of text.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
       const specifier = match[1] ?? '';

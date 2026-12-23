@@ -1,24 +1,27 @@
-﻿import { test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 
-import { telegramExtension } from './telegram.ts';
 import { createExtensionRegistry } from './index.ts';
 import { parseConfiguration } from '../config/configuration.ts';
-import type {
-  TelegramChat,
-  TelegramMessage,
-  TelegramMessageEntity,
-  TelegramUser,
-} from './telegram.ts';
+import type { TelegramChat, TelegramUser } from './telegram.ts';
 import { REQUIRED_COMMAND_MESSAGES } from './command-message-fixtures.ts';
-import { startFakeTelegramBotApi } from './fake-telegram-bot-api.ts';
-import type { FakeTelegramBotApi } from './fake-telegram-bot-api.ts';
-import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { adminEnvironment } from '../fixtures/harness.ts';
-import { authHeaders, runningService } from '../fixtures/running-service.ts';
 import {
-  ScriptedTransport,
+  channelPostWithLink as channelPost,
+  directCommentOnPost as directComment,
+  startFakeTelegramBotApi,
+  startTelegramAcceptance,
+  telegramChannelFixture,
+  telegramPrivateMessage as privateMessage,
+} from './telegram-acceptance.ts';
+import type {
+  FakeTelegramBotApi,
+  TelegramChannelFixture as ChannelFixture,
+} from './telegram-acceptance.ts';
+import { adminEnvironment } from '../fixtures/harness.ts';
+import { authHeaders } from '../fixtures/running-service.ts';
+import type { InMemoryRepository } from '../repository/memory.ts';
+import {
   erroredOutcome,
   failedOutcome,
   fields,
@@ -27,12 +30,9 @@ import {
 import type { OutcomeScript } from '../fixtures/test-doubles.ts';
 
 /**
- * Ticket #3: Telegram private-chat `/webmention_off` through the highest-level
- * acceptance seam: a real running service over real SQLite, the loopback admin
- * listener, the shipped Telegram extension, the real pipeline, a local fake
- * Telegram Bot API reached over real HTTP, and the scripted Webmention
- * transport. Assertions observe stored entries, interactions/pages/targets,
- * Webmention requests and the exact Bot API calls.
+ * Telegram private-chat control commands through the real Telegram extension
+ * and pipeline. Pure state scenarios use the in-memory adapter; persistence,
+ * restart and admin-edge coverage stay on the running-service adapter.
  */
 
 const TOKEN = '123456:TEST-bot-token';
@@ -70,134 +70,22 @@ const REPLY_STATUS_DISABLED =
 const REPLY_STATUS_ENABLED = REQUIRED_COMMAND_MESSAGES.default.replies.webmentionStatusEnabled;
 const HELP_TEXT = REQUIRED_COMMAND_MESSAGES.default.helpText;
 
-function entitiesFor(text: string, url: string): TelegramMessageEntity[] {
-  const offset = text.indexOf(url);
-  assert.ok(offset >= 0, `the fixture text contains ${url}`);
-  return [{ type: 'url', offset, length: url.length }];
-}
-
-function channelPost(channel: TelegramChat, messageId: number, url: string): TelegramMessage {
-  const text = `A new article: ${url}`;
-  return {
-    message_id: messageId,
-    date: 1_000,
-    chat: channel,
-    sender_chat: channel,
-    text,
-    entities: entitiesFor(text, url),
-  };
-}
-
-function automaticForward(
-  channel: TelegramChat,
-  post: TelegramMessage,
-  forwardMessageId: number,
-  group: TelegramChat,
-): TelegramMessage {
-  return {
-    message_id: forwardMessageId,
-    date: post.date + 1,
-    chat: group,
-    sender_chat: channel,
-    is_automatic_forward: true,
-    forward_origin: {
-      type: 'channel',
-      date: post.date,
-      chat: channel,
-      message_id: post.message_id,
-    },
-    text: post.text,
-    entities: post.entities,
-  };
-}
-
-interface ChannelFixture {
-  readonly channel: TelegramChat;
-  readonly group: TelegramChat;
-  readonly post: TelegramMessage;
-  readonly forwardMessageId: number;
-  readonly ownUrl: string;
-}
-
 const CHANNEL_FIXTURES: Readonly<Record<'a' | 'b', ChannelFixture>> = {
-  a: {
+  a: telegramChannelFixture({
     channel: CHANNEL_A,
     group: GROUP_A,
-    post: channelPost(CHANNEL_A, 10, OWN_A),
+    postId: 10,
     forwardMessageId: 500,
     ownUrl: OWN_A,
-  },
-  b: {
+  }),
+  b: telegramChannelFixture({
     channel: CHANNEL_B,
     group: GROUP_B,
-    post: channelPost(CHANNEL_B, 20, OWN_B),
+    postId: 20,
     forwardMessageId: 600,
     ownUrl: OWN_B,
-  },
+  }),
 };
-
-function directComment(
-  fixture: ChannelFixture,
-  messageId: number,
-  from: TelegramUser,
-  text: string,
-): TelegramMessage {
-  return {
-    message_id: messageId,
-    date: 1_002,
-    chat: fixture.group,
-    from,
-    text,
-    reply_to_message: automaticForward(
-      fixture.channel,
-      fixture.post,
-      fixture.forwardMessageId,
-      fixture.group,
-    ),
-    message_thread_id: fixture.forwardMessageId,
-  };
-}
-
-function privateMessage(from: TelegramUser, text: string, overrides: Partial<TelegramMessage> = {}): TelegramMessage {
-  return {
-    message_id: 9_001,
-    date: 1_003,
-    chat: { id: from.id, type: 'private' },
-    from,
-    text,
-    ...overrides,
-  };
-}
-
-function runningTelegramService(
-  t: TestContext,
-  botApi: FakeTelegramBotApi,
-  options: {
-    readonly commandMessages?: typeof REQUIRED_COMMAND_MESSAGES;
-    readonly script?: OutcomeScript;
-  } = {},
-) {
-  return runningService(t, {
-    prefix: 'luigi-telegram-commands-',
-    dormant: true,
-    // The extension talks to the local fake Bot API over loopback; Webmention
-    // delivery stays the scripted fixture transport.
-    service: {
-      deliveryIntervalMs: 60_000,
-      fetch: globalThis.fetch,
-      ...(options.script === undefined ? {} : { transport: new ScriptedTransport(options.script) }),
-    },
-    extensions: ({ items }) => ({
-      fake: fakeExtension({ id: 'fake', items }),
-      telegram: telegramExtension({
-        apiBaseUrl: botApi.origin,
-        longPollTimeoutSeconds: 0,
-        now: () => new Date(NOW),
-        commandMessages: options.commandMessages ?? REQUIRED_COMMAND_MESSAGES,
-      }),
-    }),
-  });
-}
 
 interface EntryJson {
   readonly scope: string;
@@ -238,6 +126,51 @@ async function entryLabels(base: string): Promise<string[]> {
   const listed = await apiList(base);
   assert.equal(listed.status, 200);
   return (listed.body.entries as EntryJson[])
+    .map((entry) => `${entry.scope} ${entry.authorIdentity}`)
+    .sort();
+}
+
+async function memoryEntries(repository: InMemoryRepository) {
+  const records = await repository.listBlocklistEntries();
+  const entries: EntryJson[] = records.map((entry) => ({
+    scope: `${entry.scope.extensionId}:${entry.scope.channelKey}`,
+    extensionId: entry.scope.extensionId,
+    channelKey: entry.scope.channelKey,
+    authorIdentity: entry.authorIdentity,
+    createdAt: entry.createdAt.toISOString(),
+  }));
+  return { status: 200, body: { count: entries.length, entries } };
+}
+
+async function memoryAdd(
+  repository: InMemoryRepository,
+  scope: string,
+  authorIdentity: string,
+) {
+  const colon = scope.indexOf(':');
+  const stored = await repository.addBlocklistEntry({
+    scope: {
+      extensionId: scope.slice(0, colon),
+      channelKey: scope.slice(colon + 1),
+    },
+    authorIdentity,
+  });
+  return {
+    status: 200,
+    body: {
+      entry: {
+        scope,
+        extensionId: stored.entry.scope.extensionId,
+        channelKey: stored.entry.scope.channelKey,
+        authorIdentity: stored.entry.authorIdentity,
+        createdAt: stored.entry.createdAt.toISOString(),
+      } satisfies EntryJson,
+    },
+  };
+}
+
+async function memoryLabels(repository: InMemoryRepository): Promise<string[]> {
+  return (await memoryEntries(repository)).body.entries
     .map((entry) => `${entry.scope} ${entry.authorIdentity}`)
     .sort();
 }
@@ -305,26 +238,28 @@ async function runAcceptedCommandGrammar(
   t: TestContext,
   spec: AcceptedCommandGrammarSpec,
 ): Promise<void> {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
-  const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
-    extensionId: 'telegram',
-    credential: TOKEN,
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
   });
+  const api = running.api;
+  const started = await running.start();
+  const account = await running.connect(TOKEN);
   const cases = acceptedCommandForms(spec.command, spec.mixedCase, spec.firstId);
   if (spec.effect === 'enables' || spec.effect === 'reports-status') {
     for (const entry of cases) {
-      assert.equal(
-        (await apiAdd(started.base, 'telegram:*', `telegram:private:${entry.id}`)).status,
-        200,
+      await started.repo.addBlocklistEntry({
+        scope: { extensionId: 'telegram', channelKey: '*' },
+        authorIdentity: `telegram:private:${entry.id}`,
+      });
+      assert.ok(
+        (await memoryLabels(started.repo)).includes(`telegram:* telegram:private:${entry.id}`),
         `${entry.text}: seeds the sender's wildcard entry`,
       );
     }
   }
   pushPrivateMessages(api, cases, `${spec.command} accepted`);
 
-  const poll = await started.service.pipeline.recordPoll(account.id);
+  const poll = await started.pipeline.recordPoll(account.id);
   assert.equal(poll.fetched, 0, `${spec.command}: commands are never fetched items`);
   assert.equal(poll.created, 0, `${spec.command}: commands never become interactions`);
   assert.equal(poll.suppressed, 0, `${spec.command}: commands never suppress an item`);
@@ -345,7 +280,7 @@ async function runAcceptedCommandGrammar(
   }
 
   if (spec.effect === 'disables') {
-    const entries = await apiList(started.base);
+    const entries = await memoryEntries(started.repo);
     assert.equal(entries.status, 200);
     assert.deepEqual(
       (entries.body.entries as EntryJson[])
@@ -356,13 +291,13 @@ async function runAcceptedCommandGrammar(
     );
   } else if (spec.effect === 'reports-status') {
     assert.deepEqual(
-      await entryLabels(started.base),
+      await memoryLabels(started.repo),
       cases.map((entry) => `telegram:* telegram:private:${entry.id}`).sort(),
       `${spec.command}: reading status leaves every sender's entry unchanged`,
     );
   } else {
     assert.deepEqual(
-      await entryLabels(started.base),
+      await memoryLabels(started.repo),
       [],
       spec.effect === 'enables'
         ? `${spec.command}: each accepted form enables its own sender`
@@ -370,7 +305,7 @@ async function runAcceptedCommandGrammar(
     );
   }
   assert.equal(
-    (await started.service.repository.listInteractions(account.id)).length,
+    (await started.repo.listInteractions(account.id)).length,
     0,
     `${spec.command}: no interaction is recorded`,
   );
@@ -380,7 +315,7 @@ async function runAcceptedCommandGrammar(
     `${spec.command}: connect plus one memoized username lookup for the suffixed batch`,
   );
   if (spec.effect === 'no-blocklist-change' || spec.effect === 'reports-status') {
-    const idle = await started.service.pipeline.recordPoll(account.id);
+    const idle = await started.pipeline.recordPoll(account.id);
     assert.equal(idle.fetched, 0, `${spec.command}: an idle poll fetches nothing`);
     assert.equal(sendMessageCalls(api).length, cases.length, `${spec.command}: replies are consumed`);
   }
@@ -400,17 +335,17 @@ async function runInvalidCommandGrammar(
   t: TestContext,
   spec: InvalidCommandGrammarSpec,
 ): Promise<void> {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
-  const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
-    extensionId: 'telegram',
-    credential: TOKEN,
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
   });
+  const api = running.api;
+  const started = await running.start();
+  const account = await running.connect(TOKEN);
   const seedEntries = spec.seedEntries ?? [];
   for (const entry of seedEntries) {
+    const added = await memoryAdd(started.repo, entry.scope, entry.authorIdentity);
     assert.equal(
-      (await apiAdd(started.base, entry.scope, entry.authorIdentity)).status,
+      added.status,
       200,
       `${spec.commandLabel}: seeds ${entry.scope} ${entry.authorIdentity}`,
     );
@@ -418,7 +353,7 @@ async function runInvalidCommandGrammar(
   const cases = spec.texts.map((text, index) => ({ text, id: spec.firstId + index }));
   pushPrivateMessages(api, cases, `${spec.commandLabel} invalid`);
 
-  const poll = await started.service.pipeline.recordPoll(account.id);
+  const poll = await started.pipeline.recordPoll(account.id);
   assert.equal(poll.fetched, 0, `${spec.commandLabel}: invalid private text is never fetched`);
   assert.equal(poll.created, 0, `${spec.commandLabel}: invalid private text creates no interaction`);
   assert.equal(
@@ -428,12 +363,12 @@ async function runInvalidCommandGrammar(
   );
   assert.equal(sendMessageCalls(api).length, 0, `${spec.commandLabel}: invalid text is silent`);
   assert.deepEqual(
-    await entryLabels(started.base),
+    await memoryLabels(started.repo),
     seedEntries.map((entry) => `${entry.scope} ${entry.authorIdentity}`).sort(),
     `${spec.commandLabel}: no blocklist state changed`,
   );
   assert.equal(
-    (await started.service.repository.listInteractions(account.id)).length,
+    (await started.repo.listInteractions(account.id)).length,
     0,
     `${spec.commandLabel}: no interaction is recorded`,
   );
@@ -442,20 +377,23 @@ async function runInvalidCommandGrammar(
     2,
     `${spec.commandLabel}: connect plus one memoized username lookup for the suffixed batch`,
   );
-  const idle = await started.service.pipeline.recordPoll(account.id);
+  const idle = await started.pipeline.recordPoll(account.id);
   assert.equal(idle.fetched, 0, `${spec.commandLabel}: every invalid private message was consumed`);
   assert.equal(sendMessageCalls(api).length, 0, `${spec.commandLabel}: an idle poll stays silent`);
 }
 
+
 test('a fresh /webmention_off adds only the sender extension-wide entry, confirms with the configured text, and refuses that author future comments in every channel', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
-  const repository = started.service.repository;
+  const repository = started.repo;
   const commentInteractions = async () =>
     (await repository.listInteractions(account.id));
   const a = CHANNEL_FIXTURES.a;
@@ -464,7 +402,7 @@ test('a fresh /webmention_off adds only the sender extension-wide entry, confirm
   api.push({ channel_post: a.post });
   api.push({ channel_post: b.post });
   api.push({ message: directComment(a, 501, BOB, 'Bob before opting out') });
-  const before = await started.service.pipeline.recordPoll(account.id);
+  const before = await started.pipeline.recordPoll(account.id);
   assert.equal(before.siloPosts, 2);
   assert.equal(before.created, 1, 'the default-empty blocklist admits a new comment');
   assert.equal(before.suppressed, 0);
@@ -473,12 +411,12 @@ test('a fresh /webmention_off adds only the sender extension-wide entry, confirm
   assert.equal((await commentInteractions()).length, 1);
 
   const commandId = api.push({ message: privateMessage(BOB, '/webmention_off') });
-  const afterCommand = await started.service.pipeline.recordPoll(account.id);
+  const afterCommand = await started.pipeline.recordPoll(account.id);
   assert.equal(afterCommand.fetched, 0, 'a control event is not an ordinary fetched item');
   assert.equal(afterCommand.created, 0, 'a private command never becomes an interaction');
   assert.equal(afterCommand.suppressed, 0);
   assert.equal(started.transport.requests.length, 1, 'the command sends no Webmention');
-  const entries = await apiList(started.base);
+  const entries = await memoryEntries(started.repo);
   assert.equal(entries.status, 200);
   assert.deepEqual(entries.body, {
     count: 1,
@@ -506,7 +444,7 @@ test('a fresh /webmention_off adds only the sender extension-wide entry, confirm
 
   // The consumed command advanced the cursor: another poll fetches nothing and
   // never resends a confirmation.
-  const idle = await started.service.pipeline.recordPoll(account.id);
+  const idle = await started.pipeline.recordPoll(account.id);
   assert.equal(idle.fetched, 0);
   assert.equal(sendMessageCalls(api).length, 1);
   const getUpdates = api.calls.filter((call) => call.method === 'getUpdates');
@@ -520,13 +458,13 @@ test('a fresh /webmention_off adds only the sender extension-wide entry, confirm
   api.push({ message: directComment(b, 601, BOB, 'Bob after opting out in B') });
   api.push({ message: directComment(a, 503, CAROL, 'Carol remains enabled') });
   const requestsBefore = started.transport.requests.length;
-  const refused = await started.service.pipeline.recordPoll(account.id);
+  const refused = await started.pipeline.recordPoll(account.id);
   assert.equal(refused.created, 1, 'only Carol is admitted');
   assert.equal(refused.suppressed, 2);
   assert.equal(started.transport.requests.length, requestsBefore + 1);
   assert.equal(started.transport.requests.at(-1)?.target, OWN_A);
   assert.equal((await commentInteractions()).length, 2);
-  const examined = started.service.pipeline.examinedWithoutWebmention();
+  const examined = started.pipeline.examinedWithoutWebmention();
   assert.equal(examined.length, 2);
   for (const entry of examined) {
     assert.equal(entry.authorIdentity, BOB_IDENTITY);
@@ -537,34 +475,36 @@ test('a fresh /webmention_off adds only the sender extension-wide entry, confirm
 });
 
 test('repeating /webmention_off and an operator-created wildcard report already disabled without rewriting creation time, while per-channel, other-author and other-extension entries stay untouched', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   api.push({ channel_post: CHANNEL_FIXTURES.a.post });
   api.push({ channel_post: CHANNEL_FIXTURES.b.post });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
 
-  const partial = await apiAdd(started.base, SCOPE_B, BOB_IDENTITY);
+  const partial = await memoryAdd(started.repo, SCOPE_B, BOB_IDENTITY);
   assert.equal(partial.status, 200);
-  const operatorWildcard = await apiAdd(started.base, 'telegram:*', DAVE_IDENTITY);
+  const operatorWildcard = await memoryAdd(started.repo, 'telegram:*', DAVE_IDENTITY);
   assert.equal(operatorWildcard.status, 200);
-  const otherExtension = await apiAdd(started.base, 'fake:channel:-1001111', BOB_IDENTITY);
+  const otherExtension = await memoryAdd(started.repo, 'fake:channel:-1001111', BOB_IDENTITY);
   assert.equal(otherExtension.status, 200);
-  const otherAuthor = await apiAdd(started.base, SCOPE_A, CAROL_IDENTITY);
+  const otherAuthor = await memoryAdd(started.repo, SCOPE_A, CAROL_IDENTITY);
   assert.equal(otherAuthor.status, 200);
-  const before = await apiList(started.base);
+  const before = await memoryEntries(started.repo);
   assert.equal(before.status, 200);
   assert.equal(before.body.count, 4);
 
   api.push({ message: privateMessage(BOB, '/webmention_off') });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
   assert.equal(sendMessageCalls(api).at(-1)?.params.get('text'), REPLY_DISABLED);
   assert.equal(sendMessageCalls(api).at(-1)?.params.get('chat_id'), String(BOB.id));
-  const afterFirst = await apiList(started.base);
+  const afterFirst = await memoryEntries(started.repo);
   assert.equal(afterFirst.body.count, 5);
   const bobWildcard = (afterFirst.body.entries as EntryJson[]).find(
     (entry) => entry.scope === 'telegram:*' && entry.authorIdentity === BOB_IDENTITY,
@@ -593,7 +533,7 @@ test('repeating /webmention_off and an operator-created wildcard report already 
   api.push({ message: privateMessage(BOB, '/webmention_off') });
   api.push({ message: privateMessage(DAVE, '/webmention_off') });
   const sendsBefore = sendMessageCalls(api).length;
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
   const repeatedSends = sendMessageCalls(api).slice(sendsBefore);
   assert.equal(repeatedSends.length, 2);
   assert.deepEqual(
@@ -603,7 +543,7 @@ test('repeating /webmention_off and an operator-created wildcard report already 
       [String(DAVE.id), REPLY_ALREADY_DISABLED],
     ],
   );
-  const afterRepeat = await apiList(started.base);
+  const afterRepeat = await memoryEntries(started.repo);
   assert.equal(afterRepeat.body.count, 5, 'already-disabled commands add no rows');
   assert.deepEqual(
     (afterRepeat.body.entries as EntryJson[]).find(
@@ -745,16 +685,18 @@ test('invalid private text for /webmention_off and /webmention_on never emits a 
 });
 
 test('bots, edits, forwards, group and channel command lookalikes and non-message updates for /webmention_off and /webmention_on never emit a control request or reply', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   api.push({ channel_post: CHANNEL_FIXTURES.a.post });
   api.push({ channel_post: CHANNEL_FIXTURES.b.post });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
 
   // A bot sender is never eligible even with the exact private command text.
   api.push({
@@ -822,14 +764,14 @@ test('bots, edits, forwards, group and channel command lookalikes and non-messag
     },
   });
 
-  const poll = await started.service.pipeline.recordPoll(account.id);
+  const poll = await started.pipeline.recordPoll(account.id);
   assert.equal(poll.created, 1, 'the group command lookalike is recorded as the ordinary comment it is');
   assert.equal(poll.siloPosts, 1, 'the channel command lookalike is an ordinary silo post');
   assert.equal(sendMessageCalls(api).length, 0, 'invalid private text is silent');
-  const entries = await apiList(started.base);
+  const entries = await memoryEntries(started.repo);
   assert.equal(entries.status, 200);
   assert.deepEqual(entries.body, { count: 0, entries: [] });
-  const interactionBodies = (await started.service.repository.listInteractions(account.id))
+  const interactionBodies = (await started.repo.listInteractions(account.id))
 
     .map((interaction) => interaction.body)
     .filter((body) => body === '/webmention_off');
@@ -841,16 +783,18 @@ test('bots, edits, forwards, group and channel command lookalikes and non-messag
     1,
     'bare lookalike commands carry no username suffix, so only connect reads the bot identity',
   );
-  const idle = await started.service.pipeline.recordPoll(account.id);
+  const idle = await started.pipeline.recordPoll(account.id);
   assert.equal(idle.fetched, 0, 'every lookalike was consumed');
   assert.equal(sendMessageCalls(api).length, 0);
 });
 
 test('the bot username is fetched lazily only for a single command token carrying a non-empty @ suffix', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
@@ -877,7 +821,7 @@ test('the bot username is fetched lazily only for a single command token carryin
       ),
     });
   }
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
   assert.equal(
     getMeCalls(),
     1,
@@ -887,7 +831,7 @@ test('the bot username is fetched lazily only for a single command token carryin
   const sendsBefore = sendMessageCalls(api).length;
   api.push({ message: privateMessage(BOB, '/webmention_on@luigi_test_bot') });
   api.push({ message: privateMessage(CAROL, '/webmention_off@OTHER_BOT') });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
   assert.equal(getMeCalls(), 2, 'the suffixed batch fetches the username once');
   assert.equal(
     sendMessageCalls(api).length,
@@ -897,12 +841,13 @@ test('the bot username is fetched lazily only for a single command token carryin
 });
 
 test('a bot without a username accepts only the bare command and rejects the suffixed form silently', async (t) => {
-  const api = await startFakeTelegramBotApi(t, {
+  const running = await startTelegramAcceptance(t, {
     bot: { id: 900, is_bot: true, first_name: 'Nameless' },
+    mode: 'memory',
   });
-  const running = runningTelegramService(t, api);
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
@@ -924,8 +869,8 @@ test('a bot without a username accepts only the bare command and rejects the suf
   api.push({
     message: privateMessage({ id: 3003, is_bot: false, first_name: 'Bare on' }, '/webmention_on'),
   });
-  await started.service.pipeline.recordPoll(account.id);
-  const entries = await apiList(started.base);
+  await started.pipeline.recordPoll(account.id);
+  const entries = await memoryEntries(started.repo);
   assert.equal(entries.status, 200);
   assert.deepEqual(
     (entries.body.entries as EntryJson[]).map(
@@ -942,40 +887,42 @@ test('a bot without a username accepts only the bare command and rejects the suf
 });
 
 test('within one Telegram batch a comment before /webmention_off is admitted under the old state and a later comment is refused', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   const a = CHANNEL_FIXTURES.a;
   api.push({ channel_post: a.post });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
 
   api.push({ message: directComment(a, 801, BOB, 'Bob before the command in the batch') });
   api.push({ message: privateMessage(BOB, '/webmention_off') });
   api.push({ message: directComment(a, 802, BOB, 'Bob after the command in the batch') });
   api.push({ message: directComment(a, 803, CAROL, 'Carol after the command in the batch') });
   const requestsBefore = started.transport.requests.length;
-  const poll = await started.service.pipeline.recordPoll(account.id);
+  const poll = await started.pipeline.recordPoll(account.id);
   assert.equal(poll.fetched, 3);
   assert.equal(poll.created, 2, 'the earlier comment and Carol are admitted');
   assert.equal(poll.suppressed, 1, 'only the comment after the command is refused');
   assert.equal(started.transport.requests.length, requestsBefore + 2);
-  const recorded = (await started.service.repository.listInteractions(account.id))
+  const recorded = (await started.repo.listInteractions(account.id))
 
     .map((interaction) => interaction.body);
   assert.ok(recorded.includes('Bob before the command in the batch'));
   assert.ok(recorded.includes('Carol after the command in the batch'));
   assert.equal(recorded.includes('Bob after the command in the batch'), false);
-  const examined = started.service.pipeline.examinedWithoutWebmention();
+  const examined = started.pipeline.examinedWithoutWebmention();
   assert.equal(examined.length, 1);
   assert.equal(examined[0]?.body, 'Bob after the command in the batch');
   const sends = sendMessageCalls(api);
   assert.equal(sends.length, 1);
   assert.equal(sends[0]?.params.get('text'), REPLY_DISABLED);
-  const entries = await apiList(started.base);
+  const entries = await memoryEntries(started.repo);
   assert.deepEqual(
     (entries.body.entries as EntryJson[]).map(
       (entry) => `${entry.scope} ${entry.authorIdentity}`,
@@ -985,27 +932,29 @@ test('within one Telegram batch a comment before /webmention_off is admitted und
 });
 
 test('within one batch /webmention_off before a comment refuses that comment, and later elements still progress', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   const a = CHANNEL_FIXTURES.a;
   api.push({ channel_post: a.post });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
 
   api.push({ message: privateMessage(DAVE, '/webmention_off') });
   api.push({ message: directComment(a, 811, DAVE, 'Dave after his command in the batch') });
   api.push({ message: directComment(a, 812, CAROL, 'Carol later in the batch') });
-  const poll = await started.service.pipeline.recordPoll(account.id);
+  const poll = await started.pipeline.recordPoll(account.id);
   assert.equal(poll.fetched, 2);
   assert.equal(poll.created, 1, 'Carol later in the batch is still admitted');
   assert.equal(poll.suppressed, 1);
   assert.equal(started.transport.requests.length, 1);
   assert.equal(started.transport.requests[0]?.target, OWN_A);
-  const recorded = (await started.service.repository.listInteractions(account.id))
+  const recorded = (await started.repo.listInteractions(account.id))
 
     .map((interaction) => interaction.body);
   assert.deepEqual(recorded, ['Carol later in the batch']);
@@ -1016,17 +965,19 @@ test('within one batch /webmention_off before a comment refuses that comment, an
 });
 
 test('within one batch a comment refused before /webmention_on becomes admitted at its later edited update position', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   const a = CHANNEL_FIXTURES.a;
   api.push({ channel_post: a.post });
-  await started.service.pipeline.recordPoll(account.id);
-  assert.equal((await apiAdd(started.base, SCOPE_A, BOB_IDENTITY)).status, 200);
+  await started.pipeline.recordPoll(account.id);
+  assert.equal((await memoryAdd(started.repo, SCOPE_A, BOB_IDENTITY)).status, 200);
 
   const original = directComment(a, 831, BOB, 'Bob is refused at this earlier update');
   api.push({ message: original });
@@ -1035,18 +986,18 @@ test('within one batch a comment refused before /webmention_on becomes admitted 
     edited_message: { ...original, text: 'Bob edits the comment after enabling in the same batch' },
   });
   const requestsBefore = started.transport.requests.length;
-  const poll = await started.service.pipeline.recordPoll(account.id);
+  const poll = await started.pipeline.recordPoll(account.id);
   assert.equal(poll.fetched, 2, 'the comment is evaluated once at each of its update positions');
   assert.equal(poll.created, 1, 'the later edit is admitted after /webmention_on removed every row');
   assert.equal(poll.suppressed, 1, 'only the occurrence before the command is refused');
   assert.equal(started.transport.requests.length, requestsBefore + 1);
   assert.equal(started.transport.requests.at(-1)?.target, OWN_A);
-  const interactions = (await started.service.repository.listInteractions(account.id));
+  const interactions = (await started.repo.listInteractions(account.id));
   assert.deepEqual(
     interactions.map((interaction) => interaction.body),
     ['Bob edits the comment after enabling in the same batch'],
   );
-  assert.deepEqual(await entryLabels(started.base), []);
+  assert.deepEqual(await memoryLabels(started.repo), []);
   const sends = sendMessageCalls(api);
   assert.equal(sends.length, 1);
   assert.equal(sends[0]?.params.get('chat_id'), String(BOB.id));
@@ -1054,8 +1005,11 @@ test('within one batch a comment refused before /webmention_on becomes admitted 
 });
 
 test('within one batch a comment admitted before /webmention_off keeps its existing interaction lifecycle when edited later in the batch', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+  });
+  const api = running.api;
   const started = await running.start();
   const account = await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -1118,8 +1072,11 @@ const CONFIRMATION_FAILURES = [
 
 for (const confirmationFailure of CONFIRMATION_FAILURES) {
   test(`a sendMessage ${confirmationFailure.name} after commit keeps the blocklist change, consumes the update, logs a sanitized warning and lets later elements and a repeat succeed`, async (t) => {
-    const api = await startFakeTelegramBotApi(t);
-    const running = runningTelegramService(t, api);
+    const running = await startTelegramAcceptance(t, {
+      mode: 'service',
+      prefix: 'luigi-telegram-commands-',
+    });
+    const api = running.api;
     const started = await running.start();
     const account = await started.service.pipeline.connectAccount({
       extensionId: 'telegram',
@@ -1202,8 +1159,11 @@ for (const confirmationFailure of CONFIRMATION_FAILURES) {
 
 for (const confirmationFailure of CONFIRMATION_FAILURES) {
   test(`a sendMessage ${confirmationFailure.name} after /webmention_on commit keeps the removal, consumes the update, logs a sanitized warning and lets later elements and a repeat succeed`, async (t) => {
-    const api = await startFakeTelegramBotApi(t);
-    const running = runningTelegramService(t, api);
+    const running = await startTelegramAcceptance(t, {
+      mode: 'service',
+      prefix: 'luigi-telegram-commands-',
+    });
+    const api = running.api;
     const started = await running.start();
     const account = await started.service.pipeline.connectAccount({
       extensionId: 'telegram',
@@ -1279,8 +1239,11 @@ for (const confirmationFailure of CONFIRMATION_FAILURES) {
 }
 
 test('a blocklist transition write failure sends no confirmation, leaves the cursor unadvanced and retries the whole batch on the next poll', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+  });
+  const api = running.api;
   const started = await running.start();
   const repository = started.service.repository;
   const account = await started.service.pipeline.connectAccount({
@@ -1342,8 +1305,11 @@ test('a blocklist transition write failure sends no confirmation, leaves the cur
 });
 
 test('an enable transition failure sends no confirmation, keeps every entry and the cursor unchanged, and retries the whole batch on the next poll', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+  });
+  const api = running.api;
   const started = await running.start();
   const repository = started.service.repository;
   const account = await started.service.pipeline.connectAccount({
@@ -1407,8 +1373,11 @@ test('an enable transition failure sends no confirmation, keeps every entry and 
 });
 
 test('a replay after a committed command and a failed cursor save reports already disabled and sends a fresh confirmation', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+  });
+  const api = running.api;
   const started = await running.start();
   const repository = started.service.repository;
   const account = await started.service.pipeline.connectAccount({
@@ -1466,7 +1435,6 @@ test('a replay after a committed command and a failed cursor save reports alread
 });
 
 test('configured confirmation text with newlines, markup-like punctuation and surrounding spaces is sent verbatim as plain text', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
   const commandMessages = {
     default: {
       menuDescriptions: {
@@ -1486,15 +1454,19 @@ test('configured confirmation text with newlines, markup-like punctuation and su
       },
     },
   };
-  const running = runningTelegramService(t, api, { commandMessages });
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+    commandMessages,
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   api.push({ message: privateMessage(BOB, '/webmention_off') });
   api.push({ message: privateMessage(BOB, '/webmention_off') });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
   const sends = sendMessageCalls(api);
   assert.equal(sends.length, 2);
   assert.deepEqual(
@@ -1514,8 +1486,11 @@ test('configured confirmation text with newlines, markup-like punctuation and su
 });
 
 test('extension-wide disabling persists across restart and reconnect and still refuses comments in a channel first seen later', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+  });
+  const api = running.api;
   const first = await running.start();
   const account = await first.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -1572,10 +1547,13 @@ test('extension-wide disabling persists across restart and reconnect and still r
 });
 
 test('disabling leaves a recorded interaction, its page, ETag and target intact while manual resend and edit redelivery continue and later comments stay refused', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api, {
-    script: (_request, attempt) => (attempt === 1 ? failedOutcome(404) : sentOutcome()),
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+    script: (_request: Parameters<OutcomeScript>[0], attempt: number) =>
+      attempt === 1 ? failedOutcome(404) : sentOutcome(),
   });
+  const api = running.api;
   const started = await running.start();
   const repository = started.service.repository;
   const account = await started.service.pipeline.connectAccount({
@@ -1649,19 +1627,21 @@ test('disabling leaves a recorded interaction, its page, ETag and target intact 
 });
 
 test('structured logs identify the author, outcome, scope and entry while excluding raw private text, configured reply text and the bot token', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   const a = CHANNEL_FIXTURES.a;
   api.push({ channel_post: a.post });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
   api.push({ message: privateMessage(DAVE, 'PRIVATE-SECRET-PHRASE /webmention_off') });
   api.push({ message: privateMessage(BOB, '/webmention_off') });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
 
   const logText = JSON.stringify(started.logger.entries);
   assert.equal(logText.includes('/webmention_off'), false);
@@ -1694,10 +1674,13 @@ test('structured logs identify the author, outcome, scope and entry while exclud
 });
 
 test('an error-state target still retries and delivers after the author turns Webmentions off', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api, {
-    script: (_request, attempt) => (attempt === 1 ? erroredOutcome('server-error') : sentOutcome()),
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+    script: (_request: Parameters<OutcomeScript>[0], attempt: number) =>
+      attempt === 1 ? erroredOutcome('server-error') : sentOutcome(),
   });
+  const api = running.api;
   const started = await running.start();
   const repository = started.service.repository;
   const account = await started.service.pipeline.connectAccount({
@@ -1789,7 +1772,6 @@ test('the shipped registry receives the parsed default commandMessages and the e
 });
 
 test('newly enabled and already enabled confirmation text with newlines, markup-like punctuation and surrounding spaces is sent verbatim as plain text', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
   const commandMessages = {
     default: {
       menuDescriptions: {
@@ -1809,16 +1791,20 @@ test('newly enabled and already enabled confirmation text with newlines, markup-
       },
     },
   };
-  const running = runningTelegramService(t, api, { commandMessages });
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+    commandMessages,
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
-  assert.equal((await apiAdd(started.base, 'telegram:*', BOB_IDENTITY)).status, 200);
+  assert.equal((await memoryAdd(started.repo, 'telegram:*', BOB_IDENTITY)).status, 200);
   api.push({ message: privateMessage(BOB, '/webmention_on') });
   api.push({ message: privateMessage(BOB, '/webmention_on') });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
   const sends = sendMessageCalls(api);
   assert.equal(sends.length, 2);
   assert.deepEqual(
@@ -1835,15 +1821,14 @@ test('newly enabled and already enabled confirmation text with newlines, markup-
     assert.equal(call.params.has('reply_to_message_id'), false);
     assert.equal(call.params.has('reply_markup'), false);
   }
-  assert.deepEqual(await entryLabels(started.base), []);
+  assert.deepEqual(await memoryLabels(started.repo), []);
 });
 
 test('re-enabling admits only newly observed comments while recorded interactions keep their pages, ETags, targets, error-state retry, manual resend and edit redelivery', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  let ownAAttempts = 0;
-  let ownBAttempts = 0;
-  const running = runningTelegramService(t, api, {
-    script: (request) => {
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+    script: (request: Parameters<OutcomeScript>[0]) => {
       if (request.target === OWN_A) {
         ownAAttempts += 1;
         return ownAAttempts === 1 ? failedOutcome(404) : sentOutcome();
@@ -1855,6 +1840,9 @@ test('re-enabling admits only newly observed comments while recorded interaction
       return failedOutcome(404);
     },
   });
+  const api = running.api;
+  let ownAAttempts = 0;
+  let ownBAttempts = 0;
   const started = await running.start();
   const repository = started.service.repository;
   const account = await started.service.pipeline.connectAccount({
@@ -2007,8 +1995,11 @@ test('re-enabling admits only newly observed comments while recorded interaction
 });
 
 test('an enabled state persists across service restart and token replacement, so a newly observed comment is admitted and the previously refused one stays absent', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+  });
+  const api = running.api;
   const first = await running.start();
   const account = await first.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -2067,19 +2058,20 @@ test('an enabled state persists across service restart and token replacement, so
 test('the same Telegram author extension-wide entry covers two connected bot accounts, and either bot can remove it for both', async (t) => {
   const FIRST_TOKEN = '111111:FIRST-bot-token';
   const SECOND_TOKEN = '222222:SECOND-bot-token';
-  const api = await startFakeTelegramBotApi(t, {
+  const running = await startTelegramAcceptance(t, {
     botsByToken: {
       [FIRST_TOKEN]: { id: 900, is_bot: true, first_name: 'First', username: 'first_bot' },
       [SECOND_TOKEN]: { id: 901, is_bot: true, first_name: 'Second', username: 'second_bot' },
     },
+    mode: 'memory',
   });
-  const running = runningTelegramService(t, api);
+  const api = running.api;
   const started = await running.start();
-  const firstAccount = await started.service.pipeline.connectAccount({
+  const firstAccount = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: FIRST_TOKEN,
   });
-  const secondAccount = await started.service.pipeline.connectAccount({
+  const secondAccount = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: SECOND_TOKEN,
   });
@@ -2088,26 +2080,26 @@ test('the same Telegram author extension-wide entry covers two connected bot acc
 
   // Each bot connection observes the channel post in its own update stream.
   api.push({ channel_post: a.post });
-  assert.equal((await started.service.pipeline.recordPoll(firstAccount.id)).siloPosts, 1);
-  assert.equal((await started.service.pipeline.recordPoll(secondAccount.id)).siloPosts, 1);
+  assert.equal((await started.pipeline.recordPoll(firstAccount.id)).siloPosts, 1);
+  assert.equal((await started.pipeline.recordPoll(secondAccount.id)).siloPosts, 1);
 
   // Bob sends off only to the first bot.
   api.push({ message: privateMessage(BOB, '/webmention_off') }, FIRST_TOKEN);
-  await started.service.pipeline.recordPoll(firstAccount.id);
-  assert.deepEqual(await entryLabels(started.base), [`telegram:* ${BOB_IDENTITY}`]);
+  await started.pipeline.recordPoll(firstAccount.id);
+  assert.deepEqual(await memoryLabels(started.repo), [`telegram:* ${BOB_IDENTITY}`]);
   let sends = sendMessageCalls(api);
   assert.equal(sends.length, 1);
   assert.equal(sends[0]?.token, FIRST_TOKEN);
   assert.equal(sends[0]?.params.get('text'), REPLY_DISABLED);
   // The second bot neither sees the first bot's command nor resends its reply.
-  const secondIdle = await started.service.pipeline.recordPoll(secondAccount.id);
+  const secondIdle = await started.pipeline.recordPoll(secondAccount.id);
   assert.equal(secondIdle.fetched, 0);
   assert.equal(sendMessageCalls(api).length, 1);
 
   // The same shared entry makes the second bot report the disabled state that
   // the first bot's author command created.
   api.push({ message: privateMessage(BOB, '/webmention_status') }, SECOND_TOKEN);
-  const secondStatus = await started.service.pipeline.recordPoll(secondAccount.id);
+  const secondStatus = await started.pipeline.recordPoll(secondAccount.id);
   assert.equal(secondStatus.fetched, 0);
   sends = sendMessageCalls(api);
   assert.equal(sends.length, 2);
@@ -2120,18 +2112,18 @@ test('the same Telegram author extension-wide entry covers two connected bot acc
     { message: directComment(a, 971, BOB, 'Bob comment seen by the second bot while off') },
     SECOND_TOKEN,
   );
-  const secondRefused = await started.service.pipeline.recordPoll(secondAccount.id);
+  const secondRefused = await started.pipeline.recordPoll(secondAccount.id);
   assert.equal(secondRefused.created, 0);
   assert.equal(secondRefused.suppressed, 1);
   assert.equal(
-    started.service.pipeline.examinedWithoutWebmention().at(-1)?.authorIdentity,
+    started.pipeline.examinedWithoutWebmention().at(-1)?.authorIdentity,
     BOB_IDENTITY,
   );
 
   // Bob sends on only to the second bot; it removes the entry for both connections.
   api.push({ message: privateMessage(BOB, '/webmention_on') }, SECOND_TOKEN);
-  await started.service.pipeline.recordPoll(secondAccount.id);
-  assert.deepEqual(await entryLabels(started.base), []);
+  await started.pipeline.recordPoll(secondAccount.id);
+  assert.deepEqual(await memoryLabels(started.repo), []);
   sends = sendMessageCalls(api);
   assert.equal(sends.length, 3);
   assert.equal(sends[2]?.token, SECOND_TOKEN);
@@ -2139,7 +2131,7 @@ test('the same Telegram author extension-wide entry covers two connected bot acc
 
   // After the second bot removed the entry, the first bot reports enabled too.
   api.push({ message: privateMessage(BOB, '/webmention_status') }, FIRST_TOKEN);
-  const firstStatus = await started.service.pipeline.recordPoll(firstAccount.id);
+  const firstStatus = await started.pipeline.recordPoll(firstAccount.id);
   assert.equal(firstStatus.fetched, 0);
   sends = sendMessageCalls(api);
   assert.equal(sends.length, 4);
@@ -2152,13 +2144,13 @@ test('the same Telegram author extension-wide entry covers two connected bot acc
     { message: directComment(a, 972, BOB, 'Bob comment seen by the first bot after enable') },
     FIRST_TOKEN,
   );
-  const firstAdmitted = await started.service.pipeline.recordPoll(firstAccount.id);
+  const firstAdmitted = await started.pipeline.recordPoll(firstAccount.id);
   assert.equal(firstAdmitted.created, 1);
   assert.equal(firstAdmitted.suppressed, 0);
   assert.equal(started.transport.requests.length, 1);
   assert.equal(sendMessageCalls(api).length, 4, 'the comment sends no extra status reply');
   assert.deepEqual(
-    (await started.service.repository.listInteractions(firstAccount.id))
+    (await started.repo.listInteractions(firstAccount.id))
 
       .map((interaction) => interaction.body),
     ['Bob comment seen by the first bot after enable'],
@@ -2166,16 +2158,18 @@ test('the same Telegram author extension-wide entry covers two connected bot acc
 });
 
 test('every transition in the four-row table reports and confirms its outcome, including alternating commands and a partial per-channel state', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
 
   const entriesAsText = async (): Promise<string[]> => {
-    const listed = await apiList(started.base);
+    const listed = await memoryEntries(started.repo);
     assert.equal(listed.status, 200);
     return (listed.body.entries as EntryJson[])
       .map((entry) => `${entry.scope} ${entry.authorIdentity}`)
@@ -2192,7 +2186,7 @@ test('every transition in the four-row table reports and confirms its outcome, i
 
   // Row 4: no Telegram entry exists, so on changes nothing and reports already enabled.
   api.push({ message: privateMessage(BOB, '/webmention_on') });
-  const freshOn = await started.service.pipeline.recordPoll(account.id);
+  const freshOn = await started.pipeline.recordPoll(account.id);
   assert.equal(freshOn.fetched, 0);
   assert.equal(freshOn.created, 0);
   assert.deepEqual(await entriesAsText(), []);
@@ -2218,7 +2212,7 @@ test('every transition in the four-row table reports and confirms its outcome, i
   for (const step of sequence) {
     const sendsBefore = sendMessageCalls(api).length;
     api.push({ message: privateMessage(BOB, step.text) });
-    const poll = await started.service.pipeline.recordPoll(account.id);
+    const poll = await started.pipeline.recordPoll(account.id);
     assert.equal(poll.created, 0, `${step.text} is never an interaction`);
     assert.equal(poll.suppressed, 0, step.text);
     assert.deepEqual(await entriesAsText(), step.entries, step.text);
@@ -2228,14 +2222,14 @@ test('every transition in the four-row table reports and confirms its outcome, i
 
   // Off with only per-channel entries still adds the wildcard and reports newly
   // disabled; on then removes the wildcard and every per-channel row together.
-  assert.equal((await apiAdd(started.base, SCOPE_A, BOB_IDENTITY)).status, 200);
-  assert.equal((await apiAdd(started.base, SCOPE_B, BOB_IDENTITY)).status, 200);
+  assert.equal((await memoryAdd(started.repo, SCOPE_A, BOB_IDENTITY)).status, 200);
+  assert.equal((await memoryAdd(started.repo, SCOPE_B, BOB_IDENTITY)).status, 200);
   assert.deepEqual(await entriesAsText(), [
     `${SCOPE_A} ${BOB_IDENTITY}`,
     `${SCOPE_B} ${BOB_IDENTITY}`,
   ]);
   api.push({ message: privateMessage(BOB, '/webmention_off') });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
   assert.equal(lastSend(), REPLY_DISABLED);
   assert.deepEqual(await entriesAsText(), [
     `telegram:* ${BOB_IDENTITY}`,
@@ -2243,24 +2237,26 @@ test('every transition in the four-row table reports and confirms its outcome, i
     `${SCOPE_B} ${BOB_IDENTITY}`,
   ]);
   api.push({ message: privateMessage(BOB, '/webmention_on') });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
   assert.equal(lastSend(), REPLY_ENABLED);
   assert.deepEqual(await entriesAsText(), []);
-  const idle = await started.service.pipeline.recordPoll(account.id);
+  const idle = await started.pipeline.recordPoll(account.id);
   assert.equal(idle.fetched, 0, 'every command update was consumed once');
 });
 
 test('on removes the sender wildcard and every per-channel Telegram row, including operator-added ones, while other authors, extensions and identities keep their entries', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const repository = started.service.repository;
-  const account = await started.service.pipeline.connectAccount({
+  const repository = started.repo;
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   const added = async (scope: string, authorIdentity: string) => {
-    const response = await apiAdd(started.base, scope, authorIdentity);
+    const response = await memoryAdd(started.repo, scope, authorIdentity);
     assert.equal(response.status, 200, `${scope} ${authorIdentity}`);
   };
   // Operator-added Telegram rows for the sender: one wildcard through the
@@ -2286,14 +2282,14 @@ test('on removes the sender wildcard and every per-channel Telegram row, includi
     `fake:channel:-1001111 ${BOB_IDENTITY}`,
     `mastodon:mastodon:instance.example:123 ${BOB_IDENTITY}`,
   ].sort();
-  const before = await apiList(started.base);
+  const before = await memoryEntries(started.repo);
   assert.equal(before.body.count, 9);
 
   api.push({ message: privateMessage(BOB, '/webmention_on') });
-  const poll = await started.service.pipeline.recordPoll(account.id);
+  const poll = await started.pipeline.recordPoll(account.id);
   assert.equal(poll.created, 0);
   assert.equal(poll.suppressed, 0);
-  assert.deepEqual(await entryLabels(started.base), kept);
+  assert.deepEqual(await memoryLabels(started.repo), kept);
   const sends = sendMessageCalls(api);
   assert.equal(sends.length, 1);
   assert.equal(sends[0]?.token, TOKEN);
@@ -2333,13 +2329,13 @@ test('on removes the sender wildcard and every per-channel Telegram row, includi
 
   // Repeating reports already enabled and removes nothing further.
   api.push({ message: privateMessage(BOB, '/webmention_on') });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
   assert.equal(sendMessageCalls(api).at(-1)?.params.get('text'), REPLY_ALREADY_ENABLED);
-  assert.deepEqual(await entryLabels(started.base), kept);
+  assert.deepEqual(await memoryLabels(started.repo), kept);
   const matched = (before.body.entries as EntryJson[]).filter((entry) =>
     kept.includes(`${entry.scope} ${entry.authorIdentity}`),
   );
-  const after = await apiList(started.base);
+  const after = await memoryEntries(started.repo);
   for (const entry of matched) {
     assert.deepEqual(
       (after.body.entries as EntryJson[]).find(
@@ -2353,19 +2349,21 @@ test('on removes the sender wildcard and every per-channel Telegram row, includi
 });
 
 test('within one batch a comment before /webmention_on stays refused under the off state while a later comment is admitted, and nothing refused is backfilled', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   const a = CHANNEL_FIXTURES.a;
   api.push({ channel_post: a.post });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
   api.push({ message: privateMessage(BOB, '/webmention_off') });
-  await started.service.pipeline.recordPoll(account.id);
-  assert.deepEqual(await entryLabels(started.base), [`telegram:* ${BOB_IDENTITY}`]);
+  await started.pipeline.recordPoll(account.id);
+  assert.deepEqual(await memoryLabels(started.repo), [`telegram:* ${BOB_IDENTITY}`]);
 
   api.push({ message: directComment(a, 901, BOB, 'Bob between off and on') });
   api.push({ message: privateMessage(BOB, '/webmention_on') });
@@ -2373,18 +2371,18 @@ test('within one batch a comment before /webmention_on stays refused under the o
   api.push({ message: directComment(a, 903, CAROL, 'Carol after on in the batch') });
   const requestsBefore = started.transport.requests.length;
   const sendsBefore = sendMessageCalls(api).length;
-  const poll = await started.service.pipeline.recordPoll(account.id);
+  const poll = await started.pipeline.recordPoll(account.id);
   assert.equal(poll.fetched, 3);
   assert.equal(poll.created, 2, 'only the comments after on are admitted');
   assert.equal(poll.suppressed, 1, 'the comment before on still sees the disabled state');
-  const recorded = (await started.service.repository.listInteractions(account.id))
+  const recorded = (await started.repo.listInteractions(account.id))
 
     .map((interaction) => interaction.body);
   assert.deepEqual(
     recorded.sort(),
     ['Bob after on in the batch', 'Carol after on in the batch'].sort(),
   );
-  const examined = started.service.pipeline.examinedWithoutWebmention();
+  const examined = started.pipeline.examinedWithoutWebmention();
   assert.equal(examined.length, 1);
   assert.equal(examined[0]?.body, 'Bob between off and on');
   assert.equal(examined[0]?.authorIdentity, BOB_IDENTITY);
@@ -2394,33 +2392,35 @@ test('within one batch a comment before /webmention_on stays refused under the o
     started.transport.requests.slice(requestsBefore).map((request) => request.target),
     [OWN_A, OWN_A],
   );
-  assert.deepEqual(await entryLabels(started.base), []);
+  assert.deepEqual(await memoryLabels(started.repo), []);
   const sends = sendMessageCalls(api).slice(sendsBefore);
   assert.equal(sends.length, 1);
   assert.equal(sends[0]?.params.get('chat_id'), String(BOB.id));
   assert.equal(sends[0]?.params.get('text'), REPLY_ENABLED);
 
   // The consumed updates are not replayed: an idle poll backfills nothing.
-  const idle = await started.service.pipeline.recordPoll(account.id);
+  const idle = await started.pipeline.recordPoll(account.id);
   assert.equal(idle.fetched, 0);
   assert.equal(idle.created, 0);
   assert.equal(
-    (await started.service.repository.listInteractions(account.id)).length,
+    (await started.repo.listInteractions(account.id)).length,
     2,
   );
 });
 
 test('a batch containing off then on applies both in order: a comment before off is admitted, the one between commands is refused, and the one after on is admitted', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   const a = CHANNEL_FIXTURES.a;
   api.push({ channel_post: a.post });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
 
   api.push({ message: directComment(a, 911, BOB, 'Bob before off in the batch') });
   api.push({ message: privateMessage(BOB, '/webmention_off') });
@@ -2428,18 +2428,18 @@ test('a batch containing off then on applies both in order: a comment before off
   api.push({ message: privateMessage(BOB, '/webmention_on') });
   api.push({ message: directComment(a, 913, BOB, 'Bob after on in the batch') });
   const requestsBefore = started.transport.requests.length;
-  const poll = await started.service.pipeline.recordPoll(account.id);
+  const poll = await started.pipeline.recordPoll(account.id);
   assert.equal(poll.fetched, 3);
   assert.equal(poll.created, 2);
   assert.equal(poll.suppressed, 1);
-  const recorded = (await started.service.repository.listInteractions(account.id))
+  const recorded = (await started.repo.listInteractions(account.id))
 
     .map((interaction) => interaction.body);
   assert.deepEqual(
     recorded.sort(),
     ['Bob after on in the batch', 'Bob before off in the batch'].sort(),
   );
-  const examined = started.service.pipeline.examinedWithoutWebmention();
+  const examined = started.pipeline.examinedWithoutWebmention();
   assert.equal(examined.length, 1);
   assert.equal(examined[0]?.body, 'Bob between off and on in the batch');
   assert.equal(started.transport.requests.length, requestsBefore + 2);
@@ -2447,7 +2447,7 @@ test('a batch containing off then on applies both in order: a comment before off
     started.transport.requests.slice(requestsBefore).map((request) => request.target),
     [OWN_A, OWN_A],
   );
-  assert.deepEqual(await entryLabels(started.base), [], 'the final state is enabled');
+  assert.deepEqual(await memoryLabels(started.repo), [], 'the final state is enabled');
   assert.deepEqual(
     sendMessageCalls(api).map((call) => [call.params.get('chat_id'), call.params.get('text')]),
     [
@@ -2458,8 +2458,11 @@ test('a batch containing off then on applies both in order: a comment before off
 });
 
 test('/help sends exactly one verbatim plain-text help reply before any comment and for enabled or disabled authors, changing no blocklist, interaction, page, target or delivery state', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+  });
+  const api = running.api;
   const started = await running.start();
   const repository = started.service.repository;
   const account = await started.service.pipeline.connectAccount({
@@ -2654,10 +2657,12 @@ test('wrong suffixes, extra tokens, punctuation, abbreviations, translated and h
 });
 
 test('/help for a bot without a username accepts only the bare form while the menu still registers the help command', async (t) => {
-  const api = await startFakeTelegramBotApi(t, {
+  const running = await startTelegramAcceptance(t, {
     bot: { id: 900, is_bot: true, first_name: 'Nameless' },
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
   });
-  const running = runningTelegramService(t, api);
+  const api = running.api;
   const started = await running.start();
   const account = await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -2721,8 +2726,11 @@ test('/help for a bot without a username accepts only the bare form while the me
 });
 
 test('edited, forwarded, bot, group, channel and non-message /help lookalikes never receive help while group lookalikes and private non-command comments stay ordinary items', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+  });
+  const api = running.api;
   const started = await running.start();
   const repository = started.service.repository;
   const account = await started.service.pipeline.connectAccount({
@@ -2837,8 +2845,11 @@ test('edited, forwarded, bot, group, channel and non-message /help lookalikes ne
 
 for (const helpFailure of CONFIRMATION_FAILURES) {
   test(`a /help sendMessage ${helpFailure.name} is caught, logged token-redacted with replyKind, consumes the update, does not retry automatically, lets later elements continue, and a repeat makes a fresh attempt`, async (t) => {
-    const api = await startFakeTelegramBotApi(t);
-    const running = runningTelegramService(t, api);
+    const running = await startTelegramAcceptance(t, {
+      mode: 'service',
+      prefix: 'luigi-telegram-commands-',
+    });
+    const api = running.api;
     const started = await running.start();
     const account = await started.service.pipeline.connectAccount({
       extensionId: 'telegram',
@@ -2943,8 +2954,11 @@ for (const helpFailure of CONFIRMATION_FAILURES) {
 }
 
 test('a blocklist transition failure earlier in the same batch leaves a later /help unconsumed with the cursor unchanged until the retry', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+  });
+  const api = running.api;
   const started = await running.start();
   const repository = started.service.repository;
   const account = await started.service.pipeline.connectAccount({
@@ -3008,16 +3022,18 @@ test('a blocklist transition failure earlier in the same batch leaves a later /h
 });
 
 test('/help is handled at its own ascending update position alongside comments and blocklist commands', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   const a = CHANNEL_FIXTURES.a;
   api.push({ channel_post: a.post });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
 
   api.push({ message: directComment(a, 991, BOB, 'Bob before help in the batch') });
   api.push({ message: privateMessage(BOB, '/help') });
@@ -3025,7 +3041,7 @@ test('/help is handled at its own ascending update position alongside comments a
   api.push({ message: directComment(a, 992, BOB, 'Bob after off in the batch') });
   api.push({ message: privateMessage(CAROL, '/help') });
   api.push({ message: directComment(a, 993, CAROL, 'Carol after her help in the batch') });
-  const poll = await started.service.pipeline.recordPoll(account.id);
+  const poll = await started.pipeline.recordPoll(account.id);
   assert.equal(poll.fetched, 3, 'only the three comments are ordinary fetched items');
   assert.equal(poll.created, 2, 'Bob before his off command and Carol are admitted');
   assert.equal(poll.suppressed, 1, 'Bob after off is refused');
@@ -3038,16 +3054,18 @@ test('/help is handled at its own ascending update position alongside comments a
     ],
     'replies follow the ascending update positions of the batch',
   );
-  assert.deepEqual(await entryLabels(started.base), [`telegram:* ${BOB_IDENTITY}`]);
+  assert.deepEqual(await memoryLabels(started.repo), [`telegram:* ${BOB_IDENTITY}`]);
   assert.equal(started.transport.requests.length, 2);
 });
 
 test('/webmention_status reports each sender\'s extension-wide state as configured plain text and changes no blocklist, interaction, page, target or delivery state', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const repository = started.service.repository;
-  const account = await started.service.pipeline.connectAccount({
+  const repository = started.repo;
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
@@ -3055,7 +3073,7 @@ test('/webmention_status reports each sender\'s extension-wide state as configur
 
   // Before any comment or entry exists, a real user already learns the enabled state.
   api.push({ message: privateMessage(BOB, '/webmention_status') });
-  const fresh = await started.service.pipeline.recordPoll(account.id);
+  const fresh = await started.pipeline.recordPoll(account.id);
   assert.equal(fresh.fetched, 0, 'status is never counted as a fetched item');
   assert.equal(fresh.siloPosts, 0);
   assert.equal(fresh.created, 0);
@@ -3071,12 +3089,12 @@ test('/webmention_status reports each sender\'s extension-wide state as configur
   // Give the remaining assertions recorded state to preserve.
   api.push({ channel_post: a.post });
   api.push({ message: directComment(a, 1201, CAROL, 'Carol recorded before status queries') });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
   assert.equal(started.transport.requests.length, 1);
-  assert.equal((await apiAdd(started.base, 'telegram:*', BOB_IDENTITY)).status, 200);
-  assert.equal((await apiAdd(started.base, SCOPE_A, DAVE_IDENTITY)).status, 200);
+  assert.equal((await memoryAdd(started.repo, 'telegram:*', BOB_IDENTITY)).status, 200);
+  assert.equal((await memoryAdd(started.repo, SCOPE_A, DAVE_IDENTITY)).status, 200);
 
-  const entriesBefore = await apiList(started.base);
+  const entriesBefore = await memoryEntries(started.repo);
   const interactionsBefore = structuredClone(await repository.listInteractions(account.id));
   assert.equal(interactionsBefore.length, 1);
   const page = await repository.findSourcePageByInteraction(interactionsBefore[0]!.id);
@@ -3096,7 +3114,7 @@ test('/webmention_status reports each sender\'s extension-wide state as configur
       'PRIVATE-SECRET-PHRASE /webmention_status',
     ),
   });
-  const poll = await started.service.pipeline.recordPoll(account.id);
+  const poll = await started.pipeline.recordPoll(account.id);
   assert.equal(poll.fetched, 0);
   assert.equal(poll.created, 0);
   assert.equal(poll.suppressed, 0);
@@ -3120,7 +3138,7 @@ test('/webmention_status reports each sender\'s extension-wide state as configur
   }
 
   // Read-only: entries, interactions, the page, targets and delivery are unchanged.
-  assert.deepEqual(await apiList(started.base), entriesBefore);
+  assert.deepEqual(await memoryEntries(started.repo), entriesBefore);
   assert.deepEqual(await repository.listInteractions(account.id), interactionsBefore);
   assert.deepEqual(await repository.getSourcePage(page.id), pageBefore);
   assert.deepEqual(await repository.listTargets(page.id), targetsBefore);
@@ -3160,22 +3178,24 @@ test('/webmention_status reports each sender\'s extension-wide state as configur
   );
 
   // Consumed: an idle poll resends no status reply.
-  const idle = await started.service.pipeline.recordPoll(account.id);
+  const idle = await started.pipeline.recordPoll(account.id);
   assert.equal(idle.fetched, 0);
   assert.equal(sendMessageCalls(api).length, sendsBefore + 4);
 });
 
 test('/webmention_status is read at its own ascending update position between comments and state-changing commands', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
   const started = await running.start();
-  const account = await started.service.pipeline.connectAccount({
+  const account = await started.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
   });
   const a = CHANNEL_FIXTURES.a;
   api.push({ channel_post: a.post });
-  await started.service.pipeline.recordPoll(account.id);
+  await started.pipeline.recordPoll(account.id);
 
   api.push({ message: directComment(a, 1301, BOB, 'Bob before status in the batch') });
   api.push({ message: privateMessage(BOB, '/webmention_status') });
@@ -3185,18 +3205,18 @@ test('/webmention_status is read at its own ascending update position between co
   api.push({ message: privateMessage(BOB, '/webmention_on') });
   api.push({ message: privateMessage(CAROL, '/webmention_status') });
   api.push({ message: directComment(a, 1303, BOB, 'Bob after on in the batch') });
-  const poll = await started.service.pipeline.recordPoll(account.id);
+  const poll = await started.pipeline.recordPoll(account.id);
   assert.equal(poll.fetched, 3, 'only the three comments are ordinary fetched items');
   assert.equal(poll.created, 2, 'the comments before off and after on are admitted');
   assert.equal(poll.suppressed, 1, 'the comment between off and on is refused');
-  const bodies = (await started.service.repository.listInteractions(account.id))
+  const bodies = (await started.repo.listInteractions(account.id))
     .map((interaction) => interaction.body)
     .sort();
   assert.deepEqual(
     bodies,
     ['Bob after on in the batch', 'Bob before status in the batch'].sort(),
   );
-  assert.deepEqual(await entryLabels(started.base), [], 'the final state is enabled');
+  assert.deepEqual(await memoryLabels(started.repo), [], 'the final state is enabled');
   assert.deepEqual(
     sendMessageCalls(api).map((call) => [call.params.get('chat_id'), call.params.get('text')]),
     [
@@ -3281,8 +3301,11 @@ test('wrong suffixes, extra tokens, punctuation, abbreviations, translated and h
 
 for (const statusFailure of CONFIRMATION_FAILURES) {
   test(`a /webmention_status sendMessage ${statusFailure.name} is caught, logged token-redacted with status, consumes the update, does not retry automatically, lets later elements continue, and a repeat makes a fresh attempt`, async (t) => {
-    const api = await startFakeTelegramBotApi(t);
-    const running = runningTelegramService(t, api);
+    const running = await startTelegramAcceptance(t, {
+      mode: 'service',
+      prefix: 'luigi-telegram-commands-',
+    });
+    const api = running.api;
     const started = await running.start();
     const account = await started.service.pipeline.connectAccount({
       extensionId: 'telegram',
@@ -3385,8 +3408,11 @@ for (const statusFailure of CONFIRMATION_FAILURES) {
 }
 
 test('a status read failure sends no reply and leaves the cursor unchanged so the whole batch retries on the next poll', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-commands-',
+  });
+  const api = running.api;
   const started = await running.start();
   const repository = started.service.repository;
   const account = await started.service.pipeline.connectAccount({

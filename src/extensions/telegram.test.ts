@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import type { ServerResponse } from 'node:http';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,6 +38,11 @@ import type { WaitUntil } from '../scheduling/scheduled-loop.ts';
 import { startService } from '../service/service.ts';
 import { REQUIRED_COMMAND_MESSAGES, REQUIRED_EXTENSIONS } from './command-message-fixtures.ts';
 import { createExtensionRegistry } from './index.ts';
+import { startFakeTelegramBotApi } from './telegram-acceptance.ts';
+import type {
+  FakeTelegramBotApi as FakeTelegram,
+  FakeTelegramState,
+} from './telegram-acceptance.ts';
 import {
   TELEGRAM_CAPABILITIES,
   TELEGRAM_LOSS_REASON,
@@ -51,7 +55,6 @@ import {
 } from './telegram.ts';
 import type {
   TelegramChat,
-  TelegramChatPhoto,
   TelegramDocument,
   TelegramMessage,
   TelegramMessageEntity,
@@ -120,340 +123,14 @@ const AWS_ENV = {
   AWS_SESSION_TOKEN: 'TOKEN-TEST-EXAMPLE-VALUE',
 } as const;
 
-interface FakeTelegramFile {
-  readonly filePath: string;
-  readonly bytes: Uint8Array;
-  readonly contentType?: string;
-  /** When set, `getFile` reports this size instead of the byte length. */
-  readonly fileSize?: number;
-}
-
-interface FakeTelegramState {
-  token: string;
-  readonly me: TelegramUser;
-  updates: TelegramUpdate[];
-  rejectToken: boolean;
-  forcedError?: {
-    readonly method: string;
-    readonly status: number;
-    readonly body?: unknown;
-    remaining: number;
-  };
-  /** `getUserProfilePhotos` result per user id. Missing users have no photo. */
-  photosByUser: Record<string, TelegramPhotoSize[][]>;
-  /** `getChat` result photo per chat id; a missing entry answers ChatFullInfo without a photo. */
-  chatPhotos: Record<string, TelegramChatPhoto>;
-  /**
-   * `getChat` results for numeric user ids (private chats). The fields are the
-   * user fields of a Bot API ChatFullInfo; an absent entry keeps the generic
-   * channel-shaped result existing tests use for sender chats.
-   */
-  userChats: Record<
-    string,
-    {
-      readonly first_name?: string;
-      readonly last_name?: string;
-      readonly username?: string;
-      readonly is_bot?: boolean;
-      readonly type?: string;
-      readonly photo?: TelegramChatPhoto;
-    }
-  >;
-  /**
-   * `getChat` results for negative dialog ids (groups, supergroups and
-   * channels), keyed by the requested chat id. Any omitted field keeps the
-   * generic `channel` result existing tests use.
-   */
-  chatInfos: Record<
-    string,
-    {
-      readonly id?: number;
-      readonly type?: string;
-      readonly title?: string;
-      readonly username?: string;
-      readonly photo?: TelegramChatPhoto;
-    }
-  >;
-  /**
-   * Complete `getChat` results, letting a test supply a malformed non-record
-   * answer that `chatInfos` cannot express.
-   */
-  chatResults: Record<string, unknown>;
-  /** `getFile` result and downloadable bytes per file id. */
-  files: Record<string, FakeTelegramFile>;
-  /** A failing binary download, optionally limited to one file path. */
-  downloadError?: {
-    readonly status: number;
-    remaining: number;
-    readonly filePath?: string;
-  };
-}
-
-interface ApiCall {
-  readonly method: string;
-  readonly params: URLSearchParams;
-}
-
-interface DownloadCall {
-  readonly token: string;
-  readonly filePath: string;
-}
-
-interface FakeTelegram {
-  readonly server: LocalServer;
-  readonly state: FakeTelegramState;
-  readonly calls: ApiCall[];
-  readonly downloads: DownloadCall[];
-}
-
-function respondJson(
-  response: ServerResponse,
-  status: number,
-  payload: unknown,
-  headers: Record<string, string> = {},
-): void {
-  response.writeHead(status, { 'content-type': 'application/json', ...headers });
-  response.end(JSON.stringify(payload));
-}
-
+/** Compatibility shorthand for the shared fake Bot API used by this suite. */
 async function startFakeTelegram(
   t: TestContext,
   overrides: Partial<FakeTelegramState> = {},
 ): Promise<FakeTelegram> {
-  const state: FakeTelegramState = {
-    token: TOKEN,
-    me: BOT,
-    updates: [],
-    rejectToken: false,
-    photosByUser: {},
-    chatPhotos: {},
-    userChats: {},
-    chatInfos: {},
-    chatResults: {},
-    files: {},
-    ...overrides,
-  };
-  const calls: ApiCall[] = [];
-  const downloads: DownloadCall[] = [];
-  let origin = '';
-  const server = await startServer(t, (request, response) => {
-    const parsedPath = new URL(request.path, origin || 'http://localhost').pathname;
-    const downloadMatch = /^\/file\/bot([^/]+)\/(.+)$/.exec(parsedPath);
-    if (request.method === 'GET' && downloadMatch !== null) {
-      let fileToken: string;
-      let filePath: string;
-      try {
-        fileToken = decodeURIComponent(downloadMatch[1] ?? '');
-        filePath = downloadMatch[2] ?? '';
-      } catch {
-        respondJson(response, 400, { ok: false, error_code: 400, description: 'Bad Request' });
-        return;
-      }
-      downloads.push({ token: fileToken, filePath });
-      if (state.rejectToken || fileToken !== state.token) {
-        respondJson(response, 401, { ok: false, error_code: 401, description: 'Unauthorized' });
-        return;
-      }
-      const downloadFailure = state.downloadError;
-      if (
-        downloadFailure !== undefined &&
-        downloadFailure.remaining > 0 &&
-        (downloadFailure.filePath === undefined || downloadFailure.filePath === filePath)
-      ) {
-        downloadFailure.remaining -= 1;
-        respondJson(response, downloadFailure.status, {
-          ok: false,
-          error_code: downloadFailure.status,
-          description: 'forced download failure',
-        });
-        return;
-      }
-      const file = Object.values(state.files).find((entry) => entry.filePath === filePath);
-      if (file === undefined) {
-        respondJson(response, 404, { ok: false, error_code: 404, description: 'Not Found' });
-        return;
-      }
-      response.writeHead(200, {
-        'content-type': file.contentType ?? 'image/png',
-        'content-length': String(file.bytes.byteLength),
-      });
-      response.end(Buffer.from(file.bytes));
-      return;
-    }
-    if (request.method !== 'POST') {
-      respondJson(response, 405, { ok: false, error_code: 405, description: 'Method not allowed' });
-      return;
-    }
-    const path = new URL(request.path, origin).pathname;
-    const match = /^\/bot([^/]+)\/([A-Za-z]+)$/.exec(path);
-    if (match === null) {
-      respondJson(response, 404, { ok: false, error_code: 404, description: 'Not Found' });
-      return;
-    }
-    let token: string;
-    try {
-      token = decodeURIComponent(match[1] ?? '');
-    } catch {
-      token = '';
-    }
-    const method = match[2] ?? '';
-    const params = new URLSearchParams(request.body);
-    calls.push({ method, params });
-
-    if (state.rejectToken || token !== state.token) {
-      respondJson(response, 401, { ok: false, error_code: 401, description: 'Unauthorized' });
-      return;
-    }
-    const forced = state.forcedError;
-    if (forced !== undefined && forced.remaining > 0 && forced.method === method) {
-      forced.remaining -= 1;
-      respondJson(
-        response,
-        forced.status,
-        forced.body ?? { ok: false, error_code: forced.status, description: 'forced failure' },
-      );
-      return;
-    }
-    if (method === 'getMe') {
-      respondJson(response, 200, { ok: true, result: state.me });
-      return;
-    }
-    if (method === 'getUpdates') {
-      const offsetText = params.get('offset');
-      const offset = offsetText === null ? undefined : Number(offsetText);
-      const limitText = params.get('limit');
-      const limit = limitText === null ? 100 : Number(limitText);
-      const updates = state.updates
-        .filter(
-          (update) =>
-            offset === undefined || !Number.isFinite(offset) || update.update_id >= offset,
-        )
-        .sort((left, right) => left.update_id - right.update_id)
-        .slice(0, Number.isFinite(limit) ? limit : 100);
-      respondJson(response, 200, { ok: true, result: updates });
-      return;
-    }
-    if (method === 'getUserProfilePhotos') {
-      const userId = params.get('user_id') ?? '';
-      const photos = state.photosByUser[userId] ?? [];
-      respondJson(response, 200, {
-        ok: true,
-        result: { total_count: photos.length, photos },
-      });
-      return;
-    }
-    if (method === 'getChat') {
-      const chatIdText = params.get('chat_id') ?? '';
-      const chatId = Number(chatIdText);
-      if (chatIdText === '' || !Number.isSafeInteger(chatId) || chatId === 0) {
-        respondJson(response, 400, {
-          ok: false,
-          error_code: 400,
-          description: 'Bad Request: chat_id is empty',
-        });
-        return;
-      }
-      const userChat = state.userChats[chatIdText];
-      if (userChat !== undefined) {
-        const photo = userChat.photo ?? state.chatPhotos[chatIdText];
-        respondJson(response, 200, {
-          ok: true,
-          result: {
-            id: chatId,
-            type: 'private',
-            ...userChat,
-            ...(photo === undefined ? {} : { photo }),
-          },
-        });
-        return;
-      }
-      if (Object.hasOwn(state.chatResults, chatIdText)) {
-        respondJson(response, 200, { ok: true, result: state.chatResults[chatIdText] });
-        return;
-      }
-      const chatInfo = state.chatInfos[chatIdText];
-      if (chatInfo !== undefined) {
-        const photo = chatInfo.photo ?? state.chatPhotos[chatIdText];
-        respondJson(response, 200, {
-          ok: true,
-          result: {
-            id: chatId,
-            type: 'channel',
-            title: 'Chat info',
-            ...chatInfo,
-            ...(photo === undefined ? {} : { photo }),
-          },
-        });
-        return;
-      }
-      const photo = state.chatPhotos[chatIdText];
-      respondJson(response, 200, {
-        ok: true,
-        result: {
-          id: chatId,
-          type: 'channel',
-          title: 'Chat info',
-          ...(photo === undefined ? {} : { photo }),
-        },
-      });
-      return;
-    }
-    if (method === 'getFile') {
-      const fileId = params.get('file_id') ?? '';
-      const file = state.files[fileId];
-      if (file === undefined) {
-        respondJson(response, 400, {
-          ok: false,
-          error_code: 400,
-          description: 'Bad Request: invalid file_id',
-        });
-        return;
-      }
-      respondJson(response, 200, {
-        ok: true,
-        result: {
-          file_id: fileId,
-          file_size: file.fileSize ?? file.bytes.byteLength,
-          file_path: file.filePath,
-        },
-      });
-      return;
-    }
-    if (method === 'sendMessage') {
-      const chatIdText = params.get('chat_id') ?? '';
-      const text = params.get('text');
-      if (chatIdText === '' || text === null) {
-        respondJson(response, 400, {
-          ok: false,
-          error_code: 400,
-          description: 'Bad Request: chat_id and text are required',
-        });
-        return;
-      }
-      respondJson(response, 200, {
-        ok: true,
-        result: {
-          message_id: 1,
-          date: 1,
-          chat: { id: Number(chatIdText), type: 'private' },
-          text,
-        },
-      });
-      return;
-    }
-    if (method === 'setMyCommands' || method === 'deleteMyCommands') {
-      respondJson(response, 200, { ok: true, result: true });
-      return;
-    }
-    // Any other Bot API method is recorded above and refused.
-    respondJson(response, 400, {
-      ok: false,
-      error_code: 400,
-      description: `unexpected Bot API method ${method}`,
-    });
+  return await startFakeTelegramBotApi(t, {
+    state: { token: TOKEN, me: BOT, ...overrides },
   });
-  origin = server.origin;
-  return { server, state, calls, downloads };
 }
 
 function context(): ExtensionContext {

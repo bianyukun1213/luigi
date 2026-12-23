@@ -1,24 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { TestContext } from 'node:test';
-
 import { mastodonExtension } from './mastodon.ts';
-import { telegramExtension } from './telegram.ts';
-import { REQUIRED_COMMAND_MESSAGES } from './command-message-fixtures.ts';
 import type {
   TelegramChat,
-  TelegramMessage,
-  TelegramMessageEntity,
   TelegramUpdate,
   TelegramUser,
 } from './telegram.ts';
-import { fakeExtension } from '../fixtures/fake-extension.ts';
+import {
+  directCommentOnPost as directComment,
+  startTelegramAcceptance,
+  telegramChannelFixture,
+} from './telegram-acceptance.ts';
+import type { TelegramChannelFixture as ChannelFixture } from './telegram-acceptance.ts';
 import { item, link } from '../fixtures/harness.ts';
-import { startServer } from '../fixtures/local-server.ts';
 import {
   authHeaders,
   runCliResult as cli,
-  runningService,
 } from '../fixtures/running-service.ts';
 import { fields } from '../fixtures/test-doubles.ts';
 
@@ -33,12 +30,6 @@ import { fields } from '../fixtures/test-doubles.ts';
  */
 
 const TOKEN = '123456:TEST-bot-token';
-const BOT: TelegramUser = {
-  id: 900,
-  is_bot: true,
-  first_name: 'Luigi',
-  username: 'luigi_test_bot',
-};
 const BOB: TelegramUser = { id: 501, is_bot: false, first_name: 'Bob' };
 const CAROL: TelegramUser = { id: 502, is_bot: false, first_name: 'Carol' };
 const DAVE: TelegramUser = { id: 777, is_bot: false, first_name: 'Dave' };
@@ -65,163 +56,22 @@ const SCOPE_A = 'telegram:channel:-1001111';
 const SCOPE_B = 'telegram:channel:-1005555';
 const NOW = '2026-01-01T00:00:00.000Z';
 
-interface FakeTelegramBotApi {
-  readonly origin: string;
-  readonly updates: TelegramUpdate[];
-}
-
-/** The minimal Bot API the Telegram extension needs for connect and poll. */
-async function startFakeTelegramBotApi(t: TestContext): Promise<FakeTelegramBotApi> {
-  const updates: TelegramUpdate[] = [];
-  const server = await startServer(t, (request, response) => {
-    const respond = (status: number, payload: unknown): void => {
-      response.writeHead(status, { 'content-type': 'application/json' });
-      response.end(JSON.stringify(payload));
-    };
-    const pathname = new URL(request.path, 'http://localhost').pathname;
-    const match = /^\/bot[^/]+\/([A-Za-z]+)$/.exec(pathname);
-    if (request.method !== 'POST' || match === null) {
-      respond(404, { ok: false, error_code: 404, description: 'Not Found' });
-      return;
-    }
-    const method = match[1] ?? '';
-    if (method === 'getMe') {
-      respond(200, { ok: true, result: BOT });
-      return;
-    }
-    if (method === 'getUpdates') {
-      const params = new URLSearchParams(request.body);
-      const rawOffset = params.get('offset');
-      const offset = rawOffset === null ? undefined : Number(rawOffset);
-      const result = updates
-        .filter(
-          (update) =>
-            offset === undefined || !Number.isFinite(offset) || update.update_id >= offset,
-        )
-        .sort((left, right) => left.update_id - right.update_id);
-      respond(200, { ok: true, result });
-      return;
-    }
-    respond(400, {
-      ok: false,
-      error_code: 400,
-      description: `unexpected Bot API method ${method}`,
-    });
-  });
-  return { origin: server.origin, updates };
-}
-
-function entitiesFor(text: string, url: string): TelegramMessageEntity[] {
-  const offset = text.indexOf(url);
-  assert.ok(offset >= 0, `the fixture text contains ${url}`);
-  return [{ type: 'url', offset, length: url.length }];
-}
-
-function channelPost(
-  channel: TelegramChat,
-  messageId: number,
-  url: string,
-): TelegramMessage {
-  const text = `A new article: ${url}`;
-  return {
-    message_id: messageId,
-    date: 1_000,
-    chat: channel,
-    sender_chat: channel,
-    text,
-    entities: entitiesFor(text, url),
-  };
-}
-
-function automaticForward(
-  channel: TelegramChat,
-  post: TelegramMessage,
-  forwardMessageId: number,
-  group: TelegramChat,
-): TelegramMessage {
-  return {
-    message_id: forwardMessageId,
-    date: post.date + 1,
-    chat: group,
-    sender_chat: channel,
-    is_automatic_forward: true,
-    forward_origin: {
-      type: 'channel',
-      date: post.date,
-      chat: channel,
-      message_id: post.message_id,
-    },
-    text: post.text,
-    entities: post.entities,
-  };
-}
-
-interface ChannelFixture {
-  readonly channel: TelegramChat;
-  readonly group: TelegramChat;
-  readonly post: TelegramMessage;
-  readonly forwardMessageId: number;
-  readonly ownUrl: string;
-}
-
 const CHANNEL_FIXTURES: Readonly<Record<'a' | 'b', ChannelFixture>> = {
-  a: {
+  a: telegramChannelFixture({
     channel: CHANNEL_A,
     group: GROUP_A,
-    post: channelPost(CHANNEL_A, 10, OWN_A),
+    postId: 10,
     forwardMessageId: 500,
     ownUrl: OWN_A,
-  },
-  b: {
+  }),
+  b: telegramChannelFixture({
     channel: CHANNEL_B,
     group: GROUP_B,
-    post: channelPost(CHANNEL_B, 20, OWN_B),
+    postId: 20,
     forwardMessageId: 600,
     ownUrl: OWN_B,
-  },
+  }),
 };
-
-function directComment(
-  fixture: ChannelFixture,
-  messageId: number,
-  from: TelegramUser,
-  text: string,
-): TelegramMessage {
-  return {
-    message_id: messageId,
-    date: 1_002,
-    chat: fixture.group,
-    from,
-    text,
-    reply_to_message: automaticForward(
-      fixture.channel,
-      fixture.post,
-      fixture.forwardMessageId,
-      fixture.group,
-    ),
-    message_thread_id: fixture.forwardMessageId,
-  };
-}
-
-function runningTelegramService(t: TestContext, botApi: FakeTelegramBotApi) {
-  return runningService(t, {
-    prefix: 'luigi-telegram-extension-wide-',
-    dormant: true,
-    // The extension talks to the local fake Bot API over loopback. The
-    // Webmention transport stays the scripted one from the fixture.
-    service: { deliveryIntervalMs: 60_000, fetch: globalThis.fetch },
-    extensions: ({ items }) => ({
-      fake: fakeExtension({ id: 'fake', items }),
-      mastodon: mastodonExtension(),
-      telegram: telegramExtension({
-        apiBaseUrl: botApi.origin,
-        longPollTimeoutSeconds: 0,
-        now: () => new Date(NOW),
-        commandMessages: REQUIRED_COMMAND_MESSAGES,
-      }),
-    }),
-  });
-}
 
 interface EntryJson {
   readonly scope: string;
@@ -283,8 +133,12 @@ async function apiRemove(
 }
 
 test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses new comments across Telegram channels and leaves other authors, extensions and channels alone', async (t) => {
-  const botApi = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, botApi);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-extension-wide-',
+    extensions: () => ({ mastodon: mastodonExtension() }),
+  });
+  const botApi = running.api;
   const first = await running.start();
   const telegramAccount = await first.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -598,8 +452,12 @@ test('telegram:* is managed by the API, the Blocklist page and the CLI, refuses 
 });
 
 test('telegram:* and per-channel rows survive a SQLite restart and still refuse new comments in every channel', async (t) => {
-  const botApi = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, botApi);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-extension-wide-',
+    extensions: () => ({ mastodon: mastodonExtension() }),
+  });
+  const botApi = running.api;
   const first = await running.start();
   const account = await first.service.pipeline.connectAccount({
     extensionId: 'telegram',

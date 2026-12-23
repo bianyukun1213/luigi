@@ -1,20 +1,19 @@
-﻿import { test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { TestContext } from 'node:test';
-
-import { telegramExtension } from './telegram.ts';
 import type {
   TelegramChat,
   TelegramMessage,
-  TelegramMessageEntity,
   TelegramUser,
 } from './telegram.ts';
 import type { TelegramCommandMessages } from './command-messages.ts';
 import { REQUIRED_COMMAND_MESSAGES } from './command-message-fixtures.ts';
-import { startFakeTelegramBotApi } from './fake-telegram-bot-api.ts';
-import type { FakeTelegramBotApi, TelegramMenuCall } from './fake-telegram-bot-api.ts';
-import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { runningService } from '../fixtures/running-service.ts';
+import {
+  automaticForwardFrom,
+  channelPostWithLink as channelPost,
+  startTelegramAcceptance,
+  telegramPrivateMessage,
+} from './telegram-acceptance.ts';
+import type { FakeTelegramBotApi, TelegramMenuCall } from './telegram-acceptance.ts';
 
 /**
  * Running-service acceptance tests for localized Telegram command menus:
@@ -47,7 +46,6 @@ const CHANNEL: TelegramChat = {
 };
 const GROUP: TelegramChat = { id: -1002222, type: 'supergroup', title: 'Discussion A' };
 const OWN_URL = 'https://own.example/posts/1';
-const NOW = '2026-01-01T00:00:00.000Z';
 
 const DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
   menuDescriptions: {
@@ -133,38 +131,6 @@ const NON_ENGLISH_FALLBACK: TelegramCommandMessages = {
   en: EN_BLOCK,
 };
 
-function runningTelegramService(
-  t: TestContext,
-  botApi: FakeTelegramBotApi,
-  options: {
-    readonly commandMessages?:
-      | TelegramCommandMessages
-      | (() => TelegramCommandMessages);
-    readonly botToken?: string;
-  } = {},
-) {
-  return runningService(t, {
-    prefix: 'luigi-telegram-menus-',
-    dormant: true,
-    service: {
-      deliveryIntervalMs: 60_000,
-      fetch: globalThis.fetch,
-    },
-    extensions: ({ items }) => ({
-      fake: fakeExtension({ id: 'fake', items }),
-      telegram: telegramExtension({
-        apiBaseUrl: botApi.origin,
-        longPollTimeoutSeconds: 0,
-        now: () => new Date(NOW),
-        commandMessages:
-          (typeof options.commandMessages === 'function'
-            ? options.commandMessages()
-            : options.commandMessages) ?? REQUIRED_COMMAND_MESSAGES,
-      }),
-    }),
-  });
-}
-
 function menuTuple(call: TelegramMenuCall) {
   return {
     token: call.token,
@@ -190,31 +156,11 @@ function privateMessage(
   languageCode?: string,
   messageId = 9_001,
 ): TelegramMessage {
-  return {
-    message_id: messageId,
-    date: 1_003,
-    chat: { id: from.id, type: 'private' },
-    from: { ...from, ...(languageCode === undefined ? {} : { language_code: languageCode }) },
+  return telegramPrivateMessage(
+    { ...from, ...(languageCode === undefined ? {} : { language_code: languageCode }) },
     text,
-  };
-}
-
-function entitiesFor(text: string, url: string): TelegramMessageEntity[] {
-  const offset = text.indexOf(url);
-  assert.ok(offset >= 0, `the fixture text contains ${url}`);
-  return [{ type: 'url', offset, length: url.length }];
-}
-
-function channelPost(channel: TelegramChat, messageId: number, url: string): TelegramMessage {
-  const text = `A new article: ${url}`;
-  return {
-    message_id: messageId,
-    date: 1_000,
-    chat: channel,
-    sender_chat: channel,
-    text,
-    entities: entitiesFor(text, url),
-  };
+    { message_id: messageId },
+  );
 }
 
 function directComment(
@@ -229,21 +175,7 @@ function directComment(
     chat: GROUP,
     from,
     text,
-    reply_to_message: {
-      message_id: 500,
-      date: post.date,
-      chat: GROUP,
-      sender_chat: CHANNEL,
-      is_automatic_forward: true,
-      forward_origin: {
-        type: 'channel',
-        date: post.date,
-        chat: CHANNEL,
-        message_id: post.message_id,
-      },
-      text: post.text,
-      entities: post.entities,
-    },
+    reply_to_message: automaticForwardFrom(CHANNEL, post, 500, GROUP),
     message_thread_id: 500,
   };
 }
@@ -257,8 +189,12 @@ function logText(logger: { readonly entries: readonly unknown[] }): string {
 }
 
 test('connecting a multi-language Telegram bot registers the default and each configured language private-chat menu with the ordered off, on, status and help entries', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api, { commandMessages: MULTILINGUAL });
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
+    commandMessages: MULTILINGUAL,
+  });
+  const api = running.api;
   const started = await running.start();
   await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -328,8 +264,11 @@ test('connecting a multi-language Telegram bot registers the default and each co
 });
 
 test('a default-only configuration registers exactly one private-chat default menu', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
+  });
+  const api = running.api;
   const started = await running.start();
   await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -356,7 +295,12 @@ test('a default-only configuration registers exactly one private-chat default me
 });
 
 test('registration replaces operator private-chat lists only in managed languages and leaves group, chat and unmanaged language lists untouched', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
+    commandMessages: DEFAULT_AND_ZH,
+  });
+  const api = running.api;
   const operatorDefault = [{ command: 'webmention', description: 'Old operator webmention menu' }];
   const operatorZh = [
     { command: 'webmention', description: 'Old operator Chinese webmention menu' },
@@ -373,7 +317,6 @@ test('registration replaces operator private-chat lists only in managed language
   api.menuState.set(TOKEN, { type: 'all_group_chats' }, 'zh', operatorGroupZh);
   api.menuState.set(TOKEN, { type: 'chat', chat_id: GROUP.id }, 'zh', operatorChatZh);
 
-  const running = runningTelegramService(t, api, { commandMessages: DEFAULT_AND_ZH });
   const started = await running.start();
   await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -418,10 +361,14 @@ test('registration replaces operator private-chat lists only in managed language
 });
 
 test('startup reasserts menus for an existing connected bot with changed text and newly added languages without reconnecting', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
+    commandMessages: () => messages,
+  });
+  const api = running.api;
   let messages: TelegramCommandMessages = { default: DEFAULT_BLOCK };
-  const running = runningTelegramService(t, api, { commandMessages: () => messages });
-  const first = await running.start();
+    const first = await running.start();
   await first.service.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
@@ -486,10 +433,14 @@ test('startup reasserts menus for an existing connected bot with changed text an
 });
 
 test('removing a language deletes the persisted dedicated menu, prunes the ledger, falls back to default, does not repeat after restart, and adding it back registers it again', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
+    commandMessages: () => messages,
+  });
+  const api = running.api;
   let messages: TelegramCommandMessages = MULTILINGUAL;
-  const running = runningTelegramService(t, api, { commandMessages: () => messages });
-  type Repository = Awaited<ReturnType<typeof running.start>>['service']['repository'];
+    type Repository = Awaited<ReturnType<typeof running.start>>['service']['repository'];
   const ledgerKeys = async (repo: Repository) =>
     (
       await repo.listRegistrationLedgerEntries({
@@ -581,8 +532,12 @@ test('removing a language deletes the persisted dedicated menu, prunes the ledge
 });
 
 test('reconnect and token replacement reassert every configured language with the current credential, and later polls resend nothing', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api, { commandMessages: MULTILINGUAL });
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
+    commandMessages: MULTILINGUAL,
+  });
+  const api = running.api;
   const started = await running.start();
   const account = await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -629,13 +584,16 @@ test('reconnect and token replacement reassert every configured language with th
 });
 
 test('every connected bot account registers its own menus and a failed language retries only for that bot and language', async (t) => {
-  const api = await startFakeTelegramBotApi(t, {
+  const running = await startTelegramAcceptance(t, {
     botsByToken: {
       [TOKEN]: OWN_TOKEN_BOT,
       [ROTATED_TOKEN]: OTHER_BOT,
     },
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
+    commandMessages: MULTILINGUAL,
   });
-  const running = runningTelegramService(t, api, { commandMessages: MULTILINGUAL });
+  const api = running.api;
   const started = await running.start();
   const first = await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -687,7 +645,12 @@ test('every connected bot account registers its own menus and a failed language 
 });
 
 test('a permanent menu failure is logged with redaction, skipped by later polls, does not disable the account or affect comments and delivery, and is retried after restart', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
+    commandMessages: DEFAULT_AND_ZH,
+  });
+  const api = running.api;
   api.failNext('setMyCommands', {
     kind: 'http',
     status: 400,
@@ -699,7 +662,6 @@ test('a permanent menu failure is logged with redaction, skipped by later polls,
     languageCode: 'zh',
     times: 1,
   });
-  const running = runningTelegramService(t, api, { commandMessages: DEFAULT_AND_ZH });
   const started = await running.start();
   const account = await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -798,14 +760,16 @@ test('transient, rate-limited, network and malformed menu failures retry only th
   ];
   for (const testCase of failures) {
     await t.test(testCase.name, async (st) => {
-      const api = await startFakeTelegramBotApi(st);
+      const running = await startTelegramAcceptance(st, {
+        mode: 'service',
+        prefix: 'luigi-telegram-menus-',
+        commandMessages: DEFAULT_AND_ZH,
+      });
+      const api = running.api;
       api.failNext('setMyCommands', {
         ...testCase.failure,
         languageCode: 'zh',
         times: 2,
-      });
-      const running = runningTelegramService(st, api, {
-        commandMessages: DEFAULT_AND_ZH,
       });
       const started = await running.start();
       const account = await started.service.pipeline.connectAccount({
@@ -871,7 +835,12 @@ test('transient, rate-limited, network and malformed menu failures retry only th
 });
 
 test('a 403 menu failure is permanent for the menu only: the account stays enabled, later polls skip it, and reconnect retries with the new token', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
+    commandMessages: DEFAULT_AND_ZH,
+  });
+  const api = running.api;
   api.failNext('setMyCommands', {
     kind: 'http',
     status: 403,
@@ -883,7 +852,6 @@ test('a 403 menu failure is permanent for the menu only: the account stays enabl
     languageCode: 'zh',
     times: 1,
   });
-  const running = runningTelegramService(t, api, { commandMessages: DEFAULT_AND_ZH });
   const started = await running.start();
   const account = await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -924,10 +892,12 @@ test('a 403 menu failure is permanent for the menu only: the account stays enabl
 });
 
 test('each configured primary language and every fallback case selects one complete block for all four confirmation outcomes and both status replies', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api, {
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
     commandMessages: NON_ENGLISH_FALLBACK,
   });
+  const api = running.api;
   const started = await running.start();
   const account = await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -1009,10 +979,12 @@ test('each configured primary language and every fallback case selects one compl
 });
 
 test('language is read afresh for each command and never stored on the author', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api, {
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
     commandMessages: NON_ENGLISH_FALLBACK,
   });
+  const api = running.api;
   const started = await running.start();
   const account = await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -1049,8 +1021,12 @@ test('language is read afresh for each command and never stored on the author', 
 });
 
 test('command tokens /webmention_off and /webmention_on stay fixed English syntax in configured languages and translated verbs stay silent', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api, { commandMessages: MULTILINGUAL });
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
+    commandMessages: MULTILINGUAL,
+  });
+  const api = running.api;
   const started = await running.start();
   const account = await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -1109,10 +1085,12 @@ test('command tokens /webmention_off and /webmention_on stay fixed English synta
 });
 
 test('/help selects the same localized block as menu descriptions and confirmations, with primary subtags, default fallback and fresh selection per request', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api, {
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menus-',
     commandMessages: NON_ENGLISH_FALLBACK,
   });
+  const api = running.api;
   const started = await running.start();
   const account = await started.service.pipeline.connectAccount({
     extensionId: 'telegram',

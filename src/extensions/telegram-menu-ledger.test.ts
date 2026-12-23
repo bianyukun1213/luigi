@@ -1,21 +1,19 @@
-﻿import { test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 
-import { telegramExtension } from './telegram.ts';
 import type {
   TelegramChat,
   TelegramMessage,
-  TelegramMessageEntity,
   TelegramUser,
 } from './telegram.ts';
 import type { TelegramCommandMessages } from './command-messages.ts';
-import { REQUIRED_COMMAND_MESSAGES } from './command-message-fixtures.ts';
-import { startFakeTelegramBotApi } from './fake-telegram-bot-api.ts';
-import type { FakeTelegramBotApi } from './fake-telegram-bot-api.ts';
-import { fakeExtension } from '../fixtures/fake-extension.ts';
-import { runningService } from '../fixtures/running-service.ts';
+import {
+  automaticForwardFrom,
+  channelPostWithLink as channelPost,
+  startTelegramAcceptance,
+  telegramPrivateMessage,
+} from './telegram-acceptance.ts';
 import type { SqliteRepository } from '../repository/sqlite.ts';
 
 /**
@@ -42,7 +40,6 @@ const CHANNEL: TelegramChat = {
 };
 const GROUP: TelegramChat = { id: -1002222, type: 'supergroup', title: 'Discussion A' };
 const OWN_URL = 'https://own.example/posts/1';
-const NOW = '2026-01-01T00:00:00.000Z';
 const BOT_IDENTITY = 'telegram:private:900';
 
 const DEFAULT_BLOCK: TelegramCommandMessages['default'] = {
@@ -107,37 +104,6 @@ const DEFAULT_AND_ZH: TelegramCommandMessages = {
   zh: ZH_BLOCK,
 };
 
-function runningTelegramService(
-  t: TestContext,
-  botApi: FakeTelegramBotApi,
-  options: {
-    readonly commandMessages?:
-      | TelegramCommandMessages
-      | (() => TelegramCommandMessages);
-  } = {},
-) {
-  return runningService(t, {
-    prefix: 'luigi-telegram-menu-ledger-',
-    dormant: true,
-    service: {
-      deliveryIntervalMs: 60_000,
-      fetch: globalThis.fetch,
-    },
-    extensions: ({ items }) => ({
-      fake: fakeExtension({ id: 'fake', items }),
-      telegram: telegramExtension({
-        apiBaseUrl: botApi.origin,
-        longPollTimeoutSeconds: 0,
-        now: () => new Date(NOW),
-        commandMessages:
-          (typeof options.commandMessages === 'function'
-            ? options.commandMessages()
-            : options.commandMessages) ?? REQUIRED_COMMAND_MESSAGES,
-      }),
-    }),
-  });
-}
-
 function commandsFor(block: TelegramCommandMessages['default']) {
   return [
     { command: 'webmention_off', description: block.menuDescriptions.webmentionOff },
@@ -159,22 +125,6 @@ async function allLedgerEntries(repository: SqliteRepository) {
   return await repository.listRegistrationLedgerEntries();
 }
 
-function channelPost(channel: TelegramChat, messageId: number, url: string): TelegramMessage {
-  const text = `A new article: ${url}`;
-  const offset = text.indexOf(url);
-  const entities: TelegramMessageEntity[] = [
-    { type: 'url', offset, length: url.length },
-  ];
-  return {
-    message_id: messageId,
-    date: 1_000,
-    chat: channel,
-    sender_chat: channel,
-    text,
-    entities,
-  };
-}
-
 function directComment(
   post: TelegramMessage,
   messageId: number,
@@ -187,21 +137,7 @@ function directComment(
     chat: GROUP,
     from,
     text,
-    reply_to_message: {
-      message_id: 500,
-      date: post.date,
-      chat: GROUP,
-      sender_chat: CHANNEL,
-      is_automatic_forward: true,
-      forward_origin: {
-        type: 'channel',
-        date: post.date,
-        chat: CHANNEL,
-        message_id: post.message_id,
-      },
-      text: post.text,
-      entities: post.entities,
-    },
+    reply_to_message: automaticForwardFrom(CHANNEL, post, 500, GROUP),
     message_thread_id: 500,
   };
 }
@@ -211,13 +147,7 @@ function privateMessage(
   text: string,
   messageId = 9_001,
 ): TelegramMessage {
-  return {
-    message_id: messageId,
-    date: 1_003,
-    chat: { id: from.id, type: 'private' },
-    from,
-    text,
-  };
+  return telegramPrivateMessage(from, text, { message_id: messageId });
 }
 
 /** Run one statement against the service's SQLite file from another connection. */
@@ -268,14 +198,18 @@ async function postponeAutomaticPoll(
 }
 
 test('successful dedicated menu registrations are recorded per stable bot identity, default is never recorded, and a failed language is recorded only after retry succeeds', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menu-ledger-',
+    commandMessages: MULTILINGUAL,
+  });
+  const api = running.api;
   api.failNext('setMyCommands', {
     kind: 'http',
     status: 500,
     languageCode: 'zh',
     times: 1,
   });
-  const running = runningTelegramService(t, api, { commandMessages: MULTILINGUAL });
   const started = await running.start();
   const account = await started.service.pipeline.connectAccount({
     extensionId: 'telegram',
@@ -335,10 +269,14 @@ test('successful dedicated menu registrations are recorded per stable bot identi
 });
 
 test('the ledger persists through SQLite close/reopen and restart reasserts changed descriptions without duplicating or rewriting records', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menu-ledger-',
+    commandMessages: () => messages,
+  });
+  const api = running.api;
   let messages: TelegramCommandMessages = MULTILINGUAL;
-  const running = runningTelegramService(t, api, { commandMessages: () => messages });
-  const first = await running.start();
+    const first = await running.start();
   const account = await first.service.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
@@ -424,10 +362,14 @@ test('transient and rate-limited delete failures retry only the failed language 
   ];
   for (const testCase of failures) {
     await t.test(testCase.name, async (st) => {
-      const api = await startFakeTelegramBotApi(st);
+      const running = await startTelegramAcceptance(st, {
+        mode: 'service',
+        prefix: 'luigi-telegram-menu-ledger-',
+        commandMessages: () => messages,
+      });
+      const api = running.api;
       let messages: TelegramCommandMessages = MULTILINGUAL;
-      const running = runningTelegramService(st, api, { commandMessages: () => messages });
-      const first = await running.start();
+            const first = await running.start();
       const account = await first.service.pipeline.connectAccount({
         extensionId: 'telegram',
         credential: TOKEN,
@@ -565,19 +507,22 @@ test('transient and rate-limited delete failures retry only the failed language 
 test('a permanent delete failure stays recorded and logged once, is skipped by later polls, and is retried after restart or reconnect with the current credential', async (t) => {
   for (const recovery of ['restart', 'reconnect'] as const) {
     await t.test(recovery, async (st) => {
-      const api = await startFakeTelegramBotApi(st, {
+      const running = await startTelegramAcceptance(st, {
         botsByToken: {
           [TOKEN]: OWN_TOKEN_BOT,
           [ROTATED_TOKEN]: OWN_TOKEN_BOT,
         },
+        mode: 'service',
+        prefix: 'luigi-telegram-menu-ledger-',
+        commandMessages: () => messages,
       });
+      const api = running.api;
       let messages: TelegramCommandMessages = {
         default: DEFAULT_BLOCK,
         zh: ZH_BLOCK,
         en: EN_BLOCK,
       };
-      const running = runningTelegramService(st, api, { commandMessages: () => messages });
-      const first = await running.start();
+            const first = await running.start();
       const account = await first.service.pipeline.connectAccount({
         extensionId: 'telegram',
         credential: TOKEN,
@@ -711,15 +656,18 @@ test('a permanent delete failure stays recorded and logged once, is skipped by l
 });
 
 test('a disconnected bot keeps its ledger rows, issues no cleanup while disconnected, and deletes pending removals on reconnect with the current credential', async (t) => {
-  const api = await startFakeTelegramBotApi(t, {
+  const running = await startTelegramAcceptance(t, {
     botsByToken: {
       [TOKEN]: OWN_TOKEN_BOT,
       [ROTATED_TOKEN]: OWN_TOKEN_BOT,
     },
+    mode: 'service',
+    prefix: 'luigi-telegram-menu-ledger-',
+    commandMessages: () => messages,
   });
+  const api = running.api;
   let messages: TelegramCommandMessages = MULTILINGUAL;
-  const running = runningTelegramService(t, api, { commandMessages: () => messages });
-  const first = await running.start();
+    const first = await running.start();
   const account = await first.service.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
@@ -808,7 +756,12 @@ test('a disconnected bot keeps its ledger rows, issues no cleanup while disconne
 });
 
 test('cleanup deletes only recorded dedicated languages in the private-chat scope and leaves default, unmanaged languages, group scopes and other scopes alone', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menu-ledger-',
+    commandMessages: () => messages,
+  });
+  const api = running.api;
   const operatorRu = [{ command: 'ru_operator', description: 'Operator Russian private menu' }];
   const operatorGroup = [{ command: 'group_operator', description: 'Operator group menu' }];
   const operatorGroupZh = [
@@ -821,8 +774,7 @@ test('cleanup deletes only recorded dedicated languages in the private-chat scop
   api.menuState.set(TOKEN, { type: 'chat', chat_id: GROUP.id }, 'zh', operatorChatZh);
 
   let messages: TelegramCommandMessages = MULTILINGUAL;
-  const running = runningTelegramService(t, api, { commandMessages: () => messages });
-  const first = await running.start();
+    const first = await running.start();
   const account = await first.service.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
@@ -885,8 +837,12 @@ test('cleanup deletes only recorded dedicated languages in the private-chat scop
 });
 
 test('a ledger write failure after setMyCommands succeeds leaves the registration pending and a later poll repeats the set and records it', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api, { commandMessages: DEFAULT_AND_ZH });
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menu-ledger-',
+    commandMessages: DEFAULT_AND_ZH,
+  });
+  const api = running.api;
   const started = await running.start();
   const file = started.service.repository.databaseFile;
   injectLedgerWriteFailure(file, 'INSERT');
@@ -955,10 +911,14 @@ test('a ledger write failure after setMyCommands succeeds leaves the registratio
 });
 
 test('a ledger prune failure after deleteMyCommands succeeds keeps the removal pending, repeats the idempotent delete on later polls, and converges to no row', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menu-ledger-',
+    commandMessages: () => messages,
+  });
+  const api = running.api;
   let messages: TelegramCommandMessages = MULTILINGUAL;
-  const running = runningTelegramService(t, api, { commandMessages: () => messages });
-  const first = await running.start();
+    const first = await running.start();
   const account = await first.service.pipeline.connectAccount({
     extensionId: 'telegram',
     credential: TOKEN,
@@ -972,7 +932,7 @@ test('a ledger prune failure after deleteMyCommands succeeds keeps the removal p
   injectLedgerWriteFailure(file, 'DELETE');
   try {
     const callsBeforeRestart = api.calls.length;
-    const started = await running.start();
+  const started = await running.start();
     const deleteAttempts = () =>
       api.calls
         .slice(callsBeforeRestart)
@@ -1053,8 +1013,12 @@ test('a ledger prune failure after deleteMyCommands succeeds keeps the removal p
 });
 
 test('a lost ledger write after a committed set is repaired by replaying the idempotent set on restart', async (t) => {
-  const api = await startFakeTelegramBotApi(t);
-  const running = runningTelegramService(t, api, { commandMessages: DEFAULT_AND_ZH });
+  const running = await startTelegramAcceptance(t, {
+    mode: 'service',
+    prefix: 'luigi-telegram-menu-ledger-',
+    commandMessages: DEFAULT_AND_ZH,
+  });
+  const api = running.api;
   const first = await running.start();
   const account = await first.service.pipeline.connectAccount({
     extensionId: 'telegram',
