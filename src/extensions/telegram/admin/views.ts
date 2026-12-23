@@ -4,7 +4,7 @@ import type {
   HistoryImportPreviewResource,
   HistoryImportPreviewSummary,
   HistoryImportResource,
-} from '../schemas/history-imports.ts';
+} from './schemas.ts';
 
 /**
  * The history-import JSON resources inferred from the registered

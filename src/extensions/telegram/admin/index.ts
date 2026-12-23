@@ -11,6 +11,7 @@ import {
   HISTORY_IMPORT_EXTENSION_ID,
   HISTORY_IMPORT_LABEL,
 } from './names.ts';
+import { registerTelegramHistoryImportRoutes } from './routes.ts';
 
 /** The fixed page id of Telegram's standalone History import admin page. */
 export const TELEGRAM_HISTORY_IMPORT_PAGE_ID = 'history-import';
@@ -42,5 +43,8 @@ export function telegramAdmin(
   return {
     directory: fileURLToPath(new URL('./', import.meta.url)),
     pages: [page],
+    routes(host) {
+      registerTelegramHistoryImportRoutes(host);
+    },
   };
 }

@@ -324,15 +324,6 @@ function apiStub(
     triggerTask(): never {
       throw new AdminHttpError(404, 'no such scheduled task');
     },
-    async createHistoryImport() {
-      throw new Error('unexpected history import in the route-surface stub');
-    },
-    getHistoryImport(): never {
-      throw new Error('unexpected history import read in the route-surface stub');
-    },
-    async commitHistoryImport() {
-      throw new Error('unexpected history import commit in the route-surface stub');
-    },
   };
   return { admin, scopes, detailIds, resendIds, tombstoneIds };
 }

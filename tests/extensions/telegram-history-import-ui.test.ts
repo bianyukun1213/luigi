@@ -31,7 +31,7 @@ import {
   HISTORY_IMPORT_COMMAND,
   HISTORY_IMPORT_EXTENSION_ID,
   HISTORY_IMPORT_LABEL,
-} from '../../src/extensions/history-import-names.ts';
+} from '../../src/extensions/telegram/admin/names.ts';
 import { TELEGRAM_EXTENSION_ID, telegramExtension } from '../../src/extensions/telegram.ts';
 
 /**

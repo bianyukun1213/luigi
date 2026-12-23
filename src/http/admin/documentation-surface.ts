@@ -1,19 +1,37 @@
+import type { Pipeline } from '../../core/pipeline.ts';
+import { createBuiltInExtensionRegistry } from '../../extensions/index.ts';
+import type { Repository } from '../../repository/interface.ts';
 import { AdminAuthenticator } from './auth.ts';
+import { buildExtensionAdminRoutes } from './extension-routes.ts';
+import { buildAdminNavigation } from './navigation.ts';
 import type { AdminRouteSurface } from './surface.ts';
 
 /**
  * The `AdminRouteSurface` used while generating the static OpenAPI document.
  *
- * Documentation generation needs every route registered, and must never call
- * a handler. This surface belongs to that production workflow; the route
- * contract tests own their separate double.
+ * Documentation generation needs every built-in extension's admin pages and
+ * routes registered, independent of any deployment's enabled set, and must
+ * never call a handler. This surface belongs to that production workflow; the
+ * route contract tests own their separate double.
  */
 export function documentationAdminSurface(adminRoot = '/admin'): AdminRouteSurface {
   const unavailable = (operation: string): never => {
     throw new Error(`openapi generation must not call AdminRouteSurface.${operation}`);
   };
+  const registry = createBuiltInExtensionRegistry();
+  const navigation = buildAdminNavigation(registry);
+  const extensionRoutes = buildExtensionAdminRoutes(registry, {
+    adminRoot,
+    pipeline: unavailableService<Pipeline>('pipeline'),
+    repository: unavailableService<Repository>('repository'),
+    registry,
+    ownSites: [],
+    now: () => new Date(0),
+  });
   return {
     adminRoot,
+    navigation,
+    extensionRoutes,
     ownSites: [],
     auth: new AdminAuthenticator('openapi-generation', adminRoot),
     async listAccountViews() {
@@ -88,14 +106,16 @@ export function documentationAdminSurface(adminRoot = '/admin'): AdminRouteSurfa
     triggerTask() {
       return unavailable('triggerTask');
     },
-    async createHistoryImport() {
-      return unavailable('createHistoryImport');
-    },
-    getHistoryImport() {
-      return unavailable('getHistoryImport');
-    },
-    async commitHistoryImport() {
-      return unavailable('commitHistoryImport');
-    },
   };
+}
+
+function unavailableService<T extends object>(service: string): T {
+  return new Proxy({} as T, {
+    get(_target, property) {
+      if (property === 'then') return undefined;
+      return (): never => {
+        throw new Error(`openapi generation must not call ${service}.${String(property)}`);
+      };
+    },
+  });
 }

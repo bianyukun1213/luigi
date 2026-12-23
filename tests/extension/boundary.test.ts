@@ -57,6 +57,37 @@ test('no application name appears in the source tree outside the extensions area
   );
 });
 
+test('core production source carries no history-import names, helpers, schemas or extension imports', () => {
+  const found: string[] = [];
+  const historyImportName = /history[-_ ]?import/i;
+  const extensionArea = join(SRC, EXTENSIONS_AREA);
+  for (const file of sourceFiles(SRC)) {
+    const path = relativeToSrc(file);
+    if (path === EXTENSIONS_AREA || path.startsWith(`${EXTENSIONS_AREA}/`)) continue;
+    const text = readFileSync(file, 'utf8');
+    text.split(/\r?\n/).forEach((line, index) => {
+      if (historyImportName.test(line)) found.push(`${path}:${index + 1}: ${line.trim()}`);
+    });
+    for (const match of text.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
+      const specifier = match[1] ?? '';
+      if (!specifier.startsWith('.')) continue;
+      const target = resolve(dirname(file), specifier);
+      if (
+        target === join(extensionArea, 'telegram') ||
+        target.startsWith(`${join(extensionArea, 'telegram')}${sep}`) ||
+        target.startsWith(join(extensionArea, 'telegram-'))
+      ) {
+        found.push(`${path}: imports the Telegram extension: ${specifier}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    found,
+    [],
+    'history-import routes, schemas, account selection and runtime helpers belong to the extension admin contribution',
+  );
+});
+
 test('shipped extensions reach the core only through the declared extension interface', () => {
   const offenders: string[] = [];
   for (const file of sourceFiles(join(SRC, EXTENSIONS_AREA))) {
@@ -66,10 +97,14 @@ test('shipped extensions reach the core only through the declared extension inte
       const specifier = match[1] ?? '';
       if (!specifier.startsWith('..')) continue;
       const target = resolve(dirname(file), specifier);
+      const insideExtensionsArea =
+        target === join(SRC, EXTENSIONS_AREA) ||
+        target.startsWith(`${join(SRC, EXTENSIONS_AREA)}${sep}`);
       const allowed =
         target === join(SRC, 'extension', 'interface.ts') ||
         target === join(SRC, 'extension', 'admin.ts') ||
         target === join(SRC, 'extension', 'cli.ts') ||
+        insideExtensionsArea ||
         (path === 'extensions/index.ts' && target === join(SRC, 'extension', 'registry.ts'));
       if (!allowed) offenders.push(`${path}: ${specifier}`);
     }

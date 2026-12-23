@@ -12,6 +12,29 @@
  * from there like every other part of the extension seam.
  */
 
+import type { FastifySchema } from 'fastify';
+import type { TSchema } from '@sinclair/typebox';
+
+import type { Pipeline } from '../core/pipeline.ts';
+import type { Repository } from '../repository/interface.ts';
+import type { ExtensionRegistry } from './registry.ts';
+
+/**
+ * An intentional administration failure an extension route throws to answer
+ * with a public 4xx status and message. The central HTTP error policy renders
+ * it in Fastify's standard error envelope and never logs it as an unexpected
+ * server failure.
+ */
+export class AdminHttpError extends Error {
+  readonly statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'AdminHttpError';
+    this.statusCode = statusCode;
+  }
+}
+
 /** The core admin tabs an extension page may follow through its `after` anchor. */
 export type ExtensionAdminCoreTab =
   | 'accounts'
@@ -33,7 +56,7 @@ export interface ExtensionAdminPageDocument {
   readonly body: string;
   /**
    * The browser ES module entry, relative to the extension admin directory's
-   * `client/` directory (for example `history-import.js`). The core serves it at
+   * `client/` directory (for example `widgets.js`). The core serves it at
    * `<adminRoot>/<extensionId>/client/<client>` and names it in the layout's
    * module script tag; only entries declared by registered pages are reachable.
    */
@@ -61,6 +84,121 @@ export interface ExtensionAdminPage {
   render(): ExtensionAdminPageDocument;
 }
 
+/** The HTTP methods an extension JSON admin route may declare. */
+export type ExtensionAdminRouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+/** One extension admin route's request and response contract. */
+export interface ExtensionAdminRouteSchema {
+  /** One-line summary rendered in the generated reference. */
+  readonly summary?: string;
+  /** Behavior the request and response schemas cannot express. */
+  readonly description?: string;
+  /** Stable operation id within the generated OpenAPI document. */
+  readonly operationId?: string;
+  /** Extra operation tags. Core adds an `extension:<extensionId>` ownership tag. */
+  readonly tags?: readonly string[];
+  /** Closed query string schema. */
+  readonly querystring?: TSchema;
+  /** Closed path parameter schema when the route path declares parameters. */
+  readonly params?: TSchema;
+  /** Closed JSON request body schema; omit for a raw-body or bodyless route. */
+  readonly body?: TSchema;
+  /**
+   * Response schemas keyed by status code or `default`. Every contractual
+   * status needs a meaningful schema; the shared error envelope covers the
+   * documented 400, 401 and default failures.
+   */
+  readonly response: Readonly<Record<string, unknown>>;
+}
+
+/** The request values one extension admin route handler reads. */
+export interface ExtensionAdminRequest {
+  readonly params: Readonly<Record<string, string>>;
+  readonly query: Readonly<Record<string, unknown>>;
+  /** Parsed request body: the JSON body, or a Buffer for a raw-body media type. */
+  body: unknown;
+  readonly headers: Readonly<Record<string, string | string[] | undefined>>;
+}
+
+/** The response operations one extension admin route handler may perform. */
+export interface ExtensionAdminReply {
+  /** Select the response status code. */
+  code(statusCode: number): void;
+  /** Set one response header. */
+  header(name: string, value: string): void;
+}
+
+/** A raw request body media type parsed as a Buffer before route handling. */
+export interface ExtensionAdminRawBody {
+  /** The exact media type, such as `application/zip`. */
+  readonly mediaType: string;
+  /** The maximum compressed request body size in bytes for this media type. */
+  readonly bodyLimit: number;
+}
+
+/**
+ * Swagger route metadata for an operation whose raw body media type must be
+ * declared to OpenAPI without attaching JSON schema validation to the bytes.
+ * The running app never registers Swagger; this only shapes static docs.
+ */
+export type ExtensionAdminSwaggerTransform = (input: {
+  readonly schema: FastifySchema;
+  readonly url: string;
+}) => { readonly schema: FastifySchema; readonly url: string };
+
+/** One JSON route an enabled extension contributes under its own API namespace. */
+export interface ExtensionAdminRoute {
+  readonly method: ExtensionAdminRouteMethod;
+  /**
+   * Path relative to the core-fixed `/api/<extensionId>` namespace, such as
+   * `/imports`. Core injects the admin API prefix and the extension's id; a
+   * path that does not begin with `/`, attempts to name the top-level `/api`
+   * namespace, escapes with `.` or `..` segments, or carries a query or hash
+   * fails startup.
+   */
+  readonly path: string;
+  readonly schema: ExtensionAdminRouteSchema;
+  /** Maximum request body bytes for this route. */
+  readonly bodyLimit?: number;
+  /** Register a raw body parser for the route's media type. */
+  readonly rawBody?: ExtensionAdminRawBody;
+  /** Swagger metadata for a raw request body media type. */
+  readonly swaggerTransform?: ExtensionAdminSwaggerTransform;
+  /**
+   * Optional pre-validation request preparation, for example accepting an
+   * absent body as the schema's empty object. It runs after body parsing and
+   * before schema validation.
+   */
+  prepare?(request: ExtensionAdminRequest): void | Promise<void>;
+  /** Run the route and return its response body. */
+  handler(
+    request: ExtensionAdminRequest,
+    reply: ExtensionAdminReply,
+  ): unknown | Promise<unknown>;
+}
+
+/** The services and registration surface core hands to an extension's admin contribution. */
+export interface ExtensionAdminRouteHost {
+  /** The registry key; core uses it as the route namespace segment. */
+  readonly extensionId: string;
+  /** The configured administration root, including any public base path. */
+  readonly adminRoot: string;
+  /** The running pipeline admin handlers may use, such as shared import operations. */
+  readonly pipeline: Pipeline;
+  /** The repository admin handlers may read. */
+  readonly repository: Repository;
+  /** The registry of enabled extensions. */
+  readonly registry: ExtensionRegistry;
+  /** The canonical own-site domains from configuration. */
+  readonly ownSites: readonly string[];
+  /** The clock the admin surface uses for process-local preview lifetimes. */
+  now(): Date;
+  /** Register one route under `/api/<extensionId>/...`; duplicates fail startup. */
+  registerRoute(route: ExtensionAdminRoute): void;
+  /** Register one reusable TypeBox component schema referenced by route schemas. */
+  addSchema(schema: TSchema): void;
+}
+
 /** An extension's optional admin contribution, invoked for enabled extensions only. */
 export interface ExtensionAdmin {
   /**
@@ -70,4 +208,9 @@ export interface ExtensionAdmin {
   readonly directory: string;
   /** The pages this extension contributes, in declaration order. */
   readonly pages: readonly ExtensionAdminPage[];
+  /**
+   * Register the extension's admin JSON routes. Core invokes this once while
+   * building the admin surface, for enabled extensions only.
+   */
+  routes?(host: ExtensionAdminRouteHost): void;
 }

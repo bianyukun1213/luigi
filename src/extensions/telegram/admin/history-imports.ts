@@ -1,15 +1,21 @@
-import type { BlocklistService } from '../../core/blocklist.ts';
-import { resolveChannelScope } from '../../core/blocklist.ts';
-import { ownSiteDomainsFrom } from '../../core/own-sites.ts';
-import { computeTargets } from '../../core/targets.ts';
-import type { HistoryImportPlanContext } from '../../extensions/history-import-runtime.ts';
-import type { ExtensionRegistry } from '../../extension/registry.ts';
-import type { Repository, SiloAccountRecord } from '../../repository/interface.ts';
+import type { ExtensionAdminRouteHost } from '../../../extension/interface.ts';
+import {
+  computeTargets,
+  ownSiteDomainsFrom,
+  resolveChannelScope,
+} from '../../../extension/interface.ts';
+import type { TelegramHistoryPlanContext as HistoryImportPlanContext } from '../../telegram-history.ts';
 import type {
   HistoryImportCommitSummary,
   HistoryImportCommittedResource,
   HistoryImportPreviewResource,
-} from './schemas/history-imports.ts';
+} from './schemas.ts';
+
+type Pipeline = ExtensionAdminRouteHost['pipeline'];
+type Repository = ExtensionAdminRouteHost['repository'];
+type ExtensionRegistry = ExtensionAdminRouteHost['registry'];
+type BlocklistService = Pipeline['blocklist'];
+type SiloAccountRecord = NonNullable<Awaited<ReturnType<Repository['getSiloAccount']>>>;
 
 /** The preview resource shape inferred from the registered HistoryImportPreview schema. */
 export type AdminHistoryImportPreviewResource = HistoryImportPreviewResource;

@@ -228,9 +228,51 @@ export function adminOpenApiSwaggerOptions(adminRoot: string): Record<string, un
         if (Object.keys(operations).length > 0) keptPaths[apiPath] = operations;
       }
       document.paths = keptPaths;
+      describeExtensionOwnership(document);
       pruneUnusedSchemas(document);
       attachSchemaExamples(document);
       return document;
     },
   };
+}
+
+/**
+ * Mark every extension-owned operation with its owning extension and the
+ * condition under which it exists. Core injects the `extension:<id>` tag when
+ * it binds an extension admin route, so ownership follows the route itself
+ * rather than a deployment's enabled set.
+ */
+function describeExtensionOwnership(document: OpenApiDocument): void {
+  const tags = new Map<string, string>();
+  for (const item of Object.values(document.paths ?? {})) {
+    if (item === null || typeof item !== 'object') continue;
+    for (const [method, rawOperation] of Object.entries(item)) {
+      if (method === 'parameters' || rawOperation === null || typeof rawOperation !== 'object') {
+        continue;
+      }
+      const operation = rawOperation as OpenApiOperation;
+      const ownerTag = (operation.tags ?? []).find(
+        (tag): tag is string => typeof tag === 'string' && tag.startsWith('extension:'),
+      );
+      if (ownerTag === undefined) continue;
+      const extensionId = ownerTag.slice('extension:'.length);
+      operation['x-luigi-extension'] = extensionId;
+      operation['x-luigi-available-when'] = `extension ${extensionId} is enabled`;
+      tags.set(
+        ownerTag,
+        `Admin routes owned by the \`${extensionId}\` extension; available while the ` +
+          `\`${extensionId}\` extension is enabled.`,
+      );
+    }
+  }
+  if (tags.size === 0) return;
+  const existing = Array.isArray(document.tags) ? document.tags : [];
+  const existingNames = new Set(existing.map((tag) => tag.name));
+  document.tags = [
+    ...existing,
+    ...[...tags.entries()]
+      .filter(([name]) => !existingNames.has(name))
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([name, description]) => ({ name, description })),
+  ];
 }

@@ -1,15 +1,7 @@
 /**
- * An intentional Luigi administration failure with a public 4xx status and
- * message. The central HTTP error policy renders it in Fastify's standard
- * error envelope and never logs it as an unexpected server failure. The
- * account and authorization-flow routes preserve the explicit 502 mapping.
+ * The administration failure shared by core and extension admin routes.
+ *
+ * Its definition lives with the extension admin host contract so extensions
+ * can raise the same public 4xx envelope without importing HTTP internals.
  */
-export class AdminHttpError extends Error {
-  readonly statusCode: number;
-
-  constructor(statusCode: number, message: string) {
-    super(message);
-    this.name = 'AdminHttpError';
-    this.statusCode = statusCode;
-  }
-}
+export { AdminHttpError } from '../../extension/admin.ts';

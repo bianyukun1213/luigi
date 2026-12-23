@@ -57,7 +57,7 @@ export { walkHtmlElements } from '../core/html-walk.ts';
 
 /**
  * The shared admission cascade for one normalized item, reused by the core
- * pipeline and the history import preview.
+ * pipeline and bundle-import previews.
  */
 export { decideObservationAdmission } from './observation-decision.ts';
 export type {
@@ -69,12 +69,46 @@ export type {
  * The optional admin page contribution contract (ADR-0042). Re-exported here so
  * an extension reaches every part of the seam through this file.
  */
+export { AdminHttpError } from './admin.ts';
 export type {
   ExtensionAdmin,
   ExtensionAdminCoreTab,
   ExtensionAdminPage,
   ExtensionAdminPageDocument,
+  ExtensionAdminRawBody,
+  ExtensionAdminReply,
+  ExtensionAdminRequest,
+  ExtensionAdminRoute,
+  ExtensionAdminRouteHost,
+  ExtensionAdminRouteMethod,
+  ExtensionAdminRouteSchema,
+  ExtensionAdminSwaggerTransform,
 } from './admin.ts';
+
+/**
+ * Pure core rules an extension's admin route reuses so its data matches what
+ * the core pipeline will decide, such as bundle preview target counts and
+ * blocklist scope resolution.
+ */
+export { resolveChannelScope } from '../core/blocklist.ts';
+export { ownSiteDomainsFrom } from '../core/own-sites.ts';
+export { computeTargets } from '../core/targets.ts';
+
+/**
+ * Shared Admin JSON API schema building blocks an extension route uses to keep
+ * its request and response contracts under the same closed shapes and error
+ * envelope as core routes (ADR-0041).
+ */
+export {
+  EmptyBodySchema,
+  EmptyQuerySchema,
+  ErrorEnvelopeRef,
+  LocationHeaderSchema,
+  NonBlankStringSchema,
+} from '../http/admin/schemas/common.ts';
+
+/** Whether one saved silo account is currently usable for work. */
+export { isAccountConnected } from '../http/admin/accounts.ts';
 
 // ---------------------------------------------------------------------------
 // Identifiers

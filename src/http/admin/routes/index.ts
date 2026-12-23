@@ -5,6 +5,7 @@ import { registerAuthorsRoutes } from './authors.ts';
 import { registerBlocklistRoutes } from './blocklist.ts';
 import { registerClientModuleRoutes } from './client-modules.ts';
 import type { AdminRouteContext } from './context.ts';
+import { registerExtensionApiRoutes } from './extension-api.ts';
 import { registerExtensionPageRoutes } from './extension-pages.ts';
 import { registerExtensionsRoutes } from './extensions.ts';
 import { registerHealthRoutes } from './health.ts';
@@ -12,7 +13,6 @@ import { registerInteractionsRoutes } from './interactions.ts';
 import { registerMappingsRoutes } from './mappings.ts';
 import { registerOwnSitesRoutes } from './own-sites.ts';
 import { registerTasksRoutes } from './tasks.ts';
-import { registerHistoryImportRoutes } from './history-imports.ts';
 
 export { registerPublicAdminRoutes } from './oauth.ts';
 
@@ -38,5 +38,5 @@ export function registerProtectedAdminRoutes(
   registerMappingsRoutes(plugin, context);
   registerTasksRoutes(plugin, context);
   registerExtensionPageRoutes(plugin, context);
-  registerHistoryImportRoutes(plugin, context);
+  registerExtensionApiRoutes(plugin, context);
 }

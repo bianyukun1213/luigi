@@ -8,12 +8,12 @@ import type {
 } from '../extension/interface.ts';
 import {
   selectHistoryImportAccount as selectSharedHistoryImportAccount,
-} from './history-import-account-selection.ts';
+} from './telegram/admin/account-selection.ts';
 import {
   HISTORY_IMPORT_COLLECTION,
   HISTORY_IMPORT_COMMAND,
   HISTORY_IMPORT_LABEL,
-} from './history-import-names.ts';
+} from './telegram/admin/names.ts';
 
 /**
  * The Telegram extension's CLI contribution (ADR-0043).
