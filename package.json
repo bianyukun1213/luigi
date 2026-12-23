@@ -12,8 +12,10 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test \"src/**/*.test.ts\"",
+    "test": "node --test \"tests/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
+    "fixtures:build": "node tests/support/generators/build-fixtures.ts",
+    "fixtures:check": "node tests/support/generators/build-fixtures.ts --check",
     "openapi": "node scripts/generate-openapi.ts",
     "serve": "node src/cli.ts serve",
     "demo": "node src/demo/local-demo.ts"

@@ -26,7 +26,7 @@ Node 24 or later. Node runs the TypeScript directly, so there is no build step.
 ```sh
 npm install
 npm test                                # full suite
-node --test src/core/pipeline.test.ts   # one file
+node --test tests/core/pipeline.test.ts # one file
 npm run typecheck
 npm run demo                            # offline end-to-end demo; add -- --keep-open to browse
 ```
@@ -134,5 +134,6 @@ fields, types, and status codes. Operator usage is in the
 | `src/crawler/` `src/delivery/` `src/scheduling/` | Discovery crawler, delivery state machine, and poll cadence |
 | `src/http/` `src/service/` | HTTP listener, Admin JSON API and web UI; the single running process |
 | `src/config/` `src/cli.ts` | Configuration loader and the `luigi` command |
-| `src/fixtures/` `src/demo/` | Fake, reference, and hostile extensions; the offline demo |
+| `src/demo/` | The offline demo |
+| `tests/` | Test files mirroring `src/`, with shared support under `tests/support/` |
 | `contracts/` `docs/` `tools/` | Admin API and Telegram bundle contracts; operator and author docs; the Telegram history exporter |

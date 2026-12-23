@@ -41,7 +41,7 @@ detail appears anywhere.
 The root entry is `manifest.json`, UTF-8 JSON without a BOM. `manifest.schema.json`
 enforces the closed object shapes and primitive types. The rules below are
 normative and are checked against every valid fixture by
-`src/extensions/telegram-history-bundle/contract.test.ts`.
+`tests/extensions/telegram-history-bundle/contract.test.ts`.
 
 ### Format, identity and timestamps
 
@@ -337,12 +337,12 @@ defect; the named `violation` is the contract rule it is designed to pin down.
 `manifest.json` and `expected.json` files are maintained as readable JSON
 sources. The ZIPs are rendered deterministically from them and the synthetic
 avatar byte recipes in
-`src/extensions/telegram-history-bundle/render-corpus.ts`:
+`tests/support/generators/render-corpus.ts`:
 
 ```text
-node src/extensions/telegram-history-bundle/build-fixtures.ts
-node src/extensions/telegram-history-bundle/build-fixtures.ts --check
-node --test src/extensions/telegram-history-bundle/contract.test.ts
+node tests/support/generators/build-fixtures.ts
+node tests/support/generators/build-fixtures.ts --check
+node --test tests/extensions/telegram-history-bundle/contract.test.ts
 ```
 
 The contract test checks the index, byte-for-byte artifact determinism, archive

@@ -2,7 +2,7 @@
 
 A new application is a new `SiloExtension<Item>` implementation. The core owns classification policy, visibility, edit detection, target computation, source pages, and delivery; an extension supplies authentication, fetching, and pure normalization. The authoritative contract is [`src/extension/interface.ts`](../src/extension/interface.ts); implement it and register the object. This guide is the worked explanation; when it and the interface differ, the interface and its tests are authoritative. No core module needs to learn the application's name.
 
-The worked example is [`reference-extension.ts`](../src/fixtures/reference-extension.ts). It talks to a recorded reference API over the injected HTTP client. [`hostile-extension.ts`](../src/fixtures/hostile-extension.ts) is the counter-example: it tries the prior art's shortcuts and must be refused. [`invariant-fixtures.test.ts`](../src/fixtures/invariant-fixtures.test.ts) exercises the reference fixture's core path: pure rules, credential flow, cursor, poll cadence, single-item refresh, and URL canonicalization. Optional hooks it does not implement (`fetchAvatar`, `fetchAuthorProfile`, `expandLinkUrl`, typed stream events, registration lifecycle) are covered by the extension and core tests for those features.
+The worked example is [`reference-extension.ts`](../tests/support/doubles/reference-extension.ts). It talks to a recorded reference API over the injected HTTP client. [`hostile-extension.ts`](../tests/support/doubles/hostile-extension.ts) is the counter-example: it tries the prior art's shortcuts and must be refused. [`invariant-fixtures.test.ts`](../tests/support/doubles/invariant-fixtures.test.ts) exercises the reference fixture's core path: pure rules, credential flow, cursor, poll cadence, single-item refresh, and URL canonicalization. Optional hooks it does not implement (`fetchAvatar`, `fetchAuthorProfile`, `expandLinkUrl`, typed stream events, registration lifecycle) are covered by the extension and core tests for those features.
 
 ## 1. Model raw items and write pure rules
 
@@ -62,7 +62,7 @@ Read the destination from the URL itself, with no network request: follow no red
 
 The returned destination is trimmed of surrounding whitespace and otherwise kept exactly as returned; the core does not re-encode, canonicalize or rewrite it. The core still owns the own-site decision, direct-target deduplication and role priority, mapping lookup, source page rendering and delivery. The stored `LinkRef` keeps the published wrapper URL, normalization output and the content hash stay raw, and syndication mapping triggers still compare the published reply-to, quoted-post, permalink and silo-copy URLs with `canonicalizeSiloUrl`. Target computation applies the expansion whenever it runs from stored links, including recording an observation, rendering a stored source page, a source page refresh and the startup recalculation.
 
-Exercised by: “a link wrapper expands to its link destination before own-site matching”, “a resolver returning null leaves the published URL as the candidate”, “a resolver returning an empty or whitespace-only string yields no candidate instead of falling back”, “a wrapper whose destination is on a foreign site produces no target”, “wrappers and a plain link to the same destination dedupe under the existing role priority”, “mapping triggers compare the raw silo-published URL under the existing canonicalizer” and “a mapped target and a resolved direct target naming the same URL merge under role priority” in [`targets.test.ts`](../src/core/targets.test.ts); “recording an observation computes targets from the resolved link destination while storing the raw link and hash” and “a source page refresh resolves the edited stored wrapper link and adds the decoded target” in [`pipeline.test.ts`](../src/core/pipeline.test.ts). The Telegram Instant View implementation itself is exercised by [`telegram.test.ts`](../src/extensions/telegram.test.ts).
+Exercised by: “a link wrapper expands to its link destination before own-site matching”, “a resolver returning null leaves the published URL as the candidate”, “a resolver returning an empty or whitespace-only string yields no candidate instead of falling back”, “a wrapper whose destination is on a foreign site produces no target”, “wrappers and a plain link to the same destination dedupe under the existing role priority”, “mapping triggers compare the raw silo-published URL under the existing canonicalizer” and “a mapped target and a resolved direct target naming the same URL merge under role priority” in [`targets.test.ts`](../tests/core/targets.test.ts); “recording an observation computes targets from the resolved link destination while storing the raw link and hash” and “a source page refresh resolves the edited stored wrapper link and adds the decoded target” in [`pipeline.test.ts`](../tests/core/pipeline.test.ts). The Telegram Instant View implementation itself is exercised by [`telegram.test.ts`](../tests/extensions/telegram.test.ts).
 
 An extension that omits `expandLinkUrl` keeps its current target computation. See [ADR-0033](adr/0033-resolve-link-wrappers-when-computing-targets.md).
 
@@ -160,7 +160,7 @@ const registry = new ExtensionRegistry();
 registry.register(extension);
 ```
 
-The pipeline, scheduler, admin surface, and CLI discover everything through `SiloExtension`. Keep application names and application-specific conditionals under `src/extensions/`; the boundary test walks the rest of `src/` and fails on any application name. It also checks that no production module imports a fixture and that the fixtures import only the extension seam.
+The pipeline, scheduler, admin surface, and CLI discover everything through `SiloExtension`. Keep application names and application-specific conditionals under `src/extensions/`; the boundary test walks the rest of production `src/` and fails on any application name. It also checks that the shared reference and hostile fixtures reach production only through the extension seam. `tests/structure.test.ts` keeps test code under `tests/` and production code from importing it.
 
 Swapping in either fixture means registering it as the chosen extension. The reference fixture's tests drive the ordinary `Pipeline`, `PollScheduler`, `AdminSurface`, and `LuigiHttpServer`; the hostile fixture uses the same `ExtensionRegistry.register` and the same pipeline. Neither needs a core branch.
 
@@ -180,10 +180,10 @@ After registration, exercise the application through the core's public seams:
 Run the focused tests while iterating, then the whole suite and type checking:
 
 ```sh
-node --test src/fixtures/invariant-fixtures.test.ts
-node --test src/extension/boundary.test.ts
+node --test tests/support/doubles/invariant-fixtures.test.ts
+node --test tests/extension/boundary.test.ts
 npm run typecheck
 npm test
 ```
 
-Exercised by: every test in [`invariant-fixtures.test.ts`](../src/fixtures/invariant-fixtures.test.ts), including the reference fixture's pure rules, declared flow, poll delivery, cursor, single-item refetch, and cadence, plus the hostile fixture's URL, bypass, and invalid-type attempts.
+Exercised by: every test in [`invariant-fixtures.test.ts`](../tests/support/doubles/invariant-fixtures.test.ts), including the reference fixture's pure rules, declared flow, poll delivery, cursor, single-item refetch, and cadence, plus the hostile fixture's URL, bypass, and invalid-type attempts.

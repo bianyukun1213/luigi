@@ -3,11 +3,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildHttpApp } from '../app.ts';
+import { documentationAdminSurface } from './documentation-surface.ts';
 import { adminOpenApiSwaggerOptions } from './openapi-config.ts';
 import { renderAdminApiReference } from './openapi-markdown.ts';
 import type { OpenApiDocument } from './openapi-types.ts';
-import { createAdminSurfaceDouble } from './surface-double.ts';
-import type { AdminRouteSurface } from './surface.ts';
 
 /**
  * Static Admin JSON API documentation generation (ADR-0041).
@@ -23,19 +22,6 @@ export const OPENAPI_ARTIFACT_PATH = 'contracts/admin-json-api/generated/openapi
 export const REFERENCE_ARTIFACT_PATH = 'contracts/admin-json-api/generated/reference.md';
 
 const repositoryRoot = new URL('../../../', import.meta.url);
-
-/** A route-surface stub used only to register every admin route for generation. */
-export function documentationAdminSurface(adminRoot = '/admin'): AdminRouteSurface {
-  return createAdminSurfaceDouble(
-    {},
-    {
-      adminRoot,
-      secret: 'openapi-generation',
-      unavailableMessage: (operation) =>
-        `openapi generation must not call AdminRouteSurface.${operation}`,
-    },
-  );
-}
 
 /** Build the app through the shared builder and read its OpenAPI document. */
 export async function buildOpenApiDocument(): Promise<OpenApiDocument> {
