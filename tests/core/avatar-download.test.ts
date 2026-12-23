@@ -11,6 +11,7 @@ import type {
   DeferredAvatarResult,
   ExtensionContext,
 } from '../../src/extension/interface.ts';
+import { ExtensionRegistry } from '../../src/extension/registry.ts';
 import { item, link, walkthrough, type Walkthrough } from '../support/harness/harness.ts';
 import { pngBytes, pngOfLength } from '../support/fixtures/avatar-images.ts';
 import { fakeExtension } from '../support/doubles/fake-extension.ts';
@@ -533,6 +534,59 @@ test('an extension without the deferred avatar operation permanently discards it
   assert.equal(data['mode'], 'download');
   assert.match(String(data['reason']), /no deferred avatar operation/);
   assert.equal(deliveries(w), 1);
+});
+
+test('a pending download job for an unregistered extension is skipped and kept for a later pass', async () => {
+  const uploader = new FakeUploader();
+  const extension = fakeExtension({
+    id: 'fake',
+    items: [postItem({ avatar: descriptorAvatar('https://silo.example/avatars/deferred') })],
+    fetchAvatar: async () => ({ kind: 'bytes', bytes: pngBytes(97) }),
+  });
+  const w = await walkthrough({ extension, avatarStorage: uploader });
+  await w.pipeline.recordPoll(w.account.id);
+  const author = await authorOf(w);
+  const pending = await w.repo.getAvatarJob(author.id);
+  assert.ok(pending !== undefined);
+  assert.equal(pending.mode, 'download');
+  const absentRegistry = new ExtensionRegistry();
+  const options = {
+    repo: w.repo,
+    uploader,
+    credentialCipher: w.credentialCipher,
+    fetch: async () => new Response('', { status: 200 }),
+    clock: w.clock,
+    logger: w.logger,
+  };
+
+  const skipped = await runAvatarJobs({ ...options, registry: absentRegistry });
+  assert.deepEqual(skipped, { attempted: 0, succeeded: 0, failed: 0, discarded: 0, skipped: 1 });
+  assert.deepEqual(
+    await w.repo.getAvatarJob(author.id),
+    pending,
+    'the pending job and its due time stay stored',
+  );
+  assert.equal(uploader.uploads.length, 0);
+  assert.equal(
+    w.logger.entries.some((entry) => entry.message === 'avatar permanently discarded'),
+    false,
+    'the unregistered extension does not discard the job',
+  );
+
+  const again = await runAvatarJobs({ ...options, registry: absentRegistry });
+  assert.equal(again.skipped, 1, 'a later pass sees the job again');
+  assert.equal(again.discarded, 0);
+  assert.deepEqual(await w.repo.getAvatarJob(author.id), pending);
+
+  const forced = await runAvatarJobs({ ...options, registry: absentRegistry, force: true });
+  assert.equal(forced.skipped, 1, 'a forced pass also leaves the job for later');
+  assert.deepEqual(await w.repo.getAvatarJob(author.id), pending);
+
+  const resumed = await runAvatarJobs({ ...options, registry: w.registry });
+  assert.equal(resumed.succeeded, 1, 'registering the extension resumes the retained job');
+  assert.equal(resumed.discarded, 0);
+  assert.equal(await w.repo.getAvatarJob(author.id), undefined);
+  assert.equal(uploader.uploads.length, 1);
 });
 
 test('an empty descriptor is rejected at observation time with a warning and no job', async () => {
