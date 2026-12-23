@@ -11,6 +11,7 @@ import type {
 import type { ExtensionRegistry } from '../../extension/registry.ts';
 import type { Pipeline } from '../../core/pipeline.ts';
 import type { Repository } from '../../repository/interface.ts';
+import { isSafeAdminPathSegment } from './path-segments.ts';
 
 /**
  * Extension-owned admin JSON routes (ADR-0042).
@@ -120,7 +121,7 @@ export function buildExtensionAdminRoutes(
 }
 
 function assertNamespaceSegment(extensionId: string): void {
-  if (extensionId === '' || extensionId === '.' || extensionId === '..' || /[\\/?#%\s]/.test(extensionId)) {
+  if (!isSafeAdminPathSegment(extensionId)) {
     throw new Error(`invalid extension admin route namespace: ${JSON.stringify(extensionId)}`);
   }
 }
@@ -219,12 +220,7 @@ function assertRoutePath(extensionId: string, path: string): void {
     );
   }
   for (const segment of path.slice(1).split('/')) {
-    if (
-      segment === '' ||
-      segment === '.' ||
-      segment === '..' ||
-      /[\\?#%\s]/.test(segment)
-    ) {
+    if (!isSafeAdminPathSegment(segment)) {
       throw new Error(
         `${label}: registers outside its /api/${extensionId}/ namespace: ${JSON.stringify(path)}`,
       );

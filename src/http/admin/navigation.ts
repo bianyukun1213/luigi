@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 
 import type { ExtensionRegistry } from '../../extension/registry.ts';
 import { adminClientModulePath } from './client-modules.ts';
+import { isSafeAdminPathSegment } from './path-segments.ts';
 import { ADMIN_TABS } from './shell.ts';
 import type { AdminTab, AdminTabKey } from './shell.ts';
 
@@ -31,59 +32,15 @@ export interface AdminExtensionPageEntry {
   readonly clientPath: string;
   /** The resolved disk file of the declared browser module entry. */
   readonly clientFile: string;
-  /** The resolved extension admin `client/` directory. */
-  readonly clientRoot: string;
 }
 
 /** The tabs and extension admin pages fixed for one admin surface. */
 export interface AdminNavigation {
   readonly tabs: readonly AdminTab[];
   readonly pages: readonly AdminExtensionPageEntry[];
-  page(extensionId: string, pageId: string): AdminExtensionPageEntry | undefined;
-  /**
-   * Resolve one requested module path under `<extensionId>/client/...` to the
-   * declared file. Undeclared files, unregistered extensions and any escaping
-   * or malformed path answer undefined.
-   */
-  clientFile(extensionId: string, requested: string): string | undefined;
 }
 
 const CORE_TAB_KEYS = new Set<string>(ADMIN_TABS.map((tab) => tab.key));
-
-class BuiltAdminNavigation implements AdminNavigation {
-  readonly tabs: readonly AdminTab[];
-  readonly pages: readonly AdminExtensionPageEntry[];
-  readonly #pagesByPath = new Map<string, AdminExtensionPageEntry>();
-  readonly #clientsByExtension = new Map<string, Map<string, AdminExtensionPageEntry>>();
-
-  constructor(
-    tabs: readonly AdminTab[],
-    pages: readonly AdminExtensionPageEntry[],
-  ) {
-    this.tabs = tabs;
-    this.pages = pages;
-    for (const page of pages) {
-      this.#pagesByPath.set(page.path, page);
-      let clients = this.#clientsByExtension.get(page.extensionId);
-      if (clients === undefined) {
-        clients = new Map();
-        this.#clientsByExtension.set(page.extensionId, clients);
-      }
-      if (!clients.has(page.client)) clients.set(page.client, page);
-    }
-  }
-
-  page(extensionId: string, pageId: string): AdminExtensionPageEntry | undefined {
-    return this.#pagesByPath.get(`${extensionId}/${pageId}`);
-  }
-
-  clientFile(extensionId: string, requested: string): string | undefined {
-    const declared = this.#clientsByExtension.get(extensionId)?.get(requested);
-    if (declared === undefined) return undefined;
-    const resolved = adminClientModulePath(requested, declared.clientRoot);
-    return resolved === declared.clientFile ? resolved : undefined;
-  }
-}
 
 /** Build and validate the admin navigation from the startup extension registry. */
 export function buildAdminNavigation(registry: ExtensionRegistry): AdminNavigation {
@@ -141,7 +98,6 @@ export function buildAdminNavigation(registry: ExtensionRegistry): AdminNavigati
         client: document.client,
         clientPath: `${extensionId}/client/${document.client}`,
         clientFile,
-        clientRoot,
       };
       pages.push(entry);
       const tab: AdminTab = { key: path, label: page.label, path };
@@ -161,11 +117,11 @@ export function buildAdminNavigation(registry: ExtensionRegistry): AdminNavigati
     tabs.push(...(tabsByAnchor.get(core.key) ?? []));
   }
   tabs.push(...endTabs);
-  return new BuiltAdminNavigation(tabs, pages);
+  return { tabs, pages };
 }
 
 function assertPageSegment(value: string, what: string): void {
-  if (value === '' || value === '.' || value === '..' || /[\\/?#%\s]/.test(value)) {
+  if (!isSafeAdminPathSegment(value)) {
     throw new Error(`invalid extension admin ${what}: ${JSON.stringify(value)}`);
   }
 }
