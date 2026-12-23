@@ -1,23 +1,26 @@
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { FakeDocument, FakeElementNode } from '../../../../support/doubles/fake-dom.ts';
-import { SESSION_EXPIRED_MESSAGE } from '../../../../../src/http/client/shared.js';
-import {
-  emptyHistoryImportMessage,
-  historyImportHeading,
-  historyImportSuccessMessage,
-  mountHistoryImport,
-} from '../../../../../src/extensions/telegram/admin/client/history-import.js';
+import { AdminSurface } from '../../../../../src/http/admin.ts';
+import { buildHttpApp } from '../../../../../src/http/app.ts';
+import { telegramExtension } from '../../../../../src/extensions/telegram.ts';
+import { REQUIRED_COMMAND_MESSAGES } from '../../../../support/fixtures/command-message-fixtures.ts';
+import { walkthrough } from '../../../../support/harness/harness.ts';
+import { loadServedAdminPageClient } from '../../../../support/harness/served-browser-modules.ts';
+import type * as HistoryImportClient from '../../../../../src/extensions/telegram/admin/client/history-import.js';
 
 /**
  * Telegram's standalone History import admin page client. The native module
  * lives in the extension's own admin directory and reads the connected
  * accounts and the import resource through the same-origin admin JSON API. It
  * renders the preview summary through DOM text APIs and commits only after an
- * explicit confirmation.
+ * explicit confirmation. The client under test is the module served by the
+ * real admin page graph, including its resolved core browser toolkit.
  */
 
+const SESSION_EXPIRED_MESSAGE =
+  'Your admin session has expired. Run `luigi link` in a terminal and open the printed link again.';
 const EXTENSION_ID = 'fake-ext';
 const OTHER_EXTENSION_ID = 'other-ext';
 const LABEL = 'Bundle App';
@@ -30,6 +33,40 @@ const TIME_FORMAT = new Intl.DateTimeFormat(NAVIGATOR?.language, {
   timeStyle: 'medium',
 });
 const localTime = (iso: string): string => TIME_FORMAT.format(new Date(iso));
+
+let emptyHistoryImportMessage: typeof HistoryImportClient.emptyHistoryImportMessage;
+let historyImportHeading: typeof HistoryImportClient.historyImportHeading;
+let historyImportSuccessMessage: typeof HistoryImportClient.historyImportSuccessMessage;
+let mountHistoryImport: typeof HistoryImportClient.mountHistoryImport;
+let closeApp: (() => Promise<void>) | undefined;
+
+before(async () => {
+  const w = await walkthrough();
+  w.registry.register(telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES }));
+  const admin = new AdminSurface({
+    pipeline: w.pipeline,
+    repository: w.repo,
+    registry: w.registry,
+    token: 'management-secret',
+    localBaseUrl: () => 'http://127.0.0.1:9999',
+    ownSites: ['own.example'],
+  });
+  const app = buildHttpApp({ pipeline: w.pipeline, admin });
+  closeApp = () => app.close();
+  const client = await loadServedAdminPageClient<typeof HistoryImportClient>({
+    app,
+    headers: { authorization: 'Bearer management-secret' },
+    pageUrl: '/admin/telegram/history-import',
+  });
+  emptyHistoryImportMessage = client.emptyHistoryImportMessage;
+  historyImportHeading = client.historyImportHeading;
+  historyImportSuccessMessage = client.historyImportSuccessMessage;
+  mountHistoryImport = client.mountHistoryImport;
+});
+
+after(async () => {
+  await closeApp?.();
+});
 
 interface RecordedRequest {
   readonly url: string;

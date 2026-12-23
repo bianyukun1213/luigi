@@ -1,6 +1,10 @@
 import { renderTemplate } from '../../template-engine.ts';
 import type { AdminExtensionPageEntry } from '../navigation.ts';
-import { adminPageShell } from '../shell.ts';
+import {
+  adminBrowserToolkitImportMap,
+  adminPageShell,
+  serializeAdminImportMap,
+} from '../shell.ts';
 import type { AdminTab } from '../shell.ts';
 
 /**
@@ -23,5 +27,6 @@ export function renderExtensionPageShell(
       tabs,
     }),
     body: page.body,
+    importMapJson: serializeAdminImportMap(adminBrowserToolkitImportMap(adminRoot)),
   });
 }

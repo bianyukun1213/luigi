@@ -1,15 +1,18 @@
 /**
- * Shared browser helpers for the Admin JSON API clients (ADR-0035).
+ * The Admin browser toolkit: shared browser helpers for the Admin JSON API
+ * clients (ADR-0035, ADR-0042).
  *
- * The modules are served as native ES modules under the configured admin
- * root. Authentication is the existing HttpOnly, SameSite=Strict admin cookie:
- * these helpers never read, store or attach the management token. All
- * untrusted text is rendered through DOM text APIs; no helper uses innerHTML.
+ * Core admin pages import this module relatively. Extension admin pages import
+ * it through the `luigi-admin-toolkit` bare specifier that the shared layout
+ * publishes in its import map. Every export in this module belongs to that
+ * shared browser toolkit interface; generic admin-page browser helpers belong
+ * here so every admin page can reuse them.
  *
- * Extension client modules are served from their own declared page entries
- * and cannot reach this toolkit without widening the page contract, so an
- * extension client that needs them keeps a deliberate self-contained copy of
- * the generic helpers. Keep the copies in sync when changing a helper here.
+ * The module is served as a native ES module under the configured admin root
+ * behind the existing admin authentication. It uses the HTTP-only,
+ * SameSite=Strict admin cookie and never reads, stores or attaches the
+ * management token. All untrusted text is rendered through DOM text APIs; no
+ * helper uses innerHTML.
  */
 
 /** The failure of one admin JSON request, carrying the standard API fields. */

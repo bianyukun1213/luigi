@@ -214,11 +214,13 @@ test('raw template output is allowlisted to trusted Luigi-owned fragments', () =
   const allowedRawFragments = new Set(["include('source-page-style')"]);
   // A raw include renders another Eta template (which escapes its data) and
   // the layout body is HTML Eta produced for this page. Those includes are
-  // trusted Luigi-owned fragments; every other raw expression must be
-  // allowlisted.
+  // trusted Luigi-owned fragments. The import map JSON is serialized by
+  // `serializeAdminImportMap`, which escapes the raw-text script hazards;
+  // every other raw expression must be allowlisted.
   const trustedRaw = (expression: string): boolean =>
     allowedRawFragments.has(expression) ||
     expression === 'it.body' ||
+    expression === 'it.importMapJson' ||
     /^include\('(?:admin\/)?(?:partials\/)?[a-z0-9-]+'(?:,\s*\{[\s\S]*\})?\)$/.test(expression);
   const rawExpressions: { readonly file: string; readonly expression: string }[] = [];
   for (const file of templateFiles) {

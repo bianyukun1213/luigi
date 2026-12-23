@@ -34,6 +34,41 @@ export const ADMIN_TABS: readonly AdminTab[] = [
   { key: 'own-sites', label: 'Own sites', path: 'own-sites' },
 ];
 
+/** The bare specifier under which admin pages can import the core browser toolkit. */
+export const ADMIN_BROWSER_TOOLKIT_SPECIFIER = 'luigi-admin-toolkit';
+
+/** An import map published by the shared admin layout. */
+export interface AdminImportMap {
+  readonly imports: Readonly<Record<string, string>>;
+}
+
+/**
+ * The import map that makes the core admin browser toolkit available under its
+ * stable bare specifier. The toolkit itself stays served under the configured
+ * admin root behind the existing admin authentication.
+ */
+export function adminBrowserToolkitImportMap(adminRoot: string): AdminImportMap {
+  return {
+    imports: {
+      [ADMIN_BROWSER_TOOLKIT_SPECIFIER]: adminClientModuleHref('shared', adminRoot),
+    },
+  };
+}
+
+/**
+ * Serialize an import map for a raw-text script element. Escaping `<` keeps a
+ * value from closing the element; the remaining escapes preserve the same JSON
+ * value while avoiding raw-text script hazards.
+ */
+export function serializeAdminImportMap(importMap: AdminImportMap): string {
+  return JSON.stringify(importMap)
+    .replaceAll('<', '\\u003c')
+    .replaceAll('>', '\\u003e')
+    .replaceAll('&', '\\u0026')
+    .replaceAll('\u2028', '\\u2028')
+    .replaceAll('\u2029', '\\u2029');
+}
+
 /** One tab's public URL under the configured admin root. */
 export function adminTabHref(tab: AdminTab, adminRoot: string): string {
   return tab.path === '' ? adminRoot : `${adminRoot}/${tab.path}`;

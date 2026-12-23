@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { APPLICATION_NAMES } from '../support/fixtures/application-names.ts';
+import { moduleImportSpecifiers } from '../support/assertions/module-import-specifiers.ts';
 
 /**
  * The architecture's load-bearing boundary: application knowledge belongs in
@@ -131,6 +132,33 @@ test('shipped extensions reach the core only through the declared extension inte
     offenders,
     [],
     'an extension imports only the extension interface, the admin and CLI host contracts, and its own modules; extensions/index.ts may import the registry',
+  );
+});
+
+test('extension browser modules import only their own extension and the published admin browser toolkit', () => {
+  const offenders: string[] = [];
+  for (const file of sourceFiles(join(SRC, EXTENSIONS_AREA))) {
+    if (!file.endsWith('.js')) continue;
+    const path = relativeToSrc(file);
+    const text = readFileSync(file, 'utf8');
+    for (const specifier of moduleImportSpecifiers(text)) {
+      if (specifier === 'luigi-admin-toolkit') continue;
+      if (specifier.startsWith('.')) {
+        const target = relativeToSrc(resolve(dirname(file), specifier));
+        if (
+          target.startsWith(`${EXTENSIONS_AREA}/`) &&
+          extensionOwner(target) === extensionOwner(path)
+        ) {
+          continue;
+        }
+      }
+      offenders.push(`${path}: ${specifier}`);
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    'an extension browser module imports only its own extension and the shared admin browser toolkit',
   );
 });
 

@@ -156,10 +156,12 @@ test('a registered extension page is a full admin document at its fixed address 
   assert.equal(descendantElements(mount).length, 0);
   assert.equal(elementsOfTag(html, 'style').length, 1, 'the shared inline style is present');
   const scripts = elementsOfTag(html, 'script');
-  assert.equal(
-    scripts.filter((element) => attributeOf(element, 'src') === undefined).length,
-    0,
-    'the layout adds no inline script',
+  assert.deepEqual(
+    scripts
+      .filter((element) => attributeOf(element, 'src') === undefined)
+      .map((element) => attributeOf(element, 'type')),
+    ['importmap'],
+    'the layout adds no executable inline script; the import map only publishes module addresses',
   );
   const modules = scripts.filter((element) => attributeOf(element, 'src') !== undefined);
   assert.equal(modules.length, 1);
@@ -227,6 +229,41 @@ test('a registered extension page is a full admin document at its fixed address 
     ).statusCode,
     404,
     'an undeclared page id answers 404',
+  );
+});
+
+test('an extension page publishes the core admin browser toolkit through an import map before its client module', async (t) => {
+  const { app, authorization } = await extensionPageFixture(t, { basePath: '/luigi' });
+
+  const page = await app.inject({
+    method: 'GET',
+    url: '/luigi/admin/fake/widgets',
+    headers: authorization,
+  });
+  assert.equal(page.statusCode, 200);
+  const scripts = elementsOfTag(page.body, 'script');
+  const importMap = scripts.find((element) => attributeOf(element, 'type') === 'importmap');
+  assert.ok(importMap !== undefined, 'the extension page publishes an import map');
+  const moduleIndex = scripts.findIndex((element) => attributeOf(element, 'type') === 'module');
+  assert.ok(
+    scripts.indexOf(importMap) < moduleIndex,
+    'the import map appears before the module that resolves through it',
+  );
+  assert.deepEqual(JSON.parse(textOf(importMap)), {
+    imports: { 'luigi-admin-toolkit': '/luigi/admin/client/shared.js' },
+  });
+
+  const toolkit = await app.inject({
+    method: 'GET',
+    url: '/luigi/admin/client/shared.js',
+    headers: authorization,
+  });
+  assert.equal(toolkit.statusCode, 200);
+  assert.equal(toolkit.headers['content-type'], 'text/javascript; charset=utf-8');
+  assert.equal(
+    (await app.inject({ method: 'GET', url: '/luigi/admin/client/shared.js' })).statusCode,
+    401,
+    'the mapped toolkit keeps the admin credential requirement',
   );
 });
 
@@ -399,8 +436,13 @@ test('Telegram contributes a standalone History import page after Interactions a
   assert.equal(module.statusCode, 200);
   assert.equal(module.headers['content-type'], 'text/javascript; charset=utf-8');
   assert.match(module.body, /export async function mountHistoryImport/);
+  assert.match(module.body, /from 'luigi-admin-toolkit'/);
+  assert.equal(
+    module.body.includes('class AdminApiError'),
+    false,
+    'the extension browser module imports the core request/notice toolkit instead of copying it',
+  );
   assert.match(module.body, /data-history-import-root/);
-  assert.match(module.body, /data-admin-root/);
   assert.equal(module.body.includes(TOKEN), false);
   assert.equal(
     (

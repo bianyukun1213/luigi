@@ -4,6 +4,9 @@
     "lib": ["es2023"],
     "module": "nodenext",
     "moduleResolution": "nodenext",
+    "paths": {
+      "luigi-admin-toolkit": ["./src/http/client/shared.js"]
+    },
     "types": ["node"],
     "allowJs": true,
     "checkJs": true,

@@ -3,9 +3,11 @@
  *
  * The module lives in the extension's own admin directory and is served at
  * `<adminRoot>/telegram/client/history-import.js` behind admin authentication.
- * It is self-contained: the extension reaches no core source, the shell
- * supplies only generic metadata through data attributes, and all page data
- * comes from the admin JSON API through the existing same-origin HttpOnly
+ * The core admin layout publishes the admin browser toolkit under its bare
+ * module specifier; this module imports that toolkit for the same-origin cookie
+ * request, error and session-expiry notice, safe DOM and local-time helpers.
+ * The shell supplies only generic metadata through data attributes, and all page
+ * data comes from the admin JSON API through the existing same-origin HttpOnly
  * cookie. Untrusted silo text is rendered through DOM text APIs only.
  *
  * The native module reads the connected accounts and the import resource,
@@ -13,274 +15,23 @@
  * preview summary and commits only after an explicit confirmation. A successful
  * commit calls the optional supplied callback before the queued-target success
  * notice appears; no state is updated optimistically.
- *
- * The generic request, notice and DOM helpers below are a deliberate copy of
- * `src/http/client/shared.js`. Core serves only the declared page entry under
- * the extension's own client URL, so a sibling `shared.js` route would widen
- * the page contract; a browser-relative import of the core toolkit depends on
- * the configured admin root while this source file is also imported directly
- * by its tests. Keep these helpers consistent with the core toolkit.
  */
 
-/** The failure of one admin JSON request, carrying the standard API fields. */
-class AdminApiError extends Error {
-  /** @type {number} */
-  status;
-  /** @type {unknown} */
-  payload;
-
-  /**
-   * @param {number} status
-   * @param {string} message
-   * @param {unknown} [payload]
-   */
-  constructor(status, message, payload) {
-    super(message);
-    this.name = 'AdminApiError';
-    this.status = status;
-    this.payload = payload;
-  }
-}
-
-/** The recovery notice shown when the admin session or cookie has expired. */
-const SESSION_EXPIRED_MESSAGE =
-  'Your admin session has expired. Run `luigi link` in a terminal and open the printed link again.';
-
-/**
- * Join the configured administration root with an admin-relative API path.
- * @param {string} adminRoot
- * @param {string} path
- * @returns {string}
- */
-function adminResourceUrl(adminRoot, path) {
-  const root = adminRoot.replace(/\/+$/, '');
-  return `${root}/${path.replace(/^\/+/, '')}`;
-}
-
-/**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function isRecord(value) {
-  return typeof value === 'object' && value !== null;
-}
-
-/**
- * Resolve the configured admin root from the mount, its nearest ancestor or
- * the document's main element, falling back to the default root.
- * @param {AdminDomDocument} document
- * @param {AdminDomElement} container
- * @param {string} [explicit]
- * @returns {string}
- */
-function resolveAdminRoot(document, container, explicit) {
-  if (explicit !== undefined) return explicit;
-  const main = container.closest('[data-admin-root]');
-  return (
-    container.getAttribute('data-admin-root') ??
-    main?.getAttribute('data-admin-root') ??
-    document.querySelector('main[data-admin-root]')?.getAttribute('data-admin-root') ??
-    '/admin'
-  );
-}
-
-/**
- * Send one prepared admin request and decode its JSON response. Both JSON and
- * raw upload helpers share this transport, cookie and error treatment.
- * @param {typeof globalThis.fetch} fetchImpl
- * @param {string} url
- * @param {RequestInit} init
- * @returns {Promise<{ status: number, payload: unknown }>}
- */
-async function sendAdminRequest(fetchImpl, url, init) {
-  let response;
-  try {
-    response = await fetchImpl(url, init);
-  } catch (error) {
-    throw new AdminApiError(0, error instanceof Error ? error.message : String(error));
-  }
-
-  const text = await response.text();
-  /** @type {unknown} */
-  let payload;
-  try {
-    payload = text === '' ? undefined : JSON.parse(text);
-  } catch {
-    payload = undefined;
-  }
-
-  if (!response.ok) {
-    const message =
-      isRecord(payload) && typeof payload['message'] === 'string'
-        ? payload['message']
-        : `HTTP ${response.status}`;
-    throw new AdminApiError(response.status, message, payload);
-  }
-  return { status: response.status, payload };
-}
-
-/**
- * Fetch and decode one Admin JSON API resource through the same-origin cookie.
- * @param {typeof globalThis.fetch} fetchImpl
- * @param {string} url
- * @param {{ method?: string, body?: unknown, headers?: Record<string, string> }} [options]
- * @returns {Promise<unknown>}
- */
-async function fetchAdminJson(fetchImpl, url, options = {}) {
-  /** @type {Record<string, string>} */
-  const headers = { accept: 'application/json', ...(options.headers ?? {}) };
-  /** @type {RequestInit} */
-  const init = {
-    method: options.method ?? 'GET',
-    credentials: 'same-origin',
-    headers,
-  };
-  if (options.body !== undefined) {
-    headers['content-type'] = 'application/json';
-    init.body = JSON.stringify(options.body);
-  }
-  return (await sendAdminRequest(fetchImpl, url, init)).payload;
-}
-
-/**
- * Send one raw upload body to an Admin API resource through the same-origin
- * cookie and decode its JSON response.
- * @param {typeof globalThis.fetch} fetchImpl
- * @param {string} url
- * @param {{ method?: string, body?: RequestInit['body'], contentType: string }} options
- * @returns {Promise<{ status: number, payload: unknown }>}
- */
-async function fetchAdminRawWithStatus(fetchImpl, url, options) {
-  /** @type {Record<string, string>} */
-  const headers = { accept: 'application/json', 'content-type': options.contentType };
-  /** @type {RequestInit} */
-  const init = {
-    method: options.method ?? 'POST',
-    credentials: 'same-origin',
-    headers,
-  };
-  if (options.body !== undefined) init.body = options.body;
-  return sendAdminRequest(fetchImpl, url, init);
-}
-
-/**
- * Create an element whose text is set through the DOM text API.
- * @param {AdminDomDocument} document
- * @param {string} tagName
- * @param {string} [text]
- * @param {{ className?: string, attributes?: Record<string, string> }} [options]
- * @returns {AdminDomElement}
- */
-function createTextElement(document, tagName, text = '', options = {}) {
-  const element = document.createElement(tagName);
-  if (options.className !== undefined) element.className = options.className;
-  if (options.attributes !== undefined) {
-    for (const [name, value] of Object.entries(options.attributes)) {
-      element.setAttribute(name, value);
-    }
-  }
-  element.textContent = text;
-  return element;
-}
-
-/**
- * Append one child element and return it.
- * @template {AdminDomElement} T
- * @param {AdminDomElement} parent
- * @param {T} child
- * @returns {T}
- */
-function appendChild(parent, child) {
-  parent.appendChild(child);
-  return child;
-}
-
-/**
- * Format one ISO instant in the active browser locale and timezone. An
- * unparseable value keeps its raw text so operators still see the value.
- * @param {string} iso
- * @param {string} [locale]
- * @returns {string}
- */
-function formatLocalTimestamp(iso, locale) {
-  const instant = new Date(iso);
-  if (Number.isNaN(instant.getTime())) return iso;
-  try {
-    const carrier = /** @type {{ navigator?: { language?: string } }} */ (globalThis);
-    const resolvedLocale = locale ?? carrier.navigator?.language;
-    return new Intl.DateTimeFormat(resolvedLocale, {
-      dateStyle: 'medium',
-      timeStyle: 'medium',
-    }).format(instant);
-  } catch {
-    return iso;
-  }
-}
-
-/**
- * Create a `<time datetime title>` element with a localized label and the
- * exact server instant kept in both attributes.
- * @param {AdminDomDocument} document
- * @param {string} iso
- * @param {{ className?: string, locale?: string }} [options]
- * @returns {AdminDomElement}
- */
-function createTimeElement(document, iso, options = {}) {
-  return createTextElement(document, 'time', formatLocalTimestamp(iso, options.locale), {
-    ...(options.className === undefined ? {} : { className: options.className }),
-    attributes: { datetime: iso, title: iso },
-  });
-}
-
-/**
- * Show a loading placeholder using only DOM text nodes and elements.
- * @param {AdminDomDocument} document
- * @param {AdminDomElement} container
- * @param {string} [message]
- */
-function showLoading(document, container, message = 'Loading…') {
-  container.replaceChildren(
-    createTextElement(document, 'p', message, {
-      className: 'loading',
-      attributes: { role: 'status' },
-    }),
-  );
-}
-
-/**
- * Convert a failure into the notice the admin page shows. A 401 shows the
- * session-expired recovery notice pointing to `luigi link`; any other failure
- * preserves the API message.
- * @param {unknown} error
- * @returns {{ kind: 'error' | 'session-expired' | 'success', title: string, message: string }}
- */
-function noticeForError(error) {
-  if (error instanceof AdminApiError && error.status === 401) {
-    return { kind: 'session-expired', title: 'Session expired', message: SESSION_EXPIRED_MESSAGE };
-  }
-  let message;
-  if (error instanceof AdminApiError) message = error.message;
-  else if (error instanceof Error) message = error.message;
-  else message = String(error);
-  return { kind: 'error', title: 'Request failed', message: message || 'Request failed' };
-}
-
-/**
- * Render one notice with a title and message, never as markup.
- * @param {AdminDomDocument} document
- * @param {AdminDomElement} container
- * @param {{ kind: 'error' | 'session-expired' | 'success', title: string, message: string }} notice
- */
-function showNotice(document, container, notice) {
-  const box = document.createElement('div');
-  box.className = `notice notice-${notice.kind}`;
-  box.setAttribute('role', 'alert');
-  box.appendChild(createTextElement(document, 'strong', notice.title, { className: 'notice-title' }));
-  box.appendChild(
-    createTextElement(document, 'p', notice.message, { className: 'notice-message' }),
-  );
-  container.replaceChildren(box);
-}
+import {
+  AdminApiError,
+  adminResourceUrl,
+  appendChild,
+  createTextElement,
+  createTimeElement,
+  fetchAdminJson,
+  fetchAdminRawWithStatus,
+  formatLocalTimestamp,
+  isRecord,
+  noticeForError,
+  resolveAdminRoot,
+  showLoading,
+  showNotice,
+} from 'luigi-admin-toolkit';
 
 /**
  * @typedef {object} HistoryImportAccount

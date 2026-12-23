@@ -6,7 +6,9 @@
  * script tag, authentication and the API contract gate. The extension owns each
  * page's title, body HTML fragment and browser module entry, plus the JSON API
  * that supplies the page's data. Every admin page remains a client of the Admin
- * JSON API (ADR-0035).
+ * JSON API (ADR-0035). Browser modules may import the core admin browser
+ * toolkit through the `luigi-admin-toolkit` bare specifier the shared layout
+ * publishes in its import map.
  *
  * This module is re-exported from `interface.ts`; extensions import the contract
  * from there like every other part of the extension seam.
@@ -59,6 +61,9 @@ export interface ExtensionAdminPageDocument {
    * `client/` directory (for example `widgets.js`). The core serves it at
    * `<adminRoot>/<extensionId>/client/<client>` and names it in the layout's
    * module script tag; only entries declared by registered pages are reachable.
+   * The module may import the core admin browser toolkit through the bare
+   * specifier `luigi-admin-toolkit`, which the layout's import map resolves to
+   * the authenticated toolkit module under the configured admin root.
    */
   readonly client: string;
 }

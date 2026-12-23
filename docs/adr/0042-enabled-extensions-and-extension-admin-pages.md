@@ -157,6 +157,27 @@ resolving paths with the same escape protection as the existing client
 module route. Only files declared by registered, enabled pages are
 reachable.
 
+### The core admin browser toolkit
+
+Extension admin pages share the core admin browser toolkit
+(`src/http/client/shared.js`) instead of copying its generic request, notice,
+DOM and time helpers. The shared admin layout emits an import map before the
+page's module script. That map publishes the bare specifier
+`luigi-admin-toolkit` at `<adminRoot>/client/shared.js`; extension browser
+modules import that specifier, and the existing authenticated client-module
+route serves the toolkit bytes. The configured admin root and the extension
+client entry's directory depth stay core-owned, so moving either never changes
+an extension module's import.
+
+The toolkit's full export set is the shared browser interface. Generic
+admin-page browser helpers belong there; application-specific page behavior
+stays in the extension's own browser module. Core admin pages keep importing
+the same file relatively. The toolkit is the only core browser module an
+extension browser module may import; the boundary check refuses any other
+core client specifier. Publishing the toolkit adds no extension-owned file
+route: at the extension's own client addresses, only entries declared by
+registered enabled pages remain reachable.
+
 ### Extension JSON API namespace and contract
 
 Extension routes are registered under `/api/<extensionId>/...`. The core

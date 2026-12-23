@@ -24,7 +24,8 @@ import {
 import { renderSourcePageHtml } from '../../src/http/source-page-renderer.ts';
 import { AdminSurface, ADMIN_COOKIE_NAME } from '../../src/http/admin.ts';
 import { buildHttpApp } from '../../src/http/app.ts';
-import { mountHistoryImport } from '../../src/extensions/telegram/admin/client/history-import.js';
+import { loadServedAdminPageClient } from '../support/harness/served-browser-modules.ts';
+import type * as HistoryImportClient from '../../src/extensions/telegram/admin/client/history-import.js';
 import { REQUIRED_COMMAND_MESSAGES } from '../support/fixtures/command-message-fixtures.ts';
 import {
   HISTORY_IMPORT_COLLECTION,
@@ -202,6 +203,11 @@ test('the real import resource previews and commits a contract bundle through th
     });
   }) as typeof globalThis.fetch;
 
+  const { mountHistoryImport } = await loadServedAdminPageClient<typeof HistoryImportClient>({
+    app: f.app,
+    headers: { authorization: `Bearer ${TOKEN}` },
+    pageUrl: '/admin/telegram/history-import',
+  });
   const mounted = await mountHistoryImport({
     document: document as unknown as AdminDomDocument,
     fetch: fetchImpl,
