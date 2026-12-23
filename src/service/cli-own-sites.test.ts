@@ -17,7 +17,7 @@ import {
   serviceEnvironment,
   testCredentialCipher,
 } from '../fixtures/harness.ts';
-import { closedLoopbackPort } from '../fixtures/running-service.ts';
+import { refusingLoopbackPort } from '../fixtures/refusing-loopback-port.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { startService } from './service.ts';
 
@@ -121,7 +121,7 @@ test('luigi own-sites list prints normalized configured domains in order through
 test('luigi own-sites list exits non-zero with the existing service-unavailable convention', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-own-sites-offline-'));
   t.after(() => removeScratchDirectory(directory));
-  const port = await closedLoopbackPort();
+  const port = await refusingLoopbackPort(t);
   const configPath = join(directory, 'client.json');
   writeFileSync(
     configPath,

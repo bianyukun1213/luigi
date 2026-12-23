@@ -18,7 +18,7 @@ import {
   serviceEnvironment,
   testCredentialCipher,
 } from '../fixtures/harness.ts';
-import { closedLoopbackPort } from '../fixtures/running-service.ts';
+import { refusingLoopbackPort } from '../fixtures/refusing-loopback-port.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { startService } from './service.ts';
 import type { ConfiguredService } from './service.ts';
@@ -994,7 +994,7 @@ test('the CLI help names mappings list and import, and the import-mappings alias
 test('mappings import with the service not running exits non-zero and names the service', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-mappings-stopped-'));
   t.after(() => removeScratchDirectory(directory));
-  const port = await closedLoopbackPort();
+  const port = await refusingLoopbackPort(t);
   const configPath = join(directory, 'luigi.config.json');
   writeFileSync(
     configPath,

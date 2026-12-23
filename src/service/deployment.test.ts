@@ -39,6 +39,23 @@ import { startService } from './service.ts';
 const APP = join(import.meta.dirname, '..', 'cli.ts');
 const REPO = join(import.meta.dirname, '..', '..');
 
+/** How many fresh-port attempts the fixed-port deployment scenario gets. */
+const MAX_DEPLOYMENT_ATTEMPTS = 5;
+
+function isAddressInUse(error: unknown): boolean {
+  return error instanceof Error && /EADDRINUSE|address already in use/i.test(error.message);
+}
+
+type ScenarioResult = { readonly kind: 'done' } | { readonly kind: 'address-in-use' };
+
+/** Run the scenario again with a fresh port only when its first child loses the bind. */
+async function retryOnAddressInUse(scenario: () => Promise<ScenarioResult>): Promise<void> {
+  for (let attempt = 1; attempt <= MAX_DEPLOYMENT_ATTEMPTS; attempt += 1) {
+    if ((await scenario()).kind === 'done') return;
+  }
+  throw new Error(`the fixed port stayed claimed after ${MAX_DEPLOYMENT_ATTEMPTS} fresh-port attempts`);
+}
+
 // Every extension in the sample that names an application client id needs its
 // client secret in the environment (ADR-0028).
 const SAMPLE = JSON.parse(
@@ -139,105 +156,151 @@ async function waitFor(
 }
 
 test('the sample, default config path, and fresh-directory procedure start the real CLI, refuse a second process, and keep admin on loopback', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'luigi-deploy-'));
-  let first: ServeProcess | undefined;
-  let third: ServeProcess | undefined;
-  try {
-    const sample = JSON.parse(
-      readFileSync(join(REPO, 'luigi.config.example.json'), 'utf8'),
-    ) as Record<string, unknown>;
-    for (const setting of [
-      'ownSites',
-      'publicUrl',
-      'dataDir',
-      'listen',
-      'extensions',
-      'outboundProxy',
-      'avatarStorage',
-      'logging',
-    ]) {
-      assert.ok(setting in sample, `the complete sample names ${setting}`);
+  await retryOnAddressInUse(async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'luigi-deploy-'));
+    let first: ServeProcess | undefined;
+    let third: ServeProcess | undefined;
+    try {
+      const sample = JSON.parse(
+        readFileSync(join(REPO, 'luigi.config.example.json'), 'utf8'),
+      ) as Record<string, unknown>;
+      for (const setting of [
+        'ownSites',
+        'publicUrl',
+        'dataDir',
+        'listen',
+        'extensions',
+        'outboundProxy',
+        'avatarStorage',
+        'logging',
+      ]) {
+        assert.ok(setting in sample, `the complete sample names ${setting}`);
+      }
+      assert.equal('adminToken' in sample, false, 'the sample leaves the management token to the environment');
+      for (const [id, value] of Object.entries(sample['extensions'] as Record<string, unknown>)) {
+        assert.equal(typeof value, 'object', `the sample names extension ${id}`);
+        assert.equal((value as Record<string, unknown>)['clientSecret'], undefined,
+          `the sample leaves environment-only secrets out of extension ${id}`);
+      }
+      const port = await closedLoopbackPort();
+      const configPath = join(directory, 'luigi.config.json');
+      writeFileSync(
+        configPath,
+        JSON.stringify(
+          {
+            ...sample,
+            ownSites: ['127.0.0.1'],
+            publicUrl: `http://127.0.0.1:${port}`,
+            dataDir: './data',
+            listen: `127.0.0.1:${port}`,
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+
+      // The documented default is ./luigi.config.json in the working directory.
+      first = spawnServe(undefined, KEY_ENV, directory);
+      let serviceUrl: string;
+      try {
+        serviceUrl = await first.listenUrl();
+      } catch (error) {
+        if (isAddressInUse(error)) return { kind: 'address-in-use' };
+        throw error;
+      }
+      assert.equal(serviceUrl, `http://127.0.0.1:${port}`);
+      assert.equal((await fetch(`${serviceUrl}/admin`)).status, 401);
+      assert.equal((await fetch(`${serviceUrl}/admin/own-sites`)).status, 401);
+      const unknownSource = await fetch(`${serviceUrl}/i/unknown`);
+      assert.equal(unknownSource.status, 404);
+      unknownSource.body?.cancel();
+
+      const linkOut: string[] = [];
+      const code = await runCli(['link', '--config', configPath], {
+        cwd: directory,
+        env: KEY_ENV,
+        stdout: (text) => linkOut.push(text),
+        stderr: () => {},
+      });
+      assert.equal(code, 0);
+      const adminLink = linkOut.join('').trim();
+      assert.match(adminLink, new RegExp(`^http://127\\.0\\.0\\.1:${port}/admin\\?token=deployment-management-token$`));
+
+      const firstVisit = await fetch(adminLink, { redirect: 'manual' });
+      assert.equal(firstVisit.status, 302);
+      const setCookie = firstVisit.headers.get('set-cookie') ?? '';
+      assert.match(setCookie, /HttpOnly/i);
+      assert.match(setCookie, /SameSite=Strict/i);
+      const cookie = setCookie.split(';')[0] ?? '';
+      const ownSites = await fetch(`${serviceUrl}/admin/own-sites`, { headers: { cookie } });
+      assert.equal(ownSites.status, 200);
+      const ownSitesHtml = await ownSites.text();
+      assert.match(ownSitesHtml, /data-own-sites-root/);
+      assert.equal(ownSitesHtml.includes('127.0.0.1'), false, 'the shell carries no configured own sites');
+      const ownSitesApi = await fetch(`${serviceUrl}/admin/api/own-sites`, { headers: { cookie } });
+      assert.equal(ownSitesApi.status, 200);
+      assert.deepEqual(await ownSitesApi.json(), { items: [{ domain: '127.0.0.1' }] });
+
+      const second = spawn(process.execPath, [APP, 'serve'], {
+        cwd: directory,
+        env: { ...process.env, ...KEY_ENV },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const secondExit = await collectExit(second);
+      assert.notEqual(secondExit.code, 0);
+      assert.match(secondExit.stderr, /in use/i);
+      assert.equal((await fetch(`${serviceUrl}/i/still-alive`)).status, 404);
+
+      await first.kill();
+      first = undefined;
+      third = spawnServe(undefined, KEY_ENV, directory);
+      assert.equal(await third.listenUrl(), serviceUrl);
+      assert.equal((await fetch(`${serviceUrl}/i/still-alive`)).status, 404);
+      return { kind: 'done' };
+    } finally {
+      await first?.kill();
+      await third?.kill();
+      await removeScratchDirectory(directory);
     }
-    assert.equal('adminToken' in sample, false, 'the sample leaves the management token to the environment');
-    for (const [id, value] of Object.entries(sample['extensions'] as Record<string, unknown>)) {
-      assert.equal(typeof value, 'object', `the sample names extension ${id}`);
-      assert.equal((value as Record<string, unknown>)['clientSecret'], undefined,
-        `the sample leaves environment-only secrets out of extension ${id}`);
-    }
-    const port = await closedLoopbackPort();
-    const configPath = join(directory, 'luigi.config.json');
-    writeFileSync(
-      configPath,
-      JSON.stringify(
-        {
-          ...sample,
-          ownSites: ['127.0.0.1'],
-          publicUrl: `http://127.0.0.1:${port}`,
-          dataDir: './data',
-          listen: `127.0.0.1:${port}`,
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
+  });
+});
 
-    // The documented default is ./luigi.config.json in the working directory.
-    first = spawnServe(undefined, KEY_ENV, directory);
-    const serviceUrl = await first.listenUrl();
-    assert.equal(serviceUrl, `http://127.0.0.1:${port}`);
-    assert.equal((await fetch(`${serviceUrl}/admin`)).status, 401);
-    assert.equal((await fetch(`${serviceUrl}/admin/own-sites`)).status, 401);
-    const unknownSource = await fetch(`${serviceUrl}/i/unknown`);
-    assert.equal(unknownSource.status, 404);
-    unknownSource.body?.cancel();
+test('the deployment retry gives the fixed-port scenario five fresh-port attempts', async () => {
+  let attempts = 0;
+  await assert.rejects(
+    retryOnAddressInUse(async () => {
+      attempts += 1;
+      return { kind: 'address-in-use' };
+    }),
+    /5 fresh-port attempts/,
+  );
+  assert.equal(attempts, 5, 'the scenario ran once per allowed attempt');
 
-    const linkOut: string[] = [];
-    const code = await runCli(['link', '--config', configPath], {
-      cwd: directory,
-      env: KEY_ENV,
-      stdout: (text) => linkOut.push(text),
-      stderr: () => {},
-    });
-    assert.equal(code, 0);
-    const adminLink = linkOut.join('').trim();
-    assert.match(adminLink, new RegExp(`^http://127\\.0\\.0\\.1:${port}/admin\\?token=deployment-management-token$`));
+  let retried = 0;
+  await retryOnAddressInUse(async () => {
+    retried += 1;
+    return retried < 3 ? { kind: 'address-in-use' } : { kind: 'done' };
+  });
+  assert.equal(retried, 3, 'the first successful attempt ends the retry');
+});
 
-    const firstVisit = await fetch(adminLink, { redirect: 'manual' });
-    assert.equal(firstVisit.status, 302);
-    const setCookie = firstVisit.headers.get('set-cookie') ?? '';
-    assert.match(setCookie, /HttpOnly/i);
-    assert.match(setCookie, /SameSite=Strict/i);
-    const cookie = setCookie.split(';')[0] ?? '';
-    const ownSites = await fetch(`${serviceUrl}/admin/own-sites`, { headers: { cookie } });
-    assert.equal(ownSites.status, 200);
-    const ownSitesHtml = await ownSites.text();
-    assert.match(ownSitesHtml, /data-own-sites-root/);
-    assert.equal(ownSitesHtml.includes('127.0.0.1'), false, 'the shell carries no configured own sites');
-    const ownSitesApi = await fetch(`${serviceUrl}/admin/api/own-sites`, { headers: { cookie } });
-    assert.equal(ownSitesApi.status, 200);
-    assert.deepEqual(await ownSitesApi.json(), { items: [{ domain: '127.0.0.1' }] });
-
-    const second = spawn(process.execPath, [APP, 'serve'], {
-      cwd: directory,
-      env: { ...process.env, ...KEY_ENV },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const secondExit = await collectExit(second);
-    assert.notEqual(secondExit.code, 0);
-    assert.match(secondExit.stderr, /in use/i);
-    assert.equal((await fetch(`${serviceUrl}/i/still-alive`)).status, 404);
-
-    await first.kill();
-    first = undefined;
-    third = spawnServe(undefined, KEY_ENV, directory);
-    assert.equal(await third.listenUrl(), serviceUrl);
-    assert.equal((await fetch(`${serviceUrl}/i/still-alive`)).status, 404);
-  } finally {
-    await first?.kill();
-    await third?.kill();
-    await removeScratchDirectory(directory);
-  }
+test('only an address bind collision is treated as retryable', () => {
+  assert.equal(
+    isAddressInUse(
+      new Error('serve exited before listening: listen EADDRINUSE: address already in use 127.0.0.1:4000'),
+    ),
+    true,
+  );
+  assert.equal(
+    isAddressInUse(
+      new Error('serve exited before listening: data directory /tmp/x is already in use by another luigi process'),
+    ),
+    false,
+    'the data-directory lock is not an address collision',
+  );
+  assert.equal(isAddressInUse(new Error('serve did not listen in time')), false);
+  assert.equal(isAddressInUse('EADDRINUSE'), false);
 });
 
 test('the reverse-proxy samples expose only the source-page prefix and keep admin outside the proxy', () => {

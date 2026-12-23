@@ -23,7 +23,7 @@ import {
 } from '../fixtures/harness.ts';
 import { startServer } from '../fixtures/local-server.ts';
 import type { RecordedRequest } from '../fixtures/local-server.ts';
-import { closedLoopbackPort } from '../fixtures/running-service.ts';
+import { refusingLoopbackPort } from '../fixtures/refusing-loopback-port.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import type { Repository, SiloAccountRecord } from '../repository/interface.ts';
 import { startService } from './service.ts';
@@ -250,8 +250,8 @@ test('admin routes require the management token from the Authorization header al
 
 test('with the service not running, CLI commands exit non-zero with a clear message', async (t) => {
   const directory = tempDir(t);
-  // Reserve and release a loopback port so nothing is listening on it.
-  const port = await closedLoopbackPort();
+  // Hold a refusing loopback port so nothing answers the CLI's requests.
+  const port = await refusingLoopbackPort(t);
   const configPath = join(directory, 'luigi.config.json');
   writeFileSync(
     configPath,

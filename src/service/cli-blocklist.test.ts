@@ -15,6 +15,7 @@ import {
   runCliResult as cli,
   runningService,
 } from '../fixtures/running-service.ts';
+import { refusingLoopbackPort } from '../fixtures/refusing-loopback-port.ts';
 import { CollectingLogger } from '../fixtures/test-doubles.ts';
 
 /**
@@ -280,7 +281,7 @@ test('invalid scope, identity, usage and API errors exit non-zero with the probl
 test('every blocklist subcommand with the service not running exits non-zero like existing client commands', async (t) => {
   const scratch = runningService(t, { prefix: 'luigi-cli-blocklist-stopped-' });
   const directory = scratch.directory;
-  const port = await closedLoopbackPort();
+  const port = await refusingLoopbackPort(t);
   const configPath = join(directory, 'luigi.config.json');
   writeFileSync(
     configPath,
