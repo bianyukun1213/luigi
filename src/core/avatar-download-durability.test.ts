@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,6 +13,7 @@ import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { pngBytes } from '../fixtures/avatar-images.ts';
 import { countingIds, item, link, testCredentialCipher } from '../fixtures/harness.ts';
 import { attributeOf, elementsWithClass } from '../fixtures/html-dom.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   CollectingLogger,
   FakeClock,
@@ -54,7 +55,7 @@ test('a pending download job survives SQLite close and reopen, retries with back
   const opened: SqliteRepository[] = [];
   t.after(async () => {
     for (const repo of opened) await repo.close();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
 
   const clock = new FakeClock('2026-03-01T00:00:00.000Z');

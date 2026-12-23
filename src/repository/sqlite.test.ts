@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -14,6 +14,7 @@ import { InMemoryRepository } from './memory.ts';
 import { SCHEMA_BASELINE_VERSION, SCHEMA_VERSION } from './schema.ts';
 import type { SqliteRepositoryOptions } from './sqlite.ts';
 import { DEFAULT_DATABASE_FILE, SqliteRepository } from './sqlite.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 
 /**
  * What the pipeline cannot express about the shipped storage: that a data
@@ -47,7 +48,7 @@ function storage(t: TestContext): Storage {
     for (const repo of opened) {
       await repo.close();
     }
-    rmSync(parent, { recursive: true, force: true });
+    await removeScratchDirectory(parent);
   });
 
   return {
@@ -155,7 +156,7 @@ test('a database from an earlier schema is refused until its operator deletes it
   const tables = schemaObjectNames(join(dataDirectory, DEFAULT_DATABASE_FILE), 'table');
   assert.deepEqual(tables, ['old_data'], 'the refused schema is untouched');
 
-  rmSync(dataDirectory, { recursive: true, force: true });
+  await removeScratchDirectory(dataDirectory);
   const recreated = open();
   assert.equal(recreated.schemaVersion, SCHEMA_VERSION);
   assert.deepEqual(await recreated.listSiloAccounts(), [], 'the fresh database holds no old rows');
@@ -217,7 +218,7 @@ test('a database with a different schema marker is refused, and left alone', asy
   assert.equal(schemaMarker(repo.databaseFile), fromTheFuture, 'and its marker is untouched');
 
   // The refusal released the file, so the directory can go.
-  assert.doesNotThrow(() => rmSync(dataDirectory, { recursive: true, force: true }));
+  await assert.doesNotReject(() => removeScratchDirectory(dataDirectory));
 });
 
 test('the schema accepts every interaction type and delivery state the core declares', async (t) => {

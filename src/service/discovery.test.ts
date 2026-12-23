@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -15,6 +15,7 @@ import { startServer } from '../fixtures/local-server.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { startService } from './service.ts';
 import type { ConfiguredService } from './service.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 
 /**
  * Ticket 11's process seam: discovery runs on its own schedule in the one
@@ -77,7 +78,7 @@ test('the running service runs discovery on its own schedule and reports mapping
         '</article></div></body></html>',
     ],
   ]);
-  const site = await startServer((request, response) => {
+  const site = await startServer(t, (request, response) => {
     const path = new URL(request.path, 'http://localhost').pathname;
     const body = pages.get(path);
     if (body === undefined) {
@@ -88,8 +89,6 @@ test('the running service runs discovery on its own schedule and reports mapping
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     response.end(body);
   });
-  t.after(() => site.close());
-
   // The crawler asks for the configured own site over HTTPS; the test moves
   // those requests to the local page server without changing their URLs.
   const localFetch: typeof globalThis.fetch = (input, init) => {
@@ -122,7 +121,7 @@ test('the running service runs discovery on its own schedule and reports mapping
   });
   t.after(async () => {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
 
   const firstRun = waitFor(async () => {

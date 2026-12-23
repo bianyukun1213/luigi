@@ -1,13 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import type { CredentialCipher } from './credential-cipher.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   CREDENTIAL_REENTRY_REASON,
   CredentialDecryptionError,
@@ -84,7 +85,7 @@ test('a credential stored through the pipeline is ciphertext, and the SQLite fil
   });
   t.after(async () => {
     await repo.close();
-    rmSync(dataDirectory, { recursive: true, force: true });
+    await removeScratchDirectory(dataDirectory);
   });
 
   const registry = new ExtensionRegistry();

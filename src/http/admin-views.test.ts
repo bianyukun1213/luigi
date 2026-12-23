@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,6 +15,7 @@ import type { FakeExtension } from '../fixtures/fake-extension.ts';
 import { adminEnvironment, item, link, testCredentialCipher, walkthrough } from '../fixtures/harness.ts';
 import type { Walkthrough } from '../fixtures/harness.ts';
 import type { HtmlElement } from '../fixtures/html-dom.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   attributeOf,
   descendantElements,
@@ -740,7 +741,7 @@ test('the running service serves normalized own sites in configuration order fro
   });
   t.after(async () => {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
 
   const base = `http://127.0.0.1:${service.address.port}`;

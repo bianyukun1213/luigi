@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 
 import {
   DATA_DIRECTORY_LOCK_FILE,
@@ -21,7 +22,7 @@ import {
 
 function scratch(t: TestContext): string {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-lock-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => removeScratchDirectory(directory));
   return directory;
 }
 

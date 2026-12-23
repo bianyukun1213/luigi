@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,6 +11,7 @@ import { countingIds } from '../fixtures/harness.ts';
 import { FakeClock } from '../fixtures/test-doubles.ts';
 import { SCHEMA_BASELINE_VERSION, SCHEMA_VERSION } from './schema.ts';
 import { DEFAULT_DATABASE_FILE, SqliteRepository } from './sqlite.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 
 /**
  * ADR-0040 reset the schema baseline to version 19: ticket 23's gone
@@ -24,7 +25,7 @@ function tempDataDirectory(t: TestContext): { parent: string; dataDirectory: str
   const parent = mkdtempSync(join(tmpdir(), 'luigi-schema-baseline-'));
   const dataDirectory = join(parent, 'data');
   t.after(() =>
-    rmSync(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
+    removeScratchDirectory(parent),
   );
   return { parent, dataDirectory };
 }

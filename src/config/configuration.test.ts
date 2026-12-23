@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   REQUIRED_COMMAND_MESSAGES,
   REQUIRED_EXTENSION_ID,
@@ -384,7 +385,7 @@ test('unknown logging keys are rejected instead of silently using a default', ()
   }
 });
 
-test('the file is read once, and a missing file is a startup error', () => {
+test('the file is read once, and a missing file is a startup error', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-config-'));
   try {
     const path = join(directory, 'custom.json');
@@ -400,7 +401,7 @@ test('the file is read once, and a missing file is a startup error', () => {
         error instanceof ConfigurationError && /cannot read configuration file/.test(error.message),
     );
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -408,7 +409,7 @@ test('the documented default configuration path is a relative file name', () => 
   assert.equal(DEFAULT_CONFIG_PATH, 'luigi.config.json');
 });
 
-test('service startup settings validate the key after the configuration', () => {
+test('service startup settings validate the key after the configuration', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-settings-'));
   try {
     const path = join(directory, 'luigi.config.json');
@@ -435,6 +436,6 @@ test('service startup settings validate the key after the configuration', () => 
       );
     }
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });

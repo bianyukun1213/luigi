@@ -1,17 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  chmodSync,
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  utimesSync,
-  writeFileSync,
-} from 'node:fs';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -271,7 +261,7 @@ test('serve writes timestamped structured lines to the default data-directory lo
     assert.equal(capturedStderr.includes('winston'), false);
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -330,7 +320,7 @@ test('logging overrides choose the directory, file name, and debug level for bot
     }
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -368,7 +358,7 @@ test('the default info level keeps debug events out of both the file and stderr'
     assert.ok(capturedStderr.includes('[info] poll finished'));
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -426,7 +416,7 @@ test('CLI commands other than serve stay terminal-only and create no service log
     });
     assert.equal(existsSync(join(directory, 'data')), false);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -461,7 +451,7 @@ test('an explicitly injected logger stays authoritative and no file transport is
     assert.equal(existsSync(join(directory, 'data', 'logs')), false);
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -496,7 +486,7 @@ test('malformed logging fails serve naming the setting before any filesystem wor
       assert.equal(existsSync(join(directory, 'would-create')), false);
     }
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -570,7 +560,7 @@ test('a blocked log directory or read-only log file fails serve startup naming t
       // The file may not exist in an early failure path.
     }
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -621,7 +611,7 @@ test('graceful stop flushes every pending record to the file and closes serve cl
     assert.equal(serving, undefined);
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -667,7 +657,7 @@ test('a startup failure after the log file opened still closes logging and leave
   } finally {
     lock?.release();
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -743,7 +733,7 @@ test('size rotation writes timestamped numbered gzip archives while the active f
     }
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -788,7 +778,7 @@ test('zippedArchive false keeps rotated files as plain timestamped logs', async 
     assert.ok(allText.includes('[info] account blocklist entry added'));
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -838,7 +828,7 @@ test('startup count reconciliation keeps count-1 pre-existing logs beside the ac
     assert.equal(readFileSync(unrelated, 'utf8'), 'operator notes\n');
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -888,7 +878,7 @@ test('day-based retention removes pre-aged matching logs while keeping recent an
     );
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -978,7 +968,7 @@ test('a synchronous burst compresses every rotated archive before close resolves
     );
   } finally {
     if (handle !== undefined) await handle.close().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -1017,7 +1007,7 @@ test('the shared formatter runs once per event so stderr and the file receive id
     assert.match(stderrLines[0]!, TIMESTAMPED_LINE);
   } finally {
     if (handle !== undefined) await handle.close().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -1063,7 +1053,7 @@ test('startup reconciliation never deletes a pre-existing active suffix file', a
     assert.ok(content.includes('[info] initialized database schema'));
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -1101,7 +1091,7 @@ test('live count retention stays bounded through the transport for a fresh direc
     assert.ok(files.some((name) => /\.log\.\d+$/.test(name)));
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -1146,7 +1136,7 @@ test('live retention with gzip deletes expired gz archives and leaves only gz ro
     }
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -1194,6 +1184,6 @@ test('startup count reconciliation groups a plain file and its gz sibling as one
     assert.equal(code, 0);
   } finally {
     if (serving !== undefined) await serving.stop().catch(() => {});
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });

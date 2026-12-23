@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -12,11 +12,13 @@ import { RETIRED_LINK_FIELD } from '../core/retired-vocabulary.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   adminEnvironment,
   serviceEnvironment,
   testCredentialCipher,
 } from '../fixtures/harness.ts';
+import { closedLoopbackPort } from '../fixtures/running-service.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { startService } from './service.ts';
 import type { ConfiguredService } from './service.ts';
@@ -65,7 +67,7 @@ async function startConfigured(
   });
   t.after(async () => {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const clientConfigPath = join(directory, 'client.json');
   writeFileSync(
@@ -840,7 +842,7 @@ test('CLI and HTTP mapping imports accept the same documents and reject the same
 
 test('mappings list prints the exact accepted summary and per-row format, including never and the empty state', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-mappings-list-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => removeScratchDirectory(directory));
   const clientConfigPath = writeClientConfig(directory);
 
   const populated = listServiceStub({
@@ -969,7 +971,7 @@ test('the CLI help names mappings list and import, and the import-mappings alias
   assert.equal(help.stdout.includes(`{${RETIRED_LINK_FIELD}, ownSiteUrl}`), false);
 
   const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-mappings-removed-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => removeScratchDirectory(directory));
   const alias = await cli(['import-mappings', 'mappings.json', '--config', 'missing.json'], {
     cwd: directory,
   });
@@ -991,17 +993,8 @@ test('the CLI help names mappings list and import, and the import-mappings alias
 
 test('mappings import with the service not running exits non-zero and names the service', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-mappings-stopped-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const { createServer } = await import('node:net');
-  const port = await new Promise<number>((resolvePort, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const chosen = typeof address === 'object' && address !== null ? address.port : 0;
-      probe.close(() => resolvePort(chosen));
-    });
-  });
+  t.after(() => removeScratchDirectory(directory));
+  const port = await closedLoopbackPort();
   const configPath = join(directory, 'luigi.config.json');
   writeFileSync(
     configPath,

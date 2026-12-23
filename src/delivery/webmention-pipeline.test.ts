@@ -1,4 +1,5 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { isLoopbackAddress } from '../core/address-guard.ts';
@@ -24,16 +25,8 @@ import {
  * happened.
  */
 
-const servers: LocalServer[] = [];
-
-after(async () => {
-  await Promise.all(servers.map((server) => server.close()));
-});
-
-async function receiver(responder: Parameters<typeof startServer>[0]): Promise<LocalServer> {
-  const server = await withDeadline(startServer(responder));
-  servers.push(server);
-  return server;
+async function receiver(t: TestContext, responder: Parameters<typeof startServer>[1]): Promise<LocalServer> {
+  return withDeadline(startServer(t, responder));
 }
 
 async function waitFor(
@@ -77,8 +70,8 @@ async function pollAgainst(
   return { w, target: stored };
 }
 
-test('a poll delivers a mention to a real receiver, and the target is sent', async () => {
-  const server = await receiver(
+test('a poll delivers a mention to a real receiver, and the target is sent', async (t) => {
+  const server = await receiver(t,
     byPath({
       '/post/1': always(200, htmlWithLink('/webmention')),
       '/webmention': always(201, '', { location: 'https://own.example/status/1' }),
@@ -97,8 +90,8 @@ test('a poll delivers a mention to a real receiver, and the target is sent', asy
   assert.match(posted.body, /source=/);
 });
 
-test('a receiver with no endpoint leaves the target skipped', async () => {
-  const server = await receiver(always(200, '<html><body>no endpoint here</body></html>'));
+test('a receiver with no endpoint leaves the target skipped', async (t) => {
+  const server = await receiver(t, always(200, '<html><body>no endpoint here</body></html>'));
   const { target } = await pollAgainst(server.origin, transport());
 
   assert.equal(target.state, 'skipped');
@@ -106,9 +99,9 @@ test('a receiver with no endpoint leaves the target skipped', async () => {
   assert.equal(server.seen('POST').length, 0);
 });
 
-test('a receiver that breaks is retried on the back-off, and succeeds', async () => {
+test('a receiver that breaks is retried on the back-off, and succeeds', async (t) => {
   let answerWith = 503;
-  const server = await receiver(
+  const server = await receiver(t,
     byPath({
       '/post/1': always(200, htmlWithLink('/webmention')),
       '/webmention': (_request, response) => {
@@ -136,8 +129,8 @@ test('a receiver that breaks is retried on the back-off, and succeeds', async ()
   assert.equal(server.seen('POST').length, 2);
 });
 
-test('a receiver that rejects the mention is failed and left for a human', async () => {
-  const server = await receiver(
+test('a receiver that rejects the mention is failed and left for a human', async (t) => {
+  const server = await receiver(t,
     byPath({
       '/post/1': always(200, htmlWithLink('/webmention')),
       '/webmention': always(400),
@@ -150,8 +143,8 @@ test('a receiver that rejects the mention is failed and left for a human', async
   assert.equal((await w.pipeline.deliverPending()).attempted, 0, 'a failed target is not retried on its own');
 });
 
-test('a target on an address this service may not reach is refused, and nothing is sent', async () => {
-  const server = await receiver(
+test('a target on an address this service may not reach is refused, and nothing is sent', async (t) => {
+  const server = await receiver(t,
     always(200, '<html><head><link rel="webmention" href="http://10.0.0.1/webmention"></head></html>'),
   );
   const { target } = await pollAgainst(server.origin, transport());
@@ -166,12 +159,12 @@ test('a target on an address this service may not reach is refused, and nothing 
  * The cache-control header asks for the endpoint answer to be reused, which is
  * what makes a re-notification's fresh discovery observable.
  */
-async function receiverWithChangeableEndpoint(initial: string): Promise<{
+async function receiverWithChangeableEndpoint(t: TestContext, initial: string): Promise<{
   readonly server: LocalServer;
   advertise(endpoint: string): void;
 }> {
   let advertised = initial;
-  const server = await receiver(
+  const server = await receiver(t,
     byPath({
       '/post/1': (_request, response) => {
         response.writeHead(200, {
@@ -192,8 +185,8 @@ async function receiverWithChangeableEndpoint(initial: string): Promise<{
   };
 }
 
-test('deleting the subject rediscovers the endpoint instead of reusing the cached one', async () => {
-  const { server, advertise } = await receiverWithChangeableEndpoint('/wm-old');
+test('deleting the subject rediscovers the endpoint instead of reusing the cached one', async (t) => {
+  const { server, advertise } = await receiverWithChangeableEndpoint(t, '/wm-old');
   const w = await walkthrough({
     items: [item({ id: 'like-1', classified: 'like-of', links: [link(`${server.origin}/post/1`)] })],
     transport: transport(),
@@ -231,8 +224,8 @@ test('deleting the subject rediscovers the endpoint instead of reusing the cache
   assert.equal(server.seen('POST', '/wm-new').length, 1);
 });
 
-test('editing the interaction rediscovers the endpoint for every previously notified target', async () => {
-  const { server, advertise } = await receiverWithChangeableEndpoint('/wm-old');
+test('editing the interaction rediscovers the endpoint for every previously notified target', async (t) => {
+  const { server, advertise } = await receiverWithChangeableEndpoint(t, '/wm-old');
   const w = await walkthrough({
     items: [
       item({
@@ -273,10 +266,10 @@ test('editing the interaction rediscovers the endpoint for every previously noti
   assert.equal(server.seen('POST', '/wm-new').length, 1);
 });
 
-test('an ordinary retry after a server error keeps using the cached endpoint', async () => {
+test('an ordinary retry after a server error keeps using the cached endpoint', async (t) => {
   let advertised = '/wm-old';
   let oldPosts = 0;
-  const server = await receiver(
+  const server = await receiver(t,
     byPath({
       '/post/1': (_request, response) => {
         response.writeHead(200, {

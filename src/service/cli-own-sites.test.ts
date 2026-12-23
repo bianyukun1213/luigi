@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -12,11 +11,13 @@ import { runCli } from '../cli.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   adminEnvironment,
   serviceEnvironment,
   testCredentialCipher,
 } from '../fixtures/harness.ts';
+import { closedLoopbackPort } from '../fixtures/running-service.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { startService } from './service.ts';
 
@@ -62,7 +63,7 @@ async function startConfigured(
   });
   t.after(async () => {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const clientConfigPath = join(directory, 'client.json');
   writeFileSync(
@@ -119,16 +120,8 @@ test('luigi own-sites list prints normalized configured domains in order through
 
 test('luigi own-sites list exits non-zero with the existing service-unavailable convention', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-own-sites-offline-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const port = await new Promise<number>((resolvePort, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const chosen = typeof address === 'object' && address !== null ? address.port : 0;
-      probe.close(() => resolvePort(chosen));
-    });
-  });
+  t.after(() => removeScratchDirectory(directory));
+  const port = await closedLoopbackPort();
   const configPath = join(directory, 'client.json');
   writeFileSync(
     configPath,

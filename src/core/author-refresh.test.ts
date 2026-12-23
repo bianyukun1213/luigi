@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 
 import type {
   AuthorProfileResult,
@@ -1138,7 +1139,7 @@ test('first observation schedules the first refresh 24 hours later with ±10% ji
   const opened: SqliteRepository[] = [];
   t.after(async () => {
     for (const repo of opened) await repo.close();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const clock = new FakeClock('2026-03-01T00:00:00.000Z');
   const repo = new SqliteRepository({

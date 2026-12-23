@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mf2 } from 'microformats-parser';
@@ -19,6 +19,7 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { hasElementWithClass } from '../fixtures/html-dom.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   adminEnvironment,
   countingIds,
@@ -36,6 +37,7 @@ import {
   startServer,
   type LocalServer,
   type RecordedRequest,
+  type Responder,
 } from '../fixtures/local-server.ts';
 import { CollectingLogger, FakeClock, ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
@@ -62,9 +64,9 @@ interface FakeS3 {
 }
 
 /** A fake S3 endpoint that holds every response until the test releases it. */
-async function startHeldS3(): Promise<FakeS3> {
+async function startHeldS3(t: TestContext): Promise<FakeS3> {
   const held: HeldResponse[] = [];
-  const server = await startServer((request, response) => {
+  const server = await startServer(t, (request, response) => {
     held.push({
       request,
       respond(status, body = '', headers = {}) {
@@ -78,9 +80,10 @@ async function startHeldS3(): Promise<FakeS3> {
 
 /** A fake S3 endpoint whose responder is driven directly by the test. */
 function startFakeS3(
-  responder: (request: RecordedRequest, response: Parameters<Parameters<typeof startServer>[0]>[1]) => void,
+  t: TestContext,
+  responder: (request: RecordedRequest, response: Parameters<Responder>[1]) => void,
 ): Promise<LocalServer> {
-  return startServer((request, response) => responder(request, response));
+  return startServer(t, (request, response) => responder(request, response));
 }
 
 function tempDir(_t: TestContext, prefix = 'luigi-avatar-service-'): string {
@@ -88,7 +91,7 @@ function tempDir(_t: TestContext, prefix = 'luigi-avatar-service-'): string {
 }
 
 function removeOnExit(t: TestContext, directory: string): void {
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => removeScratchDirectory(directory));
 }
 
 function configuration(
@@ -253,8 +256,7 @@ test('the service loads avatarStorage without probing storage; the real SDK PUT 
   const dataDirectory = join(directory, 'data');
   await seedAccount(dataDirectory);
 
-  const s3 = await startHeldS3();
-  t.after(() => s3.server.close());
+  const s3 = await startHeldS3(t);
   const bytes = jpegBytes(21);
   const inspection = inspectAvatarImage(bytes);
   assert.equal(inspection.ok, true);
@@ -390,11 +392,10 @@ test('virtual-host style addresses the bucket in the host and omits the session 
   const dataDirectory = join(directory, 'data');
   await seedAccount(dataDirectory);
 
-  const s3 = await startFakeS3((_request, response) => {
+  const s3 = await startFakeS3(t, (_request, response) => {
     response.writeHead(200);
     response.end();
   });
-  t.after(() => s3.close());
   const port = new URL(s3.origin).port;
   const bytes = pngBytes(31);
   const inspection = inspectAvatarImage(bytes);
@@ -454,7 +455,7 @@ test('the background loop retries a failed upload after the 5s backoff, logs san
   const dataDirectory = join(directory, 'data');
   await seedAccount(dataDirectory);
 
-  const s3 = await startFakeS3((_request, response) => {
+  const s3 = await startFakeS3(t, (_request, response) => {
     if (s3.seen('PUT').length === 1) {
       response.writeHead(500, { 'content-type': 'application/xml' });
       response.end(
@@ -465,7 +466,6 @@ test('the background loop retries a failed upload after the 5s backoff, logs san
     response.writeHead(200);
     response.end();
   });
-  t.after(() => s3.close());
 
   const bytes = jpegBytes(41);
   const inspection = inspectAvatarImage(bytes);
@@ -607,11 +607,10 @@ test('a due avatar job persisted in SQLite resumes on service start without a ne
     await seedRepo.close();
   }
 
-  const s3 = await startFakeS3((_request, response) => {
+  const s3 = await startFakeS3(t, (_request, response) => {
     response.writeHead(200);
     response.end();
   });
-  t.after(() => s3.close());
   const serviceExtension = fakeExtension({ id: 'fake', items: [] });
   const config = configuration(dataDirectory, {
     avatarStorage: {
@@ -657,22 +656,21 @@ test('a due avatar job persisted in SQLite resumes on service start without a ne
 
 test('outboundProxy carries the S3 PUT through CONNECT while Webmention delivery stays direct', async (t) => {
   const receiver = await startServer(
+    t,
     byPath({
       '/post/1': always(200, htmlWithLink('/webmention')),
       '/webmention': always(201, ''),
     }),
   );
-  t.after(() => receiver.close());
   const directory = tempDir(t);
   const dataDirectory = join(directory, 'data');
   await seedAccount(dataDirectory);
   const ownDomain = new URL(receiver.origin).hostname;
 
-  const s3Target = await startFakeS3((_request, response) => {
+  const s3Target = await startFakeS3(t, (_request, response) => {
     response.writeHead(200);
     response.end();
   });
-  t.after(() => s3Target.close());
   const s3Port = Number(new URL(s3Target.origin).port);
   const proxy = await startConnectProxy({
     route: (authority) =>
@@ -747,11 +745,10 @@ test('startConfiguredService passes environment credentials to avatarStorage and
   const directory = tempDir(t);
   const dataDirectory = join(directory, 'data');
   await seedAccount(dataDirectory);
-  const s3 = await startFakeS3((_request, response) => {
+  const s3 = await startFakeS3(t, (_request, response) => {
     response.writeHead(200);
     response.end();
   });
-  t.after(() => s3.close());
   const configPath = join(directory, 'luigi.config.json');
   writeFileSync(
     configPath,
@@ -895,11 +892,10 @@ test('the service gives the download worker the registry, cipher, injected fetch
   const dataDirectory = join(directory, 'data');
   await seedAccount(dataDirectory);
 
-  const s3 = await startFakeS3((_request, response) => {
+  const s3 = await startFakeS3(t, (_request, response) => {
     response.writeHead(200, { 'content-type': 'application/xml' });
     response.end('');
   });
-  t.after(() => s3.close());
   const bytes = jpegBytes(71);
   const inspection = inspectAvatarImage(bytes);
   assert.equal(inspection.ok, true);

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -10,6 +10,7 @@ import type { Fetched } from '../extension/interface.ts';
 import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { jpegBytes } from '../fixtures/avatar-images.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   BASE_URL,
   DEFAULT_OWN_DOMAINS,
@@ -1077,7 +1078,7 @@ function sqliteImportStorage(t: TestContext): ImportStorage {
     for (const repo of opened) {
       await repo.close();
     }
-    rmSync(parent, { recursive: true, force: true });
+    await removeScratchDirectory(parent);
   });
   return {
     open(clock: Clock, newId: () => string = countingIds('rec')): SqliteRepository {

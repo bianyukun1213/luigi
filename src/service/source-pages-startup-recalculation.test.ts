@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   countingIds,
   item,
@@ -216,7 +217,7 @@ test('editing ownSites in the configuration file changes nothing while running a
   const services: Awaited<ReturnType<typeof startConfiguredService>>[] = [];
   t.after(async () => {
     for (const service of services.reverse()) await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const configPath = join(directory, 'luigi.config.json');
   const writeConfig = (ownSites: readonly string[]): void => {

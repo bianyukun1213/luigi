@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,7 @@ import type { SiloIdentity } from '../extension/interface.ts';
 import { InMemoryRepository } from '../repository/memory.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
 import type { Repository } from '../repository/interface.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   CollectingLogger,
   FakeClock,
@@ -1182,7 +1183,7 @@ test('imported avatar jobs and none/unavailable preservation persist across a SQ
   const opened: SqliteRepository[] = [];
   t.after(async () => {
     for (const repo of opened) await repo.close();
-    rmSync(parent, { recursive: true, force: true });
+    await removeScratchDirectory(parent);
   });
   const clock = new FakeClock('2026-01-01T00:00:00.000Z');
   const openRepository = (newId: string): SqliteRepository => {

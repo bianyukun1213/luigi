@@ -4,7 +4,7 @@ import type { TestContext } from 'node:test';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -15,6 +15,7 @@ import { Pipeline } from '../core/pipeline.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   TEST_ENCRYPTION_KEY,
   adminEnvironment,
@@ -58,7 +59,7 @@ function tempDir(_t: TestContext, prefix = 'luigi-service-'): string {
 }
 
 function removeOnExit(t: TestContext, directory: string): void {
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => removeScratchDirectory(directory));
 }
 
 function configuration(dataDirectory: string, overrides: Record<string, unknown> = {}): Configuration {
@@ -284,13 +285,12 @@ test('the running process polls a stored account, serves the new source page wit
 
 test('the default service wiring delivers a polled interaction through the real Webmention transport', async (t) => {
   const receiver = await startServer(
+    t,
     byPath({
       '/post/1': always(200, htmlWithLink('/webmention')),
       '/webmention': always(201, ''),
     }),
   );
-  t.after(() => receiver.close());
-
   const directory = tempDir(t);
   const dataDirectory = join(directory, 'data');
   await seedAccount(dataDirectory);

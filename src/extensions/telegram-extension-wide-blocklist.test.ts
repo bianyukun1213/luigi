@@ -1,4 +1,4 @@
-﻿import { test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 
@@ -73,7 +73,7 @@ interface FakeTelegramBotApi {
 /** The minimal Bot API the Telegram extension needs for connect and poll. */
 async function startFakeTelegramBotApi(t: TestContext): Promise<FakeTelegramBotApi> {
   const updates: TelegramUpdate[] = [];
-  const server = await startServer((request, response) => {
+  const server = await startServer(t, (request, response) => {
     const respond = (status: number, payload: unknown): void => {
       response.writeHead(status, { 'content-type': 'application/json' });
       response.end(JSON.stringify(payload));
@@ -108,7 +108,6 @@ async function startFakeTelegramBotApi(t: TestContext): Promise<FakeTelegramBotA
       description: `unexpected Bot API method ${method}`,
     });
   });
-  t.after(() => server.close());
   return { origin: server.origin, updates };
 }
 

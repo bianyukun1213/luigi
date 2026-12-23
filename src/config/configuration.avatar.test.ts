@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { TEST_ENCRYPTION_KEY, adminEnvironment } from '../fixtures/harness.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   ConfigurationError,
   loadConfiguration,
@@ -193,7 +194,7 @@ test('avatarStorage must be a JSON object', () => {
   }
 });
 
-test('loadConfiguration and loadServiceSettings pass env through to avatarStorage credentials', () => {
+test('loadConfiguration and loadServiceSettings pass env through to avatarStorage credentials', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-avatar-config-'));
   try {
     const path = join(directory, 'luigi.config.json');
@@ -226,6 +227,6 @@ test('loadConfiguration and loadServiceSettings pass env through to avatarStorag
         error.setting === 'AWS_SECRET_ACCESS_KEY',
     );
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });

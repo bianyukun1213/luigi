@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { TestContext } from 'node:test';
+
+import { listenOnFetchableEphemeralPort } from '../http/fetch-port.ts';
 
 /**
  * A local HTTP server, and the record of what was asked of it.
@@ -23,7 +25,7 @@ export interface RecordedRequest {
 export type Responder = (request: RecordedRequest, response: ServerResponse) => void;
 
 export interface LocalServer {
-  /** The server's origin, e.g. `http://localhost:51234`. */
+  /** The server's origin, e.g. `http://127.0.0.1:51234`. */
   readonly origin: string;
   readonly requests: RecordedRequest[];
   /** Sockets the client abandoned, which an expected disconnect makes ordinary. */
@@ -59,7 +61,15 @@ export function never(): Responder {
   return () => {};
 }
 
-export async function startServer(responder: Responder): Promise<LocalServer> {
+/**
+ * Start a loopback server for one test.
+ *
+ * The test context owns the listener: it is closed after the test, and `close`
+ * stays available for a test that needs to stop it earlier. The origin uses the
+ * IPv4 loopback address the listener actually bound. The OS-chosen port is
+ * retried when Fetch would refuse to connect to it.
+ */
+export async function startServer(t: TestContext, responder: Responder): Promise<LocalServer> {
   const requests: RecordedRequest[] = [];
   const errors: Error[] = [];
 
@@ -85,14 +95,11 @@ export async function startServer(responder: Responder): Promise<LocalServer> {
   // expected disconnect from failing the run, and a test can still see them.
   server.on('clientError', (error) => errors.push(error));
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
+  const bound = await listenOnFetchableEphemeralPort(server);
 
-  const address = server.address() as AddressInfo;
+  t.after(() => bound.close());
   return {
-    origin: `http://localhost:${address.port}`,
+    origin: `http://127.0.0.1:${bound.port}`,
     requests,
     errors,
     seen(method, path) {
@@ -100,11 +107,7 @@ export async function startServer(responder: Responder): Promise<LocalServer> {
         (request) => request.method === method && (path === undefined || request.path === path),
       );
     },
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.closeAllConnections();
-        server.close((error) => (error ? reject(error) : resolve()));
-      }),
+    close: bound.close,
   };
 }
 

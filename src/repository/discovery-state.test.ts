@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,6 +9,7 @@ import { countingIds } from '../fixtures/harness.ts';
 import type { Repository } from './interface.ts';
 import { InMemoryRepository } from './memory.ts';
 import { SqliteRepository } from './sqlite.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 
 /**
  * Discovery's own persisted state: the negative-result readings, when a run
@@ -18,7 +19,7 @@ import { SqliteRepository } from './sqlite.ts';
 
 function storage(t: TestContext): string {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-discovery-state-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => removeScratchDirectory(directory));
   return directory;
 }
 

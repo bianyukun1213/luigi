@@ -8,6 +8,7 @@ import { normalizeBasePath } from '../core/opaque-id.ts';
 import type { AdminSurface } from './admin.ts';
 import type { SourcePageRenderer } from './app.ts';
 import { buildHttpApp } from './app.ts';
+import { bindFetchableEphemeralPort } from './fetch-port.ts';
 
 export type { SourcePageRenderer } from './app.ts';
 
@@ -52,6 +53,7 @@ export class LuigiHttpServer {
   readonly #basePath: string;
   #app: FastifyInstance | undefined;
   #bound: BoundAddress | undefined;
+  #starting = false;
 
   constructor(options: HttpServerOptions) {
     this.#pipeline = options.pipeline;
@@ -75,33 +77,65 @@ export class LuigiHttpServer {
       }
       return this.#bound;
     }
+    if (this.#starting) throw new Error('the HTTP listener is already starting');
 
-    // Fastify instances cannot reopen after close, so each start owns a fresh
-    // application built through the one construction boundary.
-    const app = buildHttpApp({
-      pipeline: this.#pipeline,
-      logger: this.#logger,
-      ...(this.#admin === undefined ? {} : { admin: this.#admin }),
-      basePath: this.#basePath,
-    });
-    this.#app = app;
-
+    this.#starting = true;
     try {
-      await app.listen({ host: this.#host, port: this.#port });
-    } catch (error) {
-      this.#app = undefined;
-      this.#bound = undefined;
-      try {
-        await app.close();
-      } catch {
-        // The bind failed, so there is nothing left to close.
-      }
-      throw error;
-    }
+      // Fastify instances cannot reopen after close, so each attempt owns a
+      // fresh application built through the one construction boundary.
+      const attempt = async () => {
+        const app = buildHttpApp({
+          pipeline: this.#pipeline,
+          logger: this.#logger,
+          ...(this.#admin === undefined ? {} : { admin: this.#admin }),
+          basePath: this.#basePath,
+        });
+        this.#app = app;
+        try {
+          await app.listen({ host: this.#host, port: this.#port });
+        } catch (error) {
+          this.#app = undefined;
+          this.#bound = undefined;
+          try {
+            await app.close();
+          } catch {
+            // The bind failed, so there is nothing left to close.
+          }
+          throw error;
+        }
 
-    const address = app.server.address() as AddressInfo;
-    this.#bound = { host: address.address, port: address.port };
-    return this.#bound;
+        const address = app.server.address() as AddressInfo;
+        const bound: BoundAddress = { host: address.address, port: address.port };
+        return {
+          app,
+          port: bound.port,
+          bound,
+          close: async (): Promise<void> => {
+            if (this.#app === app) {
+              this.#app = undefined;
+              this.#bound = undefined;
+            }
+            app.server.closeAllConnections();
+            await app.close();
+          },
+        };
+      };
+
+      // `port 0` asks the OS for a usable port. Fetch refuses some ports that
+      // the OS may assign, so those ephemeral bindings are released and retried.
+      // An explicit port is the operator's choice and is never retried.
+      const started = this.#port === 0
+        ? await bindFetchableEphemeralPort(attempt)
+        : await attempt();
+      if (this.#app !== started.app) {
+        await started.close();
+        throw new Error('the HTTP listener was closed while starting');
+      }
+      this.#bound = started.bound;
+      return started.bound;
+    } finally {
+      this.#starting = false;
+    }
   }
 
   /** Stop accepting connections and close the listener. Idempotent. */

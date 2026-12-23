@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,6 +11,7 @@ import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { countingIds, item, link, walkthrough } from '../fixtures/harness.ts';
 import { FakeClock, FakeUploader, ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 
 /**
  * Ticket 20: a syndication mapping that appears or changes recalculates every
@@ -393,7 +394,7 @@ test('a mapping-promoted page and its first targets persist in SQLite across a r
   const opened: SqliteRepository[] = [];
   t.after(async () => {
     for (const repo of opened) await repo.close();
-    rmSync(parent, { recursive: true, force: true });
+    await removeScratchDirectory(parent);
   });
   const clock = new FakeClock('2026-01-01T00:00:00.000Z');
   let opaqueMints = 0;

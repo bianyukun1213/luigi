@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { runCli } from '../cli.ts';
 import { parseConfiguration } from '../config/configuration.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   REQUIRED_COMMAND_MESSAGES,
   REQUIRED_EXTENSIONS,
@@ -138,7 +139,7 @@ async function startConfigured(
   });
   t.after(async () => {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const clientConfigPath = join(directory, 'client.json');
   writeFileSync(
@@ -556,7 +557,7 @@ const INJECTED_PREVIEW = {
 
 test('CLI uploads the raw ZIP with bearer auth and preserves 413 and 409 API messages', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-telegram-cli-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => removeScratchDirectory(directory));
   const configPath = injectedConfig(directory);
   const zipBytes = Buffer.from('synthetic bundle bytes');
   writeFileSync(join(directory, 'bundle.zip'), zipBytes);

@@ -1,5 +1,5 @@
 import { createServer } from 'node:net';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -7,6 +7,7 @@ import type { TestContext } from 'node:test';
 import { runCli } from '../cli.ts';
 import { ADMIN_TOKEN_ENV, parseConfiguration } from '../config/configuration.ts';
 import { adminRootPath, publicBasePath } from '../core/opaque-id.ts';
+import { listenOnFetchableEphemeralPort } from '../http/fetch-port.ts';
 import type { AnyExtension } from '../extension/registry.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
@@ -18,6 +19,7 @@ import type { FakeExtension, FakeItem } from './fake-extension.ts';
 import { fakeExtension } from './fake-extension.ts';
 import { TEST_ADMIN_TOKEN, serviceEnvironment, testCredentialCipher } from './harness.ts';
 import { CollectingLogger, FakeClock, ScriptedTransport, settle } from './test-doubles.ts';
+import { removeScratchDirectory } from './scratch-directory.ts';
 
 /**
  * The whole running service, once.
@@ -142,7 +144,7 @@ export function runningService<E extends object = Record<string, FakeExtension>>
 
   t.after(async () => {
     for (const service of services) await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
 
   const defaultExtensions = (context: RunningExtensionContext): Record<string, FakeExtension> => ({
@@ -311,15 +313,10 @@ export function rewriteClientConfig(
   return target;
 }
 
-/** A loopback port that was just free, for a client config pointing at nothing. */
+/** A loopback port that was just free and Fetch can address, for a client config pointing at nothing. */
 export async function closedLoopbackPort(): Promise<number> {
   const probe = createServer();
-  return await new Promise<number>((resolvePort, reject) => {
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const chosen = typeof address === 'object' && address !== null ? address.port : 0;
-      probe.close(() => resolvePort(chosen));
-    });
-  });
+  const bound = await listenOnFetchableEphemeralPort(probe);
+  await bound.close();
+  return bound.port;
 }

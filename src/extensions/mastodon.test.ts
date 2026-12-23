@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import type { ServerResponse } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,6 +10,7 @@ import { mf2 } from 'microformats-parser';
 
 import { renderSourcePageHtml } from '../http/source-page-renderer.ts';
 import { SiloError, siloItemId } from '../extension/interface.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   elementsOfTag,
   hasClass,
@@ -762,7 +763,7 @@ async function startFakeMastodon(
   };
   const tokenRequests: URLSearchParams[] = [];
   let origin = '';
-  const server = await startServer((request, response) => {
+  const server = await startServer(t, (request, response) => {
     const url = new URL(request.path, origin);
     const path = url.pathname;
 
@@ -903,7 +904,6 @@ async function startFakeMastodon(
     respondJson(response, 404, { error: 'not found' });
   });
   origin = server.origin;
-  t.after(() => server.close());
   return { server, state, tokenRequests };
 }
 
@@ -1540,7 +1540,7 @@ test('the shipped registry registers Mastodon from service configuration with ea
     });
     assert.equal(workSubmitted[0]?.get('client_secret'), 'work-secret');
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -1582,7 +1582,7 @@ test('Mastodon interactions reach the own site through the pipeline: a like, a b
     extensionId: 'mastodon',
     credential: fake.state.token,
   });
-  assert.match(account.identity.accountId, /^mastodon:localhost:\d+:1$/);
+  assert.match(account.identity.accountId, /^mastodon:127\.0\.0\.1:\d+:1$/);
   assert.equal(testCredentialCipher().decrypt(account.credential), fake.state.token);
 
   const first = await pipeline.recordPoll(account.id);
@@ -2428,7 +2428,7 @@ test('the CLI connects a Mastodon account through its read-only redirect flow an
   });
   t.after(async () => {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const clientConfigPath = join(directory, 'client.json');
   writeFileSync(

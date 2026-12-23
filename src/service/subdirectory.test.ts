@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -10,6 +10,7 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { adminEnvironment, item, link, testCredentialCipher } from '../fixtures/harness.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   attributeOf,
   descendantElements,
@@ -76,7 +77,7 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
   });
   t.after(async () => {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   await service.pipeline.connectAccount({ extensionId: 'fake', credential: 'a-credential' });
 

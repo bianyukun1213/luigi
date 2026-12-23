@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:https';
 import { createSecureContext, getCACertificates, setDefaultCACertificates } from 'node:tls';
-import type { AddressInfo } from 'node:net';
 
 import type { LocalServer, RecordedRequest, Responder } from './local-server.ts';
+import { listenOnFetchableEphemeralPort } from '../http/fetch-port.ts';
 
 /**
  * An HTTPS server and a test certificate for it.
@@ -66,14 +66,10 @@ export async function startTlsServer(responder: Responder): Promise<TlsLocalServ
   server.on('clientError', (error) => errors.push(error));
   server.on('tlsClientError', (error) => errors.push(error));
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
+  const bound = await listenOnFetchableEphemeralPort(server);
 
-  const address = server.address() as AddressInfo;
   return {
-    origin: `https://example.test:${address.port}`,
+    origin: `https://example.test:${bound.port}`,
     requests,
     errors,
     servernames,
@@ -82,10 +78,6 @@ export async function startTlsServer(responder: Responder): Promise<TlsLocalServ
         (request) => request.method === method && (path === undefined || request.path === path),
       );
     },
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.closeAllConnections();
-        server.close((error) => (error ? reject(error) : resolve()));
-      }),
+    close: bound.close,
   };
 }

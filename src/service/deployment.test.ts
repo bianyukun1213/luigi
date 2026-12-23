@@ -2,9 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,6 +14,7 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { extensionClientSecretEnvName } from '../extensions/environment.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   adminEnvironment,
   countingIds,
@@ -24,6 +23,7 @@ import {
   serviceEnvironment,
   testCredentialCipher,
 } from '../fixtures/harness.ts';
+import { closedLoopbackPort } from '../fixtures/running-service.ts';
 import { CollectingLogger, ScriptedTransport, stubFetch } from '../fixtures/test-doubles.ts';
 import { SqliteRepository } from '../repository/sqlite.ts';
 import { runCli } from '../cli.ts';
@@ -113,19 +113,6 @@ function spawnServe(
   };
 }
 
-async function freeLoopbackPort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolveListening, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolveListening());
-  });
-  const port = (server.address() as AddressInfo).port;
-  await new Promise<void>((resolveClosed, reject) => {
-    server.close((error) => (error ? reject(error) : resolveClosed()));
-  });
-  return port;
-}
-
 async function collectExit(child: ChildProcess): Promise<{ code: number | null; stdout: string; stderr: string }> {
   let stdout = '';
   let stderr = '';
@@ -177,7 +164,7 @@ test('the sample, default config path, and fresh-directory procedure start the r
       assert.equal((value as Record<string, unknown>)['clientSecret'], undefined,
         `the sample leaves environment-only secrets out of extension ${id}`);
     }
-    const port = await freeLoopbackPort();
+    const port = await closedLoopbackPort();
     const configPath = join(directory, 'luigi.config.json');
     writeFileSync(
       configPath,
@@ -249,7 +236,7 @@ test('the sample, default config path, and fresh-directory procedure start the r
   } finally {
     await first?.kill();
     await third?.kill();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -448,6 +435,6 @@ test('a second process on a live data directory is refused and a restart does no
   } finally {
     await restarted?.stop();
     await first?.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });

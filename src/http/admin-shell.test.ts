@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -12,6 +12,7 @@ import { renderMappingsShell } from './admin/views/mappings-shell.ts';
 import { renderOAuthResultPage } from './admin/views/oauth-result.ts';
 import { renderOwnSitesShell } from './admin/views/own-sites-shell.ts';
 import type { HtmlElement } from '../fixtures/html-dom.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   attributeOf,
   attributesOfTag,
@@ -308,7 +309,7 @@ test('the OAuth result page renders through the shared Eta layout and escapes it
 
 test('production template caching still renders current admin data from another working directory', (t) => {
   const cwd = mkdtempSync(join(tmpdir(), 'luigi-admin-eta-cwd-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  t.after(() => removeScratchDirectory(cwd));
 
   const moduleUrl = (path: string): string => new URL(path, import.meta.url).href;
   const script = [

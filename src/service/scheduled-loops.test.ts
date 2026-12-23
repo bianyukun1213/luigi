@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,6 +9,7 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import { adminEnvironment, testCredentialCipher } from '../fixtures/harness.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   FakeClock,
   ScriptedTransport,
@@ -80,7 +81,7 @@ async function startWith(
     });
     return { service, directory };
   } catch (error) {
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
     throw error;
   }
 }
@@ -112,7 +113,7 @@ test('service waitUntil receives the delivery, discovery, poll and author refres
     );
   } finally {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 
   assert.equal(
@@ -143,7 +144,7 @@ test('service delivery and discovery intervals keep their one-millisecond floor'
     );
   } finally {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 });
 
@@ -174,7 +175,7 @@ test('service waitUntil receives the poll scheduler wait target and shutdown can
     );
   } finally {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 
   assert.equal(
@@ -214,7 +215,7 @@ test('service waitUntil receives the avatar worker wait target and shutdown canc
     );
   } finally {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
 
   assert.equal(
@@ -252,7 +253,7 @@ test('service waitUntil receives the author refresh idle target and shutdown can
     );
   } finally {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   }
   assert.equal(
     wait.calls.every((call) => call.signal.aborted),

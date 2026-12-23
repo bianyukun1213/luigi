@@ -98,7 +98,7 @@ function respondJson(
  * a code. It stands in for the silo the extension talks to.
  */
 async function startReferenceApi(t: TestContext, state: ReferenceApiState): Promise<LocalServer> {
-  const server = await startServer((request, response) => {
+  const server = await startServer(t, (request, response) => {
     const url = new URL(request.path, 'http://localhost');
 
     if (url.pathname === '/api/authorize') {
@@ -162,7 +162,6 @@ async function startReferenceApi(t: TestContext, state: ReferenceApiState): Prom
 
     respondJson(response, 404, { error: 'not found' });
   });
-  t.after(() => server.close());
   return server;
 }
 

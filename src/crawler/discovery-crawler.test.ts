@@ -41,7 +41,7 @@ interface Site {
 
 async function site(t: TestContext): Promise<Site> {
   const routes = new Map<string, string | Page | Responder>();
-  const server = await startServer((request, response) => {
+  const server = await startServer(t, (request, response) => {
     const path = new URL(request.path, 'http://localhost').pathname;
     const route = routes.get(request.path) ?? routes.get(path);
     if (route === undefined) {
@@ -64,7 +64,6 @@ async function site(t: TestContext): Promise<Site> {
     });
     response.end(route.body ?? '');
   });
-  t.after(() => server.close());
   return {
     server,
     origin: server.origin,
@@ -120,7 +119,7 @@ async function crawlerFor(
   return new DiscoveryCrawler({
     pipeline: w.pipeline,
     repository: w.repo,
-    ownSites: ['localhost'],
+    ownSites: ['127.0.0.1'],
     identityPages: [`${siteFixture.origin}/`],
     fetch: options.fetch ?? loopbackFetch(),
     clock: w.clock,
@@ -145,7 +144,7 @@ test('a feed discovered through rel=feed fills the mapping store and promotes th
   siteFixture.page('/feed', feedPage([hEntry(siteFixture.origin, '/posts/1', { syndication: [COPY_1] })]));
   siteFixture.page('/posts/1', '<!doctype html><html><body>the post</body></html>');
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   w.extension.setItems([
     item({ id: 'like-1', classified: 'like-of', siloPermalink: COPY_1, links: [] }),
   ]);
@@ -212,7 +211,7 @@ test('a feed discovered only through an alternate Atom link is found and used', 
       '</entry></feed>',
   });
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   await (await crawlerFor(siteFixture, w)).run();
 
   const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
@@ -235,7 +234,7 @@ test('a feed discovered only through an alternate HTML link is found and used', 
     feedPage([hEntry(siteFixture.origin, '/posts/alt', { syndication: [COPY_1] })]),
   );
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   await (await crawlerFor(siteFixture, w)).run();
 
   const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
@@ -259,7 +258,7 @@ test('an entry with no syndication link in its feed copy is mapped by fetching i
       '">copy</a></article></body></html>',
   );
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   await (await crawlerFor(siteFixture, w)).run();
 
   const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
@@ -291,7 +290,7 @@ test('an own-site page fallback reads only the requested entry syndication, not 
       '</body></html>',
   );
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   await (await crawlerFor(siteFixture, w)).run();
 
   const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
@@ -321,7 +320,7 @@ test('feed entries are fetched in order of update, then publication', async (t) 
     siteFixture.page(path, '<!doctype html><html><body>no links</body></html>');
   }
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   await (await crawlerFor(siteFixture, w)).run();
 
   assert.deepEqual(ownSitePageGets(siteFixture.server), ['/posts/a', '/posts/b', '/posts/c']);
@@ -336,7 +335,7 @@ test('a page once found to have no syndication link is not fetched again, and a 
   siteFixture.page('/feed', feedPage([hEntry(siteFixture.origin, '/posts/negative')]));
   siteFixture.page('/posts/negative', '<!doctype html><html><body>nothing yet</body></html>');
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   const crawler = await crawlerFor(siteFixture, w);
   await crawler.run();
   assert.equal((await w.repo.listSyndicationMappings()).length, 0);
@@ -386,7 +385,7 @@ test('a forced run re-fetches a negative-cached own-site page with an unchanged 
     '</article></body></html>';
   siteFixture.page(postPath, postPage());
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   const crawler = await crawlerFor(siteFixture, w);
   await crawler.run();
   assert.deepEqual(ownSitePageGets(siteFixture.server), [postPath]);
@@ -441,7 +440,7 @@ test('a newly published post that is syndicated for the following run is picked 
     feedPage([hEntry(siteFixture.origin, '/posts/old', { syndication: [COPY_1] })]),
   );
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   const crawler = await crawlerFor(siteFixture, w);
   await crawler.run();
   assert.equal((await w.repo.listSyndicationMappings({ activeOnly: true })).length, 1);
@@ -486,7 +485,7 @@ test('a changed feed update stamp re-checks a negative page and picks up a syndi
     '<!doctype html><html><body><article class="h-entry">no copy yet</article></body></html>',
   );
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   const crawler = await crawlerFor(siteFixture, w);
   await crawler.run();
   await crawler.run();
@@ -530,7 +529,7 @@ test('a changed own-site post mapping is updated, and a mapping that disappears 
     '</article></body></html>';
   siteFixture.page('/posts/changing', page(COPY_1));
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   const crawler = await crawlerFor(siteFixture, w);
   await crawler.run();
 
@@ -583,7 +582,7 @@ test('a changed feed copy updates the mapping on the next run without fetching t
     feedPage([hEntry(siteFixture.origin, '/posts/feed-change', { syndication: [COPY_1] })]),
   );
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   const crawler = await crawlerFor(siteFixture, w);
   await crawler.run();
 
@@ -615,7 +614,7 @@ test('a post that disappears from the feed is re-checked and its mapping stops b
     '</article></body></html>';
   siteFixture.page('/posts/gone', gonePage(COPY_1));
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   const crawler = await crawlerFor(siteFixture, w);
   await crawler.run();
   assert.equal((await w.repo.listSyndicationMappings({ activeOnly: true })).length, 1);
@@ -654,7 +653,7 @@ test('a forced run re-examines a previously negative page during removed-mapping
     '</article></body></html>';
   siteFixture.page(postPath, postPage());
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   const crawler = await crawlerFor(siteFixture, w);
   await crawler.run();
   const negative = await w.repo.getCrawledPage(post);
@@ -715,7 +714,7 @@ test('an ordinary run still skips a previously negative page during removed-mapp
     '</article></body></html>';
   siteFixture.page(postPath, postPage());
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   const crawler = await crawlerFor(siteFixture, w);
   await crawler.run();
   await w.pipeline.syncDiscoveredSyndicationMappings(post, [COPY_1]);
@@ -756,7 +755,7 @@ test('a forced run still updates and retracts discovered mappings, and its negat
     '</article></body></html>';
   siteFixture.page(postPath, postPage(COPY_1));
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   const crawler = await crawlerFor(siteFixture, w);
   await crawler.run();
   assert.deepEqual(
@@ -823,7 +822,7 @@ test('a forced run still follows paginated feeds and re-checks each page fallbac
   );
   siteFixture.page(firstPath, '<!doctype html><html><body>no links yet</body></html>');
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   const crawler = await crawlerFor(siteFixture, w);
   await crawler.run();
   assert.deepEqual(ownSitePageGets(siteFixture.server), [firstPath]);
@@ -890,7 +889,7 @@ test('an alternate RSS feed is parsed and a Link header rel=next pages it', asyn
       '</channel></rss>',
   });
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   await (await crawlerFor(siteFixture, w)).run();
 
   const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
@@ -921,7 +920,7 @@ test('a feed that needs paging is followed through rel=next, with every page pro
     feedPage([hEntry(siteFixture.origin, '/posts/two', { syndication: [COPY_2] })]),
   );
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   await (await crawlerFor(siteFixture, w)).run();
 
   const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
@@ -971,7 +970,7 @@ test('feed parsing runs on a worker thread, leaving a concurrently served source
   const bound = await http.start();
   localBaseUrl = `http://127.0.0.1:${bound.port}`;
 
-  const w = await walkthrough({ ownSites: ['localhost'] });
+  const w = await walkthrough({ ownSites: ['127.0.0.1'] });
   const crawler = await crawlerFor(siteFixture, w, {
     fetch: loopbackFetch(32_000_000),
   });

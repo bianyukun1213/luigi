@@ -60,13 +60,17 @@ test('shipped extensions reach the core only through the declared extension inte
   for (const file of sourceFiles(join(SRC, EXTENSIONS_AREA))) {
     const path = relativeToSrc(file);
     if (path.endsWith('.test.ts')) continue;
+    // The test-only Bot API fixture may use the pure Fetch port guard; every
+    // other core import of a production extension still has to cross the seam.
+    const testBotApiFixture = /^extensions\/fake-.*-bot-api\.ts$/.test(path);
     const text = readFileSync(file, 'utf8');
     for (const match of text.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
       const specifier = match[1] ?? '';
       if (!specifier.startsWith('..')) continue;
       const allowed =
         specifier === '../extension/interface.ts' ||
-        (path === 'extensions/index.ts' && specifier === '../extension/registry.ts');
+        (path === 'extensions/index.ts' && specifier === '../extension/registry.ts') ||
+        (testBotApiFixture && specifier === '../http/fetch-port.ts');
       if (!allowed) offenders.push(`${path}: ${specifier}`);
     }
   }

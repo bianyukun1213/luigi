@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import type { ServerResponse } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,6 +21,7 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { jpegBytes, pngBytes } from '../fixtures/avatar-images.ts';
 import { hasElementWithClass } from '../fixtures/html-dom.ts';
 import { CollectingLogger, FakeClock, ScriptedTransport, settle } from '../fixtures/test-doubles.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   adminEnvironment,
   countingIds,
@@ -235,7 +236,7 @@ async function startFakeTelegram(
   const calls: ApiCall[] = [];
   const downloads: DownloadCall[] = [];
   let origin = '';
-  const server = await startServer((request, response) => {
+  const server = await startServer(t, (request, response) => {
     const parsedPath = new URL(request.path, origin || 'http://localhost').pathname;
     const downloadMatch = /^\/file\/bot([^/]+)\/(.+)$/.exec(parsedPath);
     if (request.method === 'GET' && downloadMatch !== null) {
@@ -452,7 +453,6 @@ async function startFakeTelegram(
     });
   });
   origin = server.origin;
-  t.after(() => server.close());
   return { server, state, calls, downloads };
 }
 
@@ -3049,7 +3049,7 @@ test('a stored Telegram bot blocklist entry survives reopening SQLite and suppre
   const mintOpaqueId = countingIds('opaque');
   t.after(async () => {
     await repo.close();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const registry = new ExtensionRegistry();
   registry.register(localExtension(fake, () => clock.now()));
@@ -3262,7 +3262,7 @@ test('a restart resumes from the persisted update offset and processes only upda
   const mintOpaqueId = countingIds('opaque');
   t.after(async () => {
     await repo.close();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
 
   const registry = new ExtensionRegistry();
@@ -3310,7 +3310,7 @@ test('an outage longer than retention records a loss window that survives restar
   t.after(async () => {
     await http?.close();
     await repo.close();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const registry = new ExtensionRegistry();
   registry.register(localExtension(fake, () => clock.now()));
@@ -3543,7 +3543,7 @@ test('the CLI connects a Telegram bot through the declared paste-bot-token flow 
   });
   t.after(async () => {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const clientConfigPath = join(directory, 'client.json');
   writeFileSync(
@@ -5428,7 +5428,7 @@ async function startHeldS3(t: TestContext): Promise<{
   readonly held: HeldS3Response[];
 }> {
   const held: HeldS3Response[] = [];
-  const server = await startServer((request, response) => {
+  const server = await startServer(t, (request, response) => {
     held.push({
       request,
       respond(status = 200, body = '', headers = {}) {
@@ -5437,7 +5437,6 @@ async function startHeldS3(t: TestContext): Promise<{
       },
     });
   });
-  t.after(() => server.close());
   return { server, held };
 }
 
@@ -7316,7 +7315,7 @@ async function startTelegramAuthorService(
   });
   t.after(async () => {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   assert.ok(service.avatarWorker !== undefined, 'avatar storage configured a worker');
   const account = await service.pipeline.connectAccount({

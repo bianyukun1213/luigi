@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,6 +13,7 @@ import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { adminEnvironment, item, link, testCredentialCipher } from '../fixtures/harness.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   CollectingLogger,
   ControllableWait,
@@ -79,7 +80,7 @@ test('a restarted service resumes the persisted author due time on the fake cloc
   const services: ConfiguredService[] = [];
   t.after(async () => {
     for (const service of services) await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const clock = new FakeClock(START);
   const lookups: string[] = [];
@@ -161,7 +162,7 @@ test('the service loop skips a due author when its extension has no usable accou
   const services: ConfiguredService[] = [];
   t.after(async () => {
     for (const service of services) await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const clock = new FakeClock(START);
   const lookups: string[] = [];

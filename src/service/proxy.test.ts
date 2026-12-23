@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,6 +15,7 @@ import { always, startServer, withDeadline } from '../fixtures/local-server.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import { startService } from './service.ts';
 import type { ConfiguredService } from './service.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 
 /**
  * The process seam for the outbound proxy: a poll's extension HTTP call leaves
@@ -27,7 +28,7 @@ const ADMIN_TOKEN = 'management-secret';
 test('a configured outbound proxy carries extension HTTP calls', async (t: TestContext) => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-proxy-service-'));
   const dataDirectory = join(directory, 'data');
-  const target = await startServer(always(200, '{"id":"proxy-survivor"}'));
+  const target = await startServer(t, always(200, '{"id":"proxy-survivor"}'));
   const targetPort = Number(new URL(target.origin).port);
   const authority = `silo.example.test:${targetPort}`;
   const proxy = await startConnectProxy({
@@ -38,8 +39,7 @@ test('a configured outbound proxy carries extension HTTP calls', async (t: TestC
   t.after(async () => {
     await service?.stop();
     await proxy.close();
-    await target.close();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
 
   let fetched = '';

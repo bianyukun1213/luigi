@@ -1,8 +1,8 @@
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import type { TestContext } from 'node:test';
 
 import type { TelegramUpdate, TelegramUser } from './telegram.ts';
+import { listenOnFetchableEphemeralPort } from '../http/fetch-port.ts';
 
 /**
  * A local fake Telegram Bot API for the running-service acceptance tests.
@@ -368,20 +368,10 @@ export async function startFakeTelegramBotApi(
     });
   });
   server.on('clientError', () => {});
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const address = server.address() as AddressInfo;
-  origin = `http://localhost:${address.port}`;
+  const bound = await listenOnFetchableEphemeralPort(server);
+  origin = `http://127.0.0.1:${bound.port}`;
   api.origin = origin;
-  t.after(
-    () =>
-      new Promise<void>((resolve, reject) => {
-        server.closeAllConnections();
-        server.close((error) => (error ? reject(error) : resolve()));
-      }),
-  );
+  t.after(() => bound.close());
   return api;
 }
 

@@ -1,8 +1,10 @@
 import { STATUS_CODES, createServer } from 'node:http';
 import { connect as netConnect } from 'node:net';
-import type { AddressInfo, Socket } from 'node:net';
+import type { Socket } from 'node:net';
 
 import type { IncomingHttpHeaders } from 'node:http';
+
+import { listenOnFetchableEphemeralPort } from '../http/fetch-port.ts';
 
 /**
  * A tiny local HTTP CONNECT proxy.
@@ -75,19 +77,13 @@ export async function startConnectProxy(options: ConnectProxyOptions): Promise<C
   });
   server.on('clientError', (_error, socket) => socket.destroy());
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+  const bound = await listenOnFetchableEphemeralPort(server, () => {
+    for (const socket of sockets) socket.destroy();
   });
-  const address = server.address() as AddressInfo;
 
   return {
-    url: `http://127.0.0.1:${address.port}`,
+    url: `http://127.0.0.1:${bound.port}`,
     connects,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        for (const socket of sockets) socket.destroy();
-        server.close((error) => (error ? reject(error) : resolve()));
-      }),
+    close: bound.close,
   };
 }

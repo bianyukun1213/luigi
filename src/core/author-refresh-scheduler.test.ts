@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -10,6 +10,7 @@ import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
 import { countingIds, item, link, testCredentialCipher, walkthrough } from '../fixtures/harness.ts';
 import type { Walkthrough } from '../fixtures/harness.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   CollectingLogger,
   ControllableWait,
@@ -332,7 +333,7 @@ test('a restart on the same SQLite database resumes the persisted due time as th
   const opened: SqliteRepository[] = [];
   t.after(async () => {
     for (const repo of opened) await repo.close();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const clock = new FakeClock(START);
   const dataDirectory = join(directory, 'data');

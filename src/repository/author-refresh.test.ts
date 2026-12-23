@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,6 +11,7 @@ import type { Repository } from './interface.ts';
 import { InMemoryRepository } from './memory.ts';
 import { NoSuchRecordError } from './errors.ts';
 import { SqliteRepository } from './sqlite.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 
 /**
  * Ticket 05's refresh bookkeeping on the author record at the repository seam:
@@ -30,7 +31,7 @@ function backends(t: TestContext): Backend[] {
   const opened: SqliteRepository[] = [];
   t.after(async () => {
     for (const repo of opened) await repo.close();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const sqliteClock = new FakeClock('2026-01-01T00:00:00.000Z');
   const memoryClock = new FakeClock('2026-01-01T00:00:00.000Z');
@@ -210,7 +211,7 @@ test('refresh bookkeeping survives closing and reopening a real SQLite database'
   const opened: SqliteRepository[] = [];
   t.after(async () => {
     for (const repo of opened) await repo.close();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const open = (): SqliteRepository => {
     const repo = new SqliteRepository({
@@ -281,7 +282,7 @@ test('the account refresh retry-after cooldown round-trips in both repositories 
   const opened: SqliteRepository[] = [];
   t.after(async () => {
     for (const repo of opened) await repo.close();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   const clock = new FakeClock('2026-01-01T00:00:00.000Z');
   const first = new SqliteRepository({

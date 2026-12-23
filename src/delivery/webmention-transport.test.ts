@@ -1,4 +1,5 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { isLoopbackAddress } from '../core/address-guard.ts';
@@ -19,16 +20,8 @@ import {
 } from '../fixtures/local-server.ts';
 
 const SOURCE = 'https://luigi.example/i/opaque-1';
-const servers: LocalServer[] = [];
-
-after(async () => {
-  await Promise.all(servers.map((server) => server.close()));
-});
-
-async function serve(...args: Parameters<typeof startServer>): Promise<LocalServer> {
-  const server = await withDeadline(startServer(...args));
-  servers.push(server);
-  return server;
+async function serve(t: TestContext, responder: Parameters<typeof startServer>[1]): Promise<LocalServer> {
+  return withDeadline(startServer(t, responder));
 }
 
 /**
@@ -63,8 +56,8 @@ async function deliver(
   );
 }
 
-test('an endpoint advertised only in a Link header is discovered', async () => {
-  const server = await serve(
+test('an endpoint advertised only in a Link header is discovered', async (t) => {
+  const server = await serve(t,
     always(200, htmlWithLink('/never-this-one'), { link: linkHeader('/from-the-header') }),
   );
   const { transport: instance } = transport();
@@ -75,8 +68,8 @@ test('an endpoint advertised only in a Link header is discovered', async () => {
   assert.equal(outcome.kind === 'sent' ? outcome.endpoint : undefined, `${server.origin}/from-the-header`);
 });
 
-test('a destination advertising both forms resolves to the Link header', async () => {
-  const server = await serve(
+test('a destination advertising both forms resolves to the Link header', async (t) => {
+  const server = await serve(t,
     always(200, htmlWithLink('/from-the-element'), { link: linkHeader('/from-the-header') }),
   );
   const { transport: instance } = transport();
@@ -86,8 +79,8 @@ test('a destination advertising both forms resolves to the Link header', async (
   assert.equal(outcome.kind === 'sent' ? outcome.endpoint : undefined, `${server.origin}/from-the-header`);
 });
 
-test('a Link header with another relation is ignored', async () => {
-  const server = await serve(
+test('a Link header with another relation is ignored', async (t) => {
+  const server = await serve(t,
     always(200, htmlWithLink('/from-the-element'), { link: linkHeader('/wrong', 'preconnect') }),
   );
   const { transport: instance } = transport();
@@ -97,7 +90,7 @@ test('a Link header with another relation is ignored', async () => {
   assert.equal(outcome.kind === 'sent' ? outcome.endpoint : undefined, `${server.origin}/from-the-element`);
 });
 
-test('two elements advertising the endpoint resolve to the first in document order', async () => {
+test('two elements advertising the endpoint resolve to the first in document order', async (t) => {
   const body = [
     '<!DOCTYPE html><html><head>',
     '<link rel="webmention" href="/first">',
@@ -107,7 +100,7 @@ test('two elements advertising the endpoint resolve to the first in document ord
     '<a rel="webmention" href="/fourth">mention</a>',
     '</body></html>',
   ].join('');
-  const server = await serve(always(200, body));
+  const server = await serve(t, always(200, body));
   const { transport: instance } = transport();
 
   const outcome = await deliver(instance, `${server.origin}/post/4`);
@@ -115,8 +108,8 @@ test('two elements advertising the endpoint resolve to the first in document ord
   assert.equal(outcome.kind === 'sent' ? outcome.endpoint : undefined, `${server.origin}/first`);
 });
 
-test('a relative endpoint resolves against the target, not the source', async () => {
-  const server = await serve(always(200, '<link rel="webmention" href="../../webmention">'));
+test('a relative endpoint resolves against the target, not the source', async (t) => {
+  const server = await serve(t, always(200, '<link rel="webmention" href="../../webmention">'));
   const { transport: instance } = transport();
 
   const outcome = await deliver(instance, `${server.origin}/a/b/post/5`);
@@ -124,9 +117,9 @@ test('a relative endpoint resolves against the target, not the source', async ()
   assert.equal(outcome.kind === 'sent' ? outcome.endpoint : undefined, `${server.origin}/a/webmention`);
 });
 
-test('an endpoint carrying query parameters receives them intact', async () => {
+test('an endpoint carrying query parameters receives them intact', async (t) => {
   const endpoint = '/receiver?key=abc&mode=full';
-  const server = await serve(
+  const server = await serve(t,
     byPath({
       '/post/6': always(200, htmlWithLink(endpoint)),
       [endpoint]: always(202),
@@ -141,9 +134,9 @@ test('an endpoint carrying query parameters receives them intact', async () => {
   assert.equal(posted.length, 1, 'the endpoint was posted to with its query string intact');
 });
 
-test('the POST is form-encoded and carries exactly the source and target', async () => {
+test('the POST is form-encoded and carries exactly the source and target', async (t) => {
   const target = '/post/7?utm_source=x';
-  const server = await serve(
+  const server = await serve(t,
     byPath({ [target]: always(200, htmlWithLink('/wm')), '/wm': always(200) }),
   );
   const { transport: instance } = transport();
@@ -160,10 +153,10 @@ test('the POST is form-encoded and carries exactly the source and target', async
   assert.ok(posted.body.includes(encodeURIComponent(SOURCE)), 'the source travels verbatim');
 });
 
-test('200, 201 and 202 are all success, and a 201 keeps its status URL', async () => {
-  const ok = await statusCase(200);
-  const created = await statusCase(201, { location: '/status/9' });
-  const accepted = await statusCase(202);
+test('200, 201 and 202 are all success, and a 201 keeps its status URL', async (t) => {
+  const ok = await statusCase(t, 200);
+  const created = await statusCase(t, 201, { location: '/status/9' });
+  const accepted = await statusCase(t, 202);
 
   assert.equal(ok.status, 200);
   assert.equal(created.status, 201);
@@ -177,10 +170,11 @@ test('200, 201 and 202 are all success, and a 201 keeps its status URL', async (
 
 /** One target, one endpoint, one answer: each in its own domain, so its own cache. */
 async function statusCase(
+  t: TestContext,
   status: number,
   headers: Record<string, string> = {},
 ): Promise<{ readonly origin: string; readonly status?: number; readonly statusUrl?: string }> {
-  const server = await serve(
+  const server = await serve(t,
     byPath({ '/post/8': always(200, htmlWithLink('/wm')), '/wm': always(status, '', headers) }),
   );
   const { transport: instance } = transport();
@@ -193,9 +187,9 @@ async function statusCase(
   };
 }
 
-test('a target page that answers 404 is recorded as failed, and the mention is retried', async () => {
+test('a target page that answers 404 is recorded as failed, and the mention is retried', async (t) => {
   let answerWith = 404;
-  const server = await serve(
+  const server = await serve(t,
     byPath({
       '/post/11': (_request, response) => {
         if (answerWith === 404) {
@@ -229,8 +223,8 @@ test('a target page that answers 404 is recorded as failed, and the mention is r
   assert.equal(server.seen('POST', '/wm').length, 1);
 });
 
-test('an advertisement is read whatever the destination calls the document', async () => {
-  const server = await serve(
+test('an advertisement is read whatever the destination calls the document', async (t) => {
+  const server = await serve(t,
     byPath({
       '/plain': (_request, response) => {
         response.writeHead(200, { 'content-type': 'text/plain' });
@@ -247,8 +241,8 @@ test('an advertisement is read whatever the destination calls the document', asy
   assert.equal(plain.kind === 'sent' ? plain.endpoint : undefined, `${server.origin}/wm`);
 });
 
-test('a page that answers 200 without advertising an endpoint is skipped, not failed', async () => {
-  const server = await serve(always(200, '<html><body>a site that accepts no mentions</body></html>'));
+test('a page that answers 200 without advertising an endpoint is skipped, not failed', async (t) => {
+  const server = await serve(t, always(200, '<html><body>a site that accepts no mentions</body></html>'));
   const { transport: instance } = transport();
 
   const outcome = await deliver(instance, `${server.origin}/post/30`);
@@ -257,8 +251,8 @@ test('a page that answers 200 without advertising an endpoint is skipped, not fa
   assert.equal(outcome.kind === 'skipped' ? outcome.reason : undefined, 'no-endpoint');
 });
 
-test('a destination whose endpoint refuses the mention is failed', async () => {
-  const server = await serve(
+test('a destination whose endpoint refuses the mention is failed', async (t) => {
+  const server = await serve(t,
     byPath({ '/post/11': always(200, htmlWithLink('/wm')), '/wm': always(404) }),
   );
   const { transport: instance } = transport();
@@ -271,8 +265,8 @@ test('a destination whose endpoint refuses the mention is failed', async () => {
   assert.equal(outcome.kind === 'failed' ? outcome.endpoint : undefined, `${server.origin}/wm`);
 });
 
-test('a destination that times out is an error worth retrying', async () => {
-  const server = await serve(never());
+test('a destination that times out is an error worth retrying', async (t) => {
+  const server = await serve(t, never());
   const { transport: instance } = transport({ requestTimeoutMs: 250 });
 
   const outcome = await deliver(instance, `${server.origin}/slow`);
@@ -281,9 +275,9 @@ test('a destination that times out is an error worth retrying', async () => {
   assert.equal(outcome.kind === 'error' ? outcome.reason : undefined, 'timeout');
 });
 
-test('a 5xx from the endpoint is an error, and a 429 carries the destination retry hint', async () => {
-  const broke = await refusalCase(500);
-  const limited = await refusalCase(429, { 'retry-after': '120' });
+test('a 5xx from the endpoint is an error, and a 429 carries the destination retry hint', async (t) => {
+  const broke = await refusalCase(t, 500);
+  const limited = await refusalCase(t, 429, { 'retry-after': '120' });
 
   assert.equal(broke.reason, 'server-error');
   assert.equal(limited.reason, 'rate-limited');
@@ -292,10 +286,11 @@ test('a 5xx from the endpoint is an error, and a 429 carries the destination ret
 
 /** One target, one endpoint, one refusal: each in its own domain, so its own cache. */
 async function refusalCase(
+  t: TestContext,
   status: number,
   headers: Record<string, string> = {},
 ): Promise<{ readonly reason?: string; readonly retryAfterMs?: number }> {
-  const server = await serve(
+  const server = await serve(t,
     byPath({ '/post/12': always(200, htmlWithLink('/wm')), '/wm': always(status, '', headers) }),
   );
   const { transport: instance } = transport();
@@ -306,8 +301,8 @@ async function refusalCase(
     : { reason: outcome.kind === 'failed' ? outcome.reason : undefined };
 }
 
-test('a second delivery to the same domain reuses the cached endpoint, and the cache expires', async () => {
-  const server = await serve(
+test('a second delivery to the same domain reuses the cached endpoint, and the cache expires', async (t) => {
+  const server = await serve(t,
     byPath({
       '/post/14': always(200, htmlWithLink('/wm'), { 'cache-control': 'max-age=600' }),
       '/post/15': always(200, htmlWithLink('/wm'), { 'cache-control': 'max-age=600' }),
@@ -330,8 +325,8 @@ test('a second delivery to the same domain reuses the cached endpoint, and the c
   assert.equal(server.seen('GET').length, 2, 'the cache expired and discovery ran again');
 });
 
-test('a home page does not share the domain’s entry', async () => {
-  const server = await serve(
+test('a home page does not share the domain’s entry', async (t) => {
+  const server = await serve(t,
     byPath({
       '/': always(200, htmlWithLink('/wm/home')),
       '/post/29': always(200, htmlWithLink('/wm/post')),
@@ -349,8 +344,8 @@ test('a home page does not share the domain’s entry', async () => {
   assert.equal(server.seen('GET').length, 2, 'a home page is its own key');
 });
 
-test('a destination that forbids caching is re-discovered every time', async () => {
-  const server = await serve(
+test('a destination that forbids caching is re-discovered every time', async (t) => {
+  const server = await serve(t,
     byPath({
       '/post/17': always(200, htmlWithLink('/wm'), { 'cache-control': 'no-store' }),
       '/wm': always(200),
@@ -365,8 +360,8 @@ test('a destination that forbids caching is re-discovered every time', async () 
   assert.equal(server.seen('GET').length, 2, 'the destination said not to reuse the answer');
 });
 
-test('a destination that says nothing gets the transport’s own time to live', async () => {
-  const server = await serve(
+test('a destination that says nothing gets the transport’s own time to live', async (t) => {
+  const server = await serve(t,
     byPath({ '/post/19': always(200, htmlWithLink('/wm')), '/wm': always(200) }),
   );
   const { transport: instance, clock } = transport({ endpointTtlMs: 60_000 });
@@ -381,8 +376,8 @@ test('a destination that says nothing gets the transport’s own time to live', 
   assert.equal(server.seen('GET').length, 2, 'and its entry expires on the transport’s clock');
 });
 
-test('an endpoint resolving to a refused address is never contacted', async () => {
-  const server = await serve(always(200, htmlWithLink('http://10.0.0.1/webmention')));
+test('an endpoint resolving to a refused address is never contacted', async (t) => {
+  const server = await serve(t, always(200, htmlWithLink('http://10.0.0.1/webmention')));
   const { transport: instance } = transport();
 
   const outcome = await deliver(instance, `${server.origin}/post/21`);
@@ -392,8 +387,8 @@ test('an endpoint resolving to a refused address is never contacted', async () =
   assert.equal(server.seen('POST').length, 0, 'nothing was sent');
 });
 
-test('a target on a refused address is never contacted', async () => {
-  const server = await serve(always(200, htmlWithLink('/wm')));
+test('a target on a refused address is never contacted', async (t) => {
+  const server = await serve(t, always(200, htmlWithLink('/wm')));
   const { transport: instance } = transport({
     isAddressAllowed: (address) => address !== '127.0.0.1',
   });
@@ -404,8 +399,8 @@ test('a target on a refused address is never contacted', async () => {
   assert.equal(server.seen('GET').length, 0, 'discovery did not reach the destination');
 });
 
-test('the POST does not follow a redirect', async () => {
-  const server = await serve(
+test('the POST does not follow a redirect', async (t) => {
+  const server = await serve(t,
     byPath({
       '/post/23': always(200, htmlWithLink('/wm')),
       '/wm': always(302, '', { location: '/moved' }),
@@ -424,8 +419,8 @@ test('the POST does not follow a redirect', async () => {
   assert.equal(server.seen('POST', '/moved').length, 0, 'the redirect was not followed');
 });
 
-test('a redirect to a refused address is refused rather than followed', async () => {
-  const server = await serve(
+test('a redirect to a refused address is refused rather than followed', async (t) => {
+  const server = await serve(t,
     byPath({
       '/post/24': always(200, htmlWithLink('/wm')),
       '/wm': always(302, '', { location: 'http://10.0.0.1/moved' }),
@@ -444,8 +439,8 @@ test('a redirect to a refused address is refused rather than followed', async ()
   assert.equal(server.seen('GET', '/moved').length, 0, 'the redirect was not followed');
 });
 
-test('discovery follows a redirect, re-checking the address of each hop', async () => {
-  const server = await serve(
+test('discovery follows a redirect, re-checking the address of each hop', async (t) => {
+  const server = await serve(t,
     byPath({
       '/post/25': always(301, '', { location: '/moved' }),
       '/moved': always(200, htmlWithLink('/wm')),
@@ -460,9 +455,9 @@ test('discovery follows a redirect, re-checking the address of each hop', async 
   assert.equal(server.seen('GET', '/moved').length, 1);
 });
 
-test('a body larger than the ceiling is abandoned rather than buffered', async () => {
+test('a body larger than the ceiling is abandoned rather than buffered', async (t) => {
   const padding = 'x'.repeat(200_000);
-  const server = await serve(
+  const server = await serve(t,
     byPath({ '/post/26': always(200, htmlWithLink('/wm', `<!-- ${padding} -->`)) }),
   );
   const { transport: instance } = transport({ discoverySizeLimitBytes: 4_096 });
@@ -474,8 +469,8 @@ test('a body larger than the ceiling is abandoned rather than buffered', async (
   assert.equal(server.seen('POST').length, 0);
 });
 
-test('an endpoint that answers with an oversized body is still a success', async () => {
-  const server = await serve(
+test('an endpoint that answers with an oversized body is still a success', async (t) => {
+  const server = await serve(t,
     byPath({
       '/post/27': always(200, htmlWithLink('/wm')),
       '/wm': always(200, 'y'.repeat(100_000)),
@@ -513,8 +508,8 @@ test('a non-HTTP scheme is skipped as malformed', async () => {
   assert.equal(outcome.kind === 'skipped' ? outcome.reason : undefined, 'malformed-url');
 });
 
-test('the transport records discovery in the endpoint cache it was handed', async () => {
-  const server = await serve(
+test('the transport records discovery in the endpoint cache it was handed', async (t) => {
+  const server = await serve(t,
     byPath({ '/post/28': always(200, htmlWithLink('/wm')), '/wm': always(200) }),
   );
   const cache = new InMemoryEndpointCache();

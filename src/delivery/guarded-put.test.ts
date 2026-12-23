@@ -18,9 +18,9 @@ function localClient(): ReturnType<typeof createGuardedFetch> {
   });
 }
 
-test('putObject sends the exact binary body and every signed header, with the real content-length', async () => {
+test('putObject sends the exact binary body and every signed header, with the real content-length', async (t) => {
   const responseBytes = Buffer.from([0x00, 0xff, 0xfe, 0x41, 0x42]);
-  const server = await startServer((_request, response) => {
+  const server = await startServer(t, (_request, response) => {
     response.writeHead(200, { 'content-type': 'application/octet-stream' });
     response.end(responseBytes);
   });
@@ -35,76 +35,64 @@ test('putObject sends the exact binary body and every signed header, with the re
     'cache-control': 'public, max-age=31536000, immutable',
     'content-length': '999',
   };
-  try {
-    const response = await withDeadline(
-      localClient().putObject(`${server.origin}/bucket/avatars/key.png?x-id=PutObject`, {
-        headers,
-        body,
+  const response = await withDeadline(
+    localClient().putObject(`${server.origin}/bucket/avatars/key.png?x-id=PutObject`, {
+      headers,
+      body,
+      signal: signal(),
+      sizeLimitBytes: SIZE,
+    }),
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(response.complete, true);
+  assert.deepEqual(Buffer.from(response.bytes), responseBytes);
+  assert.equal(response.url, `${server.origin}/bucket/avatars/key.png?x-id=PutObject`);
+
+  const sent = server.seen('PUT', '/bucket/avatars/key.png?x-id=PutObject')[0];
+  assert.ok(sent !== undefined, 'the fake server saw the PUT');
+  assert.deepEqual(sent.bodyBytes, Buffer.from(body));
+  assert.equal(sent.headers['authorization'], headers.authorization);
+  assert.equal(sent.headers['x-amz-content-sha256'], 'abc123');
+  assert.equal(sent.headers['x-amz-date'], '20260101T000000Z');
+  assert.equal(sent.headers['x-amz-security-token'], 'session-token-value');
+  assert.equal(sent.headers['content-type'], 'image/png');
+  assert.equal(sent.headers['cache-control'], 'public, max-age=31536000, immutable');
+  assert.equal(sent.headers['content-length'], String(body.byteLength), 'a stale content-length was replaced');
+  assert.equal(sent.headers['transfer-encoding'], undefined, 'the body is not chunked');
+});
+
+test('putObject returns a redirect as the answer and never follows it', async (t) => {
+  const server = await startServer(t, always(307, '', { location: '/followed' }));
+  const response = await localClient().putObject(`${server.origin}/bucket/key`, {
+    headers: {},
+    body: Uint8Array.from([1, 2, 3]),
+    signal: signal(),
+    sizeLimitBytes: SIZE,
+  });
+  assert.equal(response.status, 307);
+  assert.equal(response.headers['location'], '/followed');
+  assert.equal(server.seen('PUT', '/followed').length, 0);
+  assert.equal(server.requests.length, 1);
+});
+
+test('putObject obeys the direct address guard before any socket is opened', async (t) => {
+  const server = await startServer(t, always(200));
+  const client = createGuardedFetch({
+    isAddressAllowed: isPublicAddress,
+    lookup: async () => ['127.0.0.1'],
+  });
+  await assert.rejects(
+    () =>
+      client.putObject(`${server.origin}/key`, {
+        headers: {},
+        body: Uint8Array.from([1]),
         signal: signal(),
         sizeLimitBytes: SIZE,
       }),
-    );
-
-    assert.equal(response.status, 200);
-    assert.equal(response.complete, true);
-    assert.deepEqual(Buffer.from(response.bytes), responseBytes);
-    assert.equal(response.url, `${server.origin}/bucket/avatars/key.png?x-id=PutObject`);
-
-    const sent = server.seen('PUT', '/bucket/avatars/key.png?x-id=PutObject')[0];
-    assert.ok(sent !== undefined, 'the fake server saw the PUT');
-    assert.deepEqual(sent.bodyBytes, Buffer.from(body));
-    assert.equal(sent.headers['authorization'], headers.authorization);
-    assert.equal(sent.headers['x-amz-content-sha256'], 'abc123');
-    assert.equal(sent.headers['x-amz-date'], '20260101T000000Z');
-    assert.equal(sent.headers['x-amz-security-token'], 'session-token-value');
-    assert.equal(sent.headers['content-type'], 'image/png');
-    assert.equal(sent.headers['cache-control'], 'public, max-age=31536000, immutable');
-    assert.equal(sent.headers['content-length'], String(body.byteLength), 'a stale content-length was replaced');
-    assert.equal(sent.headers['transfer-encoding'], undefined, 'the body is not chunked');
-  } finally {
-    await server.close();
-  }
-});
-
-test('putObject returns a redirect as the answer and never follows it', async () => {
-  const server = await startServer(always(307, '', { location: '/followed' }));
-  try {
-    const response = await localClient().putObject(`${server.origin}/bucket/key`, {
-      headers: {},
-      body: Uint8Array.from([1, 2, 3]),
-      signal: signal(),
-      sizeLimitBytes: SIZE,
-    });
-    assert.equal(response.status, 307);
-    assert.equal(response.headers['location'], '/followed');
-    assert.equal(server.seen('PUT', '/followed').length, 0);
-    assert.equal(server.requests.length, 1);
-  } finally {
-    await server.close();
-  }
-});
-
-test('putObject obeys the direct address guard before any socket is opened', async () => {
-  const server = await startServer(always(200));
-  try {
-    const client = createGuardedFetch({
-      isAddressAllowed: isPublicAddress,
-      lookup: async () => ['127.0.0.1'],
-    });
-    await assert.rejects(
-      () =>
-        client.putObject(`${server.origin}/key`, {
-          headers: {},
-          body: Uint8Array.from([1]),
-          signal: signal(),
-          sizeLimitBytes: SIZE,
-        }),
-      (error: unknown) => error instanceof RequestRefusedError && error.reason === 'address',
-    );
-    assert.equal(server.requests.length, 0);
-  } finally {
-    await server.close();
-  }
+    (error: unknown) => error instanceof RequestRefusedError && error.reason === 'address',
+  );
+  assert.equal(server.requests.length, 0);
 });
 
 test('a refused scheme is refused before the direct guard or proxy is used', async () => {
@@ -121,8 +109,8 @@ test('a refused scheme is refused before the direct guard or proxy is used', asy
   );
 });
 
-test('putObject travels through the configured CONNECT proxy, which resolves the target', async () => {
-  const server = await startServer((_request, response) => {
+test('putObject travels through the configured CONNECT proxy, which resolves the target', async (t) => {
+  const server = await startServer(t, (_request, response) => {
     response.writeHead(200);
     response.end();
   });
@@ -162,31 +150,26 @@ test('putObject travels through the configured CONNECT proxy, which resolves the
     assert.deepEqual(sent.bodyBytes, Buffer.from(body));
   } finally {
     await proxy.close();
-    await server.close();
   }
 });
 
-test('putObject enforces its response ceiling and reports the incomplete body', async () => {
-  const server = await startServer(always(200, 'z'.repeat(50_000)));
-  try {
-    const response = await withDeadline(
-      localClient().putObject(`${server.origin}/big`, {
-        headers: {},
-        body: Uint8Array.from([1]),
-        signal: signal(),
-        sizeLimitBytes: 1_024,
-      }),
-    );
-    assert.equal(response.status, 200);
-    assert.equal(response.complete, false);
-    assert.ok(response.bytes.byteLength <= 1_024);
-  } finally {
-    await server.close();
-  }
+test('putObject enforces its response ceiling and reports the incomplete body', async (t) => {
+  const server = await startServer(t, always(200, 'z'.repeat(50_000)));
+  const response = await withDeadline(
+    localClient().putObject(`${server.origin}/big`, {
+      headers: {},
+      body: Uint8Array.from([1]),
+      signal: signal(),
+      sizeLimitBytes: 1_024,
+    }),
+  );
+  assert.equal(response.status, 200);
+  assert.equal(response.complete, false);
+  assert.ok(response.bytes.byteLength <= 1_024);
 });
 
-test('putObject honours its abort signal while the server never answers', async () => {
-  const server = await startServer(never());
+test('putObject honours its abort signal while the server never answers', async (t) => {
+  const server = await startServer(t, never());
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('stop waiting for storage')), 40);
   try {
@@ -202,13 +185,12 @@ test('putObject honours its abort signal while the server never answers', async 
     );
   } finally {
     clearTimeout(timer);
-    await server.close();
   }
 });
 
-test('the safe fetch returns exact binary GET bytes and marks a truncated response', async () => {
+test('the safe fetch returns exact binary GET bytes and marks a truncated response', async (t) => {
   const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
-  const server = await startServer((request, response) => {
+  const server = await startServer(t, (request, response) => {
     if (request.path === '/image') {
       response.writeHead(200, { 'content-type': 'image/png' });
       response.end(imageBytes);
@@ -222,31 +204,23 @@ test('the safe fetch returns exact binary GET bytes and marks a truncated respon
     response.writeHead(404);
     response.end();
   });
-  try {
-    const guarded = localClient();
-    const safeFetch = createSafeFetch(guarded, { timeoutMs: 2_000 });
-    const image = await safeFetch(`${server.origin}/image`);
-    assert.equal(image.status, 200);
-    assert.equal(image.headers.get(RESPONSE_TRUNCATED_HEADER), null);
-    assert.deepEqual(Buffer.from(await image.arrayBuffer()), imageBytes);
+  const guarded = localClient();
+  const safeFetch = createSafeFetch(guarded, { timeoutMs: 2_000 });
+  const image = await safeFetch(`${server.origin}/image`);
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get(RESPONSE_TRUNCATED_HEADER), null);
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), imageBytes);
 
-    const bounded = createSafeFetch(guarded, { timeoutMs: 2_000, sizeLimitBytes: 1_024 });
-    const big = await bounded(`${server.origin}/big`);
-    assert.equal(big.status, 200);
-    assert.equal(big.headers.get(RESPONSE_TRUNCATED_HEADER), '1');
+  const bounded = createSafeFetch(guarded, { timeoutMs: 2_000, sizeLimitBytes: 1_024 });
+  const big = await bounded(`${server.origin}/big`);
+  assert.equal(big.status, 200);
+  assert.equal(big.headers.get(RESPONSE_TRUNCATED_HEADER), '1');
 
-    // Existing text callers still decode the UTF-8 view.
-    const textServer = await startServer(always(200, 'still text', { 'content-type': 'text/plain' }));
-    try {
-      const response = await localClient().fetchDocument(`${textServer.origin}/`, {
-        signal: signal(),
-        sizeLimitBytes: SIZE,
-      });
-      assert.equal(response.body, 'still text');
-    } finally {
-      await textServer.close();
-    }
-  } finally {
-    await server.close();
-  }
+  // Existing text callers still decode the UTF-8 view.
+  const textServer = await startServer(t, always(200, 'still text', { 'content-type': 'text/plain' }));
+  const response = await localClient().fetchDocument(`${textServer.origin}/`, {
+    signal: signal(),
+    sizeLimitBytes: SIZE,
+  });
+  assert.equal(response.body, 'still text');
 });

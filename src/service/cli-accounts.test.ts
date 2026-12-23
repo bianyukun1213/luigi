@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,6 +15,7 @@ import { ExtensionRegistry } from '../extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../extensions/command-message-fixtures.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeExtension } from '../fixtures/fake-extension.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   adminEnvironment,
   serviceEnvironment,
@@ -22,6 +23,7 @@ import {
 } from '../fixtures/harness.ts';
 import { startServer } from '../fixtures/local-server.ts';
 import type { RecordedRequest } from '../fixtures/local-server.ts';
+import { closedLoopbackPort } from '../fixtures/running-service.ts';
 import { ScriptedTransport } from '../fixtures/test-doubles.ts';
 import type { Repository, SiloAccountRecord } from '../repository/interface.ts';
 import { startService } from './service.ts';
@@ -40,7 +42,7 @@ const ADMIN_TOKEN = 'management-secret';
 
 function tempDir(t: TestContext, prefix = 'luigi-cli-'): string {
   const directory = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => removeScratchDirectory(directory));
   return directory;
 }
 
@@ -121,7 +123,7 @@ async function startConfigured(
   });
   t.after(async () => {
     await service.stop();
-    rmSync(directory, { recursive: true, force: true });
+    await removeScratchDirectory(directory);
   });
   // The service bound an ephemeral port; the CLI finds it through the same
   // configuration shape a real installation uses, at the actual address.
@@ -249,16 +251,7 @@ test('admin routes require the management token from the Authorization header al
 test('with the service not running, CLI commands exit non-zero with a clear message', async (t) => {
   const directory = tempDir(t);
   // Reserve and release a loopback port so nothing is listening on it.
-  const { createServer } = await import('node:net');
-  const port = await new Promise<number>((resolvePort, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const chosen = typeof address === 'object' && address !== null ? address.port : 0;
-      probe.close(() => resolvePort(chosen));
-    });
-  });
+  const port = await closedLoopbackPort();
   const configPath = join(directory, 'luigi.config.json');
   writeFileSync(
     configPath,
@@ -287,7 +280,7 @@ test('with the service not running, CLI commands exit non-zero with a clear mess
 test('every admin request the CLI makes carries the management token in its Authorization header', async (t) => {
   const directory = tempDir(t);
   const requests: RecordedRequest[] = [];
-  const server = await startServer((request, response) => {
+  const server = await startServer(t, (request, response) => {
     requests.push(request);
     if (request.path === '/admin/api/health') {
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -332,7 +325,6 @@ test('every admin request the CLI makes carries the management token in its Auth
     response.writeHead(404, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ statusCode: 404, error: 'Not Found', message: 'not found' }));
   });
-  t.after(() => server.close());
   const port = Number(new URL(server.origin).port);
   const configPath = join(directory, 'client.json');
   writeFileSync(
@@ -381,11 +373,10 @@ test('the admin client reads the standard error message and ignores a non-standa
     error: 'Bad Request',
     message: 'the standard rejection message',
   };
-  const server = await startServer((_request, response) => {
+  const server = await startServer(t, (_request, response) => {
     response.writeHead(Number(failure['statusCode']), { 'content-type': 'application/json' });
     response.end(JSON.stringify(failure));
   });
-  t.after(() => server.close());
   const port = Number(new URL(server.origin).port);
   const configPath = join(directory, 'client.json');
   writeFileSync(
@@ -623,7 +614,7 @@ test('disconnecting deletes the stored credential and stops polling, and reconne
 
 test('a redirect flow under a public subdirectory uses the prefixed admin API and loopback callback', async (t) => {
   let authorizationServerOrigin = '';
-  const authServer = await startServer((request, response) => {
+  const authServer = await startServer(t, (request, response) => {
     const url = new URL(request.path, authorizationServerOrigin);
     if (url.pathname === '/authorize') {
       const redirectUri = url.searchParams.get('redirect_uri');
@@ -639,7 +630,6 @@ test('a redirect flow under a public subdirectory uses the prefixed admin API an
     response.writeHead(404);
     response.end('not found');
   });
-  t.after(() => authServer.close());
   authorizationServerOrigin = authServer.origin;
 
   const extension = identityExtension({
@@ -705,7 +695,7 @@ test('a redirect flow under a public subdirectory uses the prefixed admin API an
 
 test('a redirect flow stores the credential its extension exchanges for the callback code', async (t) => {
   let authorizationServerOrigin = '';
-  const authServer = await startServer((request, response) => {
+  const authServer = await startServer(t, (request, response) => {
     const url = new URL(request.path, authorizationServerOrigin);
     if (url.pathname === '/authorize') {
       const target = new URL(url.searchParams.get('redirect_uri') ?? '');
@@ -719,7 +709,6 @@ test('a redirect flow stores the credential its extension exchanges for the call
     response.writeHead(404);
     response.end('not found');
   });
-  t.after(() => authServer.close());
   authorizationServerOrigin = authServer.origin;
 
   const base = identityExtension({
@@ -822,7 +811,7 @@ test('redirect connect uses the authorization-flow resource, polls its item URL 
     redirectUri: 'http://127.0.0.1/admin/oauth/callback',
     state: 'state-1',
   };
-  const server = await startServer((request, response) => {
+  const server = await startServer(t, (request, response) => {
     requests.push(request);
     if (request.path === '/admin/api/health') {
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -882,7 +871,6 @@ test('redirect connect uses the authorization-flow resource, polls its item URL 
     response.writeHead(404, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ statusCode: 404, error: 'Not Found', message: 'not found' }));
   });
-  t.after(() => server.close());
   const port = Number(new URL(server.origin).port);
   const configPath = join(directory, 'client.json');
   writeFileSync(
@@ -920,7 +908,7 @@ test('redirect connect uses the authorization-flow resource, polls its item URL 
 test('disconnect lists the silo-account collection and deletes the credential resource with its preserved output', async (t) => {
   const directory = tempDir(t);
   const requests: RecordedRequest[] = [];
-  const server = await startServer((request, response) => {
+  const server = await startServer(t, (request, response) => {
     requests.push(request);
     if (request.path === '/admin/api/health') {
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -955,7 +943,6 @@ test('disconnect lists the silo-account collection and deletes the credential re
     response.writeHead(404, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ statusCode: 404, error: 'Not Found', message: 'not found' }));
   });
-  t.after(() => server.close());
   const port = Number(new URL(server.origin).port);
   const configPath = join(directory, 'client.json');
   writeFileSync(

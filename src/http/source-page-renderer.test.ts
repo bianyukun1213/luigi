@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import { mf2 } from 'microformats-parser';
 import type { SourcePagePresentation } from '../core/source-page.ts';
 import { sourcePagePresentation } from '../core/source-page.ts';
 import { SOURCE_URL, sourcePageView as view } from '../fixtures/source-page.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   attributeOf,
   attributesOf,
@@ -235,7 +236,7 @@ test('raw template output is allowlisted to trusted Luigi-owned fragments', () =
 
 test('templates load from the module location in production and render fresh data from another working directory', (t) => {
   const cwd = mkdtempSync(join(tmpdir(), 'luigi-eta-cwd-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  t.after(() => removeScratchDirectory(cwd));
 
   const moduleUrl = (path: string): string => new URL(path, import.meta.url).href;
   const script = [

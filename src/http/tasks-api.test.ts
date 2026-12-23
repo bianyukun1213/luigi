@@ -2094,7 +2094,7 @@ test('avatars force true processes a future job through the Tasks trigger with n
   const clock = new FakeClock(START);
   const waits = recordingWait();
   const logger = new CollectingLogger();
-  const s3 = await startServer((request, response) => {
+  const s3 = await startServer(t, (request, response) => {
     if (request.method === 'PUT') {
       response.writeHead(200);
       response.end();
@@ -2103,7 +2103,6 @@ test('avatars force true processes a future job through the Tasks trigger with n
     response.writeHead(404);
     response.end();
   });
-  t.after(() => s3.close());
   const bytes = pngBytes(61);
   const inspection = inspectAvatarImage(bytes);
   assert.ok(inspection.ok);
@@ -2212,7 +2211,7 @@ test('avatars force true processes a future job through the Tasks trigger with n
   assert.equal(puts.length, 1, 'one content-addressed upload was made');
   assert.equal(
     new URL(puts[0]!.path, 'http://fake.example').pathname,
-    `/avatars/${inspection.avatar.key}`,
+    `/bucket-name/avatars/${inspection.avatar.key}`,
   );
 
   // A forced failure still increments attempts and writes the normal backoff into the due time.

@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { HtmlElement } from '../fixtures/html-dom.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   attributeOf,
   attributesOfTag,
@@ -155,7 +156,7 @@ test('hostile text is never part of the static mappings shell', () => {
 
 test('production template caching renders the mappings shell from another working directory', (t) => {
   const cwd = mkdtempSync(join(tmpdir(), 'luigi-mappings-eta-cwd-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  t.after(() => removeScratchDirectory(cwd));
 
   const moduleUrl = (path: string): string => new URL(path, import.meta.url).href;
   const script = [

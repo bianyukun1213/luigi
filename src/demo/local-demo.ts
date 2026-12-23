@@ -3,7 +3,6 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,6 +15,7 @@ import { ENCRYPTION_KEY_ENV } from '../core/credential-cipher.ts';
 import { errorMessage } from '../core/errors.ts';
 import type { Logger } from '../core/logger.ts';
 import { adminRootPath, publicBasePath } from '../core/opaque-id.ts';
+import { listenOnFetchableEphemeralPort } from '../http/fetch-port.ts';
 import type {
   Capabilities,
   Classification,
@@ -208,18 +208,11 @@ async function startDemoReceiver(): Promise<DemoReceiver> {
     response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
     response.end('not found');
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve());
-  });
-  const port = (server.address() as AddressInfo).port;
+  const bound = await listenOnFetchableEphemeralPort(server);
   return {
-    origin: `http://127.0.0.1:${port}`,
+    origin: `http://127.0.0.1:${bound.port}`,
     received,
-    close: async () => {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    },
+    close: bound.close,
   };
 }
 
@@ -247,15 +240,9 @@ function collectingLogger(sink?: Logger): DemoLogCollector {
 
 async function anAvailableLoopbackPort(): Promise<number> {
   const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve());
-  });
-  const port = (server.address() as AddressInfo).port;
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
-  return port;
+  const bound = await listenOnFetchableEphemeralPort(server);
+  await bound.close();
+  return bound.port;
 }
 
 /** Build and start the local demo without running its journey or waiting on a human. */

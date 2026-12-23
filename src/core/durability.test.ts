@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -15,6 +15,7 @@ import { defaultDeliveryBackoff } from '../delivery/delivery.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import type { FakeExtension, FakeItem } from '../fixtures/fake-extension.ts';
 import { fakeExtension } from '../fixtures/fake-extension.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   BASE_URL,
   DEFAULT_OWN_DOMAINS,
@@ -77,7 +78,7 @@ function sqliteStorage(t: TestContext): Storage {
     for (const repo of opened) {
       await repo.close();
     }
-    rmSync(dataDirectory, { recursive: true, force: true });
+    await removeScratchDirectory(dataDirectory);
   });
 
   return {
@@ -204,7 +205,7 @@ async function killAWriter(dataDirectory: string, t: TestContext): Promise<Kille
   const scratch = mkdtempSync(join(tmpdir(), 'luigi-kill-'));
   const scriptFile = join(scratch, 'write-then-hang.mjs');
   const markerFile = join(scratch, 'committed.json');
-  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  t.after(() => removeScratchDirectory(scratch));
 
   const repository = pathToFileURL(join(import.meta.dirname, '..', 'repository', 'sqlite.ts'));
   writeFileSync(scriptFile, writerScript(repository.href), 'utf8');

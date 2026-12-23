@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,6 +9,7 @@ import type { AuthorProfile, AuthorProfileResult } from '../extension/interface.
 import { fakeExtension } from '../fixtures/fake-extension.ts';
 import type { FakeItem } from '../fixtures/fake-extension.ts';
 import { BASE_URL, countingIds, item, link, walkthrough } from '../fixtures/harness.ts';
+import { removeScratchDirectory } from '../fixtures/scratch-directory.ts';
 import {
   FakeClock,
   FakeUploader,
@@ -201,7 +202,7 @@ test('a later edit that adds an own-site link promotes the targetless interactio
   const opened: SqliteRepository[] = [];
   t.after(async () => {
     for (const repo of opened) await repo.close();
-    rmSync(parent, { recursive: true, force: true });
+    await removeScratchDirectory(parent);
   });
 
   const clock = new FakeClock('2026-01-01T00:00:00.000Z');

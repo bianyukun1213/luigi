@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { connect, createServer } from 'node:net';
-import type { AddressInfo } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { CollectingLogger, fields } from '../fixtures/test-doubles.ts';
+import { listenOnFetchableEphemeralPort } from './fetch-port.ts';
 import type { SourcePageRenderer } from './http-server.ts';
 import { LuigiHttpServer } from './http-server.ts';
 
@@ -104,11 +104,9 @@ test('close drops an existing open connection', async (t) => {
 test('a failed bind cleans up its half-started listener, logs the listener error, and a later start succeeds', async (t) => {
   const blocker = createServer();
   blocker.on('error', () => {});
-  await new Promise<void>((resolve) => {
-    blocker.listen(0, '127.0.0.1', () => resolve());
-  });
-  const occupied = (blocker.address() as AddressInfo).port;
-  t.after(() => blocker.close());
+  const blockerBinding = await listenOnFetchableEphemeralPort(blocker);
+  const occupied = blockerBinding.port;
+  t.after(() => blockerBinding.close());
 
   const logger = new CollectingLogger();
   const http = server({ port: occupied, logger });
@@ -126,7 +124,7 @@ test('a failed bind cleans up its half-started listener, logs the listener error
   assert.match(String(fields(listenerErrors[0]!)['error']), /EADDRINUSE/);
   await http.close();
 
-  await new Promise<void>((resolve) => blocker.close(() => resolve()));
+  await blockerBinding.close();
   const bound = await http.start();
   assert.equal(bound.port, occupied, 'the adapter can bind again after releasing the failed attempt');
   assert.equal((await fetch(`http://127.0.0.1:${bound.port}/i/unknown`)).status, 404);
