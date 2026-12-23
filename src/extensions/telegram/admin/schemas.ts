@@ -66,8 +66,32 @@ export const HistoryImportAvatarAvailabilitySchema = Type.Object(
   { additionalProperties: false },
 );
 
-/** The preview counters one validated bundle reports before any commit write. */
-export const HistoryImportPreviewSummarySchema = Type.Object(
+/**
+ * The work an import would perform, or did perform, against the state at the
+ * time it ran. Preview reports the planned counts; commit reports actual ones.
+ */
+export const HistoryImportOutcomesSchema = Type.Object(
+  {
+    new: Type.Integer(),
+    updated: Type.Integer(),
+    unchanged: Type.Integer(),
+    ignored: Type.Integer(),
+    refusedNotPublic: Type.Integer(),
+    refusedBlocklist: Type.Integer(),
+    siloPosts: Type.Integer(),
+    sourcePages: Type.Integer(),
+    targets: Type.Integer(),
+    requeuedTargets: Type.Integer(),
+  },
+  {
+    $id: 'HistoryImportOutcomes',
+    title: 'HistoryImportOutcomes',
+    additionalProperties: false,
+  },
+);
+
+/** The facts the validated bundle snapshot carries into both resource states. */
+export const HistoryImportBundleSchema = Type.Object(
   {
     messages: Type.Integer(),
     threads: Type.Integer(),
@@ -75,43 +99,30 @@ export const HistoryImportPreviewSummarySchema = Type.Object(
     directComments: Type.Integer(),
     automaticForwardRoots: Type.Integer(),
     nestedReplies: Type.Integer(),
-    ignored: Type.Integer(),
-    skippedExisting: Type.Integer(),
-    blocked: Type.Integer(),
-    sourcePagesToCreate: Type.Integer(),
-    targetsToCreate: Type.Integer(),
     rangeCoverage: HistoryImportRangeCoverageSchema,
     avatarAvailability: HistoryImportAvatarAvailabilitySchema,
   },
   {
-    $id: 'HistoryImportPreviewSummary',
-    title: 'HistoryImportPreviewSummary',
+    $id: 'HistoryImportBundle',
+    title: 'HistoryImportBundle',
     additionalProperties: false,
   },
 );
 
-/** The preview summary carried by a previewed import resource. */
-export const HistoryImportPreviewSummaryRef = Type.Ref(HistoryImportPreviewSummarySchema);
-
-/** The work one commit actually performed against the current state. */
-export const HistoryImportCommitSummarySchema = Type.Object(
+/** The one summary shape shared by previewed and committed imports. */
+export const HistoryImportSummarySchema = Type.Object(
   {
-    created: Type.Integer(),
-    skippedExisting: Type.Integer(),
-    blocked: Type.Integer(),
-    ignored: Type.Integer(),
-    sourcePagesCreated: Type.Integer(),
-    targetsQueued: Type.Integer(),
+    outcomes: HistoryImportOutcomesSchema,
+    bundle: HistoryImportBundleSchema,
   },
   {
-    $id: 'HistoryImportCommitSummary',
-    title: 'HistoryImportCommitSummary',
+    $id: 'HistoryImportSummary',
+    title: 'HistoryImportSummary',
     additionalProperties: false,
   },
 );
 
-/** The commit summary carried by a committed import resource. */
-export const HistoryImportCommitSummaryRef = Type.Ref(HistoryImportCommitSummarySchema);
+export const HistoryImportSummaryRef = Type.Ref(HistoryImportSummarySchema);
 
 /** The JSON resource returned when a history bundle becomes a preview. */
 export const HistoryImportPreviewResourceSchema = Type.Object(
@@ -120,7 +131,7 @@ export const HistoryImportPreviewResourceSchema = Type.Object(
     accountId: Type.String(),
     status: Type.Literal('previewed'),
     expiresAt: Type.String(),
-    summary: HistoryImportPreviewSummaryRef,
+    summary: HistoryImportSummaryRef,
   },
   {
     $id: 'HistoryImportPreview',
@@ -138,7 +149,7 @@ export const HistoryImportCommittedResourceSchema = Type.Object(
     id: Type.String(),
     accountId: Type.String(),
     status: Type.Literal('committed'),
-    summary: HistoryImportCommitSummaryRef,
+    summary: HistoryImportSummaryRef,
   },
   {
     $id: 'HistoryImportCommitted',
@@ -266,8 +277,9 @@ export type HistoryImportRangeCoverage = Static<typeof HistoryImportRangeCoverag
 export type HistoryImportAvatarAvailability = Static<
   typeof HistoryImportAvatarAvailabilitySchema
 >;
-export type HistoryImportPreviewSummary = Static<typeof HistoryImportPreviewSummarySchema>;
-export type HistoryImportCommitSummary = Static<typeof HistoryImportCommitSummarySchema>;
+export type HistoryImportOutcomes = Static<typeof HistoryImportOutcomesSchema>;
+export type HistoryImportBundle = Static<typeof HistoryImportBundleSchema>;
+export type HistoryImportSummary = Static<typeof HistoryImportSummarySchema>;
 export type HistoryImportPreviewResource = Static<
   typeof HistoryImportPreviewResourceSchema
 >;

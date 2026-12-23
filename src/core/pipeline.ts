@@ -43,6 +43,7 @@ import {
   normalizedAuthorProfile,
   sameAuthorProfileText,
   withoutAuthorProfile,
+  withoutAuthorProfileValues,
 } from './author-profile.ts';
 import type { AuthorProfileValues } from './author-profile.ts';
 import type { AvatarJobRunSummary, AvatarPassOptions } from './avatar-worker.ts';
@@ -61,6 +62,24 @@ import type { CredentialCipher } from './credential-cipher.ts';
 import { CredentialDecryptionError } from './credential-cipher.ts';
 import { isResendableTargetState } from './delivery-policy.ts';
 import { InvalidClassificationError } from './errors.ts';
+import type {
+  ImportObservedItemsResult,
+  ImportRecordOutcome,
+  ObservedItemOutcome,
+  PreviewImportState,
+  PreviewObservedItemsResult,
+} from './import-runner.ts';
+import {
+  createPreviewImportState,
+  emptyObservationTally,
+  runOfflineImportBatch,
+  tallyObservation,
+} from './import-runner.ts';
+export type {
+  ImportObservedItemsResult,
+  ImportOutcomes,
+  PreviewObservedItemsResult,
+} from './import-runner.ts';
 import type { Classification, InteractionType } from './interaction-types.ts';
 import { isClassification } from './interaction-types.ts';
 import { parseLossWindow } from './loss-windows.ts';
@@ -97,27 +116,6 @@ export interface PollResult {
   readonly created: number;
   readonly updated: number;
   readonly unchanged: number;
-  /** Classified as neither an interaction nor a silo post: no record at all. */
-  readonly dropped: number;
-  /** Looked propagatable but was refused by core policy, so it has no record. */
-  readonly suppressed: number;
-  readonly sourcePagesMinted: readonly SourcePageRecord[];
-  readonly targetsCreated: readonly TargetRecord[];
-  readonly delivery: DeliveryRunSummary;
-}
-
-/**
- * What one create-only import of already-observed extension items did.
- *
- * The counters mirror {@link PollResult}; `skippedExisting` replaces the
- * updated/unchanged split because an existing interaction is never re-recorded.
- */
-export interface ImportObservedItemsResult {
-  readonly fetched: number;
-  readonly siloPosts: number;
-  readonly created: number;
-  /** Existing `(siloAccountId, siloItemId)` interactions left untouched. */
-  readonly skippedExisting: number;
   /** Classified as neither an interaction nor a silo post: no record at all. */
   readonly dropped: number;
   /** Looked propagatable but was refused by core policy, so it has no record. */
@@ -215,38 +213,8 @@ const uninstrumentedFetch: typeof globalThis.fetch = () => {
   throw new Error('no HTTP client is wired up; the instrumented client arrives with ticket 03');
 };
 
-interface RecordOutcome {
-  readonly outcome: 'created' | 'updated' | 'unchanged';
-  /** The page, when this poll minted one. */
-  readonly page?: SourcePageRecord;
-  readonly targets: readonly TargetRecord[];
-  /** True when this observation staged existing targets for redelivery. */
-  readonly stagedForRedelivery: boolean;
-}
-
 /** How one shared per-item observation treats the item it is handed. */
-type ObservationMode = 'poll' | 'refresh' | 'import';
-
-type ObservedItemOutcome =
-  | { readonly kind: 'skipped-existing' }
-  | { readonly kind: 'dropped' }
-  | { readonly kind: 'refresh-skipped' }
-  | { readonly kind: 'silo-post' }
-  | { readonly kind: 'suppressed' }
-  | { readonly kind: 'recorded'; readonly recorded: RecordOutcome };
-
-/** Mutable counters shared by poll and import as observed items come back. */
-interface ObservationTally {
-  siloPosts: number;
-  created: number;
-  updated: number;
-  unchanged: number;
-  skippedExisting: number;
-  dropped: number;
-  suppressed: number;
-  readonly sourcePagesMinted: SourcePageRecord[];
-  readonly targetsCreated: TargetRecord[];
-}
+type ObservationMode = 'poll' | 'refresh' | 'import' | 'import-preview';
 
 /**
  * What a recalculation decided about promoting a dormant targetless
@@ -687,7 +655,7 @@ export class Pipeline implements AuthorAvatarObserver {
       updated: tally.updated,
       unchanged: tally.unchanged,
       dropped: tally.dropped,
-      suppressed: tally.suppressed,
+      suppressed: tally.refusedNotPublic + tally.refusedBlocklist,
       sourcePagesMinted: tally.sourcePagesMinted,
       targetsCreated: tally.targetsCreated,
       delivery,
@@ -712,16 +680,16 @@ export class Pipeline implements AuthorAvatarObserver {
   }
 
   /**
-   * Record a batch of already-observed extension items create-only.
+   * Record a batch of already-observed extension items through the ordinary
+   * observation path. Missing interactions are created and existing ones can
+   * be updated: content edits restage their existing targets, new links add
+   * targets, and author/profile/avatar writes keep the import preservation
+   * rules. Nothing here fetches from the silo or writes account state, so the
+   * cursor, last-polled time and loss windows stay exactly as they were.
    *
-   * An existing `(siloAccountId, siloItemId)` interaction is skipped before
-   * classification or normalization. Every missing item then takes the same
-   * per-item observation and recording path as polling: null classifications
-   * and silo posts, blocklist admission, author/profile/avatar writes, source
-   * pages, targets and ordinary delivery. Nothing here fetches from the silo or
-   * writes account state, so the cursor, last-polled time and loss windows stay
-   * exactly as they were. Delivery is scoped to targets created by this call;
-   * any other pending or due target remains for the ordinary delivery loop.
+   * After the recording loop, one ordinary delivery pass attempts every due
+   * target, matching a poll: the import's new and requeued targets plus any
+   * other work already awaiting delivery.
    */
   async importObservedItems<Item>(
     siloAccountId: string,
@@ -734,39 +702,56 @@ export class Pipeline implements AuthorAvatarObserver {
     const extension = this.#extension(account.extensionId) as unknown as SiloExtension<Item>;
     const now = this.#clock.now();
     const targetContext = await this.#targetContextFor(account);
-    const tally = emptyObservationTally();
+    const result = await runOfflineImportBatch({
+      mode: 'commit',
+      items,
+      observe: (item, mode) =>
+        this.#observeItem(account, extension, item, mode, targetContext, now),
+    });
 
-    for (const fetchedItem of items) {
-      const observed = await this.#observeItem(
-        account,
-        extension,
-        fetchedItem,
-        'import',
-        targetContext,
-        now,
-      );
-      tallyObservation(tally, observed);
+    // Poll and import share one delivery rule: after recording, attempt every
+    // target that is due now, including work left by an earlier failed batch.
+    const delivery = await this.deliverPending();
+
+    return { ...result, delivery };
+  }
+
+  /**
+   * Run the offline import decision path without its writes or delivery.
+   *
+   * The preview and the commit use the same per-item observation path. Only
+   * the commit persists rows, queues avatar work, updates the examined feed
+   * and attempts delivery; the preview returns the outcomes that a commit
+   * against this same state would produce.
+   */
+  async previewObservedItems<Item>(
+    siloAccountId: string,
+    items: readonly Fetched<Item>[],
+  ): Promise<PreviewObservedItemsResult> {
+    const account = await this.#repo.getSiloAccount(siloAccountId);
+    if (account === undefined) {
+      throw new Error(`no such silo account: ${siloAccountId}`);
     }
-
-    // Only targets created by this call are selected. Earlier pending targets,
-    // including ones left unsent by an aborted batch, stay for the ordinary loop.
-    const createdTargetIds = new Set(tally.targetsCreated.map((target) => target.id));
-    const delivery: DeliveryRunSummary =
-      createdTargetIds.size === 0
-        ? { attempted: 0, sent: 0, skipped: 0, failed: 0, errored: 0 }
-        : await this.deliverPending({ targetIds: createdTargetIds });
-
-    return {
-      fetched: items.length,
-      siloPosts: tally.siloPosts,
-      created: tally.created,
-      skippedExisting: tally.skippedExisting,
-      dropped: tally.dropped,
-      suppressed: tally.suppressed,
-      sourcePagesMinted: tally.sourcePagesMinted,
-      targetsCreated: tally.targetsCreated,
-      delivery,
-    };
+    const extension = this.#extension(account.extensionId) as unknown as SiloExtension<Item>;
+    const now = this.#clock.now();
+    const targetContext = await this.#targetContextFor(account);
+    const previewState = createPreviewImportState();
+    const result = await runOfflineImportBatch({
+      mode: 'preview',
+      items,
+      observe: (item, mode) =>
+        this.#observeItem(
+          account,
+          extension,
+          item,
+          mode,
+          targetContext,
+          now,
+          undefined,
+          previewState,
+        ),
+    });
+    return { fetched: result.fetched, outcomes: result.outcomes };
   }
 
   /**
@@ -1340,23 +1325,33 @@ export class Pipeline implements AuthorAvatarObserver {
     targetContext: TargetContext,
     now: Date,
     signal?: AbortSignal,
+    previewState?: PreviewImportState,
   ): Promise<ObservedItemOutcome> {
     return this.#withAccountObservation(account.id, () =>
-      this.#observeItemNow(account, extension, fetchedItem, mode, targetContext, now, signal),
+      this.#observeItemNow(
+        account,
+        extension,
+        fetchedItem,
+        mode,
+        targetContext,
+        now,
+        signal,
+        previewState,
+      ),
     );
   }
 
   /**
    * The one per-item observation and recording path shared by polling,
-   * source-page refresh and create-only import.
+   * source-page refresh and offline import.
    *
    * Poll and import classify, record silo posts, apply visibility and
    * blocklist admission to new observations, keep the examined-item feed and
    * log their outcomes. Refresh only re-records an already admitted
    * interaction, so it skips silo posts, applies no blocklist and reports no
-   * refusals and leaves the examined-item feed untouched. Import checks for an
-   * existing interaction before classification or normalization and leaves it
-   * untouched.
+   * refusals and leaves the examined-item feed untouched. Import follows the
+   * poll rules for both new and existing observations; only the write-free
+   * preview mode suppresses persistence, logs and the examined-item feed.
    */
   async #observeItemNow<Item>(
     account: SiloAccountRecord,
@@ -1366,18 +1361,11 @@ export class Pipeline implements AuthorAvatarObserver {
     targetContext: TargetContext,
     now: Date,
     signal?: AbortSignal,
+    previewState?: PreviewImportState,
   ): Promise<ObservedItemOutcome> {
     throwIfRefreshCancelled(signal);
     const refresh = mode === 'refresh';
-    if (mode === 'import') {
-      const existing = await this.#repo.findInteractionBySiloItem(
-        account.id,
-        fetchedItem.itemId,
-      );
-      if (existing !== undefined) {
-        return { kind: 'skipped-existing' };
-      }
-    }
+    const preview = mode === 'import-preview';
 
     const classification = extension.classify(fetchedItem.item, account.identity);
     if (!isClassification(classification)) {
@@ -1387,12 +1375,14 @@ export class Pipeline implements AuthorAvatarObserver {
       // No record, and no audit trail beyond this line: persisting every
       // unclassifiable item would grow the store without bound (ADR-0008).
       if (refresh) return { kind: 'refresh-skipped' };
-      this.#logger.info('item classified as nothing', {
-        siloAccountId: account.id,
-        extensionId: extension.id,
-        siloItemId: fetchedItem.itemId,
-        reason: 'the extension classified the item as nothing to propagate',
-      });
+      if (!preview) {
+        this.#logger.info('item classified as nothing', {
+          siloAccountId: account.id,
+          extensionId: extension.id,
+          siloItemId: fetchedItem.itemId,
+          reason: 'the extension classified the item as nothing to propagate',
+        });
+      }
       return { kind: 'dropped' };
     }
 
@@ -1401,6 +1391,7 @@ export class Pipeline implements AuthorAvatarObserver {
       // records silo-post context. Poll and import store it so they do not
       // re-derive it, but it never becomes a Webmention.
       if (refresh) return { kind: 'refresh-skipped' };
+      if (preview) return { kind: 'silo-post' };
       const normalized = extension.normalize(fetchedItem.item, account.identity);
       await this.#recordSiloPost(account, fetchedItem.itemId, normalized);
       this.#forgetExamined(account.id, fetchedItem.itemId);
@@ -1426,7 +1417,11 @@ export class Pipeline implements AuthorAvatarObserver {
     let blocklistScope: ChannelScope | undefined;
     const admission = await decideObservationAdmission({
       existing: async () => {
-        if (refresh || mode === 'import') return false;
+        if (refresh) return false;
+        const previewId = previewState?.existingInteractionIdBySiloItem.get(
+          `${account.id}\u0000${fetchedItem.itemId}`,
+        );
+        if (previewId !== undefined) return true;
         return (
           (await this.#repo.findInteractionBySiloItem(account.id, fetchedItem.itemId)) !==
           undefined
@@ -1461,6 +1456,12 @@ export class Pipeline implements AuthorAvatarObserver {
         : null;
     if (refusal !== null) {
       if (refresh) return { kind: 'refresh-skipped' };
+      if (preview) {
+        return {
+          kind: 'suppressed',
+          reason: admission.kind === 'refused' ? admission.reason : 'not-public',
+        };
+      }
       const refusedAt = now;
       const scopeField =
         blocklistScope === undefined ? {} : { channelScope: formatChannelScope(blocklistScope) };
@@ -1485,7 +1486,10 @@ export class Pipeline implements AuthorAvatarObserver {
         reason: refusal,
         examinedAt: refusedAt.toISOString(),
       });
-      return { kind: 'suppressed' };
+      return {
+        kind: 'suppressed',
+        reason: admission.kind === 'refused' ? admission.reason : 'not-public',
+      };
     }
 
     const recorded = await this.#recordItem(
@@ -1496,10 +1500,11 @@ export class Pipeline implements AuthorAvatarObserver {
       targetContext,
       mode,
       signal,
+      previewState,
     );
     // Refresh observes an already admitted page and never cleared the
     // examined feed; only poll and import retire a recorded entry.
-    if (!refresh) this.#forgetExamined(account.id, fetchedItem.itemId);
+    if (!refresh && !preview) this.#forgetExamined(account.id, fetchedItem.itemId);
     return { kind: 'recorded', recorded };
   }
 
@@ -1560,14 +1565,23 @@ export class Pipeline implements AuthorAvatarObserver {
     targetContext: TargetContext,
     mode: ObservationMode,
     signal?: AbortSignal,
-  ): Promise<RecordOutcome> {
+    previewState?: PreviewImportState,
+  ): Promise<ImportRecordOutcome> {
     // Ordinary poll and author-refresh observations pass no signal; a queued
     // source page refresh passes its cancellation signal so an aborted write
     // chain stops before its next repository write.
     throwIfRefreshCancelled(signal);
+    const preview = mode === 'import-preview';
+    const importLike = mode === 'import' || preview;
     const hash = normalizedItemContentHash(type, normalized);
 
-    const existing = await this.#repo.findInteractionBySiloItem(account.id, siloItemId);
+    const previewInteractionId = previewState?.existingInteractionIdBySiloItem.get(
+      `${account.id}\u0000${siloItemId}`,
+    );
+    const existing =
+      previewInteractionId === undefined
+        ? await this.#repo.findInteractionBySiloItem(account.id, siloItemId)
+        : previewState?.interactionsById.get(previewInteractionId);
     throwIfRefreshCancelled(signal);
     const existingPage =
       existing === undefined
@@ -1577,12 +1591,21 @@ export class Pipeline implements AuthorAvatarObserver {
     if (existingPage?.state === 'tombstone' && existingPage.tombstoneCause === 'operator') {
       // An operator tombstone is terminal for content: no snapshot, page,
       // target, author profile, avatar or edit-notification write happens.
-      this.#logger.debug('operator-tombstoned interaction skipped', {
-        interactionId: existing?.id ?? null,
-        siloAccountId: account.id,
-        siloItemId,
-      });
-      return { outcome: 'unchanged', targets: [], stagedForRedelivery: false };
+      if (!preview) {
+        this.#logger.debug('operator-tombstoned interaction skipped', {
+          interactionId: existing?.id ?? null,
+          siloAccountId: account.id,
+          siloItemId,
+        });
+      }
+      return {
+        outcome: 'unchanged',
+        targets: [],
+        stagedForRedelivery: false,
+        targetCount: 0,
+        requeuedTargetCount: 0,
+        mintedPage: false,
+      };
     }
     // A tombstoned page keeps its last snapshot: avatar fan-out and observation
     // never rewrite its card.
@@ -1592,21 +1615,29 @@ export class Pipeline implements AuthorAvatarObserver {
     // A recorded interaction with an extension-supplied stable author native id
     // creates or attaches to its one shared author record on this same
     // observation. Refused observations never reach this point.
-    let author = await this.#recordAuthor(account, normalized, signal);
+    let author = await this.#recordAuthor(account, normalized, signal, preview, previewState);
     if (author === undefined && existing?.authorId !== undefined) {
       // An extension that no longer supplies a native id still observes the
       // shared author its interaction already belongs to.
       throwIfRefreshCancelled(signal);
-      author = await this.#repo.getAuthor(existing.authorId);
+      author =
+        previewState?.authorsById.get(existing.authorId) ??
+        (await this.#repo.getAuthor(existing.authorId));
       throwIfRefreshCancelled(signal);
     }
     throwIfRefreshCancelled(signal);
     const authorId = author?.id ?? existing?.authorId;
-    if (mode === 'import' && author !== undefined) {
+    if (importLike && author !== undefined) {
       // A history snapshot supplies only the facts it observed. Merge field
-      // by field so absent bundle fields keep the stored author; live polling
-      // keeps its ordinary replace-on-observation profile semantics.
+      // by field so absent bundle fields keep the stored author. An interaction
+      // that acquires a shared author keeps absent fields from its own prior
+      // snapshot; live polling keeps replace-on-observation semantics.
+      const priorSnapshot =
+        existing !== undefined && existing.authorId !== authorId
+          ? authorProfileFromSnapshot(existing)
+          : {};
       const merged: AuthorProfileValues = {
+        ...priorSnapshot,
         ...(author.displayName === undefined ? {} : { displayName: author.displayName }),
         ...(author.handle === undefined ? {} : { handle: author.handle }),
         ...(author.profileUrl === undefined ? {} : { profileUrl: author.profileUrl }),
@@ -1688,8 +1719,23 @@ export class Pipeline implements AuthorAvatarObserver {
     // profile write here.
     let interaction: InteractionRecord;
     if (existing === undefined) {
-      throwIfRefreshCancelled(signal);
-      interaction = await this.#repo.createInteraction({ ...fields, ...profileFields });
+      if (preview) {
+        // The write path creates this row before computing targets. The dry
+        // run only needs its fields to choose the same target branch.
+        const previewNow = this.#clock.now();
+        interaction = {
+          id: `preview-new-interaction:${previewState?.nextSyntheticId ?? 0}`,
+          avatarVersion: 0,
+          createdAt: previewNow,
+          updatedAt: previewNow,
+          ...fields,
+          ...profileFields,
+        };
+        if (previewState !== undefined) previewState.nextSyntheticId += 1;
+      } else {
+        throwIfRefreshCancelled(signal);
+        interaction = await this.#repo.createInteraction({ ...fields, ...profileFields });
+      }
     } else if (authorId === undefined) {
       interaction = snapshotFrozen
         ? { ...existing, ...fields }
@@ -1709,12 +1755,18 @@ export class Pipeline implements AuthorAvatarObserver {
       expandLinkUrl: targetContext.expandLinkUrl,
     });
 
-    let page = existingPage ?? (await this.#repo.findSourcePageByInteraction(interaction.id));
+    let page =
+      existingPage ??
+      (preview && existing === undefined
+        ? undefined
+        : await this.#repo.findSourcePageByInteraction(interaction.id));
     throwIfRefreshCancelled(signal);
     let minted: SourcePageRecord | undefined;
     /** Targets the page had before this observation; the rows an edit re-notifies. */
     let existingTargets: readonly TargetRecord[] = [];
     let targets: TargetRecord[] = [];
+    let plannedTargetCount = 0;
+    let wouldMint = false;
     if (page === undefined) {
       if (interaction.goneAt !== undefined) {
         // A gone interaction never gains a source page, even when a fresh
@@ -1724,11 +1776,15 @@ export class Pipeline implements AuthorAvatarObserver {
         // The source page and its complete first target batch are one atomic
         // write. The rows start unsent; the poll's pending-delivery path sends
         // them only after that transaction commits.
-        throwIfRefreshCancelled(signal);
-        const created = await this.#mintSourcePage(account, interaction, computed, signal);
-        page = created.page;
-        minted = page;
-        targets = [...created.targets];
+        plannedTargetCount = new Set(computed.map((target) => target.url)).size;
+        wouldMint = true;
+        if (!preview) {
+          throwIfRefreshCancelled(signal);
+          const created = await this.#mintSourcePage(account, interaction, computed, signal);
+          page = created.page;
+          minted = page;
+          targets = [...created.targets];
+        }
       }
       // An empty target set leaves the interaction targetless: no source page,
       // no target row and no delivery. A later observation or edit retries
@@ -1736,10 +1792,58 @@ export class Pipeline implements AuthorAvatarObserver {
     } else {
       existingTargets = await this.#repo.listTargets(page.id);
       throwIfRefreshCancelled(signal);
+      const knownUrls = new Set(existingTargets.map((target) => target.targetUrl));
+      plannedTargetCount = new Set(
+        computed.map((target) => target.url).filter((url) => !knownUrls.has(url)),
+      ).size;
       // Target computation consults the current active mappings even when the
       // interaction is unchanged: a mapping imported or discovered after the
       // interaction was recorded must still add its target row.
-      targets = await this.#createMissingTargets(page.id, computed, existingTargets, signal);
+      if (!preview) {
+        targets = await this.#createMissingTargets(page.id, computed, existingTargets, signal);
+      }
+    }
+
+    if (preview) {
+      const outcome =
+        existing === undefined
+          ? 'created'
+          : unchanged && !wouldMint
+            ? 'unchanged'
+            : 'updated';
+      if (previewState !== undefined) {
+        if (existing === undefined) {
+          previewState.interactionsById.set(interaction.id, interaction);
+          if (wouldMint) previewState.livePreviewInteractions.add(interaction.id);
+        } else {
+          previewState.existingInteractionIdBySiloItem.set(
+            `${account.id}\u0000${siloItemId}`,
+            existing.id,
+          );
+          const directlyUpdated =
+            !unchanged && (authorId === undefined || contentChanged || linkChanged);
+          previewState.interactionsById.set(
+            existing.id,
+            directlyUpdated
+              ? interaction
+              : (previewState.interactionsById.get(existing.id) ?? existing),
+          );
+        }
+        if (author !== undefined) {
+          await this.#applyPreviewAuthorProfile(previewState, author, values);
+        }
+      }
+      return {
+        outcome,
+        // A preview never mints a page or creates a target row. It reports the
+        // same branches and counts the write path would take.
+        page: undefined,
+        targets: [],
+        stagedForRedelivery: existing !== undefined && contentChanged,
+        targetCount: plannedTargetCount,
+        requeuedTargetCount: existing !== undefined && contentChanged ? existingTargets.length : 0,
+        mintedPage: wouldMint,
+      };
     }
 
     if (computed.length === 0 && (existing === undefined || contentChanged)) {
@@ -1789,7 +1893,7 @@ export class Pipeline implements AuthorAvatarObserver {
       const avatar = normalized.authorProfile?.avatar;
       // A history observation without avatar bytes (none/unavailable) carries
       // no avatar information; it must not cancel or replace stored work.
-      if (mode !== 'import' || avatar !== undefined) {
+      if (!importLike || avatar !== undefined) {
         await this.#applyAvatarWork(author.id, account.id, avatar, signal);
       }
     }
@@ -1862,6 +1966,9 @@ export class Pipeline implements AuthorAvatarObserver {
       page: minted,
       targets,
       stagedForRedelivery: existing !== undefined && contentChanged,
+      targetCount: targets.length,
+      requeuedTargetCount: existing !== undefined && contentChanged ? existingTargets.length : 0,
+      mintedPage: minted !== undefined,
     };
   }
 
@@ -1876,13 +1983,38 @@ export class Pipeline implements AuthorAvatarObserver {
     account: SiloAccountRecord,
     normalized: NormalizedItem,
     signal?: AbortSignal,
+    preview = false,
+    previewState?: PreviewImportState,
   ): Promise<AuthorRecord | undefined> {
     throwIfRefreshCancelled(signal);
     const nativeId = normalized.authorNativeId;
     if (nativeId === undefined || nativeId.trim() === '') return undefined;
     const values = authorProfileFromSnapshot(normalizedAuthorProfile(normalized.authorProfile));
-    let author = await this.#repo.findAuthorByNativeId(account.extensionId, nativeId);
+    const previewKey = `${account.extensionId}\u0000${nativeId}`;
+    let author =
+      previewState?.authorsByNativeId.get(previewKey) ??
+      (await this.#repo.findAuthorByNativeId(account.extensionId, nativeId));
     throwIfRefreshCancelled(signal);
+    if (author === undefined && preview) {
+      const now = this.#clock.now();
+      // The write path creates the author and uses its id to link the
+      // interaction. The dry run needs only the same profile/avatar values;
+      // its synthetic id can never match an existing interaction.
+      const synthetic: AuthorRecord = {
+        id: `preview-author:${nativeId}`,
+        extensionId: account.extensionId,
+        authorNativeId: nativeId,
+        authorIdentity: normalized.authorIdentity,
+        ...values,
+        avatarVersion: 0,
+        refresh: { consecutiveFailures: 0 },
+        createdAt: now,
+        updatedAt: now,
+      };
+      previewState?.authorsByNativeId.set(previewKey, synthetic);
+      previewState?.authorsById.set(synthetic.id, synthetic);
+      return synthetic;
+    }
     if (author === undefined) {
       try {
         throwIfRefreshCancelled(signal);
@@ -1914,7 +2046,61 @@ export class Pipeline implements AuthorAvatarObserver {
         if (author === undefined) throw error;
       }
     }
+    if (previewState !== undefined) {
+      previewState.authorsByNativeId.set(previewKey, author);
+      previewState.authorsById.set(author.id, author);
+    }
     return author;
+  }
+
+  /**
+   * Simulate the profile write a preview omits, so later observations in the
+   * same dry run see the author record and live snapshots a commit would have
+   * written. Only the in-memory preview state is changed.
+   */
+  async #applyPreviewAuthorProfile(
+    previewState: PreviewImportState,
+    author: AuthorRecord,
+    values: AuthorProfileValues,
+  ): Promise<void> {
+    const snapshot = authorProfileSnapshot(values);
+    const updatedAuthor: AuthorRecord = {
+      ...withoutAuthorProfileValues(author),
+      ...snapshot,
+    };
+    previewState.authorsById.set(updatedAuthor.id, updatedAuthor);
+    previewState.authorsByNativeId.set(
+      `${updatedAuthor.extensionId}\u0000${updatedAuthor.authorNativeId}`,
+      updatedAuthor,
+    );
+
+    const candidates = new Map<string, InteractionRecord>();
+    if (!updatedAuthor.id.startsWith('preview-author:')) {
+      for (const interaction of await this.#repo.listInteractionsByAuthor(updatedAuthor.id)) {
+        candidates.set(interaction.id, interaction);
+      }
+    }
+    for (const interaction of previewState.interactionsById.values()) {
+      if (interaction.authorId === updatedAuthor.id) {
+        candidates.set(interaction.id, interaction);
+      }
+    }
+    for (const interaction of candidates.values()) {
+      let live = previewState.livePreviewInteractions.has(interaction.id);
+      if (!live && !interaction.id.startsWith('preview-new-interaction:')) {
+        live = (await this.#repo.findSourcePageByInteraction(interaction.id))?.state === 'live';
+      }
+      if (!live) continue;
+      const updatedInteraction: InteractionRecord = {
+        ...withoutAuthorProfile(interaction),
+        ...snapshot,
+      };
+      previewState.interactionsById.set(interaction.id, updatedInteraction);
+      previewState.existingInteractionIdBySiloItem.set(
+        `${updatedInteraction.siloAccountId}\u0000${updatedInteraction.siloItemId}`,
+        updatedInteraction.id,
+      );
+    }
   }
 
   /**
@@ -2678,48 +2864,6 @@ function normalizedItemContentHash(kind: Classification, normalized: NormalizedI
     publishedAt: normalized.publishedAt,
     links: normalized.links,
   });
-}
-
-function emptyObservationTally(): ObservationTally {
-  return {
-    siloPosts: 0,
-    created: 0,
-    updated: 0,
-    unchanged: 0,
-    skippedExisting: 0,
-    dropped: 0,
-    suppressed: 0,
-    sourcePagesMinted: [],
-    targetsCreated: [],
-  };
-}
-
-function tallyObservation(tally: ObservationTally, observed: ObservedItemOutcome): void {
-  switch (observed.kind) {
-    case 'skipped-existing':
-      tally.skippedExisting += 1;
-      break;
-    case 'dropped':
-      tally.dropped += 1;
-      break;
-    case 'silo-post':
-      tally.siloPosts += 1;
-      break;
-    case 'suppressed':
-      tally.suppressed += 1;
-      break;
-    case 'recorded': {
-      const recorded = observed.recorded;
-      if (recorded.outcome === 'created') tally.created += 1;
-      else if (recorded.outcome === 'updated') tally.updated += 1;
-      else tally.unchanged += 1;
-      if (recorded.page !== undefined) tally.sourcePagesMinted.push(recorded.page);
-      tally.targetsCreated.push(...recorded.targets);
-      break;
-    }
-    case 'refresh-skipped':
-      break;
-  }
 }
 
 /** Bound on the in-memory explanation feed; it is a view aid, not a store. */

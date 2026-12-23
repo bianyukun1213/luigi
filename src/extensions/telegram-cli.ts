@@ -56,18 +56,26 @@ interface AdminHistoryImportRangeCoverageValues {
   readonly newestPostAt: number | null;
 }
 
-interface AdminHistoryImportPreviewSummary {
+interface AdminHistoryImportOutcomes {
+  readonly new: number;
+  readonly updated: number;
+  readonly unchanged: number;
+  readonly ignored: number;
+  readonly refusedNotPublic: number;
+  readonly refusedBlocklist: number;
+  readonly siloPosts: number;
+  readonly sourcePages: number;
+  readonly targets: number;
+  readonly requeuedTargets: number;
+}
+
+interface AdminHistoryImportBundle {
   readonly messages: number;
   readonly threads: number;
   readonly recognizedPosts: number;
   readonly directComments: number;
   readonly automaticForwardRoots: number;
   readonly nestedReplies: number;
-  readonly ignored: number;
-  readonly skippedExisting: number;
-  readonly blocked: number;
-  readonly sourcePagesToCreate: number;
-  readonly targetsToCreate: number;
   readonly rangeCoverage: {
     readonly requested: AdminHistoryImportRangeRequested;
     readonly coverage: AdminHistoryImportRangeCoverageValues;
@@ -80,28 +88,24 @@ interface AdminHistoryImportPreviewSummary {
   };
 }
 
+interface AdminHistoryImportSummary {
+  readonly outcomes: AdminHistoryImportOutcomes;
+  readonly bundle: AdminHistoryImportBundle;
+}
+
 interface AdminHistoryImportPreview {
   readonly id: string;
   readonly accountId: string;
   readonly status: 'previewed';
   readonly expiresAt: string;
-  readonly summary: AdminHistoryImportPreviewSummary;
-}
-
-interface AdminHistoryImportCommitSummary {
-  readonly created: number;
-  readonly skippedExisting: number;
-  readonly blocked: number;
-  readonly ignored: number;
-  readonly sourcePagesCreated: number;
-  readonly targetsQueued: number;
+  readonly summary: AdminHistoryImportSummary;
 }
 
 interface AdminHistoryImportCommitted {
   readonly id: string;
   readonly accountId: string;
   readonly status: 'committed';
-  readonly summary: AdminHistoryImportCommitSummary;
+  readonly summary: AdminHistoryImportSummary;
 }
 
 function invalidHistoryImportResponse(): Error {
@@ -126,44 +130,41 @@ function historyImportNullableCount(
   return value;
 }
 
-function readHistoryImportPreview(payload: unknown): AdminHistoryImportPreview {
-  if (
-    !isRecord(payload) ||
-    typeof payload['id'] !== 'string' ||
-    typeof payload['accountId'] !== 'string' ||
-    payload['status'] !== 'previewed' ||
-    typeof payload['expiresAt'] !== 'string' ||
-    !isRecord(payload['summary'])
-  ) {
+function readHistoryImportSummary(value: unknown): AdminHistoryImportSummary {
+  if (!isRecord(value) || !isRecord(value['outcomes']) || !isRecord(value['bundle'])) {
     throw invalidHistoryImportResponse();
   }
-  const summary = payload['summary'];
-  const rangeCoverage = summary['rangeCoverage'];
+  const outcomes = value['outcomes'];
+  const bundle = value['bundle'];
+  const rangeCoverage = bundle['rangeCoverage'];
   if (!isRecord(rangeCoverage)) throw invalidHistoryImportResponse();
   const requested = rangeCoverage['requested'];
   const coverage = rangeCoverage['coverage'];
-  const avatars = summary['avatarAvailability'];
+  const avatars = bundle['avatarAvailability'];
   if (!isRecord(requested) || !isRecord(coverage) || !isRecord(avatars)) {
     throw invalidHistoryImportResponse();
   }
   if (typeof coverage['complete'] !== 'boolean') throw invalidHistoryImportResponse();
   return {
-    id: payload['id'],
-    accountId: payload['accountId'],
-    status: 'previewed',
-    expiresAt: payload['expiresAt'],
-    summary: {
-      messages: historyImportCount(summary, 'messages'),
-      threads: historyImportCount(summary, 'threads'),
-      recognizedPosts: historyImportCount(summary, 'recognizedPosts'),
-      directComments: historyImportCount(summary, 'directComments'),
-      automaticForwardRoots: historyImportCount(summary, 'automaticForwardRoots'),
-      nestedReplies: historyImportCount(summary, 'nestedReplies'),
-      ignored: historyImportCount(summary, 'ignored'),
-      skippedExisting: historyImportCount(summary, 'skippedExisting'),
-      blocked: historyImportCount(summary, 'blocked'),
-      sourcePagesToCreate: historyImportCount(summary, 'sourcePagesToCreate'),
-      targetsToCreate: historyImportCount(summary, 'targetsToCreate'),
+    outcomes: {
+      new: historyImportCount(outcomes, 'new'),
+      updated: historyImportCount(outcomes, 'updated'),
+      unchanged: historyImportCount(outcomes, 'unchanged'),
+      ignored: historyImportCount(outcomes, 'ignored'),
+      refusedNotPublic: historyImportCount(outcomes, 'refusedNotPublic'),
+      refusedBlocklist: historyImportCount(outcomes, 'refusedBlocklist'),
+      siloPosts: historyImportCount(outcomes, 'siloPosts'),
+      sourcePages: historyImportCount(outcomes, 'sourcePages'),
+      targets: historyImportCount(outcomes, 'targets'),
+      requeuedTargets: historyImportCount(outcomes, 'requeuedTargets'),
+    },
+    bundle: {
+      messages: historyImportCount(bundle, 'messages'),
+      threads: historyImportCount(bundle, 'threads'),
+      recognizedPosts: historyImportCount(bundle, 'recognizedPosts'),
+      directComments: historyImportCount(bundle, 'directComments'),
+      automaticForwardRoots: historyImportCount(bundle, 'automaticForwardRoots'),
+      nestedReplies: historyImportCount(bundle, 'nestedReplies'),
       rangeCoverage: {
         requested: {
           since: historyImportNullableCount(requested, 'since'),
@@ -189,6 +190,26 @@ function readHistoryImportPreview(payload: unknown): AdminHistoryImportPreview {
   };
 }
 
+function readHistoryImportPreview(payload: unknown): AdminHistoryImportPreview {
+  if (
+    !isRecord(payload) ||
+    typeof payload['id'] !== 'string' ||
+    typeof payload['accountId'] !== 'string' ||
+    payload['status'] !== 'previewed' ||
+    typeof payload['expiresAt'] !== 'string' ||
+    !isRecord(payload['summary'])
+  ) {
+    throw invalidHistoryImportResponse();
+  }
+  return {
+    id: payload['id'],
+    accountId: payload['accountId'],
+    status: 'previewed',
+    expiresAt: payload['expiresAt'],
+    summary: readHistoryImportSummary(payload['summary']),
+  };
+}
+
 function readHistoryImportCommitted(payload: unknown): AdminHistoryImportCommitted {
   if (
     !isRecord(payload) ||
@@ -199,19 +220,11 @@ function readHistoryImportCommitted(payload: unknown): AdminHistoryImportCommitt
   ) {
     throw invalidHistoryImportResponse();
   }
-  const summary = payload['summary'];
   return {
     id: payload['id'],
     accountId: payload['accountId'],
     status: 'committed',
-    summary: {
-      created: historyImportCount(summary, 'created'),
-      skippedExisting: historyImportCount(summary, 'skippedExisting'),
-      blocked: historyImportCount(summary, 'blocked'),
-      ignored: historyImportCount(summary, 'ignored'),
-      sourcePagesCreated: historyImportCount(summary, 'sourcePagesCreated'),
-      targetsQueued: historyImportCount(summary, 'targetsQueued'),
-    },
+    summary: readHistoryImportSummary(payload['summary']),
   };
 }
 
@@ -236,23 +249,30 @@ function printHistoryImportPreview(
   preview: AdminHistoryImportPreview,
 ): void {
   const summary = preview.summary;
+  const outcomes = summary.outcomes;
+  const bundle = summary.bundle;
   stdout(
     `${HISTORY_IMPORT_COMMAND} history import preview ${preview.id} for account ${account.id} ` +
       `(${HISTORY_IMPORT_COMMAND} ${account.identity.accountId})\n`,
   );
-  stdout(`messages: ${summary.messages}\n`);
-  stdout(`threads: ${summary.threads}\n`);
-  stdout(`recognized channel posts: ${summary.recognizedPosts}\n`);
-  stdout(`direct comments: ${summary.directComments}\n`);
-  stdout(`automatic forward roots: ${summary.automaticForwardRoots}\n`);
-  stdout(`nested replies: ${summary.nestedReplies}\n`);
-  stdout(`skipped existing: ${summary.skippedExisting}\n`);
-  stdout(`ignored: ${summary.ignored}\n`);
-  stdout(`blocked: ${summary.blocked}\n`);
-  stdout(`source pages to create: ${summary.sourcePagesToCreate}\n`);
-  stdout(`targets to create: ${summary.targetsToCreate}\n`);
-  const requested = summary.rangeCoverage.requested;
-  const coverage = summary.rangeCoverage.coverage;
+  stdout(`new interactions: ${outcomes.new}\n`);
+  stdout(`updated interactions: ${outcomes.updated}\n`);
+  stdout(`unchanged interactions: ${outcomes.unchanged}\n`);
+  stdout(`ignored: ${outcomes.ignored}\n`);
+  stdout(`refused as not public: ${outcomes.refusedNotPublic}\n`);
+  stdout(`refused by blocklist: ${outcomes.refusedBlocklist}\n`);
+  stdout(`silo posts: ${outcomes.siloPosts}\n`);
+  stdout(`source pages: ${outcomes.sourcePages}\n`);
+  stdout(`targets: ${outcomes.targets}\n`);
+  stdout(`requeued targets: ${outcomes.requeuedTargets}\n`);
+  stdout(`messages: ${bundle.messages}\n`);
+  stdout(`threads: ${bundle.threads}\n`);
+  stdout(`recognized channel posts: ${bundle.recognizedPosts}\n`);
+  stdout(`direct comments: ${bundle.directComments}\n`);
+  stdout(`automatic forward roots: ${bundle.automaticForwardRoots}\n`);
+  stdout(`nested replies: ${bundle.nestedReplies}\n`);
+  const requested = bundle.rangeCoverage.requested;
+  const coverage = bundle.rangeCoverage.coverage;
   stdout(
     `requested range: since=${formatHistoryImportRangeValue(requested.since)} ` +
       `until=${formatHistoryImportRangeValue(requested.until)} ` +
@@ -266,7 +286,7 @@ function printHistoryImportPreview(
       `oldestPostAt=${formatHistoryImportRangeValue(coverage.oldestPostAt)} ` +
       `newestPostAt=${formatHistoryImportRangeValue(coverage.newestPostAt)}\n`,
   );
-  const avatars = summary.avatarAvailability;
+  const avatars = bundle.avatarAvailability;
   stdout(
     `avatars: available=${avatars.available} none=${avatars.none} ` +
       `unavailable=${avatars.unavailable} files=${avatars.files}\n`,
@@ -279,16 +299,21 @@ function printHistoryImportCommitted(
   committed: AdminHistoryImportCommitted,
 ): void {
   const summary = committed.summary;
+  const outcomes = summary.outcomes;
   stdout(
     `${HISTORY_IMPORT_COMMAND} history import committed ${committed.id} for account ${account.id} ` +
       `(${HISTORY_IMPORT_COMMAND} ${account.identity.accountId})\n`,
   );
-  stdout(`created: ${summary.created}\n`);
-  stdout(`skipped existing: ${summary.skippedExisting}\n`);
-  stdout(`blocked: ${summary.blocked}\n`);
-  stdout(`ignored: ${summary.ignored}\n`);
-  stdout(`source pages created: ${summary.sourcePagesCreated}\n`);
-  stdout(`targets queued: ${summary.targetsQueued}\n`);
+  stdout(`new interactions: ${outcomes.new}\n`);
+  stdout(`updated interactions: ${outcomes.updated}\n`);
+  stdout(`unchanged interactions: ${outcomes.unchanged}\n`);
+  stdout(`ignored: ${outcomes.ignored}\n`);
+  stdout(`refused as not public: ${outcomes.refusedNotPublic}\n`);
+  stdout(`refused by blocklist: ${outcomes.refusedBlocklist}\n`);
+  stdout(`silo posts: ${outcomes.siloPosts}\n`);
+  stdout(`source pages: ${outcomes.sourcePages}\n`);
+  stdout(`targets: ${outcomes.targets}\n`);
+  stdout(`requeued targets: ${outcomes.requeuedTargets}\n`);
 }
 
 function readInputLine(

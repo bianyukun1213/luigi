@@ -10,24 +10,21 @@ import {
 import { selectHistoryImportAccount } from './account-selection.ts';
 import {
   TelegramHistoryBundleError,
-  telegramHistoryObservations,
   parseTelegramHistoryBundle,
-  previewTelegramHistoryImport,
+  summarizeTelegramHistoryBundle,
+  telegramHistoryObservations,
 } from '../../telegram-history.ts';
 import type { ParsedTelegramHistoryBundle } from '../../telegram-history.ts';
-import { historyImportPlanContext } from './history-imports.ts';
 import type {
-  AdminHistoryImportCommitSummary,
   AdminHistoryImportCommittedResource,
   AdminHistoryImportCreateInput,
   AdminHistoryImportPreviewResource,
   AdminHistoryImportResource,
 } from './history-imports.ts';
-import type { HistoryImportPreviewSummary } from './schemas.ts';
+import type { HistoryImportOutcomes, HistoryImportSummary } from './schemas.ts';
 
 type Pipeline = ExtensionAdminRuntimeHost['pipeline'];
 type Repository = ExtensionAdminRuntimeHost['repository'];
-type ExtensionRegistry = ExtensionAdminRuntimeHost['registry'];
 type SiloAccountRecord = NonNullable<Awaited<ReturnType<Repository['getSiloAccount']>>>;
 
 /** How long one history import preview stays usable in process memory. */
@@ -37,9 +34,13 @@ interface HistoryImportEntry {
   readonly id: string;
   readonly accountId: string;
   readonly expiresAt: Date;
-  readonly previewSummary: HistoryImportPreviewSummary;
+  /**
+   * The current outcomes and the immutable bundle facts. A preview stores its
+   * forecast; a successful commit replaces the outcomes with what it did while
+   * keeping the same bundle description.
+   */
+  summary: HistoryImportSummary;
   status: 'previewed' | 'committed';
-  commitSummary?: AdminHistoryImportCommitSummary;
   /** Parsed snapshot and avatar bytes stay only until the one successful commit. */
   snapshot?: ParsedTelegramHistoryBundle;
   committing: boolean;
@@ -48,8 +49,6 @@ interface HistoryImportEntry {
 export interface HistoryImportPreviewsOptions {
   readonly pipeline: Pipeline;
   readonly repository: Repository;
-  readonly registry: ExtensionRegistry;
-  readonly ownSites: readonly string[];
   readonly now: () => Date;
 }
 
@@ -62,16 +61,12 @@ export interface HistoryImportPreviewsOptions {
 export class HistoryImportPreviews {
   readonly #pipeline: Pipeline;
   readonly #repository: Repository;
-  readonly #registry: ExtensionRegistry;
-  readonly #ownSites: readonly string[];
   readonly #now: () => Date;
   readonly #entries = new Map<string, HistoryImportEntry>();
 
   constructor(options: HistoryImportPreviewsOptions) {
     this.#pipeline = options.pipeline;
     this.#repository = options.repository;
-    this.#registry = options.registry;
-    this.#ownSites = options.ownSites;
     this.#now = options.now;
   }
 
@@ -96,23 +91,18 @@ export class HistoryImportPreviews {
       }
       throw error;
     }
-    const planContext = await historyImportPlanContext({
-      repository: this.#repository,
-      registry: this.#registry,
-      blocklist: this.#pipeline.blocklist,
-      account,
-      ownSites: this.#ownSites,
-    });
-    const summary = await previewTelegramHistoryImport(
-      parsed,
-      planContext,
-      account.identity,
-    );
+    const observations = telegramHistoryObservations(parsed);
+    const preview = await this.#pipeline.previewObservedItems(account.id, observations);
+    const outcomes = previewOutcomes(preview.outcomes);
+    const summary: HistoryImportSummary = {
+      outcomes,
+      bundle: summarizeTelegramHistoryBundle(parsed, account.identity),
+    };
     const entry: HistoryImportEntry = {
       id: randomUUID(),
       accountId: account.id,
       expiresAt: new Date(now.getTime() + HISTORY_IMPORT_TTL_MS),
-      previewSummary: summary,
+      summary,
       status: 'previewed',
       snapshot: parsed,
       committing: false,
@@ -131,7 +121,7 @@ export class HistoryImportPreviews {
 
   /**
    * Commit one preview once. The bound account is revalidated against current
-   * repository state, and the ordinary create-only pipeline records the
+   * repository state, and the ordinary pipeline records or updates the
    * bundle's observations with today's interactions, blocklist and targets.
    */
   async commit(importId: string): Promise<AdminHistoryImportCommittedResource> {
@@ -182,16 +172,11 @@ export class HistoryImportPreviews {
         entry.accountId,
         telegramHistoryObservations(snapshot),
       );
-      const summary: AdminHistoryImportCommitSummary = {
-        created: result.created,
-        skippedExisting: result.skippedExisting,
-        blocked: result.suppressed,
-        ignored: result.dropped,
-        sourcePagesCreated: result.sourcePagesMinted.length,
-        targetsQueued: result.targetsCreated.length,
-      };
       entry.status = 'committed';
-      entry.commitSummary = summary;
+      entry.summary = {
+        outcomes: previewOutcomes(result.outcomes),
+        bundle: entry.summary.bundle,
+      };
       entry.snapshot = undefined;
       return committedResource(entry);
     } finally {
@@ -245,21 +230,33 @@ function previewResource(entry: HistoryImportEntry): AdminHistoryImportPreviewRe
     accountId: entry.accountId,
     status: 'previewed',
     expiresAt: entry.expiresAt.toISOString(),
-    summary: entry.previewSummary,
+    summary: entry.summary,
   };
 }
 
 function committedResource(
   entry: HistoryImportEntry,
 ): AdminHistoryImportCommittedResource {
-  const summary = entry.commitSummary;
-  if (summary === undefined) {
-    throw new Error(`${HISTORY_IMPORT_COMMAND} import ${entry.id} is not committed`);
-  }
   return {
     id: entry.id,
     accountId: entry.accountId,
     status: 'committed',
-    summary,
+    summary: entry.summary,
+  };
+}
+
+/** Project the core's import counts onto the public closed outcome shape. */
+function previewOutcomes(outcomes: HistoryImportOutcomes): HistoryImportOutcomes {
+  return {
+    new: outcomes.new,
+    updated: outcomes.updated,
+    unchanged: outcomes.unchanged,
+    ignored: outcomes.ignored,
+    refusedNotPublic: outcomes.refusedNotPublic,
+    refusedBlocklist: outcomes.refusedBlocklist,
+    siloPosts: outcomes.siloPosts,
+    sourcePages: outcomes.sourcePages,
+    targets: outcomes.targets,
+    requeuedTargets: outcomes.requeuedTargets,
   };
 }

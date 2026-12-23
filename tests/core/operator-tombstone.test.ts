@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { item, link, walkthrough } from '../support/harness/harness.ts';
@@ -210,8 +210,8 @@ test('an operator tombstone skips later poll, edit, import, refresh and recalcul
   const imported = await w.pipeline.importObservedItems(w.account.id, [
     { itemId: siloItemId('reply-1'), item: edited },
   ]);
-  assert.equal(imported.skippedExisting, 1);
-  assert.equal(imported.created, 0);
+  assert.equal(imported.outcomes.unchanged, 1);
+  assert.equal(imported.outcomes.new, 0);
   assert.deepEqual(imported.targetsCreated, []);
   assert.deepEqual(imported.sourcePagesMinted, []);
   assert.equal(transport.requests.length, 2);

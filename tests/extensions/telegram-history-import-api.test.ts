@@ -48,6 +48,30 @@ const TEN_MINUTES_MS = 10 * 60 * 1000;
 const MAX_COMPRESSED = 64 * 1024 * 1024;
 const MAX_MANIFEST = 64 * 1024 * 1024;
 
+function outcomes(overrides: Record<string, number> = {}): Record<string, number> {
+  return {
+    new: 0,
+    updated: 0,
+    unchanged: 0,
+    ignored: 0,
+    refusedNotPublic: 0,
+    refusedBlocklist: 0,
+    siloPosts: 0,
+    sourcePages: 0,
+    targets: 0,
+    requeuedTargets: 0,
+    ...overrides,
+  };
+}
+
+function outcomesOf(summary: unknown): Record<string, number> {
+  return (summary as { readonly outcomes: Record<string, number> }).outcomes;
+}
+
+function bundleOf(summary: unknown): Record<string, unknown> {
+  return (summary as { readonly bundle: Record<string, unknown> }).bundle;
+}
+
 const getMeFetch: typeof globalThis.fetch = async (input) => {
   const url = String(input);
   if (url.endsWith('/getMe')) {
@@ -196,22 +220,26 @@ test('telegram import previews a bundle, serves it, commits once and keeps poll 
   assert.equal(preview.expiresAt, '2026-01-01T00:10:00.000Z');
   const manifest = manifestOf('bounded-private-channel');
   assert.deepEqual(preview.summary, {
-    messages: 2,
-    threads: 1,
-    recognizedPosts: 1,
-    directComments: 1,
-    automaticForwardRoots: 1,
-    nestedReplies: 0,
-    ignored: 1,
-    skippedExisting: 0,
-    blocked: 0,
-    sourcePagesToCreate: 1,
-    targetsToCreate: 2,
-    rangeCoverage: {
-      requested: manifest.range.requested,
-      coverage: manifest.range.coverage,
+    outcomes: outcomes({
+      new: 1,
+      ignored: 1,
+      siloPosts: 1,
+      sourcePages: 1,
+      targets: 2,
+    }),
+    bundle: {
+      messages: 2,
+      threads: 1,
+      recognizedPosts: 1,
+      directComments: 1,
+      automaticForwardRoots: 1,
+      nestedReplies: 0,
+      rangeCoverage: {
+        requested: manifest.range.requested,
+        coverage: manifest.range.coverage,
+      },
+      avatarAvailability: { available: 0, none: 1, unavailable: 1, files: 0 },
     },
-    avatarAvailability: { available: 0, none: 1, unavailable: 1, files: 0 },
   });
 
   const read = await f.app.inject({ method: 'GET', url: location, headers: AUTH });
@@ -225,14 +253,7 @@ test('telegram import previews a bundle, serves it, commits once and keeps poll 
     id: preview.id,
     accountId: f.accountId,
     status: 'committed',
-    summary: {
-      created: 1,
-      skippedExisting: 0,
-      blocked: 0,
-      ignored: 1,
-      sourcePagesCreated: 1,
-      targetsQueued: 2,
-    },
+    summary: preview.summary,
   });
   const interactions = await f.repo.listInteractions(f.accountId);
   assert.equal(interactions.length, 1);
@@ -253,6 +274,66 @@ test('telegram import previews a bundle, serves it, commits once and keeps poll 
     error: 'Conflict',
     message: `telegram import ${preview.id} was already committed`,
   });
+});
+
+test('commit updates an existing interaction missed by polling and requeues its targets after preview shows the edit', async (t) => {
+  const f = await fixture(t);
+  const bytes = fixtureBytes('bounded-private-channel');
+  const created = await postBundle(f.app, bytes, { accountId: f.accountId });
+  assert.equal(created.statusCode, 201);
+  const preview = created.json() as { id: string };
+  const firstCommit = await commitImport(
+    f.app,
+    `/admin/api/telegram/imports/${preview.id}`,
+  );
+  assert.equal(firstCommit.statusCode, 200);
+  const stored = await f.repo.findInteractionBySiloItem(
+    f.accountId,
+    'comment:-1002000000012:91',
+  );
+  assert.ok(stored !== undefined);
+  const currentBody = stored.body;
+  const page = await f.repo.findSourcePageByInteraction(stored.id);
+  assert.ok(page !== undefined);
+  const targetsBefore = await f.repo.listTargets(page.id);
+  assert.equal(targetsBefore.length, 2);
+  assert.equal(targetsBefore.every((target) => target.state === 'sent'), true);
+
+  // The bot missed the edit: the stored row and its content hash still hold
+  // the earlier body while the bundle carries the current one.
+  await f.repo.updateInteraction({
+    ...stored,
+    body: 'Body from before the missed edit.',
+    contentHash: 'hash-from-before-the-missed-edit',
+  });
+  const edited = await postBundle(f.app, bytes, { accountId: f.accountId });
+  assert.equal(edited.statusCode, 201);
+  const editedPreview = edited.json() as { id: string; summary: unknown };
+  assert.deepEqual(outcomesOf(editedPreview.summary), outcomes({
+    updated: 1,
+    ignored: 1,
+    siloPosts: 1,
+    requeuedTargets: 2,
+  }));
+  assert.equal(
+    (await f.repo.getInteraction(stored.id))?.body,
+    'Body from before the missed edit.',
+    'preview leaves the stored interaction untouched',
+  );
+
+  const commit = await commitImport(
+    f.app,
+    `/admin/api/telegram/imports/${editedPreview.id}`,
+  );
+  assert.equal(commit.statusCode, 200);
+  const committed = commit.json() as { summary: unknown };
+  assert.deepEqual(committed.summary, editedPreview.summary);
+  assert.equal((await f.repo.getInteraction(stored.id))?.body, currentBody);
+  assert.equal(
+    (await f.repo.listTargets(page.id)).every((target) => target.state === 'sent'),
+    true,
+    'the edited interaction re-notifies both existing targets',
+  );
 });
 
 test('unknown and expired telegram import previews answer 404 and cannot commit', async (t) => {
@@ -515,7 +596,7 @@ test('authentication runs before body parsing and protects preview, read and com
   assert.equal((await f.repo.listInteractions(f.accountId)).length, 0);
 });
 
-test('commit applies blocked admission to new observations only, skips existing and preserves tombstones', async (t) => {
+test('commit applies blocked admission to new observations only, keeps existing records and preserves operator tombstones', async (t) => {
   const f = await fixture(t);
   const bytes = fixtureBytes('bounded-private-channel');
   const blockedEntry = {
@@ -530,25 +611,22 @@ test('commit applies blocked admission to new observations only, skips existing 
     id: string;
     summary: Record<string, unknown>;
   };
-  assert.equal(blockedPreview.summary['messages'], 2);
-  assert.equal(blockedPreview.summary['directComments'], 1);
-  assert.equal(blockedPreview.summary['skippedExisting'], 0);
-  assert.equal(blockedPreview.summary['blocked'], 1);
-  assert.equal(blockedPreview.summary['sourcePagesToCreate'], 0);
-  assert.equal(blockedPreview.summary['targetsToCreate'], 0);
+  assert.equal(bundleOf(blockedPreview.summary)['messages'], 2);
+  assert.equal(bundleOf(blockedPreview.summary)['directComments'], 1);
+  assert.deepEqual(outcomesOf(blockedPreview.summary), outcomes({
+    ignored: 1,
+    refusedBlocklist: 1,
+    siloPosts: 1,
+  }));
   const blockedCommit = await commitImport(
     f.app,
     `/admin/api/telegram/imports/${blockedPreview.id}`,
   );
   assert.equal(blockedCommit.statusCode, 200);
-  assert.deepEqual((blockedCommit.json() as { summary: unknown }).summary, {
-    created: 0,
-    skippedExisting: 0,
-    blocked: 1,
-    ignored: 1,
-    sourcePagesCreated: 0,
-    targetsQueued: 0,
-  });
+  assert.deepEqual(
+    (blockedCommit.json() as { summary: unknown }).summary,
+    blockedPreview.summary,
+  );
   assert.equal((await f.repo.listInteractions(f.accountId)).length, 0);
   assert.equal((await f.repo.listSiloPosts(f.accountId)).length, 1, 'channel post context is recorded');
 
@@ -556,20 +634,17 @@ test('commit applies blocked admission to new observations only, skips existing 
   const first = await postBundle(f.app, bytes, { accountId: f.accountId });
   assert.equal(first.statusCode, 201);
   const firstPreview = first.json() as { id: string; summary: Record<string, unknown> };
-  assert.equal(firstPreview.summary['blocked'], 0);
-  assert.equal(firstPreview.summary['sourcePagesToCreate'], 1);
-  assert.equal(firstPreview.summary['targetsToCreate'], 2);
+  assert.deepEqual(outcomesOf(firstPreview.summary), outcomes({
+    new: 1,
+    ignored: 1,
+    siloPosts: 1,
+    sourcePages: 1,
+    targets: 2,
+  }));
   const firstLocation = `/admin/api/telegram/imports/${firstPreview.id}`;
   const firstCommit = await commitImport(f.app, firstLocation);
   assert.equal(firstCommit.statusCode, 200);
-  assert.deepEqual((firstCommit.json() as { summary: unknown }).summary, {
-    created: 1,
-    skippedExisting: 0,
-    blocked: 0,
-    ignored: 1,
-    sourcePagesCreated: 1,
-    targetsQueued: 2,
-  });
+  assert.deepEqual((firstCommit.json() as { summary: unknown }).summary, firstPreview.summary);
   const interactionsAfterFirst = await f.repo.listInteractions(f.accountId);
   assert.equal(interactionsAfterFirst.length, 1);
   const interaction = interactionsAfterFirst[0];
@@ -583,23 +658,20 @@ test('commit applies blocked admission to new observations only, skips existing 
   const repeated = await postBundle(f.app, bytes, { accountId: f.accountId });
   assert.equal(repeated.statusCode, 201);
   const repeatedPreview = repeated.json() as { id: string; summary: Record<string, unknown> };
-  assert.equal(repeatedPreview.summary['skippedExisting'], 1);
-  assert.equal(repeatedPreview.summary['blocked'], 0, 'blocklist admission applies only to new observations');
-  assert.equal(repeatedPreview.summary['sourcePagesToCreate'], 0);
-  assert.equal(repeatedPreview.summary['targetsToCreate'], 0);
+  assert.deepEqual(outcomesOf(repeatedPreview.summary), outcomes({
+    unchanged: 1,
+    ignored: 1,
+    siloPosts: 1,
+  }));
   const repeatedCommit = await commitImport(
     f.app,
     `/admin/api/telegram/imports/${repeatedPreview.id}`,
   );
   assert.equal(repeatedCommit.statusCode, 200);
-  assert.deepEqual((repeatedCommit.json() as { summary: unknown }).summary, {
-    created: 0,
-    skippedExisting: 1,
-    blocked: 0,
-    ignored: 1,
-    sourcePagesCreated: 0,
-    targetsQueued: 0,
-  });
+  assert.deepEqual(
+    (repeatedCommit.json() as { summary: unknown }).summary,
+    repeatedPreview.summary,
+  );
   assert.equal((await f.repo.listInteractions(f.accountId)).length, 1);
 
   await f.repo.updateSourcePage({ ...page, state: 'tombstone', tombstoneCause: 'operator' });
@@ -612,21 +684,20 @@ test('commit applies blocked admission to new observations only, skips existing 
     id: string;
     summary: Record<string, unknown>;
   };
-  assert.equal(afterTombstonePreview.summary['skippedExisting'], 1);
-  assert.equal(afterTombstonePreview.summary['sourcePagesToCreate'], 0);
+  assert.deepEqual(outcomesOf(afterTombstonePreview.summary), outcomes({
+    unchanged: 1,
+    ignored: 1,
+    siloPosts: 1,
+  }));
   const tombstoneCommit = await commitImport(
     f.app,
     `/admin/api/telegram/imports/${afterTombstonePreview.id}`,
   );
   assert.equal(tombstoneCommit.statusCode, 200);
-  assert.deepEqual((tombstoneCommit.json() as { summary: unknown }).summary, {
-    created: 0,
-    skippedExisting: 1,
-    blocked: 0,
-    ignored: 1,
-    sourcePagesCreated: 0,
-    targetsQueued: 0,
-  });
+  assert.deepEqual(
+    (tombstoneCommit.json() as { summary: unknown }).summary,
+    afterTombstonePreview.summary,
+  );
   assert.deepEqual(await f.repo.getSourcePage(page.id), tombstonedPage);
   assert.deepEqual(await f.repo.getInteraction(interaction.id), tombstonedInteraction);
   assert.deepEqual(await f.repo.listTargets(page.id), tombstonedTargets);
@@ -640,17 +711,17 @@ test('admin API import records typed shared authors for channel and anonymous-su
   });
   assert.equal(created.statusCode, 201);
   const preview = created.json() as { id: string; summary: Record<string, unknown> };
-  assert.equal(preview.summary['directComments'], 10);
+  assert.equal(bundleOf(preview.summary)['directComments'], 10);
+  assert.deepEqual(outcomesOf(preview.summary), outcomes({
+    new: 10,
+    ignored: 4,
+    siloPosts: 2,
+    sourcePages: 10,
+    targets: 26,
+  }));
   const committed = await commitImport(f.app, `/admin/api/telegram/imports/${preview.id}`);
   assert.equal(committed.statusCode, 200);
-  assert.deepEqual((committed.json() as { summary: unknown }).summary, {
-    created: 10,
-    skippedExisting: 0,
-    blocked: 0,
-    ignored: 4,
-    sourcePagesCreated: 10,
-    targetsQueued: 26,
-  });
+  assert.deepEqual((committed.json() as { summary: unknown }).summary, preview.summary);
 
   const authors = await f.repo.listAuthors({ extensionId: TELEGRAM_EXTENSION_ID });
   assert.deepEqual(
@@ -776,7 +847,10 @@ test('preview and commit target counts follow the current active syndication map
   const bytes = fixtureBytes('bounded-private-channel');
   const before = await postBundle(f.app, bytes, { accountId: f.accountId });
   assert.equal(before.statusCode, 201);
-  assert.equal((before.json() as { summary: { targetsToCreate: number } }).summary.targetsToCreate, 2);
+  assert.equal(
+    outcomesOf((before.json() as { summary: unknown }).summary)['targets'],
+    2,
+  );
 
   await f.pipeline.importSyndicationMappings([
     {
@@ -787,18 +861,16 @@ test('preview and commit target counts follow the current active syndication map
   const mapped = await postBundle(f.app, bytes, { accountId: f.accountId });
   assert.equal(mapped.statusCode, 201);
   const mappedPreview = mapped.json() as { id: string; summary: Record<string, unknown> };
-  assert.equal(mappedPreview.summary['sourcePagesToCreate'], 1);
-  assert.equal(mappedPreview.summary['targetsToCreate'], 3);
+  assert.deepEqual(outcomesOf(mappedPreview.summary), outcomes({
+    new: 1,
+    ignored: 1,
+    siloPosts: 1,
+    sourcePages: 1,
+    targets: 3,
+  }));
   const commit = await commitImport(f.app, `/admin/api/telegram/imports/${mappedPreview.id}`);
   assert.equal(commit.statusCode, 200);
-  assert.deepEqual((commit.json() as { summary: unknown }).summary, {
-    created: 1,
-    skippedExisting: 0,
-    blocked: 0,
-    ignored: 1,
-    sourcePagesCreated: 1,
-    targetsQueued: 3,
-  });
+  assert.deepEqual((commit.json() as { summary: unknown }).summary, mappedPreview.summary);
 });
 
 test('concurrent commits of one preview yield one success and one conflict', async (t) => {
@@ -958,8 +1030,13 @@ test('history import commit reclassifies against the current mappings after the 
     id: string;
     summary: Record<string, unknown>;
   };
-  assert.equal(preview.summary['targetsToCreate'], 2);
-  assert.equal(preview.summary['sourcePagesToCreate'], 1);
+  assert.deepEqual(outcomesOf(preview.summary), outcomes({
+    new: 1,
+    ignored: 1,
+    siloPosts: 1,
+    sourcePages: 1,
+    targets: 2,
+  }));
 
   // The preview's snapshot is not a frozen write plan: a mapping claimed after
   // the preview adds its own-site target when the same preview is committed.
@@ -975,11 +1052,13 @@ test('history import commit reclassifies against the current mappings after the 
   );
   assert.equal(committed.statusCode, 200, committed.body);
   assert.deepEqual((committed.json() as { summary: unknown }).summary, {
-    created: 1,
-    skippedExisting: 0,
-    blocked: 0,
-    ignored: 1,
-    sourcePagesCreated: 1,
-    targetsQueued: 3,
+    outcomes: outcomes({
+      new: 1,
+      ignored: 1,
+      siloPosts: 1,
+      sourcePages: 1,
+      targets: 3,
+    }),
+    bundle: bundleOf(preview.summary),
   });
 });

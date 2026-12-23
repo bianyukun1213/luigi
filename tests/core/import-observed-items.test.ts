@@ -61,7 +61,7 @@ function observed(items: readonly FakeItem[]): readonly Fetched<FakeItem>[] {
   return items.map((entry) => ({ itemId: siloItemId(entry.id), item: entry }));
 }
 
-test('import skips an existing interaction before classification and records only missing items through ordinary delivery', async () => {
+test('import updates an existing interaction and records a missing item, delivering the re-notification and new target', async () => {
   const existing = item({
     id: 'existing-1',
     classified: 'in-reply-to',
@@ -118,59 +118,61 @@ test('import skips an existing interaction before classification and records onl
   );
 
   assert.equal(result.fetched, 2);
-  assert.equal(result.created, 1);
-  assert.equal(result.skippedExisting, 1);
-  assert.equal(result.siloPosts, 0);
-  assert.equal(result.dropped, 0);
-  assert.equal(result.suppressed, 0);
+  assert.equal(result.outcomes.new, 1);
+  assert.equal(result.outcomes.updated, 1);
+  assert.equal(result.outcomes.unchanged, 0);
+  assert.equal(result.outcomes.siloPosts, 0);
+  assert.equal(result.outcomes.ignored, 0);
+  assert.equal(result.outcomes.refusedNotPublic + result.outcomes.refusedBlocklist, 0);
+  assert.equal(result.outcomes.requeuedTargets, 1);
   assert.equal(result.sourcePagesMinted.length, 1);
-  assert.equal(result.targetsCreated.length, 1);
-  assert.equal(result.targetsCreated[0]?.targetUrl, `${OWN}/post/2`);
-  assert.equal(result.delivery.attempted, 1);
-  assert.equal(result.delivery.sent, 1);
+  assert.equal(result.targetsCreated.length, 2);
   assert.deepEqual(
-    transport.requests.slice(requestsBefore).map((request) => request.target),
-    [`${OWN}/post/2`],
-    'only the newly minted target is delivered',
+    result.targetsCreated.map((target) => target.targetUrl).sort(),
+    [`${OWN}/post/2`, `${OWN}/post/99`],
+  );
+  assert.equal(result.delivery.attempted, 3);
+  assert.equal(result.delivery.sent, 3);
+  assert.deepEqual(
+    transport.requests.slice(requestsBefore).map((request) => request.target).sort(),
+    [`${OWN}/post/1`, `${OWN}/post/2`, `${OWN}/post/99`],
+    'the edited interaction re-notifies its old target and adds the new link',
   );
 
   const calls = w.log.calls.slice(callsBefore);
   assert.deepEqual(
     calls.filter((call) => call.method === 'classify').map((call) => call.values[0]),
-    ['missing-1'],
-    'the existing item was skipped before classification',
+    ['existing-1', 'missing-1'],
   );
   assert.deepEqual(
     calls.filter((call) => call.method === 'normalize').map((call) => call.values[0]),
-    ['missing-1'],
-    'the existing item was skipped before normalization',
+    ['existing-1', 'missing-1'],
   );
 
-  assert.deepEqual(
-    await w.repo.getInteraction(storedInteraction.id),
-    storedInteraction,
-    'the existing interaction kept its stored snapshot',
-  );
-  assert.deepEqual(
-    await w.repo.getAuthor(storedAuthor.id),
-    storedAuthor,
-    'the existing author kept its live profile',
-  );
+  const updatedInteraction = await w.repo.getInteraction(storedInteraction.id);
+  assert.ok(updatedInteraction !== undefined);
+  assert.equal(updatedInteraction.body, 'Stale offline text.');
+  assert.equal(updatedInteraction.type, 'repost-of');
+  assert.deepEqual(updatedInteraction.links, [link(`${OWN}/post/99`)]);
+  const updatedAuthor = await w.repo.getAuthor(storedAuthor.id);
+  assert.ok(updatedAuthor !== undefined);
+  assert.equal(updatedAuthor.displayName, 'Stale Name');
   assert.deepEqual(
     await w.repo.getSourcePage(storedPage.id),
     storedPage,
-    'the existing source page was left alone',
+    'an edited existing page keeps its identity',
   );
   assert.deepEqual(
-    await w.repo.listTargets(storedPage.id),
-    storedTargets,
-    'the existing target was neither staged nor rewritten',
+    (await w.repo.listTargets(storedPage.id)).map((target) => target.targetUrl).sort(),
+    [`${OWN}/post/1`, `${OWN}/post/99`],
+    'the old target row stays and the new link gains one',
   );
   assert.deepEqual(
     await w.repo.getSiloAccount(w.account.id),
     storedAccount,
     'import left every account field alone',
   );
+  void storedTargets;
 
   const missingInteraction = await w.repo.findInteractionBySiloItem(w.account.id, 'missing-1');
   assert.ok(missingInteraction !== undefined);
@@ -214,10 +216,10 @@ test('import applies visibility and blocklist admission only to missing observat
   );
 
   assert.equal(result.fetched, 3);
-  assert.equal(result.created, 1);
-  assert.equal(result.dropped, 0);
-  assert.equal(result.suppressed, 2);
-  assert.equal(result.skippedExisting, 0);
+  assert.equal(result.outcomes.new, 1);
+  assert.equal(result.outcomes.ignored, 0);
+  assert.equal(result.outcomes.refusedNotPublic + result.outcomes.refusedBlocklist, 2);
+  assert.equal(result.outcomes.unchanged, 0);
   assert.deepEqual(
     (await w.repo.listInteractions(w.account.id)).map((entry) => entry.siloItemId),
     ['admitted-1'],
@@ -246,8 +248,8 @@ test('import applies visibility and blocklist admission only to missing observat
     true,
   );
   const retried = await w.pipeline.importObservedItems(w.account.id, observed([blocked]));
-  assert.equal(retried.created, 1);
-  assert.equal(retried.suppressed, 0);
+  assert.equal(retried.outcomes.new, 1);
+  assert.equal(retried.outcomes.refusedNotPublic + retried.outcomes.refusedBlocklist, 0);
   assert.deepEqual(
     transport.requests.map((request) => request.target),
     [`${OWN}/post/3`, `${OWN}/post/1`],
@@ -268,10 +270,10 @@ test('import handles silo-post context and unclassifiable items without creating
 
   const first = await w.pipeline.importObservedItems(w.account.id, observed([context, noise]));
   assert.equal(first.fetched, 2);
-  assert.equal(first.siloPosts, 1);
-  assert.equal(first.dropped, 1);
-  assert.equal(first.created, 0);
-  assert.equal(first.suppressed, 0);
+  assert.equal(first.outcomes.siloPosts, 1);
+  assert.equal(first.outcomes.ignored, 1);
+  assert.equal(first.outcomes.new, 0);
+  assert.equal(first.outcomes.refusedNotPublic + first.outcomes.refusedBlocklist, 0);
   assert.equal(first.delivery.attempted, 0);
   assert.deepEqual(first.sourcePagesMinted, []);
   assert.deepEqual(first.targetsCreated, []);
@@ -286,9 +288,9 @@ test('import handles silo-post context and unclassifiable items without creating
   assert.deepEqual(await w.repo.listAllAvatarJobs(), []);
 
   const repeated = await w.pipeline.importObservedItems(w.account.id, observed([context]));
-  assert.equal(repeated.siloPosts, 1);
-  assert.equal(repeated.created, 0);
-  assert.equal(repeated.skippedExisting, 0);
+  assert.equal(repeated.outcomes.siloPosts, 1);
+  assert.equal(repeated.outcomes.new, 0);
+  assert.equal(repeated.outcomes.unchanged, 0);
   assert.deepEqual(
     await w.repo.listSiloPosts(w.account.id),
     siloPosts,
@@ -296,7 +298,7 @@ test('import handles silo-post context and unclassifiable items without creating
   );
 });
 
-test('repeated import batches skip every existing interaction and never redeliver', async () => {
+test('repeated import updates an edited interaction, queues its new target and re-notifies its old one', async () => {
   const transport = new ScriptedTransport();
   const w = await walkthrough({ transport });
   const first = item({
@@ -310,7 +312,7 @@ test('repeated import batches skip every existing interaction and never redelive
   });
 
   const created = await w.pipeline.importObservedItems(w.account.id, observed([first]));
-  assert.equal(created.created, 1);
+  assert.equal(created.outcomes.new, 1);
   assert.equal(transport.requests.length, 1);
   const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-1');
   assert.ok(interaction !== undefined);
@@ -339,18 +341,34 @@ test('repeated import batches skip every existing interaction and never redelive
   );
 
   assert.equal(repeated.fetched, 1);
-  assert.equal(repeated.created, 0);
-  assert.equal(repeated.skippedExisting, 1);
-  assert.equal(repeated.delivery.attempted, 0);
+  assert.equal(repeated.outcomes.new, 0);
+  assert.equal(repeated.outcomes.updated, 1);
+  assert.equal(repeated.outcomes.requeuedTargets, 1);
+  assert.equal(repeated.outcomes.targets, 1);
+  assert.equal(repeated.delivery.attempted, 2);
+  assert.equal(repeated.delivery.sent, 2);
   assert.deepEqual(repeated.sourcePagesMinted, []);
-  assert.deepEqual(repeated.targetsCreated, []);
-  assert.equal(transport.requests.length, 1, 'the sent target was not notified again');
-  assert.deepEqual(w.log.calls.slice(callsBefore), [], 'no extension method was called for the skip');
-  assert.deepEqual(await w.repo.getInteraction(interaction.id), interaction);
-  assert.deepEqual(await w.repo.getAuthor(author.id), author);
+  assert.deepEqual(repeated.targetsCreated.map((target) => target.targetUrl), [`${OWN}/post/99`]);
+  assert.equal(transport.requests.length, 3);
+  assert.deepEqual(
+    w.log.calls.slice(callsBefore).filter((call) => call.method === 'classify').map((call) => call.values[0]),
+    ['reply-1'],
+  );
+  const storedInteraction = await w.repo.getInteraction(interaction.id);
+  assert.ok(storedInteraction !== undefined);
+  assert.equal(storedInteraction.body, 'Old archive body.');
+  assert.equal(storedInteraction.type, 'repost-of');
+  const storedAuthor = await w.repo.getAuthor(author.id);
+  assert.ok(storedAuthor !== undefined);
+  assert.equal(storedAuthor.displayName, 'Changed Name');
+  assert.equal(storedAuthor.handle, '@changed');
   assert.deepEqual(await w.repo.getSourcePage(page.id), page);
-  assert.deepEqual(await w.repo.listTargets(page.id), targets);
+  assert.deepEqual(
+    (await w.repo.listTargets(page.id)).map((target) => target.targetUrl).sort(),
+    [`${OWN}/post/1`, `${OWN}/post/99`],
+  );
   assert.deepEqual(await w.repo.getSiloAccount(w.account.id), account);
+  assert.equal(targets.length, 1);
 });
 
 test('import leaves cursor, last-polled time and loss windows untouched while polling still advances them', async () => {
@@ -385,7 +403,7 @@ test('import leaves cursor, last-polled time and loss windows untouched while po
       }),
     ]),
   );
-  assert.equal(result.created, 1);
+  assert.equal(result.outcomes.new, 1);
   assert.deepEqual(
     await w.repo.getSiloAccount(w.account.id),
     before,
@@ -433,7 +451,7 @@ test('import runs ordinary author, profile, avatar, source-page, target and deli
   });
 
   const result = await w.pipeline.importObservedItems(w.account.id, observed([missing]));
-  assert.equal(result.created, 1);
+  assert.equal(result.outcomes.new, 1);
   assert.equal(result.targetsCreated.length, 2);
   assert.equal(result.delivery.attempted, 2);
   assert.equal(result.delivery.sent, 2);
@@ -523,8 +541,8 @@ test('a missing observation by an existing author reuses that author and its ord
     observed([existing, missing]),
   );
 
-  assert.equal(result.skippedExisting, 1);
-  assert.equal(result.created, 1);
+  assert.equal(result.outcomes.unchanged, 1);
+  assert.equal(result.outcomes.new, 1);
   assert.deepEqual(
     transport.requests.slice(requestsBefore).map((request) => request.target),
     [`${OWN}/post/2`],
@@ -571,7 +589,7 @@ test('a missing observation with a partial profile merges additively into the st
     profile: { displayName: 'Imported Display' },
   });
   const result = await w.pipeline.importObservedItems(w.account.id, observed([missing]));
-  assert.equal(result.created, 1);
+  assert.equal(result.outcomes.new, 1);
 
   const updatedAuthor = await w.repo.getAuthor(author.id);
   assert.equal(updatedAuthor?.displayName, 'Imported Display', 'the supplied value updates the author');
@@ -596,7 +614,7 @@ test('a delivery failure on an imported target stays an ordinary failed attempt 
     links: [link(`${OWN}/post/1`)],
   });
   const first = await w.pipeline.importObservedItems(w.account.id, observed([missing]));
-  assert.equal(first.created, 1);
+  assert.equal(first.outcomes.new, 1);
   assert.equal(first.delivery.attempted, 1);
   assert.equal(first.delivery.failed, 1);
   const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'reply-fails');
@@ -609,8 +627,8 @@ test('a delivery failure on an imported target stays an ordinary failed attempt 
   assert.equal(transport.requests.length, 1);
 
   const repeated = await w.pipeline.importObservedItems(w.account.id, observed([missing]));
-  assert.equal(repeated.skippedExisting, 1);
-  assert.equal(repeated.created, 0);
+  assert.equal(repeated.outcomes.unchanged, 1);
+  assert.equal(repeated.outcomes.new, 0);
   assert.equal(repeated.delivery.attempted, 0);
   assert.equal(transport.requests.length, 1, 'a repeat import never turns into a resend');
   assert.deepEqual(await w.repo.listTargets(page.id), [target]);
@@ -653,8 +671,8 @@ test('an invalid classification mid-batch throws after earlier ordinary writes a
     'items after the failure were not processed',
   );
 
-  // A retry skips the durable earlier interaction. Its own new targets are
-  // delivered; the earlier unsent target stays for the ordinary delivery loop.
+  // A retry leaves the unchanged earlier record alone. Its pending target from
+  // the aborted batch joins this import's ordinary delivery pass.
   const retried = await w.pipeline.importObservedItems(
     w.account.id,
     observed([
@@ -663,30 +681,18 @@ test('an invalid classification mid-batch throws after earlier ordinary writes a
       later,
     ]),
   );
-  assert.equal(retried.skippedExisting, 1);
-  assert.equal(retried.created, 2);
-  assert.equal(retried.delivery.attempted, 2);
+  assert.equal(retried.outcomes.unchanged, 1);
+  assert.equal(retried.outcomes.new, 2);
+  assert.equal(retried.outcomes.requeuedTargets, 0);
+  assert.equal(retried.delivery.attempted, 3);
+  assert.equal(retried.delivery.sent, 3);
   assert.deepEqual(
     transport.requests.map((request) => request.target),
-    [`${OWN}/post/2`, `${OWN}/post/2`],
+    [`${OWN}/post/1`, `${OWN}/post/2`, `${OWN}/post/2`],
   );
-  assert.equal(targets[0]?.state, 'unsent');
-  assert.deepEqual(
-    await w.repo.listTargets(page.id),
-    targets,
-    'the aborted batch target stayed pending and untouched by the retry import',
-  );
-
-  const ordinary = await w.pipeline.deliverPending();
-  assert.equal(ordinary.attempted, 1);
-  assert.equal(ordinary.sent, 1);
-  assert.deepEqual(
-    transport.requests.map((request) => request.target),
-    [`${OWN}/post/2`, `${OWN}/post/2`, `${OWN}/post/1`],
-  );
-  const [afterOrdinary] = await w.repo.listTargets(page.id);
-  assert.equal(afterOrdinary?.state, 'sent');
-  assert.equal(afterOrdinary?.attempts, 1);
+  const [afterRetry] = await w.repo.listTargets(page.id);
+  assert.equal(afterRetry?.state, 'sent');
+  assert.equal(afterRetry?.attempts, 1);
 });
 
 test('a repository read failure during import propagates before any write and leaves poll metadata untouched', async () => {
@@ -730,7 +736,7 @@ test('a repository read failure during import propagates before any write and le
   assert.equal(transport.requests.length, 0);
 });
 
-test('import leaves an existing due errored target for the ordinary delivery loop', async () => {
+test('import delivery attempts its new target and another target that is already due', async () => {
   let phase: 'poll' | 'import' | 'ordinary' = 'poll';
   const transport = new ScriptedTransport(() =>
     phase === 'poll' ? erroredOutcome('server-error') : sentOutcome(200),
@@ -765,33 +771,18 @@ test('import leaves an existing due errored target for the ordinary delivery loo
       item({ id: 'new-due', classified: 'like-of', links: [link(`${OWN}/post/new`)] }),
     ]),
   );
-  assert.equal(imported.created, 1);
-  assert.equal(imported.delivery.attempted, 1);
-  assert.equal(imported.delivery.sent, 1);
+  assert.equal(imported.outcomes.new, 1);
+  assert.equal(imported.delivery.attempted, 2);
+  assert.equal(imported.delivery.sent, 2);
   assert.deepEqual(
     transport.requests.map((request) => request.target),
-    [`${OWN}/post/existing`, `${OWN}/post/new`],
-    'import delivered only the target it created',
+    [`${OWN}/post/existing`, `${OWN}/post/existing`, `${OWN}/post/new`],
+    'the import uses the same due-delivery pass as polling',
   );
   const [existingAfterImport] = await w.repo.listTargets(existingPage.id);
-  assert.deepEqual(
-    existingAfterImport,
-    existingBefore,
-    'the existing due target kept its state, attempts and back-off time',
-  );
-
-  phase = 'ordinary';
-  const ordinary = await w.pipeline.deliverPending();
-  assert.equal(ordinary.attempted, 1);
-  assert.equal(ordinary.sent, 1);
-  assert.deepEqual(
-    transport.requests.map((request) => request.target),
-    [`${OWN}/post/existing`, `${OWN}/post/new`, `${OWN}/post/existing`],
-    'the ordinary delivery loop still retried the existing due target',
-  );
-  const [existingAfterOrdinary] = await w.repo.listTargets(existingPage.id);
-  assert.equal(existingAfterOrdinary?.state, 'sent');
-  assert.equal(existingAfterOrdinary?.attempts, (existingBefore?.attempts ?? 0) + 1);
+  assert.equal(existingAfterImport?.state, 'sent');
+  assert.equal(existingAfterImport?.attempts, (existingBefore?.attempts ?? 0) + 1);
+  assert.equal(phase, 'import');
 });
 
 test('a successful source-page refresh leaves an existing examined-feed entry in place', async () => {
@@ -951,8 +942,8 @@ test('concurrent poll and import over an existing interaction leave stored data 
     gate.release();
     const [pollResult, importResult] = await Promise.all([pollPromise!, importPromise!]);
 
-    assert.equal(importResult.skippedExisting, 1, `${first}-first: import reports the skip`);
-    assert.equal(importResult.created, 0);
+    assert.equal(importResult.outcomes.unchanged, 1, `${first}-first: import reports the skip`);
+    assert.equal(importResult.outcomes.new, 0);
     assert.equal(importResult.delivery.attempted, 0);
     assert.equal(pollResult.created, 0);
     assert.equal(pollResult.unchanged, 1);
@@ -1005,12 +996,12 @@ test('a concurrent poll and import for the same missing item serialize in both s
 
     if (first === 'poll') {
       assert.equal(pollResult.created, 1);
-      assert.equal(importResult.skippedExisting, 1);
-      assert.equal(importResult.created, 0);
+      assert.equal(importResult.outcomes.unchanged, 1);
+      assert.equal(importResult.outcomes.new, 0);
       assert.equal(importResult.delivery.attempted, 0);
     } else {
-      assert.equal(importResult.created, 1);
-      assert.equal(importResult.skippedExisting, 0);
+      assert.equal(importResult.outcomes.new, 1);
+      assert.equal(importResult.outcomes.unchanged, 0);
       assert.equal(pollResult.created, 0);
       assert.equal(pollResult.unchanged, 1);
     }
@@ -1053,8 +1044,8 @@ test('two concurrent imports of one missing item create once and report the othe
   gate.release();
   const [firstResult, secondResult] = await Promise.all([first, second]);
 
-  assert.equal(firstResult.created + secondResult.created, 1);
-  assert.equal(firstResult.skippedExisting + secondResult.skippedExisting, 1);
+  assert.equal(firstResult.outcomes.new + secondResult.outcomes.new, 1);
+  assert.equal(firstResult.outcomes.unchanged + secondResult.outcomes.unchanged, 1);
   assert.equal(transport.requests.length, 1);
   const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'race-import-1');
   assert.ok(interaction !== undefined);
@@ -1185,16 +1176,18 @@ test('imported interactions, authors, source pages and deliveries persist across
     w.account.id,
     observed([editedExisting, missing]),
   );
-  assert.equal(imported.created, 1);
-  assert.equal(imported.skippedExisting, 1);
-  assert.equal(imported.delivery.sent, 1);
+  assert.equal(imported.outcomes.new, 1);
+  assert.equal(imported.outcomes.updated, 1);
+  assert.equal(imported.outcomes.requeuedTargets, 1);
+  assert.equal(imported.outcomes.targets, 2);
+  assert.equal(imported.delivery.sent, 3);
   assert.deepEqual(await w.repo.getSiloAccount(w.account.id), beforeImport);
 
   const beforeRestart = await recordedState(w.repo, w.account.id, w.pipeline);
   assert.equal(beforeRestart.interactions.length, 2);
   assert.equal(beforeRestart.authors.length, 2);
   assert.equal(beforeRestart.pages.length, 2);
-  assert.equal(beforeRestart.targets.length, 2);
+  assert.equal(beforeRestart.targets.length, 3);
   assert.equal(beforeRestart.targets.every((target) => target.state === 'sent'), true);
   await firstRepo.close();
 
@@ -1217,11 +1210,17 @@ test('imported interactions, authors, source pages and deliveries persist across
     observed([editedExisting, missing]),
   );
   assert.equal(repeated.fetched, 2);
-  assert.equal(repeated.created, 0);
-  assert.equal(repeated.skippedExisting, 2);
+  assert.equal(repeated.outcomes.new, 0);
+  assert.equal(repeated.outcomes.unchanged, 2);
   assert.equal(repeated.delivery.attempted, 0);
   assert.equal(secondTransport.requests.length, 0);
-  assert.deepEqual(secondExtension.log.calls.slice(callsBefore), []);
+  assert.deepEqual(
+    secondExtension.log.calls
+      .slice(callsBefore)
+      .filter((call) => call.method === 'classify')
+      .map((call) => call.values[0]),
+    ['existing-1', 'missing-1'],
+  );
   assert.deepEqual(await recordedState(secondRepo, w.account.id, secondPipeline), beforeRestart);
 
   const afterRestartItem = item({
@@ -1234,7 +1233,7 @@ test('imported interactions, authors, source pages and deliveries persist across
     w.account.id,
     observed([afterRestartItem]),
   );
-  assert.equal(afterRestart.created, 1);
+  assert.equal(afterRestart.outcomes.new, 1);
   assert.equal(afterRestart.delivery.sent, 1);
   assert.deepEqual(
     secondTransport.requests.map((request) => request.target),
@@ -1255,7 +1254,7 @@ test('imported interactions, authors, source pages and deliveries persist across
     afterSecondRestart.interactions.some((interaction) => interaction.siloItemId === 'after-restart-1'),
     true,
   );
-  assert.equal(afterSecondRestart.targets.length, 3);
+  assert.equal(afterSecondRestart.targets.length, 4);
   assert.equal(afterSecondRestart.account?.cursor, 'cursor-1');
   assert.equal(afterSecondRestart.account?.lastPolledAt?.getTime(), new Date(NOW).getTime());
 });
@@ -1399,23 +1398,27 @@ test('the in-memory and SQLite repositories reach the same state through mixed i
     );
   assert.deepEqual(comparable(overSqlite), comparable(overMemory));
   assert.equal(overSqlite.firstImport.fetched, 7);
-  assert.equal(overSqlite.firstImport.created, 2);
-  assert.equal(overSqlite.firstImport.skippedExisting, 1);
-  assert.equal(overSqlite.firstImport.siloPosts, 1);
-  assert.equal(overSqlite.firstImport.dropped, 1);
-  assert.equal(overSqlite.firstImport.suppressed, 2);
+  assert.equal(overSqlite.firstImport.outcomes.new, 2);
+  assert.equal(overSqlite.firstImport.outcomes.updated, 1);
+  assert.equal(overSqlite.firstImport.outcomes.unchanged, 0);
+  assert.equal(overSqlite.firstImport.outcomes.siloPosts, 1);
+  assert.equal(overSqlite.firstImport.outcomes.ignored, 1);
+  assert.equal(overSqlite.firstImport.outcomes.refusedNotPublic + overSqlite.firstImport.outcomes.refusedBlocklist, 2);
   assert.equal(overSqlite.firstImport.sourcePagesMinted.length, 1);
-  assert.equal(overSqlite.firstImport.targetsCreated.length, 2);
-  assert.equal(overSqlite.firstImport.delivery.attempted, 2);
-  assert.equal(overSqlite.firstImport.delivery.sent, 2);
+  assert.equal(overSqlite.firstImport.targetsCreated.length, 3);
+  assert.equal(overSqlite.firstImport.outcomes.requeuedTargets, 1);
+  assert.equal(overSqlite.firstImport.delivery.attempted, 4);
+  assert.equal(overSqlite.firstImport.delivery.sent, 4);
   assert.deepEqual(overSqlite.requests, [
     `${OWN}/post/1`,
+    `${OWN}/post/1`,
+    `${OWN}/post/9`,
     `${OWN}/post/2`,
     `${OWN}/post/3`,
   ]);
-  assert.equal(overSqlite.repeated.created, 0);
-  assert.equal(overSqlite.repeated.skippedExisting, 3);
-  assert.equal(overSqlite.repeated.siloPosts, 1);
+  assert.equal(overSqlite.repeated.outcomes.new, 0);
+  assert.equal(overSqlite.repeated.outcomes.unchanged, 3);
+  assert.equal(overSqlite.repeated.outcomes.siloPosts, 1);
   assert.equal(overSqlite.repeated.delivery.attempted, 0);
   assert.deepEqual(overSqlite.afterFirst.authors.map((author) => author.authorNativeId).sort(), [
     'imported-author',
@@ -1497,10 +1500,14 @@ async function runFailureParity(repo: Repository, clock: FakeClock) {
   );
   const afterAbort = await recordedState(w.repo, w.account.id, w.pipeline);
   assert.deepEqual(afterAbort.account, accountBefore);
-  assert.deepEqual(
-    await w.repo.listTargets(existingPage.id),
-    [existingTarget],
-    'the failure left the existing due target untouched',
+  const existingAfterAbort = await w.repo.listTargets(existingPage.id);
+  assert.equal(existingAfterAbort.length, 2);
+  const restaged = existingAfterAbort.find((target) => target.id === existingTarget?.id);
+  assert.equal(restaged?.state, 'unsent');
+  assert.equal(restaged?.attempts, existingTarget?.attempts);
+  assert.equal(
+    existingAfterAbort.some((target) => target.targetUrl === `${OWN}/post/9`),
+    true,
   );
   const pendingInteraction = await w.repo.findInteractionBySiloItem(w.account.id, 'pending-1');
   assert.ok(pendingInteraction !== undefined);
@@ -1523,23 +1530,25 @@ async function runFailureParity(repo: Repository, clock: FakeClock) {
     w.account.id,
     observed([editedExisting, pending, fixed]),
   );
-  assert.equal(retry.created, 1);
-  assert.equal(retry.skippedExisting, 2);
-  assert.equal(retry.delivery.attempted, 1);
-  assert.equal(retry.delivery.failed, 1);
+  assert.equal(retry.outcomes.new, 1);
+  assert.equal(retry.outcomes.unchanged, 2);
+  assert.equal(retry.delivery.attempted, 4);
+  assert.equal(retry.delivery.failed, 4);
   const afterRetry = await recordedState(w.repo, w.account.id, w.pipeline);
   assert.deepEqual(afterRetry.account, accountBefore);
-  assert.deepEqual(await w.repo.listTargets(existingPage.id), [existingTarget]);
-  assert.deepEqual(
-    await w.repo.listTargets(pendingPage.id),
-    pendingTargets,
-    'retry import left the aborted batch target pending and untouched',
+  assert.equal(
+    (await w.repo.listTargets(existingPage.id)).every((target) => target.state === 'failed'),
+    true,
+  );
+  assert.equal(
+    (await w.repo.listTargets(pendingPage.id)).every((target) => target.state === 'failed'),
+    true,
   );
 
   phase = 'ordinary';
   const ordinary = await w.pipeline.deliverPending();
-  assert.equal(ordinary.attempted, 2);
-  assert.equal(ordinary.sent, 2);
+  assert.equal(ordinary.attempted, 0);
+  assert.equal(ordinary.sent, 0);
   const afterOrdinary = await recordedState(w.repo, w.account.id, w.pipeline);
   assert.deepEqual(afterOrdinary.account, accountBefore);
 
@@ -1570,9 +1579,10 @@ test('invalid classification mid-batch and an existing due target reach the same
   assert.deepEqual(comparable(overSqlite), comparable(overMemory));
   assert.deepEqual(overSqlite.requests, [
     `${OWN}/post/1`,
-    `${OWN}/post/3`,
     `${OWN}/post/1`,
+    `${OWN}/post/9`,
     `${OWN}/post/2`,
+    `${OWN}/post/3`,
   ]);
   assert.equal(overSqlite.afterAbort.account?.lastPolledAt?.getTime(), new Date(NOW).getTime());
   assert.equal(overSqlite.afterAbort.account?.cursor, 'cursor-1');

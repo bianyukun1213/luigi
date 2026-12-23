@@ -78,18 +78,13 @@ const ZIP_CONTENT_TYPE = 'application/zip';
 const ACCOUNT_ID = 'account-1';
 const IMPORT_ID = 'import/one';
 
-const PREVIEW_SUMMARY = {
+const BUNDLE_FACTS = {
   messages: 2,
   threads: 1,
   recognizedPosts: 1,
   directComments: 1,
   automaticForwardRoots: 1,
   nestedReplies: 0,
-  ignored: 1,
-  skippedExisting: 0,
-  blocked: 0,
-  sourcePagesToCreate: 1,
-  targetsToCreate: 2,
   rangeCoverage: {
     requested: { since: null, until: 1700000000, minPostId: null, maxPostId: 42 },
     coverage: {
@@ -103,14 +98,34 @@ const PREVIEW_SUMMARY = {
   avatarAvailability: { available: 1, none: 0, unavailable: 2, files: 3 },
 };
 
-const COMMIT_SUMMARY = {
-  created: 1,
-  skippedExisting: 2,
-  blocked: 0,
-  ignored: 3,
-  sourcePagesCreated: 1,
-  targetsQueued: 2,
+const PREVIEW_OUTCOMES = {
+  new: 1,
+  updated: 2,
+  unchanged: 0,
+  ignored: 1,
+  refusedNotPublic: 0,
+  refusedBlocklist: 0,
+  siloPosts: 1,
+  sourcePages: 1,
+  targets: 2,
+  requeuedTargets: 0,
 };
+
+const COMMITTED_OUTCOMES = {
+  new: 1,
+  updated: 2,
+  unchanged: 0,
+  ignored: 1,
+  refusedNotPublic: 0,
+  refusedBlocklist: 0,
+  siloPosts: 1,
+  sourcePages: 1,
+  targets: 2,
+  requeuedTargets: 0,
+};
+
+const PREVIEW_SUMMARY = { outcomes: PREVIEW_OUTCOMES, bundle: BUNDLE_FACTS };
+const COMMIT_SUMMARY = { outcomes: COMMITTED_OUTCOMES, bundle: BUNDLE_FACTS };
 
 const PREVIEW_RESOURCE: AdminHistoryImportPreviewResource = {
   id: IMPORT_ID,
@@ -129,29 +144,8 @@ const COMMITTED_RESOURCE: AdminHistoryImportCommittedResource = {
 
 const PREVIEW_KEYS = ['accountId', 'expiresAt', 'id', 'status', 'summary'];
 const COMMITTED_KEYS = ['accountId', 'id', 'status', 'summary'];
-const PREVIEW_SUMMARY_KEYS = [
-  'automaticForwardRoots',
-  'avatarAvailability',
-  'blocked',
-  'directComments',
-  'ignored',
-  'messages',
-  'nestedReplies',
-  'rangeCoverage',
-  'recognizedPosts',
-  'skippedExisting',
-  'sourcePagesToCreate',
-  'targetsToCreate',
-  'threads',
-];
-const COMMIT_SUMMARY_KEYS = [
-  'blocked',
-  'created',
-  'ignored',
-  'skippedExisting',
-  'sourcePagesCreated',
-  'targetsQueued',
-];
+const PREVIEW_SUMMARY_KEYS = ['bundle', 'outcomes'];
+const COMMIT_SUMMARY_KEYS = ['bundle', 'outcomes'];
 
 const RAW_ZIP_BYTES = Buffer.from([
   0x50, 0x4b, 0x03, 0x04, 0xff, 0x00, 0x80, 0x81, 0xfe, 0x7f, 0x00, 0x01,
@@ -181,15 +175,20 @@ test('history-import preview, committed and live reads serialize only declared f
     summary: {
       ...PREVIEW_SUMMARY,
       unexpected: 'drop',
-      rangeCoverage: {
-        ...PREVIEW_SUMMARY.rangeCoverage,
+      outcomes: { ...PREVIEW_SUMMARY.outcomes, unexpected: 'drop' },
+      bundle: {
+        ...PREVIEW_SUMMARY.bundle,
         unexpected: 'drop',
-        requested: { ...PREVIEW_SUMMARY.rangeCoverage.requested, unexpected: 'drop' },
-        coverage: { ...PREVIEW_SUMMARY.rangeCoverage.coverage, unexpected: 'drop' },
-      },
-      avatarAvailability: {
-        ...PREVIEW_SUMMARY.avatarAvailability,
-        unexpected: 'drop',
+        rangeCoverage: {
+          ...PREVIEW_SUMMARY.bundle.rangeCoverage,
+          unexpected: 'drop',
+          requested: { ...PREVIEW_SUMMARY.bundle.rangeCoverage.requested, unexpected: 'drop' },
+          coverage: { ...PREVIEW_SUMMARY.bundle.rangeCoverage.coverage, unexpected: 'drop' },
+        },
+        avatarAvailability: {
+          ...PREVIEW_SUMMARY.bundle.avatarAvailability,
+          unexpected: 'drop',
+        },
       },
     },
   } as unknown as AdminHistoryImportPreviewResource;
@@ -258,8 +257,9 @@ test('history-import preview, committed and live reads serialize only declared f
     unknown
   >;
   assert.deepEqual(Object.keys(previewReadSummary).sort(), PREVIEW_SUMMARY_KEYS);
-  assert.deepEqual(previewReadSummary['rangeCoverage'], PREVIEW_SUMMARY.rangeCoverage);
-  assert.deepEqual(previewReadSummary['avatarAvailability'], PREVIEW_SUMMARY.avatarAvailability);
+  const previewReadBundle = previewReadSummary['bundle'] as Record<string, unknown>;
+  assert.deepEqual(previewReadBundle['rangeCoverage'], PREVIEW_SUMMARY.bundle.rangeCoverage);
+  assert.deepEqual(previewReadBundle['avatarAvailability'], PREVIEW_SUMMARY.bundle.avatarAvailability);
 
   const commit = await app.inject({
     method: 'POST',

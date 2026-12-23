@@ -17,13 +17,14 @@ import { HistoryImportPreviews } from './history-import-previews.ts';
 import {
   HistoryImportCommitBodySchema,
   HistoryImportCommitResponses,
+  HistoryImportBundleSchema,
   HistoryImportCommittedResourceSchema,
-  HistoryImportCommitSummarySchema,
+  HistoryImportOutcomesSchema,
   HistoryImportParamsSchema,
   HistoryImportPreviewResourceSchema,
-  HistoryImportPreviewSummarySchema,
   HistoryImportQuerySchema,
   HistoryImportReadResponses,
+  HistoryImportSummarySchema,
   HistoryImportUploadQuerySchema,
   HistoryImportUploadResponses,
   historyImportUploadSwaggerTransform,
@@ -51,8 +52,9 @@ export interface TelegramHistoryImportOperations {
  * They travel with the static route declarations and need no runtime host.
  */
 export const TELEGRAM_HISTORY_IMPORT_SCHEMAS: readonly TSchema[] = [
-  HistoryImportPreviewSummarySchema,
-  HistoryImportCommitSummarySchema,
+  HistoryImportOutcomesSchema,
+  HistoryImportBundleSchema,
+  HistoryImportSummarySchema,
   HistoryImportPreviewResourceSchema,
   HistoryImportCommittedResourceSchema,
 ];
@@ -146,8 +148,6 @@ export function bindTelegramHistoryImportRoutes(
     new HistoryImportPreviews({
       pipeline: host.pipeline,
       repository: host.repository,
-      registry: host.registry,
-      ownSites: host.ownSites,
       now: host.now,
     });
 

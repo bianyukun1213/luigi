@@ -550,14 +550,20 @@ The luigi-side workflow is:
    `Commit this Telegram history import? [y/N]`; `--yes` skips the prompt.
    Cancelling prints `telegram history import cancelled` and exits 0.
 
-The preview lives in process memory for ten minutes and is one-shot. Import is
-create-only: existing interactions are skipped before any content or
-author-profile update, repeated imports are idempotent, and imported records
-carry no provenance marker. Import leaves the polling cursor, last-polled time,
-and loss windows unchanged; absence from a bundle never means deletion or a
-tombstone, and an operator tombstone is never resurrected. The blocklist
-applies to new observations; existing interactions, source pages, targets, and
-delivery are reused.
+The preview lives in process memory for ten minutes and is one-shot. It runs
+the import decisions without writing and reports the outcomes for the state at
+creation time. Commit re-runs those same decisions against current state:
+missing interactions are created, existing interactions can be updated, and an
+unchanged repeated import does nothing. Edits update the stored body, links and
+presentation, add targets for new own-site links and re-notify existing targets;
+profile fields follow the import preservation rules. Import leaves the polling
+cursor, last-polled time, and loss windows unchanged; absence from a bundle
+never means deletion or a tombstone, and an operator tombstone is never
+resurrected. The blocklist applies to new observations; existing interactions
+bypass it under the ordinary observation rules. The preview and commit share
+one summary shape: `outcomes` reports new, updated, unchanged, ignored,
+not-public and blocklisted refusals, silo posts, source pages, targets and
+requeued targets; `bundle` reports snapshot facts that can overlap those counts.
 
 The bundle must be a complete visible snapshot of its declared range and pass
 all validation. Limits are 64 MiB compressed request, 64 MiB uncompressed

@@ -166,36 +166,71 @@ async function connectBot(
   });
 }
 
+interface CountedOutcomes {
+  readonly new: number;
+  readonly updated: number;
+  readonly unchanged: number;
+  readonly ignored: number;
+  readonly refusedNotPublic: number;
+  readonly refusedBlocklist: number;
+  readonly siloPosts: number;
+  readonly sourcePages: number;
+  readonly targets: number;
+  readonly requeuedTargets: number;
+}
+
+const boundedOutcomes: CountedOutcomes = {
+  new: 1,
+  updated: 0,
+  unchanged: 0,
+  ignored: 1,
+  refusedNotPublic: 0,
+  refusedBlocklist: 0,
+  siloPosts: 1,
+  sourcePages: 1,
+  targets: 2,
+  requeuedTargets: 0,
+};
+
+const boundedBundle = {
+  messages: 2,
+  threads: 1,
+  recognizedPosts: 1,
+  directComments: 1,
+  automaticForwardRoots: 1,
+  nestedReplies: 0,
+} as const;
+
+function outcomeLines(values: CountedOutcomes): string[] {
+  return [
+    `new interactions: ${values.new}`,
+    `updated interactions: ${values.updated}`,
+    `unchanged interactions: ${values.unchanged}`,
+    `ignored: ${values.ignored}`,
+    `refused as not public: ${values.refusedNotPublic}`,
+    `refused by blocklist: ${values.refusedBlocklist}`,
+    `silo posts: ${values.siloPosts}`,
+    `source pages: ${values.sourcePages}`,
+    `targets: ${values.targets}`,
+    `requeued targets: ${values.requeuedTargets}`,
+  ];
+}
+
 function previewLines(
   importId: string,
   account: SiloAccountRecord,
-  values: {
-    readonly messages: number;
-    readonly threads: number;
-    readonly recognizedPosts: number;
-    readonly directComments: number;
-    readonly automaticForwardRoots: number;
-    readonly nestedReplies: number;
-    readonly skippedExisting: number;
-    readonly ignored: number;
-    readonly blocked: number;
-    readonly sourcePagesToCreate: number;
-    readonly targetsToCreate: number;
-  },
+  outcomes: CountedOutcomes,
+  bundle: typeof boundedBundle,
 ): string {
   return [
     `telegram history import preview ${importId} for account ${account.id} (telegram ${account.identity.accountId})`,
-    `messages: ${values.messages}`,
-    `threads: ${values.threads}`,
-    `recognized channel posts: ${values.recognizedPosts}`,
-    `direct comments: ${values.directComments}`,
-    `automatic forward roots: ${values.automaticForwardRoots}`,
-    `nested replies: ${values.nestedReplies}`,
-    `skipped existing: ${values.skippedExisting}`,
-    `ignored: ${values.ignored}`,
-    `blocked: ${values.blocked}`,
-    `source pages to create: ${values.sourcePagesToCreate}`,
-    `targets to create: ${values.targetsToCreate}`,
+    ...outcomeLines(outcomes),
+    `messages: ${bundle.messages}`,
+    `threads: ${bundle.threads}`,
+    `recognized channel posts: ${bundle.recognizedPosts}`,
+    `direct comments: ${bundle.directComments}`,
+    `automatic forward roots: ${bundle.automaticForwardRoots}`,
+    `nested replies: ${bundle.nestedReplies}`,
     'requested range: since=1797800000 until=1797802000 minPostId=501 maxPostId=501',
     'coverage: complete=yes oldestPostId=501 newestPostId=501 oldestPostAt=1797800500 newestPostAt=1797800500',
     'avatars: available=0 none=1 unavailable=1 files=0',
@@ -203,40 +238,14 @@ function previewLines(
   ].join('\n');
 }
 
-const boundedPrivatePreview = {
-  messages: 2,
-  threads: 1,
-  recognizedPosts: 1,
-  directComments: 1,
-  automaticForwardRoots: 1,
-  nestedReplies: 0,
-  skippedExisting: 0,
-  ignored: 1,
-  blocked: 0,
-  sourcePagesToCreate: 1,
-  targetsToCreate: 2,
-} as const;
-
 function committedLines(
   importId: string,
   account: SiloAccountRecord,
-  values: {
-    readonly created: number;
-    readonly skippedExisting: number;
-    readonly blocked: number;
-    readonly ignored: number;
-    readonly sourcePagesCreated: number;
-    readonly targetsQueued: number;
-  },
+  values: CountedOutcomes,
 ): string {
   return [
     `telegram history import committed ${importId} for account ${account.id} (telegram ${account.identity.accountId})`,
-    `created: ${values.created}`,
-    `skipped existing: ${values.skippedExisting}`,
-    `blocked: ${values.blocked}`,
-    `ignored: ${values.ignored}`,
-    `source pages created: ${values.sourcePagesCreated}`,
-    `targets queued: ${values.targetsQueued}`,
+    ...outcomeLines(values),
     '',
   ].join('\n');
 }
@@ -261,16 +270,9 @@ test('telegram import previews, prompts for confirmation and commits with exact 
   const importId = idMatch[1] as string;
   assert.equal(
     result.stdout,
-    previewLines(importId, account, boundedPrivatePreview) +
+    previewLines(importId, account, boundedOutcomes, boundedBundle) +
       'Commit this Telegram history import? [y/N] ' +
-      committedLines(importId, account, {
-        created: 1,
-        skippedExisting: 0,
-        blocked: 0,
-        ignored: 1,
-        sourcePagesCreated: 1,
-        targetsQueued: 2,
-      }),
+      committedLines(importId, account, boundedOutcomes),
   );
   const interactions = await service.repository.listInteractions(account.id);
   assert.equal(interactions.length, 1);
@@ -300,7 +302,7 @@ test('--yes skips confirmation and a no answer cancels without committing', asyn
   assert.ok(noInputId !== null, noInput.stdout);
   assert.equal(
     noInput.stdout,
-    previewLines(noInputId[1] as string, account, boundedPrivatePreview) +
+    previewLines(noInputId[1] as string, account, boundedOutcomes, boundedBundle) +
       'Commit this Telegram history import? [y/N] ',
   );
   assert.equal(
@@ -321,15 +323,8 @@ test('--yes skips confirmation and a no answer cancels without committing', asyn
   const importId = idMatch[1] as string;
   assert.equal(
     forced.stdout,
-    previewLines(importId, account, boundedPrivatePreview) +
-      committedLines(importId, account, {
-        created: 1,
-        skippedExisting: 0,
-        blocked: 0,
-        ignored: 1,
-        sourcePagesCreated: 1,
-        targetsQueued: 2,
-      }),
+    previewLines(importId, account, boundedOutcomes, boundedBundle) +
+      committedLines(importId, account, boundedOutcomes),
   );
   assert.equal((await service.repository.listInteractions(account.id)).length, 1);
 });
@@ -524,34 +519,47 @@ const INJECTED_ACCOUNT = {
   connected: true,
 };
 
+const INJECTED_BUNDLE = {
+  messages: 0,
+  threads: 0,
+  recognizedPosts: 0,
+  directComments: 0,
+  automaticForwardRoots: 0,
+  nestedReplies: 0,
+  rangeCoverage: {
+    requested: { since: null, until: null, minPostId: null, maxPostId: null },
+    coverage: {
+      complete: true,
+      oldestPostId: null,
+      newestPostId: null,
+      oldestPostAt: null,
+      newestPostAt: null,
+    },
+  },
+  avatarAvailability: { available: 0, none: 0, unavailable: 0, files: 0 },
+};
+
+const INJECTED_OUTCOMES: CountedOutcomes = {
+  new: 0,
+  updated: 0,
+  unchanged: 0,
+  ignored: 0,
+  refusedNotPublic: 0,
+  refusedBlocklist: 0,
+  siloPosts: 0,
+  sourcePages: 0,
+  targets: 0,
+  requeuedTargets: 0,
+};
+
 const INJECTED_PREVIEW = {
   id: 'preview-1',
   accountId: 'acc-telegram',
   status: 'previewed',
   expiresAt: '2026-01-01T00:10:00.000Z',
   summary: {
-    messages: 0,
-    threads: 0,
-    recognizedPosts: 0,
-    directComments: 0,
-    automaticForwardRoots: 0,
-    nestedReplies: 0,
-    ignored: 0,
-    skippedExisting: 0,
-    blocked: 0,
-    sourcePagesToCreate: 0,
-    targetsToCreate: 0,
-    rangeCoverage: {
-      requested: { since: null, until: null, minPostId: null, maxPostId: null },
-      coverage: {
-        complete: true,
-        oldestPostId: null,
-        newestPostId: null,
-        oldestPostAt: null,
-        newestPostAt: null,
-      },
-    },
-    avatarAvailability: { available: 0, none: 0, unavailable: 0, files: 0 },
+    outcomes: INJECTED_OUTCOMES,
+    bundle: INJECTED_BUNDLE,
   },
 };
 
@@ -695,14 +703,7 @@ test('CLI uploads the raw ZIP with bearer auth and preserves 413 and 409 API mes
           id: 'preview-1',
           accountId: 'acc-telegram',
           status: 'committed',
-          summary: {
-            created: 0,
-            skippedExisting: 0,
-            blocked: 0,
-            ignored: 0,
-            sourcePagesCreated: 0,
-            targetsQueued: 0,
-          },
+          summary: INJECTED_PREVIEW.summary,
         },
         { status: 200 },
       ),

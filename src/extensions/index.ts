@@ -17,7 +17,7 @@ import type { TelegramCommandMessages } from './command-messages.ts';
 export {
   TelegramHistoryBundleError,
   parseTelegramHistoryBundle,
-  previewTelegramHistoryImport,
+  summarizeTelegramHistoryBundle,
   telegramHistoryAuthorIdentity,
   telegramHistoryAuthorNativeId,
   telegramHistoryDialogId,
@@ -28,8 +28,7 @@ export type {
   TelegramHistoryAvatarAvailability,
   TelegramHistoryAvatarFile,
   TelegramHistoryBundleIssue,
-  TelegramHistoryImportPreview,
-  TelegramHistoryPlanContext,
+  TelegramHistoryBundleFacts,
   TelegramHistoryRangeCoverage,
 } from './telegram-history.ts';
 

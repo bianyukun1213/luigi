@@ -1656,228 +1656,236 @@
           }
         }
       },
-      "HistoryImportPreviewSummary": {
-        "title": "HistoryImportPreviewSummary",
+      "HistoryImportSummary": {
+        "title": "HistoryImportSummary",
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "messages",
-          "threads",
-          "recognizedPosts",
-          "directComments",
-          "automaticForwardRoots",
-          "nestedReplies",
-          "ignored",
-          "skippedExisting",
-          "blocked",
-          "sourcePagesToCreate",
-          "targetsToCreate",
-          "rangeCoverage",
-          "avatarAvailability"
+          "outcomes",
+          "bundle"
         ],
         "properties": {
-          "messages": {
-            "type": "integer"
-          },
-          "threads": {
-            "type": "integer"
-          },
-          "recognizedPosts": {
-            "type": "integer"
-          },
-          "directComments": {
-            "type": "integer"
-          },
-          "automaticForwardRoots": {
-            "type": "integer"
-          },
-          "nestedReplies": {
-            "type": "integer"
-          },
-          "ignored": {
-            "type": "integer"
-          },
-          "skippedExisting": {
-            "type": "integer"
-          },
-          "blocked": {
-            "type": "integer"
-          },
-          "sourcePagesToCreate": {
-            "type": "integer"
-          },
-          "targetsToCreate": {
-            "type": "integer"
-          },
-          "rangeCoverage": {
+          "outcomes": {
+            "title": "HistoryImportOutcomes",
             "additionalProperties": false,
             "type": "object",
             "required": [
-              "requested",
-              "coverage"
+              "new",
+              "updated",
+              "unchanged",
+              "ignored",
+              "refusedNotPublic",
+              "refusedBlocklist",
+              "siloPosts",
+              "sourcePages",
+              "targets",
+              "requeuedTargets"
             ],
             "properties": {
-              "requested": {
+              "new": {
+                "type": "integer"
+              },
+              "updated": {
+                "type": "integer"
+              },
+              "unchanged": {
+                "type": "integer"
+              },
+              "ignored": {
+                "type": "integer"
+              },
+              "refusedNotPublic": {
+                "type": "integer"
+              },
+              "refusedBlocklist": {
+                "type": "integer"
+              },
+              "siloPosts": {
+                "type": "integer"
+              },
+              "sourcePages": {
+                "type": "integer"
+              },
+              "targets": {
+                "type": "integer"
+              },
+              "requeuedTargets": {
+                "type": "integer"
+              }
+            }
+          },
+          "bundle": {
+            "title": "HistoryImportBundle",
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "messages",
+              "threads",
+              "recognizedPosts",
+              "directComments",
+              "automaticForwardRoots",
+              "nestedReplies",
+              "rangeCoverage",
+              "avatarAvailability"
+            ],
+            "properties": {
+              "messages": {
+                "type": "integer"
+              },
+              "threads": {
+                "type": "integer"
+              },
+              "recognizedPosts": {
+                "type": "integer"
+              },
+              "directComments": {
+                "type": "integer"
+              },
+              "automaticForwardRoots": {
+                "type": "integer"
+              },
+              "nestedReplies": {
+                "type": "integer"
+              },
+              "rangeCoverage": {
                 "additionalProperties": false,
                 "type": "object",
                 "required": [
-                  "since",
-                  "until",
-                  "minPostId",
-                  "maxPostId"
+                  "requested",
+                  "coverage"
                 ],
                 "properties": {
-                  "since": {
-                    "type": "integer",
-                    "nullable": true
+                  "requested": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "required": [
+                      "since",
+                      "until",
+                      "minPostId",
+                      "maxPostId"
+                    ],
+                    "properties": {
+                      "since": {
+                        "type": "integer",
+                        "nullable": true
+                      },
+                      "until": {
+                        "type": "integer",
+                        "nullable": true
+                      },
+                      "minPostId": {
+                        "type": "integer",
+                        "nullable": true
+                      },
+                      "maxPostId": {
+                        "type": "integer",
+                        "nullable": true
+                      }
+                    }
                   },
-                  "until": {
-                    "type": "integer",
-                    "nullable": true
-                  },
-                  "minPostId": {
-                    "type": "integer",
-                    "nullable": true
-                  },
-                  "maxPostId": {
-                    "type": "integer",
-                    "nullable": true
+                  "coverage": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "required": [
+                      "complete",
+                      "oldestPostId",
+                      "newestPostId",
+                      "oldestPostAt",
+                      "newestPostAt"
+                    ],
+                    "properties": {
+                      "complete": {
+                        "type": "boolean"
+                      },
+                      "oldestPostId": {
+                        "type": "integer",
+                        "nullable": true
+                      },
+                      "newestPostId": {
+                        "type": "integer",
+                        "nullable": true
+                      },
+                      "oldestPostAt": {
+                        "type": "integer",
+                        "nullable": true
+                      },
+                      "newestPostAt": {
+                        "type": "integer",
+                        "nullable": true
+                      }
+                    }
                   }
                 }
+              },
+              "avatarAvailability": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "available",
+                  "none",
+                  "unavailable",
+                  "files"
+                ],
+                "properties": {
+                  "available": {
+                    "type": "integer"
+                  },
+                  "none": {
+                    "type": "integer"
+                  },
+                  "unavailable": {
+                    "type": "integer"
+                  },
+                  "files": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "example": {
+          "outcomes": {
+            "new": 1,
+            "updated": 1,
+            "unchanged": 1,
+            "ignored": 1,
+            "refusedNotPublic": 1,
+            "refusedBlocklist": 1,
+            "siloPosts": 1,
+            "sourcePages": 1,
+            "targets": 1,
+            "requeuedTargets": 1
+          },
+          "bundle": {
+            "messages": 1,
+            "threads": 1,
+            "recognizedPosts": 1,
+            "directComments": 1,
+            "automaticForwardRoots": 1,
+            "nestedReplies": 1,
+            "rangeCoverage": {
+              "requested": {
+                "since": 1,
+                "until": 1,
+                "minPostId": 1,
+                "maxPostId": 1
               },
               "coverage": {
-                "additionalProperties": false,
-                "type": "object",
-                "required": [
-                  "complete",
-                  "oldestPostId",
-                  "newestPostId",
-                  "oldestPostAt",
-                  "newestPostAt"
-                ],
-                "properties": {
-                  "complete": {
-                    "type": "boolean"
-                  },
-                  "oldestPostId": {
-                    "type": "integer",
-                    "nullable": true
-                  },
-                  "newestPostId": {
-                    "type": "integer",
-                    "nullable": true
-                  },
-                  "oldestPostAt": {
-                    "type": "integer",
-                    "nullable": true
-                  },
-                  "newestPostAt": {
-                    "type": "integer",
-                    "nullable": true
-                  }
-                }
+                "complete": true,
+                "oldestPostId": 1,
+                "newestPostId": 1,
+                "oldestPostAt": 1,
+                "newestPostAt": 1
               }
-            }
-          },
-          "avatarAvailability": {
-            "additionalProperties": false,
-            "type": "object",
-            "required": [
-              "available",
-              "none",
-              "unavailable",
-              "files"
-            ],
-            "properties": {
-              "available": {
-                "type": "integer"
-              },
-              "none": {
-                "type": "integer"
-              },
-              "unavailable": {
-                "type": "integer"
-              },
-              "files": {
-                "type": "integer"
-              }
-            }
-          }
-        },
-        "example": {
-          "messages": 1,
-          "threads": 1,
-          "recognizedPosts": 1,
-          "directComments": 1,
-          "automaticForwardRoots": 1,
-          "nestedReplies": 1,
-          "ignored": 1,
-          "skippedExisting": 1,
-          "blocked": 1,
-          "sourcePagesToCreate": 1,
-          "targetsToCreate": 1,
-          "rangeCoverage": {
-            "requested": {
-              "since": 1,
-              "until": 1,
-              "minPostId": 1,
-              "maxPostId": 1
             },
-            "coverage": {
-              "complete": true,
-              "oldestPostId": 1,
-              "newestPostId": 1,
-              "oldestPostAt": 1,
-              "newestPostAt": 1
+            "avatarAvailability": {
+              "available": 1,
+              "none": 1,
+              "unavailable": 1,
+              "files": 1
             }
-          },
-          "avatarAvailability": {
-            "available": 1,
-            "none": 1,
-            "unavailable": 1,
-            "files": 1
           }
-        }
-      },
-      "HistoryImportCommitSummary": {
-        "title": "HistoryImportCommitSummary",
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "created",
-          "skippedExisting",
-          "blocked",
-          "ignored",
-          "sourcePagesCreated",
-          "targetsQueued"
-        ],
-        "properties": {
-          "created": {
-            "type": "integer"
-          },
-          "skippedExisting": {
-            "type": "integer"
-          },
-          "blocked": {
-            "type": "integer"
-          },
-          "ignored": {
-            "type": "integer"
-          },
-          "sourcePagesCreated": {
-            "type": "integer"
-          },
-          "targetsQueued": {
-            "type": "integer"
-          }
-        },
-        "example": {
-          "created": 1,
-          "skippedExisting": 1,
-          "blocked": 1,
-          "ignored": 1,
-          "sourcePagesCreated": 1,
-          "targetsQueued": 1
         }
       },
       "HistoryImportPreview": {
@@ -1908,7 +1916,7 @@
             "type": "string"
           },
           "summary": {
-            "$ref": "#/components/schemas/HistoryImportPreviewSummary"
+            "$ref": "#/components/schemas/HistoryImportSummary"
           }
         },
         "example": {
@@ -1917,37 +1925,46 @@
           "status": "previewed",
           "expiresAt": "string",
           "summary": {
-            "messages": 1,
-            "threads": 1,
-            "recognizedPosts": 1,
-            "directComments": 1,
-            "automaticForwardRoots": 1,
-            "nestedReplies": 1,
-            "ignored": 1,
-            "skippedExisting": 1,
-            "blocked": 1,
-            "sourcePagesToCreate": 1,
-            "targetsToCreate": 1,
-            "rangeCoverage": {
-              "requested": {
-                "since": 1,
-                "until": 1,
-                "minPostId": 1,
-                "maxPostId": 1
-              },
-              "coverage": {
-                "complete": true,
-                "oldestPostId": 1,
-                "newestPostId": 1,
-                "oldestPostAt": 1,
-                "newestPostAt": 1
-              }
+            "outcomes": {
+              "new": 1,
+              "updated": 1,
+              "unchanged": 1,
+              "ignored": 1,
+              "refusedNotPublic": 1,
+              "refusedBlocklist": 1,
+              "siloPosts": 1,
+              "sourcePages": 1,
+              "targets": 1,
+              "requeuedTargets": 1
             },
-            "avatarAvailability": {
-              "available": 1,
-              "none": 1,
-              "unavailable": 1,
-              "files": 1
+            "bundle": {
+              "messages": 1,
+              "threads": 1,
+              "recognizedPosts": 1,
+              "directComments": 1,
+              "automaticForwardRoots": 1,
+              "nestedReplies": 1,
+              "rangeCoverage": {
+                "requested": {
+                  "since": 1,
+                  "until": 1,
+                  "minPostId": 1,
+                  "maxPostId": 1
+                },
+                "coverage": {
+                  "complete": true,
+                  "oldestPostId": 1,
+                  "newestPostId": 1,
+                  "oldestPostAt": 1,
+                  "newestPostAt": 1
+                }
+              },
+              "avatarAvailability": {
+                "available": 1,
+                "none": 1,
+                "unavailable": 1,
+                "files": 1
+              }
             }
           }
         }
@@ -1976,7 +1993,7 @@
             ]
           },
           "summary": {
-            "$ref": "#/components/schemas/HistoryImportCommitSummary"
+            "$ref": "#/components/schemas/HistoryImportSummary"
           }
         },
         "example": {
@@ -1984,12 +2001,47 @@
           "accountId": "string",
           "status": "committed",
           "summary": {
-            "created": 1,
-            "skippedExisting": 1,
-            "blocked": 1,
-            "ignored": 1,
-            "sourcePagesCreated": 1,
-            "targetsQueued": 1
+            "outcomes": {
+              "new": 1,
+              "updated": 1,
+              "unchanged": 1,
+              "ignored": 1,
+              "refusedNotPublic": 1,
+              "refusedBlocklist": 1,
+              "siloPosts": 1,
+              "sourcePages": 1,
+              "targets": 1,
+              "requeuedTargets": 1
+            },
+            "bundle": {
+              "messages": 1,
+              "threads": 1,
+              "recognizedPosts": 1,
+              "directComments": 1,
+              "automaticForwardRoots": 1,
+              "nestedReplies": 1,
+              "rangeCoverage": {
+                "requested": {
+                  "since": 1,
+                  "until": 1,
+                  "minPostId": 1,
+                  "maxPostId": 1
+                },
+                "coverage": {
+                  "complete": true,
+                  "oldestPostId": 1,
+                  "newestPostId": 1,
+                  "oldestPostAt": 1,
+                  "newestPostAt": 1
+                }
+              },
+              "avatarAvailability": {
+                "available": 1,
+                "none": 1,
+                "unavailable": 1,
+                "files": 1
+              }
+            }
           }
         }
       }
@@ -6520,37 +6572,46 @@
                   "status": "previewed",
                   "expiresAt": "string",
                   "summary": {
-                    "messages": 1,
-                    "threads": 1,
-                    "recognizedPosts": 1,
-                    "directComments": 1,
-                    "automaticForwardRoots": 1,
-                    "nestedReplies": 1,
-                    "ignored": 1,
-                    "skippedExisting": 1,
-                    "blocked": 1,
-                    "sourcePagesToCreate": 1,
-                    "targetsToCreate": 1,
-                    "rangeCoverage": {
-                      "requested": {
-                        "since": 1,
-                        "until": 1,
-                        "minPostId": 1,
-                        "maxPostId": 1
-                      },
-                      "coverage": {
-                        "complete": true,
-                        "oldestPostId": 1,
-                        "newestPostId": 1,
-                        "oldestPostAt": 1,
-                        "newestPostAt": 1
-                      }
+                    "outcomes": {
+                      "new": 1,
+                      "updated": 1,
+                      "unchanged": 1,
+                      "ignored": 1,
+                      "refusedNotPublic": 1,
+                      "refusedBlocklist": 1,
+                      "siloPosts": 1,
+                      "sourcePages": 1,
+                      "targets": 1,
+                      "requeuedTargets": 1
                     },
-                    "avatarAvailability": {
-                      "available": 1,
-                      "none": 1,
-                      "unavailable": 1,
-                      "files": 1
+                    "bundle": {
+                      "messages": 1,
+                      "threads": 1,
+                      "recognizedPosts": 1,
+                      "directComments": 1,
+                      "automaticForwardRoots": 1,
+                      "nestedReplies": 1,
+                      "rangeCoverage": {
+                        "requested": {
+                          "since": 1,
+                          "until": 1,
+                          "minPostId": 1,
+                          "maxPostId": 1
+                        },
+                        "coverage": {
+                          "complete": true,
+                          "oldestPostId": 1,
+                          "newestPostId": 1,
+                          "oldestPostAt": 1,
+                          "newestPostAt": 1
+                        }
+                      },
+                      "avatarAvailability": {
+                        "available": 1,
+                        "none": 1,
+                        "unavailable": 1,
+                        "files": 1
+                      }
                     }
                   }
                 }
@@ -6753,37 +6814,46 @@
                   "status": "previewed",
                   "expiresAt": "string",
                   "summary": {
-                    "messages": 1,
-                    "threads": 1,
-                    "recognizedPosts": 1,
-                    "directComments": 1,
-                    "automaticForwardRoots": 1,
-                    "nestedReplies": 1,
-                    "ignored": 1,
-                    "skippedExisting": 1,
-                    "blocked": 1,
-                    "sourcePagesToCreate": 1,
-                    "targetsToCreate": 1,
-                    "rangeCoverage": {
-                      "requested": {
-                        "since": 1,
-                        "until": 1,
-                        "minPostId": 1,
-                        "maxPostId": 1
-                      },
-                      "coverage": {
-                        "complete": true,
-                        "oldestPostId": 1,
-                        "newestPostId": 1,
-                        "oldestPostAt": 1,
-                        "newestPostAt": 1
-                      }
+                    "outcomes": {
+                      "new": 1,
+                      "updated": 1,
+                      "unchanged": 1,
+                      "ignored": 1,
+                      "refusedNotPublic": 1,
+                      "refusedBlocklist": 1,
+                      "siloPosts": 1,
+                      "sourcePages": 1,
+                      "targets": 1,
+                      "requeuedTargets": 1
                     },
-                    "avatarAvailability": {
-                      "available": 1,
-                      "none": 1,
-                      "unavailable": 1,
-                      "files": 1
+                    "bundle": {
+                      "messages": 1,
+                      "threads": 1,
+                      "recognizedPosts": 1,
+                      "directComments": 1,
+                      "automaticForwardRoots": 1,
+                      "nestedReplies": 1,
+                      "rangeCoverage": {
+                        "requested": {
+                          "since": 1,
+                          "until": 1,
+                          "minPostId": 1,
+                          "maxPostId": 1
+                        },
+                        "coverage": {
+                          "complete": true,
+                          "oldestPostId": 1,
+                          "newestPostId": 1,
+                          "oldestPostAt": 1,
+                          "newestPostAt": 1
+                        }
+                      },
+                      "avatarAvailability": {
+                        "available": 1,
+                        "none": 1,
+                        "unavailable": 1,
+                        "files": 1
+                      }
                     }
                   }
                 }
@@ -6941,12 +7011,47 @@
                   "accountId": "string",
                   "status": "committed",
                   "summary": {
-                    "created": 1,
-                    "skippedExisting": 1,
-                    "blocked": 1,
-                    "ignored": 1,
-                    "sourcePagesCreated": 1,
-                    "targetsQueued": 1
+                    "outcomes": {
+                      "new": 1,
+                      "updated": 1,
+                      "unchanged": 1,
+                      "ignored": 1,
+                      "refusedNotPublic": 1,
+                      "refusedBlocklist": 1,
+                      "siloPosts": 1,
+                      "sourcePages": 1,
+                      "targets": 1,
+                      "requeuedTargets": 1
+                    },
+                    "bundle": {
+                      "messages": 1,
+                      "threads": 1,
+                      "recognizedPosts": 1,
+                      "directComments": 1,
+                      "automaticForwardRoots": 1,
+                      "nestedReplies": 1,
+                      "rangeCoverage": {
+                        "requested": {
+                          "since": 1,
+                          "until": 1,
+                          "minPostId": 1,
+                          "maxPostId": 1
+                        },
+                        "coverage": {
+                          "complete": true,
+                          "oldestPostId": 1,
+                          "newestPostId": 1,
+                          "oldestPostAt": 1,
+                          "newestPostAt": 1
+                        }
+                      },
+                      "avatarAvailability": {
+                        "available": 1,
+                        "none": 1,
+                        "unavailable": 1,
+                        "files": 1
+                      }
+                    }
                   }
                 }
               }

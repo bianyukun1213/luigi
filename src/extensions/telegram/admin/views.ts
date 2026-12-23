@@ -1,9 +1,8 @@
 import type {
   HistoryImportCommittedResource,
-  HistoryImportCommitSummary,
   HistoryImportPreviewResource,
-  HistoryImportPreviewSummary,
   HistoryImportResource,
+  HistoryImportSummary,
 } from './schemas.ts';
 
 /**
@@ -14,51 +13,49 @@ import type {
  * selection.
  */
 
-function previewSummaryJson(summary: HistoryImportPreviewSummary): HistoryImportPreviewSummary {
+function summaryJson(summary: HistoryImportSummary): HistoryImportSummary {
   return {
-    messages: summary.messages,
-    threads: summary.threads,
-    recognizedPosts: summary.recognizedPosts,
-    directComments: summary.directComments,
-    automaticForwardRoots: summary.automaticForwardRoots,
-    nestedReplies: summary.nestedReplies,
-    ignored: summary.ignored,
-    skippedExisting: summary.skippedExisting,
-    blocked: summary.blocked,
-    sourcePagesToCreate: summary.sourcePagesToCreate,
-    targetsToCreate: summary.targetsToCreate,
-    rangeCoverage: {
-      requested: {
-        since: summary.rangeCoverage.requested.since,
-        until: summary.rangeCoverage.requested.until,
-        minPostId: summary.rangeCoverage.requested.minPostId,
-        maxPostId: summary.rangeCoverage.requested.maxPostId,
+    outcomes: {
+      new: summary.outcomes.new,
+      updated: summary.outcomes.updated,
+      unchanged: summary.outcomes.unchanged,
+      ignored: summary.outcomes.ignored,
+      refusedNotPublic: summary.outcomes.refusedNotPublic,
+      refusedBlocklist: summary.outcomes.refusedBlocklist,
+      siloPosts: summary.outcomes.siloPosts,
+      sourcePages: summary.outcomes.sourcePages,
+      targets: summary.outcomes.targets,
+      requeuedTargets: summary.outcomes.requeuedTargets,
+    },
+    bundle: {
+      messages: summary.bundle.messages,
+      threads: summary.bundle.threads,
+      recognizedPosts: summary.bundle.recognizedPosts,
+      directComments: summary.bundle.directComments,
+      automaticForwardRoots: summary.bundle.automaticForwardRoots,
+      nestedReplies: summary.bundle.nestedReplies,
+      rangeCoverage: {
+        requested: {
+          since: summary.bundle.rangeCoverage.requested.since,
+          until: summary.bundle.rangeCoverage.requested.until,
+          minPostId: summary.bundle.rangeCoverage.requested.minPostId,
+          maxPostId: summary.bundle.rangeCoverage.requested.maxPostId,
+        },
+        coverage: {
+          complete: summary.bundle.rangeCoverage.coverage.complete,
+          oldestPostId: summary.bundle.rangeCoverage.coverage.oldestPostId,
+          newestPostId: summary.bundle.rangeCoverage.coverage.newestPostId,
+          oldestPostAt: summary.bundle.rangeCoverage.coverage.oldestPostAt,
+          newestPostAt: summary.bundle.rangeCoverage.coverage.newestPostAt,
+        },
       },
-      coverage: {
-        complete: summary.rangeCoverage.coverage.complete,
-        oldestPostId: summary.rangeCoverage.coverage.oldestPostId,
-        newestPostId: summary.rangeCoverage.coverage.newestPostId,
-        oldestPostAt: summary.rangeCoverage.coverage.oldestPostAt,
-        newestPostAt: summary.rangeCoverage.coverage.newestPostAt,
+      avatarAvailability: {
+        available: summary.bundle.avatarAvailability.available,
+        none: summary.bundle.avatarAvailability.none,
+        unavailable: summary.bundle.avatarAvailability.unavailable,
+        files: summary.bundle.avatarAvailability.files,
       },
     },
-    avatarAvailability: {
-      available: summary.avatarAvailability.available,
-      none: summary.avatarAvailability.none,
-      unavailable: summary.avatarAvailability.unavailable,
-      files: summary.avatarAvailability.files,
-    },
-  };
-}
-
-function commitSummaryJson(summary: HistoryImportCommitSummary): HistoryImportCommitSummary {
-  return {
-    created: summary.created,
-    skippedExisting: summary.skippedExisting,
-    blocked: summary.blocked,
-    ignored: summary.ignored,
-    sourcePagesCreated: summary.sourcePagesCreated,
-    targetsQueued: summary.targetsQueued,
   };
 }
 
@@ -71,7 +68,7 @@ export function historyImportPreviewResourceJson(
     accountId: resource.accountId,
     status: 'previewed',
     expiresAt: resource.expiresAt,
-    summary: previewSummaryJson(resource.summary),
+    summary: summaryJson(resource.summary),
   };
 }
 
@@ -83,7 +80,7 @@ export function historyImportCommittedResourceJson(
     id: resource.id,
     accountId: resource.accountId,
     status: 'committed',
-    summary: commitSummaryJson(resource.summary),
+    summary: summaryJson(resource.summary),
   };
 }
 

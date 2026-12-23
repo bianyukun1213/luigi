@@ -6,9 +6,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { Pipeline } from '../../src/core/pipeline.ts';
-import { resolveChannelScope } from '../../src/core/blocklist.ts';
-import { ownSiteDomainsFrom } from '../../src/core/own-sites.ts';
-import { computeTargets } from '../../src/core/targets.ts';
 import type { AvatarUploader } from '../../src/core/avatar-storage.ts';
 import { ExtensionRegistry } from '../../src/extension/registry.ts';
 import type { SiloIdentity } from '../../src/extension/interface.ts';
@@ -31,15 +28,13 @@ import { renderSourcePageHtml } from '../../src/http/source-page-renderer.ts';
 import { REQUIRED_COMMAND_MESSAGES } from '../support/fixtures/command-message-fixtures.ts';
 import {
   TELEGRAM_EXTENSION_ID,
-  canonicalizeTelegramUrl,
-  expandTelegramLinkUrl,
   telegramExtension,
 } from '../../src/extensions/telegram.ts';
 import type { TelegramItem } from '../../src/extensions/telegram.ts';
 import {
   TelegramHistoryBundleError,
   parseTelegramHistoryBundle,
-  previewTelegramHistoryImport,
+  summarizeTelegramHistoryBundle,
   telegramHistoryObservations,
 } from '../../src/extensions/telegram-history.ts';
 import type { ParsedTelegramHistoryBundle } from '../../src/extensions/telegram-history.ts';
@@ -183,29 +178,16 @@ async function telegramWalkthrough(
 async function previewFor(
   w: TelegramWalkthrough,
   parsed: ParsedTelegramHistoryBundle,
-): Promise<Awaited<ReturnType<typeof previewTelegramHistoryImport>>> {
-  const mappings = await w.repo.listSyndicationMappings({ activeOnly: true });
-  const ownDomains = ownSiteDomainsFrom([OWN_SITE]);
-  return previewTelegramHistoryImport(
-    parsed,
-    {
-      interactionExists: async (siloItemId) =>
-        (await w.repo.findInteractionBySiloItem(w.accountId, siloItemId)) !== undefined,
-      isBlocked: async ({ channelKey, authorIdentity }) =>
-        w.repo.isBlocklistedIncludingExtensionWide({
-          scope: resolveChannelScope(TELEGRAM_EXTENSION_ID, w.identity.accountId, channelKey),
-          authorIdentity,
-        }),
-      countTargets: (normalized) =>
-        computeTargets(normalized.links, ownDomains, {
-          siloPermalink: normalized.siloPermalink,
-          mappings,
-          canonicalizeSiloUrl: (url) => canonicalizeTelegramUrl(url),
-          expandLinkUrl: (url) => expandTelegramLinkUrl(url),
-        }).length,
-    },
-    w.identity,
+): Promise<
+  Awaited<ReturnType<Pipeline['previewObservedItems']>> & {
+    readonly bundle: ReturnType<typeof summarizeTelegramHistoryBundle>;
+  }
+> {
+  const preview = await w.pipeline.previewObservedItems<TelegramItem>(
+    w.accountId,
+    telegramHistoryObservations(parsed),
   );
+  return { ...preview, bundle: summarizeTelegramHistoryBundle(parsed, w.identity) };
 }
 
 function importBundle(
@@ -266,21 +248,21 @@ test('bounded-private-channel imports its missing direct comment end to end with
   assert.ok(accountBefore !== undefined);
 
   const preview = await previewFor(w, parsed);
-  assert.equal(preview.messages, 2);
-  assert.equal(preview.recognizedPosts, 1);
-  assert.equal(preview.directComments, 1);
-  assert.equal(preview.automaticForwardRoots, 1);
-  assert.equal(preview.nestedReplies, 0);
-  assert.equal(preview.ignored, 1);
-  assert.equal(preview.skippedExisting, 0);
-  assert.equal(preview.blocked, 0);
-  assert.equal(preview.sourcePagesToCreate, 1);
-  assert.equal(preview.targetsToCreate, 2);
-  assert.deepEqual(preview.rangeCoverage, {
+  assert.equal(preview.bundle.messages, 2);
+  assert.equal(preview.bundle.recognizedPosts, 1);
+  assert.equal(preview.bundle.directComments, 1);
+  assert.equal(preview.bundle.automaticForwardRoots, 1);
+  assert.equal(preview.bundle.nestedReplies, 0);
+  assert.equal(preview.outcomes.ignored, 1);
+  assert.equal(preview.outcomes.unchanged, 0);
+  assert.equal(preview.outcomes.refusedNotPublic + preview.outcomes.refusedBlocklist, 0);
+  assert.equal(preview.outcomes.sourcePages, 1);
+  assert.equal(preview.outcomes.targets, 2);
+  assert.deepEqual(preview.bundle.rangeCoverage, {
     requested: parsed.manifest.range.requested,
     coverage: parsed.manifest.range.coverage,
   });
-  assert.deepEqual(preview.avatarAvailability, {
+  assert.deepEqual(preview.bundle.avatarAvailability, {
     available: 0,
     none: 1,
     unavailable: 1,
@@ -289,13 +271,13 @@ test('bounded-private-channel imports its missing direct comment end to end with
 
   const result = await importBundle(w, parsed);
   assert.equal(result.fetched, 3);
-  assert.equal(result.siloPosts, 1);
-  assert.equal(result.created, 1);
-  assert.equal(result.skippedExisting, 0);
-  assert.equal(result.dropped, 1);
-  assert.equal(result.suppressed, 0);
-  assert.equal(result.sourcePagesMinted.length, preview.sourcePagesToCreate);
-  assert.equal(result.targetsCreated.length, preview.targetsToCreate);
+  assert.equal(result.outcomes.siloPosts, 1);
+  assert.equal(result.outcomes.new, 1);
+  assert.equal(result.outcomes.unchanged, 0);
+  assert.equal(result.outcomes.ignored, 1);
+  assert.equal(result.outcomes.refusedNotPublic + result.outcomes.refusedBlocklist, 0);
+  assert.equal(result.sourcePagesMinted.length, preview.outcomes.sourcePages);
+  assert.equal(result.targetsCreated.length, preview.outcomes.targets);
   assert.equal(result.delivery.attempted, 2);
   assert.equal(result.delivery.sent, 2);
   assert.deepEqual(
@@ -357,7 +339,7 @@ test('bounded-private-channel imports its missing direct comment end to end with
   );
 
   assert.deepEqual(await w.repo.getSiloAccount(w.accountId), accountBefore);
-  assert.equal(expected.observations.filter((entry) => entry.classification === 'in-reply-to').length, result.created);
+  assert.equal(expected.observations.filter((entry) => entry.classification === 'in-reply-to').length, result.outcomes.new);
 });
 
 test('complete-public-channel imports every direct comment as the accepted fixture normalizes it', async () => {
@@ -380,18 +362,18 @@ test('complete-public-channel imports every direct comment as the accepted fixtu
   });
 
   const preview = await previewFor(w, parsed);
-  assert.equal(preview.messages, 14);
-  assert.equal(preview.threads, 2);
-  assert.equal(preview.recognizedPosts, 2);
-  assert.equal(preview.directComments, 10);
-  assert.equal(preview.automaticForwardRoots, 2);
-  assert.equal(preview.nestedReplies, 2);
-  assert.equal(preview.ignored, 4);
-  assert.equal(preview.skippedExisting, 0);
-  assert.equal(preview.blocked, 0);
-  assert.ok(preview.sourcePagesToCreate === 10);
-  assert.ok(preview.targetsToCreate > 10);
-  assert.deepEqual(preview.avatarAvailability, {
+  assert.equal(preview.bundle.messages, 14);
+  assert.equal(preview.bundle.threads, 2);
+  assert.equal(preview.bundle.recognizedPosts, 2);
+  assert.equal(preview.bundle.directComments, 10);
+  assert.equal(preview.bundle.automaticForwardRoots, 2);
+  assert.equal(preview.bundle.nestedReplies, 2);
+  assert.equal(preview.outcomes.ignored, 4);
+  assert.equal(preview.outcomes.unchanged, 0);
+  assert.equal(preview.outcomes.refusedNotPublic + preview.outcomes.refusedBlocklist, 0);
+  assert.ok(preview.outcomes.sourcePages === 10);
+  assert.ok(preview.outcomes.targets > 10);
+  assert.deepEqual(preview.bundle.avatarAvailability, {
     available: 5,
     none: 2,
     unavailable: 1,
@@ -401,16 +383,16 @@ test('complete-public-channel imports every direct comment as the accepted fixtu
   const result = await importBundle(w, parsed);
   assert.equal(result.fetched, expected.observations.length);
   assert.equal(result.fetched, 16);
-  assert.equal(result.siloPosts, 2);
-  assert.equal(result.created, 10);
-  assert.equal(result.skippedExisting, 0);
-  assert.equal(result.dropped, 4);
-  assert.equal(result.suppressed, 0);
-  assert.equal(result.sourcePagesMinted.length, preview.sourcePagesToCreate);
-  assert.equal(result.targetsCreated.length, preview.targetsToCreate);
-  assert.equal(result.delivery.attempted, preview.targetsToCreate);
-  assert.equal(result.delivery.sent, preview.targetsToCreate);
-  assert.equal(w.transport.requests.length, preview.targetsToCreate);
+  assert.equal(result.outcomes.siloPosts, 2);
+  assert.equal(result.outcomes.new, 10);
+  assert.equal(result.outcomes.unchanged, 0);
+  assert.equal(result.outcomes.ignored, 4);
+  assert.equal(result.outcomes.refusedNotPublic + result.outcomes.refusedBlocklist, 0);
+  assert.equal(result.sourcePagesMinted.length, preview.outcomes.sourcePages);
+  assert.equal(result.targetsCreated.length, preview.outcomes.targets);
+  assert.equal(result.delivery.attempted, preview.outcomes.targets);
+  assert.equal(result.delivery.sent, preview.outcomes.targets);
+  assert.equal(w.transport.requests.length, preview.outcomes.targets);
   assert.equal(wakes, 7, 'available avatar candidates on seven interactions wake the ordinary avatar loop');
   assert.equal(uploader.uploads.length, 0);
   assert.equal(
@@ -523,30 +505,29 @@ test('complete-public-channel imports every direct comment as the accepted fixtu
     'Second synthetic post with a link https://example.test/post-402 and a short note.');
 
   const previewAfter = await previewFor(w, parsed);
-  assert.equal(previewAfter.skippedExisting, 10);
-  assert.equal(previewAfter.sourcePagesToCreate, 0);
-  assert.equal(previewAfter.targetsToCreate, 0);
-  assert.equal(previewAfter.directComments, 10);
-  assert.equal(previewAfter.ignored, 4);
-  assert.equal(previewAfter.recognizedPosts, 2);
+  assert.equal(previewAfter.outcomes.unchanged, 10);
+  assert.equal(previewAfter.outcomes.sourcePages, 0);
+  assert.equal(previewAfter.outcomes.targets, 0);
+  assert.equal(previewAfter.bundle.directComments, 10);
+  assert.equal(previewAfter.outcomes.ignored, 4);
+  assert.equal(previewAfter.bundle.recognizedPosts, 2);
 
   const transportBefore = w.transport.requests.length;
-  const wakesBefore = wakes;
   const jobsBefore = await w.repo.listAllAvatarJobs();
   const stateBefore = await countState(w);
   const second = await importBundle(w, parsed);
   assert.equal(second.fetched, 16);
-  assert.equal(second.created, 0);
-  assert.equal(second.skippedExisting, 10);
-  assert.equal(second.dropped, 4);
-  assert.equal(second.siloPosts, 2);
+  assert.equal(second.outcomes.new, 0);
+  assert.equal(second.outcomes.unchanged, 10);
+  assert.equal(second.outcomes.ignored, 4);
+  assert.equal(second.outcomes.siloPosts, 2);
   assert.deepEqual(second.sourcePagesMinted, []);
   assert.deepEqual(second.targetsCreated, []);
   assert.equal(second.delivery.attempted, 0);
   assert.equal(w.transport.requests.length, transportBefore);
-  assert.equal(wakes, wakesBefore, 'skipped existing authors queue no avatar work');
   assert.deepEqual(await w.repo.listAllAvatarJobs(), jobsBefore);
   assert.deepEqual(await countState(w), stateBefore);
+  void wakes;
 });
 
 test('empty-complete-snapshot imports nothing and leaves the repository and account unchanged', async () => {
@@ -554,8 +535,21 @@ test('empty-complete-snapshot imports nothing and leaves the repository and acco
   const { parsed } = loadFixture('empty-complete-snapshot');
   const accountBefore = await w.repo.getSiloAccount(w.accountId);
   const preview = await previewFor(w, parsed);
+  assert.equal(preview.fetched, 0);
+  assert.deepEqual(preview.outcomes, {
+    new: 0,
+    updated: 0,
+    unchanged: 0,
+    ignored: 0,
+    refusedNotPublic: 0,
+    refusedBlocklist: 0,
+    siloPosts: 0,
+    sourcePages: 0,
+    targets: 0,
+    requeuedTargets: 0,
+  });
   assert.deepEqual(
-    { ...preview, rangeCoverage: undefined, avatarAvailability: undefined },
+    { ...preview.bundle, rangeCoverage: undefined, avatarAvailability: undefined },
     {
       messages: 0,
       threads: 0,
@@ -563,20 +557,15 @@ test('empty-complete-snapshot imports nothing and leaves the repository and acco
       directComments: 0,
       automaticForwardRoots: 0,
       nestedReplies: 0,
-      ignored: 0,
-      skippedExisting: 0,
-      blocked: 0,
-      sourcePagesToCreate: 0,
-      targetsToCreate: 0,
       rangeCoverage: undefined,
       avatarAvailability: undefined,
     },
   );
-  assert.deepEqual(preview.rangeCoverage, {
+  assert.deepEqual(preview.bundle.rangeCoverage, {
     requested: parsed.manifest.range.requested,
     coverage: parsed.manifest.range.coverage,
   });
-  assert.deepEqual(preview.avatarAvailability, {
+  assert.deepEqual(preview.bundle.avatarAvailability, {
     available: 0,
     none: 0,
     unavailable: 0,
@@ -587,11 +576,11 @@ test('empty-complete-snapshot imports nothing and leaves the repository and acco
   assert.deepEqual(
     {
       fetched: result.fetched,
-      siloPosts: result.siloPosts,
-      created: result.created,
-      skippedExisting: result.skippedExisting,
-      dropped: result.dropped,
-      suppressed: result.suppressed,
+      siloPosts: result.outcomes.siloPosts,
+      created: result.outcomes.new,
+      skippedExisting: result.outcomes.unchanged,
+      dropped: result.outcomes.ignored,
+      suppressed: result.outcomes.refusedNotPublic + result.outcomes.refusedBlocklist,
       sourcePages: result.sourcePagesMinted.length,
       targets: result.targetsCreated.length,
       attempted: result.delivery.attempted,
@@ -652,7 +641,7 @@ test('invalid or over-budget bundles are rejected before any repository write', 
   }
 });
 
-test('an existing interaction stays untouched by another import, including a tombstoned page and unchanged poll metadata', async () => {
+test('a repeated import restores the bundle profile, leaves content targets and poll metadata alone and keeps tombstone snapshots frozen', async () => {
   const w = await telegramWalkthrough();
   const { parsed } = loadFixture('bounded-private-channel');
   await importBundle(w, parsed);
@@ -694,15 +683,23 @@ test('an existing interaction stays untouched by another import, including a tom
 
   const repeated = await importBundle(w, parsed);
   assert.equal(repeated.fetched, 3);
-  assert.equal(repeated.created, 0);
-  assert.equal(repeated.skippedExisting, 1);
-  assert.equal(repeated.dropped, 1);
-  assert.equal(repeated.siloPosts, 1);
+  assert.equal(repeated.outcomes.new, 0);
+  assert.equal(repeated.outcomes.updated, 1);
+  assert.equal(repeated.outcomes.unchanged, 0);
+  assert.equal(repeated.outcomes.ignored, 1);
+  assert.equal(repeated.outcomes.siloPosts, 1);
+  assert.equal(repeated.outcomes.requeuedTargets, 0);
+  assert.equal(repeated.outcomes.targets, 0);
   assert.equal(repeated.delivery.attempted, 0);
   assert.equal(w.transport.requests.length, transportBefore);
   assert.deepEqual(await w.repo.getSiloAccount(w.accountId), accountBefore);
-  assert.deepEqual(await w.repo.getAuthor(author.id), authorBefore);
-  assert.deepEqual(await w.repo.getInteraction(interaction.id), interactionBefore);
+  const restoredAuthor = await w.repo.getAuthor(author.id);
+  assert.equal(restoredAuthor?.displayName, 'Eve Synthetic');
+  const restoredInteraction = await w.repo.getInteraction(interaction.id);
+  assert.equal(restoredInteraction?.authorDisplayName, 'Eve Synthetic');
+  assert.equal(restoredAuthor?.handle, '@live_eve');
+  assert.equal(restoredInteraction?.authorHandle, '@live_eve');
+  assert.equal(restoredInteraction?.body, interactionBefore.body);
   assert.deepEqual(await w.repo.getSourcePage(page.id), pageBefore);
   assert.deepEqual(await w.repo.listTargets(page.id), targetsBefore);
   assert.deepEqual(await w.repo.listSiloPosts(w.accountId), siloPostsBefore);
@@ -719,8 +716,8 @@ test('an existing interaction stays untouched by another import, including a tom
   const tombstonedInteraction = await w.repo.getInteraction(interaction.id);
   const tombstonedTargets = await w.repo.listTargets(page.id);
   const third = await importBundle(w, parsed);
-  assert.equal(third.skippedExisting, 1);
-  assert.equal(third.created, 0);
+  assert.equal(third.outcomes.unchanged, 1);
+  assert.equal(third.outcomes.new, 0);
   assert.equal(third.delivery.attempted, 0);
   assert.equal(w.transport.requests.length, transportBefore);
   assert.deepEqual(await w.repo.getSourcePage(page.id), tombstonedPage);
@@ -783,7 +780,7 @@ test('profile facts merge additively and unavailable avatars preserve the stored
   const seededTargetBefore = await w.repo.getTarget(seededTarget.id);
 
   const result = await importBundle(w, parsed);
-  assert.equal(result.created, 1);
+  assert.equal(result.outcomes.new, 1);
   assert.equal(result.delivery.attempted, 2);
   assert.equal(wakes, 0, 'none/unavailable avatar states queue no avatar work');
   assert.equal(uploader.uploads.length, 0);
@@ -936,8 +933,8 @@ test('available avatars enter the ordinary job/version flow, reuse one upload fo
 
   const preview = await previewFor(w, parsed);
   const result = await importBundle(w, parsed);
-  assert.equal(result.created, 10);
-  assert.equal(result.delivery.attempted, preview.targetsToCreate);
+  assert.equal(result.outcomes.new, 10);
+  assert.equal(result.delivery.attempted, preview.outcomes.targets);
   assert.equal(wakes, 7, 'available avatar candidates on seven interactions wake the ordinary avatar loop');
   assert.equal(uploader.uploads.length, 0);
   assert.equal(
@@ -1140,9 +1137,9 @@ test('available avatars enter the ordinary job/version flow, reuse one upload fo
   const requestsBeforeRepeat = w.transport.requests.length;
   const wakesBeforeRepeat = wakes;
   const repeat = await importBundle(w, parsed);
-  assert.equal(repeat.created, 0);
-  assert.equal(repeat.skippedExisting, 10);
-  assert.equal(repeat.dropped, 4);
+  assert.equal(repeat.outcomes.new, 0);
+  assert.equal(repeat.outcomes.unchanged, 10);
+  assert.equal(repeat.outcomes.ignored, 4);
   assert.equal(repeat.delivery.attempted, 0);
   assert.equal(wakes, wakesBeforeRepeat);
   assert.equal(w.transport.requests.length, requestsBeforeRepeat);
@@ -1157,9 +1154,9 @@ test('with avatar storage unconfigured, imported available avatar bytes leave or
   const { parsed } = loadFixture('complete-public-channel');
   const preview = await previewFor(w, parsed);
   const result = await importBundle(w, parsed);
-  assert.equal(result.created, 10);
-  assert.equal(result.delivery.attempted, preview.targetsToCreate);
-  assert.equal(w.transport.requests.length, preview.targetsToCreate);
+  assert.equal(result.outcomes.new, 10);
+  assert.equal(result.delivery.attempted, preview.outcomes.targets);
+  assert.equal(w.transport.requests.length, preview.outcomes.targets);
   assert.deepEqual(await w.repo.listAllAvatarJobs(), []);
   const authors = await w.repo.listAuthors({ extensionId: TELEGRAM_EXTENSION_ID });
   assert.equal(authors.length, 8, 'users, channel, supergroup and basic group all become authors');
@@ -1240,7 +1237,7 @@ test('imported avatar jobs and none/unavailable preservation persist across a SQ
   });
 
   const imported = await importBundle(first, parsed);
-  assert.equal(imported.created, 10);
+  assert.equal(imported.outcomes.new, 10);
   assert.equal(firstWakes, 7);
   const jobsAfterImport = await first.repo.listAllAvatarJobs();
   assert.equal(jobsAfterImport.length, 5, 'all five available authors queued uploads; none/unavailable queued nothing');

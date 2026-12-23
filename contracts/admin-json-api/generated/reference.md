@@ -287,30 +287,6 @@ Example:
 }
 ```
 
-### `HistoryImportCommitSummary`
-
-| Field | Type | Required | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `created` | `integer` | yes |  |  |
-| `skippedExisting` | `integer` | yes |  |  |
-| `blocked` | `integer` | yes |  |  |
-| `ignored` | `integer` | yes |  |  |
-| `sourcePagesCreated` | `integer` | yes |  |  |
-| `targetsQueued` | `integer` | yes |  |  |
-
-Example:
-
-```json
-{
-  "created": 1,
-  "skippedExisting": 1,
-  "blocked": 1,
-  "ignored": 1,
-  "sourcePagesCreated": 1,
-  "targetsQueued": 1
-}
-```
-
 ### `HistoryImportCommitted`
 
 | Field | Type | Required | Constraints | Description |
@@ -318,7 +294,7 @@ Example:
 | `id` | `string` | yes |  |  |
 | `accountId` | `string` | yes |  |  |
 | `status` | `"committed"` | yes |  |  |
-| `summary` | `HistoryImportCommitSummary` | yes |  |  |
+| `summary` | `HistoryImportSummary` | yes |  |  |
 
 Example:
 
@@ -328,12 +304,47 @@ Example:
   "accountId": "string",
   "status": "committed",
   "summary": {
-    "created": 1,
-    "skippedExisting": 1,
-    "blocked": 1,
-    "ignored": 1,
-    "sourcePagesCreated": 1,
-    "targetsQueued": 1
+    "outcomes": {
+      "new": 1,
+      "updated": 1,
+      "unchanged": 1,
+      "ignored": 1,
+      "refusedNotPublic": 1,
+      "refusedBlocklist": 1,
+      "siloPosts": 1,
+      "sourcePages": 1,
+      "targets": 1,
+      "requeuedTargets": 1
+    },
+    "bundle": {
+      "messages": 1,
+      "threads": 1,
+      "recognizedPosts": 1,
+      "directComments": 1,
+      "automaticForwardRoots": 1,
+      "nestedReplies": 1,
+      "rangeCoverage": {
+        "requested": {
+          "since": 1,
+          "until": 1,
+          "minPostId": 1,
+          "maxPostId": 1
+        },
+        "coverage": {
+          "complete": true,
+          "oldestPostId": 1,
+          "newestPostId": 1,
+          "oldestPostAt": 1,
+          "newestPostAt": 1
+        }
+      },
+      "avatarAvailability": {
+        "available": 1,
+        "none": 1,
+        "unavailable": 1,
+        "files": 1
+      }
+    }
   }
 }
 ```
@@ -346,7 +357,7 @@ Example:
 | `accountId` | `string` | yes |  |  |
 | `status` | `"previewed"` | yes |  |  |
 | `expiresAt` | `string` | yes |  |  |
-| `summary` | `HistoryImportPreviewSummary` | yes |  |  |
+| `summary` | `HistoryImportSummary` | yes |  |  |
 
 Example:
 
@@ -357,17 +368,81 @@ Example:
   "status": "previewed",
   "expiresAt": "string",
   "summary": {
+    "outcomes": {
+      "new": 1,
+      "updated": 1,
+      "unchanged": 1,
+      "ignored": 1,
+      "refusedNotPublic": 1,
+      "refusedBlocklist": 1,
+      "siloPosts": 1,
+      "sourcePages": 1,
+      "targets": 1,
+      "requeuedTargets": 1
+    },
+    "bundle": {
+      "messages": 1,
+      "threads": 1,
+      "recognizedPosts": 1,
+      "directComments": 1,
+      "automaticForwardRoots": 1,
+      "nestedReplies": 1,
+      "rangeCoverage": {
+        "requested": {
+          "since": 1,
+          "until": 1,
+          "minPostId": 1,
+          "maxPostId": 1
+        },
+        "coverage": {
+          "complete": true,
+          "oldestPostId": 1,
+          "newestPostId": 1,
+          "oldestPostAt": 1,
+          "newestPostAt": 1
+        }
+      },
+      "avatarAvailability": {
+        "available": 1,
+        "none": 1,
+        "unavailable": 1,
+        "files": 1
+      }
+    }
+  }
+}
+```
+
+### `HistoryImportSummary`
+
+| Field | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `outcomes` | `{ new: integer; updated: integer; unchanged: integer; ignored: integer; refusedNotPublic: integer; refusedBlocklist: integer; siloPosts: integer; sourcePages: integer; targets: integer; requeuedTargets: integer }` | yes |  |  |
+| `bundle` | `{ messages: integer; threads: integer; recognizedPosts: integer; directComments: integer; automaticForwardRoots: integer; nestedReplies: integer; rangeCoverage: { requested: { since: integer \| null; until: integer \| null; minPostId: integer \| null; maxPostId: integer \| null }; coverage: { complete: boolean; oldestPostId: integer \| null; newestPostId: integer \| null; oldestPostAt: integer \| null; newestPostAt: integer \| null } }; avatarAvailability: { available: integer; none: integer; unavailable: integer; files: integer } }` | yes |  |  |
+
+Example:
+
+```json
+{
+  "outcomes": {
+    "new": 1,
+    "updated": 1,
+    "unchanged": 1,
+    "ignored": 1,
+    "refusedNotPublic": 1,
+    "refusedBlocklist": 1,
+    "siloPosts": 1,
+    "sourcePages": 1,
+    "targets": 1,
+    "requeuedTargets": 1
+  },
+  "bundle": {
     "messages": 1,
     "threads": 1,
     "recognizedPosts": 1,
     "directComments": 1,
     "automaticForwardRoots": 1,
     "nestedReplies": 1,
-    "ignored": 1,
-    "skippedExisting": 1,
-    "blocked": 1,
-    "sourcePagesToCreate": 1,
-    "targetsToCreate": 1,
     "rangeCoverage": {
       "requested": {
         "since": 1,
@@ -389,63 +464,6 @@ Example:
       "unavailable": 1,
       "files": 1
     }
-  }
-}
-```
-
-### `HistoryImportPreviewSummary`
-
-| Field | Type | Required | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `messages` | `integer` | yes |  |  |
-| `threads` | `integer` | yes |  |  |
-| `recognizedPosts` | `integer` | yes |  |  |
-| `directComments` | `integer` | yes |  |  |
-| `automaticForwardRoots` | `integer` | yes |  |  |
-| `nestedReplies` | `integer` | yes |  |  |
-| `ignored` | `integer` | yes |  |  |
-| `skippedExisting` | `integer` | yes |  |  |
-| `blocked` | `integer` | yes |  |  |
-| `sourcePagesToCreate` | `integer` | yes |  |  |
-| `targetsToCreate` | `integer` | yes |  |  |
-| `rangeCoverage` | `{ requested: { since: integer \| null; until: integer \| null; minPostId: integer \| null; maxPostId: integer \| null }; coverage: { complete: boolean; oldestPostId: integer \| null; newestPostId: integer \| null; oldestPostAt: integer \| null; newestPostAt: integer \| null } }` | yes |  |  |
-| `avatarAvailability` | `{ available: integer; none: integer; unavailable: integer; files: integer }` | yes |  |  |
-
-Example:
-
-```json
-{
-  "messages": 1,
-  "threads": 1,
-  "recognizedPosts": 1,
-  "directComments": 1,
-  "automaticForwardRoots": 1,
-  "nestedReplies": 1,
-  "ignored": 1,
-  "skippedExisting": 1,
-  "blocked": 1,
-  "sourcePagesToCreate": 1,
-  "targetsToCreate": 1,
-  "rangeCoverage": {
-    "requested": {
-      "since": 1,
-      "until": 1,
-      "minPostId": 1,
-      "maxPostId": 1
-    },
-    "coverage": {
-      "complete": true,
-      "oldestPostId": 1,
-      "newestPostId": 1,
-      "oldestPostAt": 1,
-      "newestPostAt": 1
-    }
-  },
-  "avatarAvailability": {
-    "available": 1,
-    "none": 1,
-    "unavailable": 1,
-    "files": 1
   }
 }
 ```
@@ -2569,37 +2587,46 @@ Example:
   "status": "previewed",
   "expiresAt": "string",
   "summary": {
-    "messages": 1,
-    "threads": 1,
-    "recognizedPosts": 1,
-    "directComments": 1,
-    "automaticForwardRoots": 1,
-    "nestedReplies": 1,
-    "ignored": 1,
-    "skippedExisting": 1,
-    "blocked": 1,
-    "sourcePagesToCreate": 1,
-    "targetsToCreate": 1,
-    "rangeCoverage": {
-      "requested": {
-        "since": 1,
-        "until": 1,
-        "minPostId": 1,
-        "maxPostId": 1
-      },
-      "coverage": {
-        "complete": true,
-        "oldestPostId": 1,
-        "newestPostId": 1,
-        "oldestPostAt": 1,
-        "newestPostAt": 1
-      }
+    "outcomes": {
+      "new": 1,
+      "updated": 1,
+      "unchanged": 1,
+      "ignored": 1,
+      "refusedNotPublic": 1,
+      "refusedBlocklist": 1,
+      "siloPosts": 1,
+      "sourcePages": 1,
+      "targets": 1,
+      "requeuedTargets": 1
     },
-    "avatarAvailability": {
-      "available": 1,
-      "none": 1,
-      "unavailable": 1,
-      "files": 1
+    "bundle": {
+      "messages": 1,
+      "threads": 1,
+      "recognizedPosts": 1,
+      "directComments": 1,
+      "automaticForwardRoots": 1,
+      "nestedReplies": 1,
+      "rangeCoverage": {
+        "requested": {
+          "since": 1,
+          "until": 1,
+          "minPostId": 1,
+          "maxPostId": 1
+        },
+        "coverage": {
+          "complete": true,
+          "oldestPostId": 1,
+          "newestPostId": 1,
+          "oldestPostAt": 1,
+          "newestPostAt": 1
+        }
+      },
+      "avatarAvailability": {
+        "available": 1,
+        "none": 1,
+        "unavailable": 1,
+        "files": 1
+      }
     }
   }
 }

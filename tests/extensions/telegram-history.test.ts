@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -20,13 +20,12 @@ import type {
 import {
   TelegramHistoryBundleError,
   parseTelegramHistoryBundle,
-  previewTelegramHistoryImport,
+  summarizeTelegramHistoryBundle,
   telegramHistoryAuthorIdentity,
   telegramHistoryAuthorNativeId,
   telegramHistoryDialogId,
   telegramHistoryObservations,
 } from '../../src/extensions/telegram-history.ts';
-import type { TelegramHistoryPlanContext } from '../../src/extensions/telegram-history.ts';
 
 /**
  * Issue #56: the production Telegram history bundle adapter.
@@ -236,17 +235,6 @@ function effectiveAuthorIdentity(item: Extract<TelegramItem, { kind: 'comment' }
     return `telegram:${sender.type}:${sender.id}`;
   }
   return `telegram:private:${item.message.from?.id}`;
-}
-
-function previewContext(
-  overrides: Partial<TelegramHistoryPlanContext> = {},
-): TelegramHistoryPlanContext {
-  return {
-    interactionExists: () => false,
-    isBlocked: () => false,
-    countTargets: () => 1,
-    ...overrides,
-  };
 }
 
 interface CentralPatch {
@@ -750,7 +738,7 @@ test('archive budgets are enforced with 413 errors before inflation or manifest 
   );
 });
 
-test('preview reports structural counters, range coverage, avatar availability and write estimates', async () => {
+test('bundle summary reports structural counters, range coverage and avatar availability', () => {
   const corpus = readJson<ContractCorpus>('corpus.json');
   const load = (name: string): { parsed: ReturnType<typeof parseTelegramHistoryBundle>; manifest: BundleManifest } => {
     const fixture = corpus.valid.find((candidate) => candidate.name === name);
@@ -762,27 +750,18 @@ test('preview reports structural counters, range coverage, avatar availability a
   };
 
   const complete = load('complete-public-channel');
-  const completePreview = await previewTelegramHistoryImport(
-    complete.parsed,
-    previewContext(),
-    IDENTITY,
-  );
-  assert.equal(completePreview.messages, 14);
-  assert.equal(completePreview.threads, 2);
-  assert.equal(completePreview.recognizedPosts, 2);
-  assert.equal(completePreview.directComments, 10);
-  assert.equal(completePreview.automaticForwardRoots, 2);
-  assert.equal(completePreview.nestedReplies, 2);
-  assert.equal(completePreview.ignored, 4);
-  assert.equal(completePreview.skippedExisting, 0);
-  assert.equal(completePreview.blocked, 0);
-  assert.equal(completePreview.sourcePagesToCreate, 10);
-  assert.equal(completePreview.targetsToCreate, 10);
-  assert.deepEqual(completePreview.rangeCoverage, {
+  const completeSummary = summarizeTelegramHistoryBundle(complete.parsed, IDENTITY);
+  assert.equal(completeSummary.messages, 14);
+  assert.equal(completeSummary.threads, 2);
+  assert.equal(completeSummary.recognizedPosts, 2);
+  assert.equal(completeSummary.directComments, 10);
+  assert.equal(completeSummary.automaticForwardRoots, 2);
+  assert.equal(completeSummary.nestedReplies, 2);
+  assert.deepEqual(completeSummary.rangeCoverage, {
     requested: complete.manifest.range.requested,
     coverage: complete.manifest.range.coverage,
   });
-  assert.deepEqual(completePreview.avatarAvailability, {
+  assert.deepEqual(completeSummary.avatarAvailability, {
     available: 5,
     none: 2,
     unavailable: 1,
@@ -790,25 +769,18 @@ test('preview reports structural counters, range coverage, avatar availability a
   });
 
   const bounded = load('bounded-private-channel');
-  const boundedPreview = await previewTelegramHistoryImport(
-    bounded.parsed,
-    previewContext({ countTargets: () => 2 }),
-    IDENTITY,
-  );
-  assert.equal(boundedPreview.messages, 2);
-  assert.equal(boundedPreview.threads, 1);
-  assert.equal(boundedPreview.recognizedPosts, 1);
-  assert.equal(boundedPreview.directComments, 1);
-  assert.equal(boundedPreview.automaticForwardRoots, 1);
-  assert.equal(boundedPreview.nestedReplies, 0);
-  assert.equal(boundedPreview.ignored, 1);
-  assert.equal(boundedPreview.sourcePagesToCreate, 1);
-  assert.equal(boundedPreview.targetsToCreate, 2);
-  assert.deepEqual(boundedPreview.rangeCoverage, {
+  const boundedSummary = summarizeTelegramHistoryBundle(bounded.parsed, IDENTITY);
+  assert.equal(boundedSummary.messages, 2);
+  assert.equal(boundedSummary.threads, 1);
+  assert.equal(boundedSummary.recognizedPosts, 1);
+  assert.equal(boundedSummary.directComments, 1);
+  assert.equal(boundedSummary.automaticForwardRoots, 1);
+  assert.equal(boundedSummary.nestedReplies, 0);
+  assert.deepEqual(boundedSummary.rangeCoverage, {
     requested: bounded.manifest.range.requested,
     coverage: bounded.manifest.range.coverage,
   });
-  assert.deepEqual(boundedPreview.avatarAvailability, {
+  assert.deepEqual(boundedSummary.avatarAvailability, {
     available: 0,
     none: 1,
     unavailable: 1,
@@ -816,13 +788,9 @@ test('preview reports structural counters, range coverage, avatar availability a
   });
 
   const empty = load('empty-complete-snapshot');
-  const emptyPreview = await previewTelegramHistoryImport(
-    empty.parsed,
-    previewContext(),
-    IDENTITY,
-  );
+  const emptySummary = summarizeTelegramHistoryBundle(empty.parsed, IDENTITY);
   assert.deepEqual(
-    { ...emptyPreview, rangeCoverage: undefined, avatarAvailability: undefined },
+    { ...emptySummary, rangeCoverage: undefined, avatarAvailability: undefined },
     {
       messages: 0,
       threads: 0,
@@ -830,49 +798,18 @@ test('preview reports structural counters, range coverage, avatar availability a
       directComments: 0,
       automaticForwardRoots: 0,
       nestedReplies: 0,
-      ignored: 0,
-      skippedExisting: 0,
-      blocked: 0,
-      sourcePagesToCreate: 0,
-      targetsToCreate: 0,
       rangeCoverage: undefined,
       avatarAvailability: undefined,
     },
   );
-  assert.deepEqual(emptyPreview.rangeCoverage, {
+  assert.deepEqual(emptySummary.rangeCoverage, {
     requested: empty.manifest.range.requested,
     coverage: empty.manifest.range.coverage,
   });
-  assert.deepEqual(emptyPreview.avatarAvailability, {
+  assert.deepEqual(emptySummary.avatarAvailability, {
     available: 0,
     none: 0,
     unavailable: 0,
     files: 0,
   });
-
-  const seenExisting: string[] = [];
-  const seenBlocked: string[] = [];
-  const skippedPreview = await previewTelegramHistoryImport(
-    complete.parsed,
-    {
-      interactionExists: (id) => {
-        seenExisting.push(String(id));
-        return String(id) === 'comment:-1002000000002:71';
-      },
-      isBlocked: (input) => {
-        seenBlocked.push(input.authorIdentity);
-        return input.authorIdentity === 'telegram:private:510000002';
-      },
-      countTargets: () => 4,
-    },
-    IDENTITY,
-  );
-  assert.equal(skippedPreview.directComments, 10);
-  assert.equal(skippedPreview.skippedExisting, 1);
-  assert.equal(skippedPreview.blocked, 2, 'both direct comments by user:510000002 are blocked');
-  assert.equal(skippedPreview.sourcePagesToCreate, 7);
-  assert.equal(skippedPreview.targetsToCreate, 28);
-  assert.equal(skippedPreview.ignored, 4);
-  assert.ok(seenExisting.includes('comment:-1002000000002:71'));
-  assert.ok(seenBlocked.includes('telegram:private:510000002'));
 });

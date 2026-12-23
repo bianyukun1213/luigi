@@ -67,20 +67,35 @@ import {
  */
 
 /**
- * @typedef {object} HistoryImportPreviewSummary
+ * @typedef {object} HistoryImportOutcomes
+ * @property {number} new
+ * @property {number} updated
+ * @property {number} unchanged
+ * @property {number} ignored
+ * @property {number} refusedNotPublic
+ * @property {number} refusedBlocklist
+ * @property {number} siloPosts
+ * @property {number} sourcePages
+ * @property {number} targets
+ * @property {number} requeuedTargets
+ */
+
+/**
+ * @typedef {object} HistoryImportBundle
  * @property {number} messages
  * @property {number} threads
  * @property {number} recognizedPosts
  * @property {number} directComments
  * @property {number} automaticForwardRoots
  * @property {number} nestedReplies
- * @property {number} ignored
- * @property {number} skippedExisting
- * @property {number} blocked
- * @property {number} sourcePagesToCreate
- * @property {number} targetsToCreate
  * @property {{ requested: HistoryImportRequestedRange, coverage: HistoryImportCoverage }} rangeCoverage
  * @property {HistoryImportAvatarAvailability} avatarAvailability
+ */
+
+/**
+ * @typedef {object} HistoryImportSummary
+ * @property {HistoryImportOutcomes} outcomes
+ * @property {HistoryImportBundle} bundle
  */
 
 /**
@@ -89,17 +104,7 @@ import {
  * @property {string} accountId
  * @property {'previewed'} status
  * @property {string} expiresAt
- * @property {HistoryImportPreviewSummary} summary
- */
-
-/**
- * @typedef {object} HistoryImportCommitSummary
- * @property {number} created
- * @property {number} skippedExisting
- * @property {number} blocked
- * @property {number} ignored
- * @property {number} sourcePagesCreated
- * @property {number} targetsQueued
+ * @property {HistoryImportSummary} summary
  */
 
 /**
@@ -107,7 +112,7 @@ import {
  * @property {string} id
  * @property {string} accountId
  * @property {'committed'} status
- * @property {HistoryImportCommitSummary} summary
+ * @property {HistoryImportSummary} summary
  */
 
 /**
@@ -148,15 +153,20 @@ export function emptyHistoryImportMessage(label, command) {
 /**
  * The success notice wording for a committed import, including every queued
  * and skipped counter the service returned.
- * @param {HistoryImportCommitSummary} summary
+ * @param {HistoryImportSummary} summary
  * @returns {string}
  */
 export function historyImportSuccessMessage(summary) {
+  const outcomes = summary.outcomes;
   return (
-    `Created ${summary.created} interaction(s); skipped ${summary.skippedExisting} existing; ` +
-    `blocked ${summary.blocked}; ignored ${summary.ignored}; ` +
-    `created ${summary.sourcePagesCreated} source page(s); ` +
-    `queued ${summary.targetsQueued} target(s).`
+    `Created ${outcomes.new} interaction(s); updated ${outcomes.updated}; ` +
+    `unchanged ${outcomes.unchanged}; ignored ${outcomes.ignored}; ` +
+    `refused ${outcomes.refusedNotPublic} as not public; ` +
+    `refused ${outcomes.refusedBlocklist} by blocklist; ` +
+    `recorded ${outcomes.siloPosts} silo post(s); ` +
+    `created ${outcomes.sourcePages} source page(s); ` +
+    `created ${outcomes.targets} target(s); ` +
+    `requeued ${outcomes.requeuedTargets} target(s).`
   );
 }
 
@@ -224,52 +234,64 @@ function parseAccounts(payload) {
 
 /**
  * @param {unknown} value
- * @returns {HistoryImportPreviewSummary}
+ * @param {string} message
+ * @returns {HistoryImportSummary}
  */
-function parsePreviewSummary(value) {
-  const message = 'the service returned an invalid history import preview';
+function parseSummary(value, message) {
   if (!isRecord(value)) throw new Error(message);
-  const rawRangeCoverage = value['rangeCoverage'];
+  const rawOutcomes = value['outcomes'];
+  const rawBundle = value['bundle'];
+  if (!isRecord(rawOutcomes) || !isRecord(rawBundle)) throw new Error(message);
+  const rawRangeCoverage = rawBundle['rangeCoverage'];
   if (!isRecord(rawRangeCoverage)) throw new Error(message);
   const rawRequested = rawRangeCoverage['requested'];
   const rawCoverage = rawRangeCoverage['coverage'];
   if (!isRecord(rawRequested) || !isRecord(rawCoverage)) throw new Error(message);
   if (typeof rawCoverage['complete'] !== 'boolean') throw new Error(message);
-  const rawAvatars = value['avatarAvailability'];
+  const rawAvatars = rawBundle['avatarAvailability'];
   if (!isRecord(rawAvatars)) throw new Error(message);
 
   return {
-    messages: requiredNumber(value, 'messages', message),
-    threads: requiredNumber(value, 'threads', message),
-    recognizedPosts: requiredNumber(value, 'recognizedPosts', message),
-    directComments: requiredNumber(value, 'directComments', message),
-    automaticForwardRoots: requiredNumber(value, 'automaticForwardRoots', message),
-    nestedReplies: requiredNumber(value, 'nestedReplies', message),
-    ignored: requiredNumber(value, 'ignored', message),
-    skippedExisting: requiredNumber(value, 'skippedExisting', message),
-    blocked: requiredNumber(value, 'blocked', message),
-    sourcePagesToCreate: requiredNumber(value, 'sourcePagesToCreate', message),
-    targetsToCreate: requiredNumber(value, 'targetsToCreate', message),
-    rangeCoverage: {
-      requested: {
-        since: nullableNumber(rawRequested, 'since', message),
-        until: nullableNumber(rawRequested, 'until', message),
-        minPostId: nullableNumber(rawRequested, 'minPostId', message),
-        maxPostId: nullableNumber(rawRequested, 'maxPostId', message),
-      },
-      coverage: {
-        complete: rawCoverage['complete'],
-        oldestPostId: nullableNumber(rawCoverage, 'oldestPostId', message),
-        newestPostId: nullableNumber(rawCoverage, 'newestPostId', message),
-        oldestPostAt: nullableNumber(rawCoverage, 'oldestPostAt', message),
-        newestPostAt: nullableNumber(rawCoverage, 'newestPostAt', message),
-      },
+    outcomes: {
+      new: requiredNumber(rawOutcomes, 'new', message),
+      updated: requiredNumber(rawOutcomes, 'updated', message),
+      unchanged: requiredNumber(rawOutcomes, 'unchanged', message),
+      ignored: requiredNumber(rawOutcomes, 'ignored', message),
+      refusedNotPublic: requiredNumber(rawOutcomes, 'refusedNotPublic', message),
+      refusedBlocklist: requiredNumber(rawOutcomes, 'refusedBlocklist', message),
+      siloPosts: requiredNumber(rawOutcomes, 'siloPosts', message),
+      sourcePages: requiredNumber(rawOutcomes, 'sourcePages', message),
+      targets: requiredNumber(rawOutcomes, 'targets', message),
+      requeuedTargets: requiredNumber(rawOutcomes, 'requeuedTargets', message),
     },
-    avatarAvailability: {
-      available: requiredNumber(rawAvatars, 'available', message),
-      none: requiredNumber(rawAvatars, 'none', message),
-      unavailable: requiredNumber(rawAvatars, 'unavailable', message),
-      files: requiredNumber(rawAvatars, 'files', message),
+    bundle: {
+      messages: requiredNumber(rawBundle, 'messages', message),
+      threads: requiredNumber(rawBundle, 'threads', message),
+      recognizedPosts: requiredNumber(rawBundle, 'recognizedPosts', message),
+      directComments: requiredNumber(rawBundle, 'directComments', message),
+      automaticForwardRoots: requiredNumber(rawBundle, 'automaticForwardRoots', message),
+      nestedReplies: requiredNumber(rawBundle, 'nestedReplies', message),
+      rangeCoverage: {
+        requested: {
+          since: nullableNumber(rawRequested, 'since', message),
+          until: nullableNumber(rawRequested, 'until', message),
+          minPostId: nullableNumber(rawRequested, 'minPostId', message),
+          maxPostId: nullableNumber(rawRequested, 'maxPostId', message),
+        },
+        coverage: {
+          complete: rawCoverage['complete'],
+          oldestPostId: nullableNumber(rawCoverage, 'oldestPostId', message),
+          newestPostId: nullableNumber(rawCoverage, 'newestPostId', message),
+          oldestPostAt: nullableNumber(rawCoverage, 'oldestPostAt', message),
+          newestPostAt: nullableNumber(rawCoverage, 'newestPostAt', message),
+        },
+      },
+      avatarAvailability: {
+        available: requiredNumber(rawAvatars, 'available', message),
+        none: requiredNumber(rawAvatars, 'none', message),
+        unavailable: requiredNumber(rawAvatars, 'unavailable', message),
+        files: requiredNumber(rawAvatars, 'files', message),
+      },
     },
   };
 }
@@ -294,7 +316,7 @@ function parsePreview(payload) {
     accountId: payload['accountId'],
     status: 'previewed',
     expiresAt: payload['expiresAt'],
-    summary: parsePreviewSummary(payload['summary']),
+    summary: parseSummary(payload['summary'], message),
   };
 }
 
@@ -312,20 +334,11 @@ function parseCommitted(payload) {
   ) {
     throw new Error(message);
   }
-  const rawSummary = payload['summary'];
-  if (!isRecord(rawSummary)) throw new Error(message);
   return {
     id: payload['id'],
     accountId: payload['accountId'],
     status: 'committed',
-    summary: {
-      created: requiredNumber(rawSummary, 'created', message),
-      skippedExisting: requiredNumber(rawSummary, 'skippedExisting', message),
-      blocked: requiredNumber(rawSummary, 'blocked', message),
-      ignored: requiredNumber(rawSummary, 'ignored', message),
-      sourcePagesCreated: requiredNumber(rawSummary, 'sourcePagesCreated', message),
-      targetsQueued: requiredNumber(rawSummary, 'targetsQueued', message),
-    },
+    summary: parseSummary(payload['summary'], message),
   };
 }
 
@@ -459,25 +472,39 @@ function renderPreview(document, container, preview, account) {
   appendChild(container, meta);
 
   const summary = preview.summary;
+  const outcomes = summary.outcomes;
+  appendChild(container, createTextElement(document, 'h4', 'Import outcomes'));
+  appendChild(
+    container,
+    definitionList(document, 'history-import-outcomes', [
+      ['New interactions', String(outcomes.new)],
+      ['Updated interactions', String(outcomes.updated)],
+      ['Unchanged interactions', String(outcomes.unchanged)],
+      ['Ignored', String(outcomes.ignored)],
+      ['Refused as not public', String(outcomes.refusedNotPublic)],
+      ['Refused by blocklist', String(outcomes.refusedBlocklist)],
+      ['Silo posts', String(outcomes.siloPosts)],
+      ['Source pages', String(outcomes.sourcePages)],
+      ['Targets', String(outcomes.targets)],
+      ['Requeued targets', String(outcomes.requeuedTargets)],
+    ]),
+  );
+
+  const bundle = summary.bundle;
   appendChild(container, createTextElement(document, 'h4', 'Bundle contents'));
   appendChild(
     container,
     definitionList(document, 'history-import-summary', [
-      ['Messages', String(summary.messages)],
-      ['Threads', String(summary.threads)],
-      ['Recognised channel posts', String(summary.recognizedPosts)],
-      ['Direct comments', String(summary.directComments)],
-      ['Automatic forward roots', String(summary.automaticForwardRoots)],
-      ['Nested replies', String(summary.nestedReplies)],
-      ['Skipped existing', String(summary.skippedExisting)],
-      ['Ignored', String(summary.ignored)],
-      ['Blocked', String(summary.blocked)],
-      ['Source pages to create', String(summary.sourcePagesToCreate)],
-      ['Targets to create', String(summary.targetsToCreate)],
+      ['Messages', String(bundle.messages)],
+      ['Threads', String(bundle.threads)],
+      ['Recognised channel posts', String(bundle.recognizedPosts)],
+      ['Direct comments', String(bundle.directComments)],
+      ['Automatic forward roots', String(bundle.automaticForwardRoots)],
+      ['Nested replies', String(bundle.nestedReplies)],
     ]),
   );
 
-  const requested = summary.rangeCoverage.requested;
+  const requested = bundle.rangeCoverage.requested;
   appendChild(container, createTextElement(document, 'h4', 'Requested range'));
   appendChild(
     container,
@@ -489,7 +516,7 @@ function renderPreview(document, container, preview, account) {
     ]),
   );
 
-  const coverage = summary.rangeCoverage.coverage;
+  const coverage = bundle.rangeCoverage.coverage;
   appendChild(container, createTextElement(document, 'h4', 'Actual coverage'));
   appendChild(
     container,
@@ -502,7 +529,7 @@ function renderPreview(document, container, preview, account) {
     ]),
   );
 
-  const avatars = summary.avatarAvailability;
+  const avatars = bundle.avatarAvailability;
   appendChild(container, createTextElement(document, 'h4', 'Avatar availability'));
   appendChild(
     container,
@@ -556,7 +583,7 @@ export async function mountHistoryImport(options) {
     document,
     'p',
     `Choose a connected ${label} account and a local .zip history bundle, then preview it before confirming. ` +
-      'Importing binds the bundle to that account and leaves existing interactions untouched.',
+      'Importing binds the bundle to that account and updates existing interactions with its current content.',
     { className: 'intro' },
   );
   const notices = createTextElement(document, 'div', '', { className: 'history-import-notices' });

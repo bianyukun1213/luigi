@@ -230,6 +230,18 @@ test('the real import resource previews and commits a contract bundle through th
   fileInput.dispatchEvent('change');
 
   await oneByClass(importRoot, 'history-import-preview-button').click();
+  assert.deepEqual(definitions(importRoot, 'history-import-outcomes'), {
+    'New interactions': '1',
+    'Updated interactions': '0',
+    'Unchanged interactions': '0',
+    Ignored: '1',
+    'Refused as not public': '0',
+    'Refused by blocklist': '0',
+    'Silo posts': '1',
+    'Source pages': '1',
+    Targets: '2',
+    'Requeued targets': '0',
+  });
   assert.deepEqual(definitions(importRoot, 'history-import-summary'), {
     Messages: '2',
     Threads: '1',
@@ -237,11 +249,6 @@ test('the real import resource previews and commits a contract bundle through th
     'Direct comments': '1',
     'Automatic forward roots': '1',
     'Nested replies': '0',
-    'Skipped existing': '0',
-    Ignored: '1',
-    Blocked: '0',
-    'Source pages to create': '1',
-    'Targets to create': '2',
   });
   assert.deepEqual(definitions(importRoot, 'history-import-avatars'), {
     Available: '0',
@@ -261,7 +268,8 @@ test('the real import resource previews and commits a contract bundle through th
   const notice = oneByClass(importRoot, 'notice-success');
   assert.match(notice.textContent, /Import committed/);
   assert.match(notice.textContent, /Created 1 interaction/);
-  assert.match(notice.textContent, /queued 2 target\(s\)/);
+  assert.match(notice.textContent, /created 2 target\(s\)/);
+  assert.match(notice.textContent, /requeued 0 target\(s\)/);
   assert.equal(byClass(importRoot, 'history-import-summary').length, 0, 'the consumed preview is gone');
   assert.equal(byClass(importRoot, 'history-import-confirm').length, 0);
   for (const request of seenRequests) {

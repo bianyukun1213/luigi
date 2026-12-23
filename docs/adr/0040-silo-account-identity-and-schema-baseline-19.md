@@ -43,10 +43,10 @@ Authored items keep the four canonical author identities from ADR-0039:
 `telegram:supergroup:<dialog id>` and `telegram:channel:<dialog id>`.
 
 Telegram history preview uses the identity of the account that was selected
-before preview creation. `previewTelegramHistoryImport` takes that
-`SiloIdentity` as an explicit parameter and the static `PREVIEW_IDENTITY`
-placeholder is removed. The preview and commit paths then carry the same
-identity.
+before preview creation. The bundle facts are classified with that
+`SiloIdentity`, and the core preview runner uses the same bound account as the
+commit. The static `PREVIEW_IDENTITY` placeholder is removed, so the preview
+and commit paths carry the same identity.
 
 ### No legacy identity form
 

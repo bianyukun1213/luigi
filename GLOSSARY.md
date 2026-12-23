@@ -191,7 +191,7 @@ _Avoid_: export, backup, dump
 **Telegram typed peer id**: A Telegram history bundle reference to one raw MTProto peer: `user:<raw user id>`, `chat:<raw basic group id>`, `channel:megagroup:<raw channel id>` or `channel:broadcast:<raw channel id>`.
 _Avoid_: author native id, author identity
 
-**Telegram history import**: An operator-initiated offline import of a Telegram history bundle that records missing direct comments as interactions under the same classification and recording rules as live polling. A preview is held in process memory for ten minutes and is confirmed once by a one-shot commit bound to an existing connected Telegram **silo account**. Import is create-only: it leaves existing interactions and **operator tombstones** untouched, applies **account blocklist** admission only to new observations, and never advances the polling cursor or changes loss windows.
+**Telegram history import**: An operator-initiated offline import of a Telegram history bundle that creates missing direct comments and updates existing interactions under the same classification and recording rules as live polling. A preview is held in process memory for ten minutes and is confirmed once by a one-shot commit bound to an existing connected Telegram **silo account**. Import preserves observed body, link, profile and available-avatar changes, applies **account blocklist** admission only to new observations, keeps **operator tombstones** terminal, treats absence from a bundle as no information, and never advances the polling cursor or changes loss windows.
 _Avoid_: backfill, history sync, Telegram history fetch
 
 ## Deployment terms

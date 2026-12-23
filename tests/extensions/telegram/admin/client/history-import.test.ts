@@ -172,6 +172,48 @@ function account(overrides: Record<string, unknown> = {}): Record<string, unknow
   };
 }
 
+function bundleFixture(): Record<string, unknown> {
+  return {
+    messages: 11,
+    threads: 3,
+    recognizedPosts: 4,
+    directComments: 5,
+    automaticForwardRoots: 2,
+    nestedReplies: 1,
+    rangeCoverage: {
+      requested: {
+        since: 1_700_000_000,
+        until: 1_700_086_400,
+        minPostId: 12,
+        maxPostId: 34,
+      },
+      coverage: {
+        complete: true,
+        oldestPostId: 13,
+        newestPostId: 33,
+        oldestPostAt: 1_700_001_234,
+        newestPostAt: 1_700_080_000,
+      },
+    },
+    avatarAvailability: { available: 3, none: 2, unavailable: 1, files: 2 },
+  };
+}
+
+function outcomesFixture(): Record<string, number> {
+  return {
+    new: 3,
+    updated: 4,
+    unchanged: 5,
+    ignored: 6,
+    refusedNotPublic: 7,
+    refusedBlocklist: 8,
+    siloPosts: 9,
+    sourcePages: 2,
+    targets: 10,
+    requeuedTargets: 1,
+  };
+}
+
 function previewResource(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: 'preview-1',
@@ -179,33 +221,8 @@ function previewResource(overrides: Record<string, unknown> = {}): Record<string
     status: 'previewed',
     expiresAt: '2026-01-01T00:10:00.000Z',
     summary: {
-      messages: 11,
-      threads: 3,
-      recognizedPosts: 4,
-      directComments: 5,
-      automaticForwardRoots: 2,
-      nestedReplies: 1,
-      ignored: 6,
-      skippedExisting: 7,
-      blocked: 8,
-      sourcePagesToCreate: 9,
-      targetsToCreate: 10,
-      rangeCoverage: {
-        requested: {
-          since: 1_700_000_000,
-          until: 1_700_086_400,
-          minPostId: 12,
-          maxPostId: 34,
-        },
-        coverage: {
-          complete: true,
-          oldestPostId: 13,
-          newestPostId: 33,
-          oldestPostAt: 1_700_001_234,
-          newestPostAt: 1_700_080_000,
-        },
-      },
-      avatarAvailability: { available: 3, none: 2, unavailable: 1, files: 2 },
+      outcomes: outcomesFixture(),
+      bundle: bundleFixture(),
     },
     ...overrides,
   };
@@ -217,12 +234,8 @@ function committedResource(overrides: Record<string, unknown> = {}): Record<stri
     accountId: 'acct-1',
     status: 'committed',
     summary: {
-      created: 3,
-      skippedExisting: 4,
-      blocked: 5,
-      ignored: 6,
-      sourcePagesCreated: 2,
-      targetsQueued: 7,
+      outcomes: outcomesFixture(),
+      bundle: bundleFixture(),
     },
     ...overrides,
   };
@@ -575,6 +588,18 @@ test('Preview uploads the raw zip with the same-origin cookie and renders the fu
   await clickPromise;
 
   assert.equal(requests.length, 2, 'preview sends no other request');
+  assert.deepEqual(definitions(fixture.container, 'history-import-outcomes'), {
+    'New interactions': '3',
+    'Updated interactions': '4',
+    'Unchanged interactions': '5',
+    Ignored: '6',
+    'Refused as not public': '7',
+    'Refused by blocklist': '8',
+    'Silo posts': '9',
+    'Source pages': '2',
+    Targets: '10',
+    'Requeued targets': '1',
+  });
   assert.deepEqual(definitions(fixture.container, 'history-import-summary'), {
     Messages: '11',
     Threads: '3',
@@ -582,11 +607,6 @@ test('Preview uploads the raw zip with the same-origin cookie and renders the fu
     'Direct comments': '5',
     'Automatic forward roots': '2',
     'Nested replies': '1',
-    'Skipped existing': '7',
-    Ignored: '6',
-    Blocked: '8',
-    'Source pages to create': '9',
-    'Targets to create': '10',
   });
 
   const range = definitions(fixture.container, 'history-import-range');
@@ -699,7 +719,7 @@ test('preview metadata from the service is rendered through DOM text APIs even w
   );
 });
 
-test('Confirm commits the preview, awaits the interactions refresh and only then shows the queued-target success notice', async () => {
+test('Confirm commits the preview, awaits the interactions refresh and only then shows the shared-summary success notice', async () => {
   const commitResponse = deferred<Response>();
   const refresh = deferred<void>();
   let committedCalls = 0;
@@ -781,34 +801,32 @@ test('Confirm commits the preview, awaits the interactions refresh and only then
   assert.equal(committedCalls, 1);
   const committedSummary = (receivedCommitted as { summary?: Record<string, unknown> } | undefined)
     ?.summary;
-  assert.deepEqual(committedSummary, {
-    created: 3,
-    skippedExisting: 4,
-    blocked: 5,
-    ignored: 6,
-    sourcePagesCreated: 2,
-    targetsQueued: 7,
-  });
+  assert.deepEqual(committedSummary, { outcomes: outcomesFixture(), bundle: bundleFixture() });
   assert.equal(byClass(area, 'history-import-summary').length, 0, 'the consumed preview is removed');
   assert.equal(byClass(area, 'history-import-confirm').length, 0);
   assert.equal(byClass(area, 'history-import-cancel').length, 0);
   const notice = oneByClass(area, 'notice-success', 'success notice');
   assert.equal(notice.getAttribute('role'), 'alert');
   assert.match(notice.textContent, /Import committed/);
-  assert.ok(notice.textContent.includes(historyImportSuccessMessage({
-    created: 3,
-    skippedExisting: 4,
-    blocked: 5,
-    ignored: 6,
-    sourcePagesCreated: 2,
-    targetsQueued: 7,
-  })));
-  assert.match(notice.textContent, /queued 7 target\(s\)/);
+  assert.ok(
+    notice.textContent.includes(
+      historyImportSuccessMessage(
+        (receivedCommitted as {
+          summary: Parameters<typeof historyImportSuccessMessage>[0];
+        }).summary,
+      ),
+    ),
+  );
   assert.match(notice.textContent, /Created 3 interaction/);
-  assert.match(notice.textContent, /skipped 4 existing/);
-  assert.match(notice.textContent, /blocked 5/);
+  assert.match(notice.textContent, /updated 4/);
+  assert.match(notice.textContent, /unchanged 5/);
   assert.match(notice.textContent, /ignored 6/);
+  assert.match(notice.textContent, /refused 7 as not public/);
+  assert.match(notice.textContent, /refused 8 by blocklist/);
+  assert.match(notice.textContent, /recorded 9 silo post/);
   assert.match(notice.textContent, /created 2 source page/);
+  assert.match(notice.textContent, /created 10 target/);
+  assert.match(notice.textContent, /requeued 1 target/);
   assert.equal(previewButton.getAttribute('disabled'), null, 'Preview is usable again');
   assert.equal(select.getAttribute('disabled'), null);
   assert.equal(fileInput.getAttribute('disabled'), null);

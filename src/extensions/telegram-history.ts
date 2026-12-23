@@ -7,20 +7,17 @@
  *    the same `Fetched<TelegramItem>` values live polling produces, leaving
  *    classification, normalization and presentation to the existing Telegram
  *    extension rules;
- * 3. preview the work a commit would do without writing anything.
+ * 3. summarize the snapshot's bundle facts for both preview and committed
+ *    responses, leaving write-free outcome previews to the core runner.
  *
  * The core import seam (`Pipeline.importObservedItems`) consumes the fetched
  * items unchanged. This module never logs in to MTProto and never fetches a
  * bundle.
  */
 
-import {
-  decideObservationAdmission,
-  inspectAvatarImage,
-  siloItemId,
-} from '../extension/interface.ts';
-import type { Fetched, NormalizedItem, SiloIdentity, SiloItemId } from '../extension/interface.ts';
-import { telegramAuthorKeys, telegramClassify, telegramNormalize } from './telegram.ts';
+import { inspectAvatarImage, siloItemId } from '../extension/interface.ts';
+import type { Fetched, SiloIdentity } from '../extension/interface.ts';
+import { telegramAuthorKeys, telegramClassify } from './telegram.ts';
 import type {
   TelegramAuthorKind,
   TelegramAuthorKeys,
@@ -417,8 +414,8 @@ export interface TelegramHistoryAvatarAvailability {
   readonly files: number;
 }
 
-/** Counters the preview/commit API can expose for one validated bundle. */
-export interface TelegramHistoryImportPreview {
+/** Facts about the validated bundle snapshot, independent of stored import state. */
+export interface TelegramHistoryBundleFacts {
   /** Thread messages in the bundle, including automatic-forward roots and nested replies. */
   readonly messages: number;
   readonly threads: number;
@@ -427,31 +424,8 @@ export interface TelegramHistoryImportPreview {
   readonly directComments: number;
   readonly automaticForwardRoots: number;
   readonly nestedReplies: number;
-  /** Thread messages the Telegram rules classify as nothing. */
-  readonly ignored: number;
-  /** Direct comments whose interaction already exists for the bound silo account. */
-  readonly skippedExisting: number;
-  /** Missing direct comments refused by the core blocklist admission. */
-  readonly blocked: number;
-  readonly sourcePagesToCreate: number;
-  readonly targetsToCreate: number;
   readonly rangeCoverage: TelegramHistoryRangeCoverage;
   readonly avatarAvailability: TelegramHistoryAvatarAvailability;
-}
-
-/**
- * Read-only state callbacks the preview needs from the generic core/service
- * layer. `src/extensions` cannot import core modules directly, so the caller
- * supplies these narrow lookups backed by its repository, blocklist and target
- * computation.
- */
-export interface TelegramHistoryPlanContext {
-  readonly interactionExists: (siloItemId: SiloItemId) => boolean | Promise<boolean>;
-  readonly isBlocked: (input: {
-    readonly channelKey: string | undefined;
-    readonly authorIdentity: string;
-  }) => boolean | Promise<boolean>;
-  readonly countTargets: (normalized: NormalizedItem) => number | Promise<number>;
 }
 
 function avatarAvailability(parsed: ParsedTelegramHistoryBundle): TelegramHistoryAvatarAvailability {
@@ -467,29 +441,24 @@ function avatarAvailability(parsed: ParsedTelegramHistoryBundle): TelegramHistor
 }
 
 /**
- * Compute the preview counters for one validated bundle without writing any
- * state. The caller supplies repository/blocklist/target callbacks so this
- * module stays independent of core storage types, and the bound account's
- * identity so preview evaluates against the same account commit will use.
+ * Describe one validated bundle with Telegram's classification rules.
+ *
+ * These are snapshot facts: they can overlap the core's outcome counts, since
+ * an existing direct comment remains a direct comment in the bundle while its
+ * import outcome may be `updated` or `unchanged`.
  */
-export async function previewTelegramHistoryImport(
+export function summarizeTelegramHistoryBundle(
   parsed: ParsedTelegramHistoryBundle,
-  context: TelegramHistoryPlanContext,
   identity: SiloIdentity,
-): Promise<TelegramHistoryImportPreview> {
+): TelegramHistoryBundleFacts {
   const manifest = parsed.manifest;
-  const observations = telegramHistoryObservations(parsed);
+  const observations = telegramHistoryObservations(parsed, { includeAvailableAvatars: false });
   const rootByPost = new Map(manifest.threads.map((thread) => [thread.postId, thread.rootMessageId] as const));
   let messages = 0;
   let recognizedPosts = 0;
   let directComments = 0;
   let automaticForwardRoots = 0;
   let nestedReplies = 0;
-  let ignored = 0;
-  let skippedExisting = 0;
-  let blocked = 0;
-  let sourcePagesToCreate = 0;
-  let targetsToCreate = 0;
 
   for (const fetched of observations) {
     const classification = telegramClassify(fetched.item, identity);
@@ -500,37 +469,12 @@ export async function previewTelegramHistoryImport(
     if (fetched.item.kind !== 'comment') continue;
     messages += 1;
     if (classification === null) {
-      ignored += 1;
       const rootId = rootByPost.get(fetched.item.subject.channelMessageId);
       if (fetched.item.message.message_id === rootId) automaticForwardRoots += 1;
       else nestedReplies += 1;
       continue;
     }
     directComments += 1;
-    const normalized = telegramNormalize(fetched.item, identity);
-    const admission = await decideObservationAdmission({
-      existing: () => context.interactionExists(fetched.itemId),
-      normalized,
-      isPublic: (item) => item.isPublic,
-      isBlocked: (item) =>
-        context.isBlocked({
-          channelKey: item.channelKey,
-          authorIdentity: item.authorIdentity,
-        }),
-    });
-    if (admission.kind === 'existing') {
-      skippedExisting += 1;
-      continue;
-    }
-    if (admission.kind === 'refused') {
-      blocked += 1;
-      continue;
-    }
-    const targets = await context.countTargets(normalized);
-    if (targets > 0) {
-      sourcePagesToCreate += 1;
-      targetsToCreate += targets;
-    }
   }
 
   return {
@@ -540,11 +484,6 @@ export async function previewTelegramHistoryImport(
     directComments,
     automaticForwardRoots,
     nestedReplies,
-    ignored,
-    skippedExisting,
-    blocked,
-    sourcePagesToCreate,
-    targetsToCreate,
     rangeCoverage: { requested: manifest.range.requested, coverage: manifest.range.coverage },
     avatarAvailability: avatarAvailability(parsed),
   };

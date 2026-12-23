@@ -117,7 +117,7 @@ The generated reference owns the mechanical facts: methods, paths, fields,
 types, optionality, status codes and the error shape. `contracts/admin-json-api/behavior.md`
 keeps only behavior rules that schemas cannot express, such as idempotent
 DELETE, repeated commits answering 409 with a queue-once effect, the ten-minute
-preview, create-only history import, and blocklist admission applying to new
+preview, update-capable history import, and blocklist admission applying to new
 observations.
 
 Each behavior rule links to a test file and an exact test title. A meta-test
