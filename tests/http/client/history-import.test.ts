@@ -22,7 +22,7 @@ import { mountInteractionsListPage } from '../../../src/http/client/interactions
 const EXTENSION_ID = 'fake-ext';
 const OTHER_EXTENSION_ID = 'other-ext';
 const LABEL = 'Bundle App';
-const COLLECTION = 'fake-imports';
+const COLLECTION = 'fake/imports';
 const COMMAND = 'bundle-app';
 const ADMIN_ROOT = '/luigi/admin';
 const NAVIGATOR = (globalThis as { navigator?: { language?: string } }).navigator;

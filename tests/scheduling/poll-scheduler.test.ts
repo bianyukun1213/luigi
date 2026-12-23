@@ -578,6 +578,96 @@ test('an ordinary tick with force false or absent still polls only due accounts'
   assert.deepEqual(polled, [], 'an absent force option behaves as an ordinary tick');
 });
 
+test('an ordinary poll pass skips an account whose extension is not registered and leaves it out of the earliest due time', async () => {
+  const w = await walkthrough({ extension: fakeExtension({ pollBounds: FAST }) });
+  const polled: string[] = [];
+  const scheduler = schedulerFor(w, countingPoll(polled), { random: () => 0 });
+  const now = w.clock.now();
+  await w.repo.updateSiloAccount({
+    ...w.account,
+    pollIntervalMs: 2_000,
+    nextPollAt: new Date(now.getTime() + 60 * 60_000),
+  });
+  const due = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@due@fake.example', displayName: 'Due' },
+    credential: 'due-credential',
+    nextPollAt: new Date(now.getTime() - 1_000),
+  });
+  const unregistered = await w.repo.createSiloAccount({
+    extensionId: 'absent',
+    identity: { accountId: '@absent@absent.example', displayName: 'Absent' },
+    credential: 'absent-credential',
+    nextPollAt: new Date(now.getTime() - 60_000),
+  });
+
+  const report = await scheduler.tick(now);
+
+  assert.deepEqual(polled, [due.id], 'only the registered due account is polled');
+  assert.deepEqual(report.runs, [{ siloAccountId: due.id, outcome: 'new-interactions' }]);
+  assert.deepEqual(
+    await w.repo.getSiloAccount(unregistered.id),
+    unregistered,
+    'the unregistered account is left untouched',
+  );
+  const scheduled = await accountOf(w, due.id);
+  assert.equal(
+    report.nextDueAt?.getTime(),
+    scheduled.nextPollAt?.getTime(),
+    'the earlier time of the unregistered account is ignored',
+  );
+  assert.deepEqual(await scheduler.nextDueAt(), scheduled.nextPollAt);
+});
+
+test('a forced poll pass skips an account whose extension is not registered and leaves it out of the earliest due time', async () => {
+  const w = await walkthrough({ extension: fakeExtension({ pollBounds: FAST }) });
+  const polled: string[] = [];
+  const scheduler = schedulerFor(w, countingPoll(polled, { created: 0, updated: 0 }), {
+    random: () => 0,
+  });
+  const now = w.clock.now();
+  const notDue = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@not-due@fake.example', displayName: 'Not due' },
+    credential: 'not-due-credential',
+    pollIntervalMs: 2_000,
+    nextPollAt: new Date(now.getTime() + 60 * 60_000),
+  });
+  const unregistered = await w.repo.createSiloAccount({
+    extensionId: 'absent',
+    identity: { accountId: '@absent@absent.example', displayName: 'Absent' },
+    credential: 'absent-credential',
+    nextPollAt: new Date(now.getTime() - 60_000),
+  });
+
+  const report = await scheduler.tick(now, { force: true });
+
+  assert.deepEqual(
+    polled.slice().sort(),
+    [w.account.id, notDue.id].sort(),
+    'every other eligible account is polled',
+  );
+  assert.deepEqual(
+    report.runs.map((run) => run.siloAccountId).sort(),
+    [w.account.id, notDue.id].sort(),
+    'the unregistered account has no run',
+  );
+  assert.deepEqual(report.skippedInFlight, []);
+  assert.deepEqual(
+    await w.repo.getSiloAccount(unregistered.id),
+    unregistered,
+    'the unregistered account is left untouched',
+  );
+  const scheduled = await Promise.all(
+    [w.account.id, notDue.id].map((id) => accountOf(w, id)),
+  );
+  const earliest = Math.min(
+    ...scheduled.map((account) => account.nextPollAt?.getTime() ?? Number.POSITIVE_INFINITY),
+  );
+  assert.equal(report.nextDueAt?.getTime(), earliest);
+  assert.equal((await scheduler.nextDueAt())?.getTime(), earliest);
+});
+
 test('a forced tick skips an account already being polled while polling the other pollable accounts', async () => {
   const w = await walkthrough({ extension: fakeExtension({ pollBounds: FAST }) });
   const gate = deferred();
