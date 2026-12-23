@@ -72,6 +72,14 @@ import type { OwnSiteDomains } from './own-sites.ts';
 import { ownSiteDomainsFrom } from './own-sites.ts';
 import { ExtensionRegistrationCoordinator } from './registrations.ts';
 import type { CoreServices } from './services.ts';
+import {
+  SiloAccountAccess,
+  SiloAccountUnavailableError,
+} from './silo-account-access.ts';
+import type {
+  SiloAccountAvailability,
+  UsableSiloAccount,
+} from './silo-account-access.ts';
 import type { SourcePageHtmlRenderer, SourcePageView } from './source-page.ts';
 import { sourcePageEtag, sourcePagePresentation } from './source-page.ts';
 import { SourcePageRefreshQueue } from './source-page-refresh-queue.ts';
@@ -279,6 +287,7 @@ export class Pipeline implements AuthorAvatarObserver {
   readonly #mintOpaqueId: OpaqueIdFactory;
   readonly #fetch: typeof globalThis.fetch;
   readonly #cipher: CredentialCipher;
+  readonly #accountAccess: SiloAccountAccess;
   readonly #signal: AbortSignal;
   readonly #baseUrl: string;
   readonly #sourcePageRenderer: SourcePageHtmlRenderer;
@@ -318,6 +327,12 @@ export class Pipeline implements AuthorAvatarObserver {
     this.#mintOpaqueId = options.mintOpaqueId ?? randomOpaqueId;
     this.#fetch = options.fetch ?? uninstrumentedFetch;
     this.#cipher = options.credentialCipher;
+    this.#accountAccess = new SiloAccountAccess({
+      repo: this.#repo,
+      registry: this.#registry,
+      credentialCipher: this.#cipher,
+      logger: this.#logger,
+    });
     this.#signal = options.signal ?? new AbortController().signal;
     this.#baseUrl = options.baseUrl;
     this.#sourcePageRenderer = options.sourcePageRenderer;
@@ -335,7 +350,7 @@ export class Pipeline implements AuthorAvatarObserver {
       repo: options.repo,
       registry: this.#registry,
       logger: this.#logger,
-      decryptCredential: async (account) => this.#cipher.decrypt(account.credential),
+      accountAccess: this.#accountAccess,
       context: () => this.#extensionContext(),
     });
     this.#delivery = new DeliveryService({
@@ -354,7 +369,7 @@ export class Pipeline implements AuthorAvatarObserver {
     this.authorRefresh = new AuthorRefreshService({
       repo: options.repo,
       registry: this.#registry,
-      credentialCipher: this.#cipher,
+      accountAccess: this.#accountAccess,
       fetch: this.#fetch,
       avatarObserver: this,
       clock: this.#clock,
@@ -577,13 +592,21 @@ export class Pipeline implements AuthorAvatarObserver {
    * becomes non-empty, then attempt whatever is awaiting delivery.
    */
   async recordPoll(siloAccountId: string): Promise<PollResult> {
-    const account = await this.#repo.getSiloAccount(siloAccountId);
-    if (account === undefined) {
-      throw new Error(`no such silo account: ${siloAccountId}`);
+    const accessed = await this.#accountAccess.credentialFor(siloAccountId);
+    if (accessed.kind === 'unavailable') {
+      if (accessed.reason === 'account-missing') {
+        throw new Error(`no such silo account: ${siloAccountId}`);
+      }
+      if (
+        accessed.reason === 'credential-error' ||
+        accessed.reason === 'credential-unreadable'
+      ) {
+        throw new CredentialDecryptionError();
+      }
+      throw new SiloAccountUnavailableError(siloAccountId, accessed.reason);
     }
-    const extension = this.#extension(account.extensionId);
+    const { account, extension, credential } = accessed;
     const now = this.#clock.now();
-    const credential = await this.#credentialForExtensionCall(account);
     // Retry only transiently failed registrations for this account. The
     // coordinator catches and logs every failure, so a registration problem
     // never blocks this poll, comments, blocklist state or delivery.
@@ -953,8 +976,7 @@ export class Pipeline implements AuthorAvatarObserver {
       repo: this.#repo,
       force: options.force === true,
       ...(this.#avatarStorage === undefined ? {} : { uploader: this.#avatarStorage }),
-      registry: this.#registry,
-      credentialCipher: this.#cipher,
+      accountAccess: this.#accountAccess,
       fetch: this.#fetch,
       clock: this.#clock,
       logger: this.#logger,
@@ -1056,10 +1078,7 @@ export class Pipeline implements AuthorAvatarObserver {
     readonly page: SourcePageRecord | undefined;
     readonly interaction: InteractionRecord | undefined;
     readonly account: SiloAccountRecord | undefined;
-    readonly extension: AnyExtension | undefined;
-    readonly eligible:
-      | { readonly account: SiloAccountRecord; readonly extension: AnyExtension }
-      | undefined;
+    readonly eligible: UsableSiloAccount | undefined;
   }> {
     const page = await this.#repo.findSourcePageByOpaqueId(opaqueId);
     const interaction =
@@ -1068,13 +1087,13 @@ export class Pipeline implements AuthorAvatarObserver {
       interaction === undefined
         ? undefined
         : await this.#repo.getSiloAccount(interaction.siloAccountId);
-    const extension =
-      account === undefined ? undefined : this.#registry.get(account.extensionId);
+    const assessed =
+      account === undefined ? undefined : this.#accountAccess.assess(account);
     const eligible =
       page === undefined || interaction === undefined
         ? undefined
-        : sourcePageRefreshEligibility(page, account, extension);
-    return { page, interaction, account, extension, eligible };
+        : sourcePageRefreshEligibility(page, assessed);
+    return { page, interaction, account, eligible };
   }
 
   /**
@@ -1124,10 +1143,22 @@ export class Pipeline implements AuthorAvatarObserver {
       }
       opaqueId = page.opaqueId;
       interactionId = interaction.id;
-      const { account: currentAccount, extension: currentExtension } = eligible;
       logStarted();
-      const credential = await this.#credentialForExtensionCall(currentAccount, signal);
+      const accessed = await this.#accountAccess.credentialFor(
+        eligible.account.id,
+        signal,
+      );
       if (signal.aborted) return;
+      if (accessed.kind !== 'credential') {
+        throw new Error(
+          `credential is unavailable for the source page refresh: ${accessed.reason}`,
+        );
+      }
+      const {
+        account: currentAccount,
+        extension: currentExtension,
+        credential,
+      } = accessed;
       const availability = await currentExtension.fetchItem(
         { ...this.#extensionContext(), signal },
         currentAccount.identity,
@@ -1181,50 +1212,6 @@ export class Pipeline implements AuthorAvatarObserver {
       durationMs: this.#clock.now().getTime() - startedAt.getTime(),
       ...(failure === undefined ? {} : { error: failure }),
     });
-  }
-
-  /**
-   * Decrypt the stored credential only for the extension call that talks to
-   * the silo. A value that cannot be decrypted is this account's fault alone:
-   * record that its credential must be entered again and throw a typed failure
-   * the scheduler treats as terminal.
-   *
-   * If a reconnect replaced the credential while this poll was starting, try
-   * the fresh one instead of marking the new connection as faulted.
-   */
-  async #credentialForExtensionCall(
-    account: SiloAccountRecord,
-    signal?: AbortSignal,
-  ): Promise<string> {
-    let current = account;
-    for (;;) {
-      throwIfRefreshCancelled(signal);
-      try {
-        return this.#cipher.decrypt(current.credential);
-      } catch (error) {
-        if (!(error instanceof CredentialDecryptionError)) {
-          throw error;
-        }
-        throwIfRefreshCancelled(signal);
-        const latest = (await this.#repo.getSiloAccount(current.id)) ?? current;
-        throwIfRefreshCancelled(signal);
-        if (latest.credential !== current.credential) {
-          current = latest;
-          continue;
-        }
-        throwIfRefreshCancelled(signal);
-        await this.#repo.updateSiloAccount({
-          ...latest,
-          credentialError: error.message,
-        });
-        this.#logger.warn('stored credential cannot be decrypted', {
-          siloAccountId: current.id,
-          extensionId: current.extensionId,
-          reason: error.message,
-        });
-        throw error;
-      }
-    }
   }
 
   /**
@@ -2337,11 +2324,13 @@ export class Pipeline implements AuthorAvatarObserver {
    * recalculation that has no fresh silo observation. Only a registered
    * extension that explicitly declares no single-item fetch may `proceed`
    * without asking, using stored data optimistically; a supporting extension
-   * proceeds only after an `ok` answer. An unregistered extension, an
-   * undeclared capability, a disconnected account with an empty credential, an
-   * unreadable credential, a temporary `unavailable` answer and a thrown fetch
-   * all `defer` promotion instead of minting a page from data that may belong
-   * to a deleted subject. A `deleted` answer is `gone`.
+   * proceeds only after an `ok` answer. An unregistered extension or an
+   * undeclared capability defers. A supporting extension defers whenever the
+   * shared access module cannot hand out a credential, including a disabled or
+   * disconnected account, a missing, errored or unreadable credential, a
+   * temporary `unavailable` answer and a thrown fetch. Those cases wait instead
+   * of minting a page from data that may belong to a deleted subject. A
+   * `deleted` answer is `gone`.
    */
   async #promotionAvailability(
     account: SiloAccountRecord,
@@ -2376,40 +2365,25 @@ export class Pipeline implements AuthorAvatarObserver {
       });
       return 'defer';
     }
-    if (account.credential === '') {
-      // A disconnected account has no credential to ask its silo, so the
-      // subject cannot be confirmed alive. Defer rather than mint a page for a
-      // subject that may have been deleted.
-      this.#logger.warn('promotion deferred: the account is disconnected', {
+    const accessed = await this.#accountAccess.credentialFor(account.id);
+    if (accessed.kind !== 'credential') {
+      this.#logger.warn('promotion deferred: the account cannot provide a usable credential', {
         interactionId: interaction.id,
         siloAccountId: account.id,
         extensionId: account.extensionId,
         siloItemId: interaction.siloItemId,
         state: 'targetless',
-        reason: 'the account has no credential to check whether the subject still exists',
-      });
-      return 'defer';
-    }
-    let credential: string;
-    try {
-      credential = await this.#credentialForExtensionCall(account);
-    } catch (error) {
-      if (!(error instanceof CredentialDecryptionError)) throw error;
-      this.#logger.warn('promotion availability check skipped: credential cannot be decrypted', {
-        interactionId: interaction.id,
-        siloAccountId: account.id,
-        extensionId: account.extensionId,
-        siloItemId: interaction.siloItemId,
-        reason: 'the promotion is deferred until the credential is usable',
+        reason: accessed.reason,
       });
       this.#logPromotionDeferred(account, interaction);
       return 'defer';
     }
+    const { account: currentAccount, extension: currentExtension, credential } = accessed;
     let availability;
     try {
-      availability = await extension.fetchItem(
+      availability = await currentExtension.fetchItem(
         this.#extensionContext(),
-        account.identity,
+        currentAccount.identity,
         siloItemId(interaction.siloItemId),
         credential,
       );
@@ -2832,21 +2806,14 @@ function visibilityRefusal(normalized: NormalizedItem): string | null {
  */
 function sourcePageRefreshEligibility(
   page: SourcePageRecord,
-  account: SiloAccountRecord | undefined,
-  extension: AnyExtension | undefined,
-):
-  | { readonly account: SiloAccountRecord; readonly extension: AnyExtension }
-  | undefined {
+  assessed: SiloAccountAvailability | undefined,
+): UsableSiloAccount | undefined {
   if (
     page.state !== 'live' ||
-    account === undefined ||
-    extension === undefined ||
-    extension.capabilities.supportsSingleItemFetch !== true ||
-    account.credential === '' ||
-    account.disabledAt !== undefined ||
-    account.credentialError !== undefined
+    assessed?.kind !== 'usable' ||
+    assessed.extension.capabilities.supportsSingleItemFetch !== true
   ) {
     return undefined;
   }
-  return { account, extension };
+  return { account: assessed.account, extension: assessed.extension };
 }

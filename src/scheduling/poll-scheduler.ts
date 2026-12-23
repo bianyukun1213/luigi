@@ -5,6 +5,10 @@ import { errorMessage } from '../core/errors.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import type { CoreServices } from '../core/services.ts';
+import {
+  SiloAccountUnavailableError,
+  usableSiloAccounts,
+} from '../core/silo-account-access.ts';
 import { SiloError } from '../extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from '../extension/registry.ts';
 import type { Repository, SiloAccountRecord } from '../repository/interface.ts';
@@ -53,10 +57,15 @@ export type PollAccount = (siloAccountId: string) => Promise<PollOutcome>;
 
 /**
  * What one attempt turned out to be: the signal it acted on, in the same words,
- * `disabled` when the silo refused the credential, or `credential-error` when
- * the stored credential could not be decrypted and must be entered again.
+ * `disabled` when the account was disabled, `credential-error` when its stored
+ * credential could not be used, or `account-unavailable` when the common
+ * account gate rejected an attempt that had already been selected.
  */
-export type PollRunOutcome = PollSignal['kind'] | 'disabled' | 'credential-error';
+export type PollRunOutcome =
+  | PollSignal['kind']
+  | 'disabled'
+  | 'credential-error'
+  | 'account-unavailable';
 
 /** One attempted account, as the caller sees it. */
 export interface PollRun {
@@ -134,21 +143,21 @@ export class PollScheduler {
 
   /**
    * Poll every account selected by this pass, once. An ordinary pass selects
-   * only due accounts; a forced pass selects every enabled account without a
-   * credential error, ignoring `nextPollAt`. Disabled and credential-error
-   * accounts never poll; accounts whose extension is not registered are skipped
-   * in either pass, and an account already in flight is skipped either way.
+   * only due accounts; a forced pass selects every usable account, ignoring
+   * `nextPollAt`. Usable means the extension is enabled and the account is
+   * connected; an account already in flight is skipped in either pass.
    */
   async tick(
     now: Date = this.#clock.now(),
     options: PollTickOptions = {},
   ): Promise<TickReport> {
     const accounts = await this.#repo.listSiloAccounts();
-    const selected = accounts
-      .filter((account) => this.#registry.get(account.extensionId) !== undefined)
-      .filter((account) =>
-        options.force === true ? isPollable(account) : isDue(account, now),
-      );
+    const usable = usableSiloAccounts(accounts, this.#registry).map(
+      ({ account }) => account,
+    );
+    const selected = usable.filter((account) =>
+      options.force === true ? true : isDue(account, now),
+    );
     const ready = selected.filter((account) => !this.#inFlight.has(account.id));
     const skippedInFlight = selected
       .filter((account) => this.#inFlight.has(account.id))
@@ -216,22 +225,26 @@ export class PollScheduler {
       signal =
         polled.created + polled.updated === 0 ? { kind: 'quiet' } : { kind: 'new-interactions' };
     } catch (error) {
+      if (error instanceof SiloAccountUnavailableError) {
+        this.#logger.warn('silo account skipped after becoming unavailable', {
+          siloAccountId: account.id,
+          extensionId: extension.id,
+          reason: error.reason,
+        });
+        return {
+          siloAccountId: account.id,
+          outcome: error.reason === 'account-disabled' ? 'disabled' : 'account-unavailable',
+        };
+      }
       if (error instanceof CredentialDecryptionError) {
-        // The stored credential cannot be decrypted under the current key. It
-        // is this account's fault alone: record the reason on the account, stop
-        // polling it, and leave every other account's schedule alone.
-        const current = await this.#repo.getSiloAccount(account.id);
-        if (current !== undefined && current.credentialError === undefined) {
-          // The shipped poll pipeline already records its own decryption
-          // faults; this covers a poll adapter that only throws the typed error.
-          await this.#repo.updateSiloAccount({ ...current, credentialError: error.message });
-          this.#logger.warn('silo account needs its credential entered again', {
-            siloAccountId: account.id,
-            extensionId: extension.id,
-            identity: account.identity.accountId,
-            reason: error.message,
-          });
-        }
+        // The pipeline's credential handoff has already recorded an unreadable
+        // credential on the account; this pass only reports its outcome.
+        this.#logger.warn('silo account needs its credential entered again', {
+          siloAccountId: account.id,
+          extensionId: extension.id,
+          identity: account.identity.accountId,
+          reason: error.message,
+        });
         return { siloAccountId: account.id, outcome: 'credential-error' };
       }
       const disposition = extension.classifyError(error);
@@ -322,33 +335,19 @@ export class PollScheduler {
   }
 }
 
-/** An account is due when it is enabled and its scheduled time has arrived. */
+/** A usable account is due when its scheduled time has arrived. */
 function isDue(account: SiloAccountRecord, now: Date): boolean {
-  if (!isPollable(account)) {
-    return false;
-  }
   // No scheduled time means "now": that is a newly connected account, or one
   // connected by a build from before there was a scheduler.
   return account.nextPollAt === undefined || account.nextPollAt.getTime() <= now.getTime();
-}
-
-/**
- * A disabled account, or one whose stored credential needs entering again, is
- * out of the rotation until someone connects it again.
- */
-function isPollable(account: SiloAccountRecord): boolean {
-  return account.disabledAt === undefined && account.credentialError === undefined;
 }
 
 function earliestRun(
   accounts: readonly SiloAccountRecord[],
   registry: ExtensionRegistry,
 ): Date | undefined {
-  const scheduled = accounts
-    .filter(
-      (account) =>
-        registry.get(account.extensionId) !== undefined && isPollable(account),
-    )
+  const scheduled = usableSiloAccounts(accounts, registry)
+    .map(({ account }) => account)
     .map((account) => account.nextPollAt?.getTime())
     .filter((at): at is number => at !== undefined);
 

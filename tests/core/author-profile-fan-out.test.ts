@@ -73,6 +73,19 @@ function fixture(profile: AuthorProfile = PROFILE): FakeItem[] {
   ];
 }
 
+async function setAccountDisabled(
+  w: Awaited<ReturnType<typeof walkthrough>>,
+  disabled: boolean,
+): Promise<void> {
+  const current = await w.repo.getSiloAccount(w.account.id);
+  assert.ok(current !== undefined);
+  await w.repo.updateSiloAccount({
+    ...current,
+    disabledAt: disabled ? w.clock.now() : undefined,
+    disabledReason: disabled ? 'stored snapshots only' : undefined,
+  });
+}
+
 test('a poll observation fans the changed profile out to every live page of that author without redelivering', async () => {
   const transport = new ScriptedTransport();
   const w = await walkthrough({ transport, items: fixture() });
@@ -89,9 +102,9 @@ test('a poll observation fans the changed profile out to every live page of that
   const replyPage = await pageOf('reply-1');
   const likePage = await pageOf('like-2');
 
-  // Render the stored snapshots: the account is disabled for fetches, while
-  // recordPoll below still drives the extension.
-  await w.repo.updateSiloAccount({ ...w.account, disabledAt: w.clock.now() });
+  // Render the stored snapshots without the background refresh that an active
+  // account would trigger.
+  await setAccountDisabled(w, true);
   const beforeReplyRender = await w.pipeline.renderSourcePage(replyPage.opaqueId);
   const beforeLikeRender = await w.pipeline.renderSourcePage(likePage.opaqueId);
   assert.ok(beforeReplyRender !== undefined && beforeLikeRender !== undefined);
@@ -102,6 +115,7 @@ test('a poll observation fans the changed profile out to every live page of that
 
   w.clock.advance(60_000);
   w.extension.setItems([authorItem('reply-1', RENAMED)]);
+  await setAccountDisabled(w, false);
   const second = await w.pipeline.recordPoll(w.account.id);
   assert.equal(second.fetched, 1, 'only the one observed item is polled');
   assert.equal(second.updated, 1);
@@ -126,6 +140,7 @@ test('a poll observation fans the changed profile out to every live page of that
   assert.equal(afterReply.contentHash, replyBefore.contentHash);
   assert.equal(afterLike.contentHash, likeBefore.contentHash);
 
+  await setAccountDisabled(w, true);
   const afterReplyRender = await w.pipeline.renderSourcePage(replyPage.opaqueId);
   const afterLikeRender = await w.pipeline.renderSourcePage(likePage.opaqueId);
   assert.ok(afterReplyRender !== undefined && afterLikeRender !== undefined);
@@ -310,16 +325,18 @@ test('cleared profile fields render through the handle then identity fallback on
   const replyPage = await w.repo.findSourcePageByInteraction(reply.id);
   const likePage = await w.repo.findSourcePageByInteraction(like.id);
   assert.ok(replyPage !== undefined && likePage !== undefined);
-  // Render the stored snapshots without refetching, so the assertions below
-  // observe the fields the poll fanned out.
-  await w.repo.updateSiloAccount({ ...w.account, disabledAt: w.clock.now() });
+  // Render stored snapshots without the background refresh an active account
+  // would trigger. A poll itself still needs an enabled, connected account.
+  await setAccountDisabled(w, true);
 
   const observe = async (profile: AuthorProfile | undefined) => {
     w.extension.setItems([
       authorItem('reply-1', profile),
       authorItem('like-2', profile, { classified: 'like-of' }),
     ]);
+    await setAccountDisabled(w, false);
     await w.pipeline.recordPoll(w.account.id);
+    await setAccountDisabled(w, true);
   };
 
   w.clock.advance(60_000);

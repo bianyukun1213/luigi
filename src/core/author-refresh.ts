@@ -12,11 +12,11 @@ import { compareAuthors } from '../repository/interface.ts';
 import { scrubCredentialText } from './avatar-redaction.ts';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
-import type { CredentialCipher } from './credential-cipher.ts';
-import { CredentialDecryptionError } from './credential-cipher.ts';
 import { errorMessage } from './errors.ts';
 import type { Logger } from './logger.ts';
 import { silentLogger } from './logger.ts';
+import { usableSiloAccounts } from './silo-account-access.ts';
+import type { SiloAccountAccess } from './silo-account-access.ts';
 import { authorProfileFromSnapshot, normalizedAuthorProfile } from './author-profile.ts';
 
 /**
@@ -121,8 +121,8 @@ export function authorRefreshStatus(author: AuthorRecord): AuthorRefreshStatus {
 export interface AuthorRefreshServiceOptions {
   readonly repo: Repository;
   readonly registry: ExtensionRegistry;
-  /** Decrypts the chosen account's current credential for the lookup call. */
-  readonly credentialCipher: CredentialCipher;
+  /** Selects connected accounts and hands out their current credentials. */
+  readonly accountAccess: SiloAccountAccess;
   /** The instrumented client handed to the extension. */
   readonly fetch: typeof globalThis.fetch;
   /** Applies the profile's avatar candidate through the author avatar lifecycle. */
@@ -158,7 +158,6 @@ export interface AuthorRefreshTickOptions {
 
 interface UsableAuthorRefreshAccount {
   readonly account: SiloAccountRecord;
-  readonly credential: string;
 }
 
 interface AutomaticAuthorRefreshCandidate {
@@ -223,6 +222,9 @@ export type AuthorRefreshOutcome =
 
 export type AuthorRefreshTrigger = 'manual' | 'scheduled';
 
+/** A machine-readable reason the service declined before contacting the silo. */
+export type AuthorRefreshRejection = 'no-usable-account';
+
 /**
  * What one author refresh did. `ok` is true only when the silo answered with a
  * profile and it was applied; `reason` explains every other outcome.
@@ -243,6 +245,7 @@ export interface AuthorRefreshSummary {
   readonly profileChanged: boolean;
   readonly avatar: AuthorAvatarObservation;
   readonly reason?: string;
+  readonly rejection?: AuthorRefreshRejection;
   /** The author record after the refresh, including its refresh bookkeeping. */
   readonly author: AuthorRecord;
 }
@@ -250,7 +253,7 @@ export interface AuthorRefreshSummary {
 export class AuthorRefreshService {
   readonly #repo: Repository;
   readonly #registry: ExtensionRegistry;
-  readonly #cipher: CredentialCipher;
+  readonly #accountAccess: SiloAccountAccess;
   readonly #fetch: typeof globalThis.fetch;
   readonly #avatarObserver: AuthorAvatarObserver;
   readonly #clock: Clock;
@@ -266,7 +269,7 @@ export class AuthorRefreshService {
   constructor(options: AuthorRefreshServiceOptions) {
     this.#repo = options.repo;
     this.#registry = options.registry;
-    this.#cipher = options.credentialCipher;
+    this.#accountAccess = options.accountAccess;
     this.#fetch = options.fetch;
     this.#avatarObserver = options.avatarObserver;
     this.#clock = options.clock ?? systemClock;
@@ -323,7 +326,13 @@ export class AuthorRefreshService {
           const author = ready[index];
           if (author === undefined) return;
           try {
-            attempted.push(await this.refreshAuthor(author.id, 'scheduled'));
+            const summary = await this.refreshAuthor(author.id, 'scheduled');
+            if (summary.rejection === 'no-usable-account') {
+              // A credential fault discovered at handoff pauses this author the
+              // same way an already-recorded fault does: no silo attempt counts.
+              continue;
+            }
+            attempted.push(summary);
           } catch (error) {
             // One author's unexpected failure never prevents the rest of the
             // batch from being processed.
@@ -402,11 +411,12 @@ export class AuthorRefreshService {
       if (extension?.fetchAuthorProfile === undefined) continue;
       let usable = usableByExtension.get(author.extensionId);
       if (usable === undefined) {
-        usable = await this.#usableAccounts(author.extensionId, accounts);
+        usable = this.#usableAccounts(author.extensionId, accounts);
         usableByExtension.set(author.extensionId, usable);
       }
-      // No enabled, decryptable account of the extension pauses the author
-      // without writing its schedule or making a request.
+      // No enabled, connected account of the extension pauses the author
+      // without writing its schedule or making a request. Credentials are
+      // checked when an account is chosen for the actual lookup.
       if (usable.length === 0) continue;
       if (!(await this.#repo.authorHasLiveSourcePage(author.id))) continue;
       // A retry-after hint delays every author on the account: the effective
@@ -452,7 +462,10 @@ export class AuthorRefreshService {
     if (author === undefined) {
       throw new Error(`no such author: ${authorId}`);
     }
-    const rejected = (reason: string): AuthorRefreshSummary =>
+    const rejected = (
+      reason: string,
+      rejection?: AuthorRefreshRejection,
+    ): AuthorRefreshSummary =>
       this.#summary({
         ok: false,
         outcome: 'rejected',
@@ -462,6 +475,7 @@ export class AuthorRefreshService {
         profileChanged: false,
         avatar: { outcome: 'skipped' },
         reason,
+        ...(rejection === undefined ? {} : { rejection }),
       });
 
     if (!(await this.#repo.authorHasLiveSourcePage(authorId))) {
@@ -480,9 +494,9 @@ export class AuthorRefreshService {
     if (acquired.kind !== 'ok') {
       const reason =
         acquired.kind === 'none'
-          ? `no usable silo account for extension ${author.extensionId}: every account is disabled or its credential cannot be decrypted`
+          ? `no usable silo account for extension ${author.extensionId}: no enabled account has an available credential`
           : `every usable silo account for extension ${author.extensionId} is waiting for the silo's retry-after hint`;
-      return rejected(reason);
+      return rejected(reason, acquired.kind === 'none' ? 'no-usable-account' : undefined);
     }
     const { account, credential } = acquired;
     try {
@@ -696,86 +710,84 @@ export class AuthorRefreshService {
   }
 
   /**
-   * Every enabled account of the extension whose stored credential decrypts, in
-   * connection order. Skipped accounts stay skipped: an undecryptable credential
-   * is an account fault recorded on that account for the admin view.
+   * Every enabled, connected account of the extension, in connection order.
+   * Reading candidates does not decrypt credentials; an unreadable credential
+   * is recorded when that account is chosen for the actual lookup.
    */
-  async #usableAccounts(
+  #usableAccounts(
     extensionId: string,
     accounts: readonly SiloAccountRecord[],
-  ): Promise<UsableAuthorRefreshAccount[]> {
-    const usable: UsableAuthorRefreshAccount[] = [];
-    for (const account of accounts) {
-      if (account.extensionId !== extensionId) continue;
-      if (account.disabledAt !== undefined) continue;
-      if (account.credentialError !== undefined) continue;
-      if (account.credential === '') continue;
-      try {
-        usable.push({ account, credential: this.#cipher.decrypt(account.credential) });
-      } catch (error) {
-        if (!(error instanceof CredentialDecryptionError)) throw error;
-        const latest = (await this.#repo.getSiloAccount(account.id)) ?? account;
-        if (latest.credential === account.credential) {
-          await this.#repo.updateSiloAccount({
-            ...latest,
-            credentialError: error.message,
-          });
-          this.#logger.warn('stored credential cannot be decrypted', {
-            siloAccountId: account.id,
-            extensionId: account.extensionId,
-            reason: error.message,
-          });
-        }
-      }
-    }
-    return usable;
+  ): UsableAuthorRefreshAccount[] {
+    return usableSiloAccounts(accounts, this.#registry)
+      .filter(({ account }) => account.extensionId === extensionId)
+      .map(({ account }) => ({ account }));
   }
 
   /**
-   * Reserve the earliest usable account that is neither cooling after a
-   * retry-after hint nor already refreshing. All usable accounts of the
-   * extension are candidates; a caller meeting every usable account busy waits
-   * for one to finish before its own request is sent.
+   * Reserve the earliest enabled, connected account that is neither cooling
+   * after a retry-after hint nor already refreshing, then ask the shared
+   * handoff for its fresh credential. An account whose handoff is unavailable
+   * is excluded for this acquisition and the next candidate may serve. A
+   * caller meeting every candidate busy waits for one to finish before its own
+   * request is sent.
    */
   async #acquireAccount(
     extensionId: string,
   ): Promise<AccountAcquisition> {
+    const excluded = new Set<string>();
     for (;;) {
-      const usable = await this.#usableAccounts(
+      const usable = this.#usableAccounts(
         extensionId,
         await this.#repo.listSiloAccounts(),
-      );
+      ).filter(({ account }) => !excluded.has(account.id));
       if (usable.length === 0) return { kind: 'none' };
       const now = this.#clock.now();
       const notCooling = usable.filter(({ account }) => !accountCooling(account, now));
       if (notCooling.length === 0) return { kind: 'cooling' };
       const free = notCooling.find(({ account }) => !this.#accountInFlight.has(account.id));
-      if (free !== undefined) {
-        let release!: () => void;
-        const promise = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        const reservation: AccountReservation = { promise, release };
-        this.#accountInFlight.set(free.account.id, reservation);
-        let released = false;
-        return {
-          kind: 'ok',
-          account: free.account,
-          credential: free.credential,
-          release: () => {
-            if (released) return;
-            released = true;
-            if (this.#accountInFlight.get(free.account.id) === reservation) {
-              this.#accountInFlight.delete(free.account.id);
-              reservation.release();
-            }
-          },
-        };
+      if (free === undefined) {
+        const waits = notCooling
+          .map(({ account }) => this.#accountInFlight.get(account.id)?.promise)
+          .filter((wait): wait is Promise<void> => wait !== undefined);
+        await Promise.race(waits);
+        continue;
       }
-      const waits = notCooling
-        .map(({ account }) => this.#accountInFlight.get(account.id)?.promise)
-        .filter((wait): wait is Promise<void> => wait !== undefined);
-      await Promise.race(waits);
+      const accountId = free.account.id;
+      let resolveReservation!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        resolveReservation = resolve;
+      });
+      const reservation: AccountReservation = {
+        promise,
+        release: resolveReservation,
+      };
+      this.#accountInFlight.set(accountId, reservation);
+      let released = false;
+      const release = (): void => {
+        if (released) return;
+        released = true;
+        if (this.#accountInFlight.get(accountId) === reservation) {
+          this.#accountInFlight.delete(accountId);
+          reservation.release();
+        }
+      };
+      const accessed = await this.#accountAccess.credentialFor(accountId).catch(
+        (error: unknown) => {
+          release();
+          throw error;
+        },
+      );
+      if (accessed.kind !== 'credential') {
+        release();
+        excluded.add(accountId);
+        continue;
+      }
+      return {
+        kind: 'ok',
+        account: accessed.account,
+        credential: accessed.credential,
+        release,
+      };
     }
   }
 
@@ -788,6 +800,7 @@ export class AuthorRefreshService {
     readonly profileChanged: boolean;
     readonly avatar: AuthorAvatarObservation;
     readonly reason?: string;
+    readonly rejection?: AuthorRefreshRejection;
   }): AuthorRefreshSummary {
     return {
       ok: input.ok,
@@ -801,6 +814,7 @@ export class AuthorRefreshService {
       profileChanged: input.profileChanged,
       avatar: input.avatar,
       ...(input.reason === undefined ? {} : { reason: input.reason }),
+      ...(input.rejection === undefined ? {} : { rejection: input.rejection }),
       author: input.author,
     };
   }

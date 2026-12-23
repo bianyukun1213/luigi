@@ -5,6 +5,7 @@ import { mf2 } from 'microformats-parser';
 import type { AvatarUploader, AvatarUploadInput } from '../../src/core/avatar-storage.ts';
 import { AVATAR_MAX_BYTES, inspectAvatarImage } from '../../src/core/avatar.ts';
 import { runAvatarJobs } from '../../src/core/avatar-worker.ts';
+import { SiloAccountAccess } from '../../src/core/silo-account-access.ts';
 import type {
   AuthorAvatar,
   AuthorProfile,
@@ -553,13 +554,19 @@ test('a pending download job for an unregistered extension is skipped and kept f
   const options = {
     repo: w.repo,
     uploader,
-    credentialCipher: w.credentialCipher,
     fetch: async () => new Response('', { status: 200 }),
     clock: w.clock,
     logger: w.logger,
   };
+  const accessFor = (registry: ExtensionRegistry) =>
+    new SiloAccountAccess({
+      repo: w.repo,
+      registry,
+      credentialCipher: w.credentialCipher,
+      logger: w.logger,
+    });
 
-  const skipped = await runAvatarJobs({ ...options, registry: absentRegistry });
+  const skipped = await runAvatarJobs({ ...options, accountAccess: accessFor(absentRegistry) });
   assert.deepEqual(skipped, { attempted: 0, succeeded: 0, failed: 0, discarded: 0, skipped: 1 });
   assert.deepEqual(
     await w.repo.getAvatarJob(author.id),
@@ -573,16 +580,20 @@ test('a pending download job for an unregistered extension is skipped and kept f
     'the unregistered extension does not discard the job',
   );
 
-  const again = await runAvatarJobs({ ...options, registry: absentRegistry });
+  const again = await runAvatarJobs({ ...options, accountAccess: accessFor(absentRegistry) });
   assert.equal(again.skipped, 1, 'a later pass sees the job again');
   assert.equal(again.discarded, 0);
   assert.deepEqual(await w.repo.getAvatarJob(author.id), pending);
 
-  const forced = await runAvatarJobs({ ...options, registry: absentRegistry, force: true });
+  const forced = await runAvatarJobs({
+    ...options,
+    accountAccess: accessFor(absentRegistry),
+    force: true,
+  });
   assert.equal(forced.skipped, 1, 'a forced pass also leaves the job for later');
   assert.deepEqual(await w.repo.getAvatarJob(author.id), pending);
 
-  const resumed = await runAvatarJobs({ ...options, registry: w.registry });
+  const resumed = await runAvatarJobs({ ...options, accountAccess: accessFor(w.registry) });
   assert.equal(resumed.succeeded, 1, 'registering the extension resumes the retained job');
   assert.equal(resumed.discarded, 0);
   assert.equal(await w.repo.getAvatarJob(author.id), undefined);
@@ -903,8 +914,12 @@ test('a dangling download job for a missing author or missing account is deleted
     const summary = await runAvatarJobs({
       repo: hidingRepo,
       uploader,
-      registry: w.registry,
-      credentialCipher: w.credentialCipher,
+      accountAccess: new SiloAccountAccess({
+        repo: hidingRepo,
+        registry: w.registry,
+        credentialCipher: w.credentialCipher,
+        logger: w.logger,
+      }),
       fetch: async () => new Response('', { status: 200 }),
       clock: w.clock,
       logger: w.logger,

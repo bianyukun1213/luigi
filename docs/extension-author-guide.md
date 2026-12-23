@@ -204,6 +204,8 @@ Exercised by: “no application name appears in the source tree outside the exte
 
 An extension may contribute its own admin pages and JSON routes through the optional `admin?: ExtensionAdmin` field of `SiloExtension`. The host contract lives in [`src/extension/admin.ts`](../src/extension/admin.ts) and its types are re-exported from [`src/extension/interface.ts`](../src/extension/interface.ts); import them with the rest of the seam. The core invokes the contribution once while building the admin surface, for enabled extensions only. A disabled or unregistered extension contributes no page, no client module and no JSON route; its addresses answer 404. An extension tab exists whenever its extension is enabled, independent of whether any account is connected.
 
+The seam also exports `isAccountConnected(account)` and `siloAccountConnection(account)` for routes that display or select saved accounts. They read stored connection state only: the credential is non-empty, the account is not disabled and it has no recorded credential error. This state stays true while the extension is disabled, and checking it never decrypts the credential. Silo-facing core work composes this fact with the enabled-extension registry and the operation's own capability and scheduling requirements.
+
 ```ts
 import { fileURLToPath } from 'node:url';
 import type { ExtensionAdmin } from '../extension/interface.ts';

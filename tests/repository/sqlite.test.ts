@@ -87,6 +87,55 @@ test('an empty data directory gets its schema, and is usable straight away', asy
   );
 });
 
+test('a credential error records only against the ciphertext the attempt observed', async (t) => {
+  const { open } = storage(t);
+  const repo = open();
+  const account = await repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
+    credential: 'first-ciphertext',
+  });
+
+  assert.equal(
+    await repo.markSiloAccountCredentialError(
+      account.id,
+      'another-ciphertext',
+      'the stored credential could not be decrypted',
+    ),
+    false,
+  );
+  assert.equal((await repo.getSiloAccount(account.id))?.credentialError, undefined);
+
+  assert.equal(
+    await repo.markSiloAccountCredentialError(
+      account.id,
+      'first-ciphertext',
+      'the stored credential could not be decrypted',
+    ),
+    true,
+  );
+  const marked = await repo.getSiloAccount(account.id);
+  assert.equal(marked?.credentialError, 'the stored credential could not be decrypted');
+
+  assert.ok(marked !== undefined);
+  await repo.updateSiloAccount({
+    ...marked,
+    credential: 'replacement-ciphertext',
+    credentialError: undefined,
+  });
+  assert.equal(
+    await repo.markSiloAccountCredentialError(
+      account.id,
+      'first-ciphertext',
+      'a stale attempt cannot overwrite the reconnect',
+    ),
+    false,
+  );
+  const reconnected = await repo.getSiloAccount(account.id);
+  assert.equal(reconnected?.credential, 'replacement-ciphertext');
+  assert.equal(reconnected?.credentialError, undefined);
+});
+
 test('a fresh database holds only the single-user tables, with no user or owner column', async (t) => {
   const { open } = storage(t);
   const repo = open();

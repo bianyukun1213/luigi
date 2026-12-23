@@ -1,4 +1,3 @@
-import type { SiloAccountRecord } from '../../repository/interface.ts';
 import type { SiloAccountResource } from './schemas/accounts.ts';
 
 /**
@@ -7,12 +6,3 @@ import type { SiloAccountResource } from './schemas/accounts.ts';
  * resource fields.
  */
 export type AdminAccountView = SiloAccountResource;
-
-/** Whether one saved silo account is currently usable for work. */
-export function isAccountConnected(account: SiloAccountRecord): boolean {
-  return (
-    account.credential !== '' &&
-    account.disabledAt === undefined &&
-    account.credentialError === undefined
-  );
-}

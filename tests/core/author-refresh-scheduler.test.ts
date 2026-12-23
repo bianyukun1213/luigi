@@ -470,6 +470,11 @@ test('automatic refresh uses all usable accounts of the extension, preferring th
   assert.equal(f.lookups.length, 1);
   assert.equal(f.lookups[0]?.identity.accountId, f.w.account.identity.accountId);
   assert.equal(f.lookups[0]?.credential, 'a-credential');
+  assert.equal(
+    (await f.w.repo.getSiloAccount(broken.id))?.credentialError,
+    undefined,
+    'an unchosen account is neither decrypted nor marked',
+  );
 
   // Disable the earliest: the next usable account answers for the shared author.
   await setDue(f, due);

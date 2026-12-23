@@ -9,6 +9,7 @@ import type { Walkthrough } from '../support/harness/harness.ts';
 import { walkthrough } from '../support/harness/harness.ts';
 import { deferred, fields, one, recordingWait, settle } from '../support/doubles/test-doubles.ts';
 import type { SiloAccountRecord } from '../../src/repository/interface.ts';
+import { SiloAccountUnavailableError } from '../../src/core/silo-account-access.ts';
 import type { PollAccount, PollSchedulerOptions } from '../../src/scheduling/poll-scheduler.ts';
 import { PollScheduler } from '../../src/scheduling/poll-scheduler.ts';
 
@@ -509,6 +510,15 @@ test('a forced tick polls every enabled credential-valid account regardless of n
     nextPollAt: new Date(now.getTime() - 1_000),
     credentialError: 'the stored credential could not be decrypted',
   });
+  const missingCredential = await w.repo.createSiloAccount({
+    extensionId: 'fake',
+    identity: {
+      accountId: '@missing-credential@fake.example',
+      displayName: 'Missing credential',
+    },
+    credential: '',
+    nextPollAt: new Date(now.getTime() - 1_000),
+  });
 
   const report = await scheduler.tick(now, { force: true });
 
@@ -545,6 +555,9 @@ test('a forced tick polls every enabled credential-valid account regardless of n
   assert.equal(afterCredentialError.pollIntervalMs, undefined, 'a credential-error account keeps its record untouched');
   assert.equal(afterCredentialError.nextPollAt?.getTime(), credentialError.nextPollAt?.getTime());
   assert.equal(afterCredentialError.credentialError, credentialError.credentialError);
+  const afterMissing = await accountOf(w, missingCredential.id);
+  assert.equal(afterMissing.pollIntervalMs, undefined);
+  assert.equal(afterMissing.nextPollAt?.getTime(), missingCredential.nextPollAt?.getTime());
 });
 
 test('an ordinary tick with force false or absent still polls only due accounts', async () => {
@@ -576,6 +589,39 @@ test('an ordinary tick with force false or absent still polls only due accounts'
   polled.length = 0;
   await scheduler.tick(w.clock.now());
   assert.deepEqual(polled, [], 'an absent force option behaves as an ordinary tick');
+});
+
+test('a direct poll reports a missing credential as unavailable without inventing a decryption failure', async () => {
+  const w = await walkthrough();
+  const stored = await w.repo.getSiloAccount(w.account.id);
+  assert.ok(stored !== undefined);
+  await w.repo.updateSiloAccount({ ...stored, credential: '' });
+
+  await assert.rejects(
+    () => w.pipeline.recordPoll(w.account.id),
+    (error: unknown) => {
+      assert.ok(error instanceof SiloAccountUnavailableError);
+      assert.equal(error.reason, 'missing-credential');
+      return true;
+    },
+  );
+
+  assert.equal((await w.repo.getSiloAccount(w.account.id))?.credentialError, undefined);
+  assert.equal(w.log.methods().includes('fetchItems'), false);
+});
+
+test('a poll that meets an unavailable account after selection reports the account unavailable', async () => {
+  const w = await walkthrough();
+  const scheduler = schedulerFor(w, async (accountId) => {
+    throw new SiloAccountUnavailableError(accountId, 'missing-credential');
+  });
+
+  const report = await scheduler.tick();
+
+  assert.deepEqual(
+    report.runs.map((run) => [run.siloAccountId, run.outcome]),
+    [[w.account.id, 'account-unavailable']],
+  );
 });
 
 test('an ordinary poll pass skips an account whose extension is not registered and leaves it out of the earliest due time', async () => {

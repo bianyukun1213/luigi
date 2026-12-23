@@ -107,8 +107,14 @@ export {
   NonBlankStringSchema,
 } from '../http/admin/schemas/common.ts';
 
-/** Whether one saved silo account is currently usable for work. */
-export { isAccountConnected } from '../http/admin/accounts.ts';
+/**
+ * Whether one saved silo account is connected. This is an account fact,
+ * independent of whether an extension is enabled or a capability is present.
+ */
+export {
+  isAccountConnected,
+  siloAccountConnection,
+} from '../core/silo-account-state.ts';
 
 // ---------------------------------------------------------------------------
 // Identifiers

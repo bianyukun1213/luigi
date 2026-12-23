@@ -5,6 +5,7 @@ import { inspectAvatarImage } from '../../src/core/avatar.ts';
 import type { AvatarUploader, AvatarUploadInput, AvatarUploadResult } from '../../src/core/avatar-storage.ts';
 import { AvatarWorker } from '../../src/core/avatar-worker.ts';
 import type { AvatarWorkerOptions } from '../../src/core/avatar-worker.ts';
+import { SiloAccountAccess } from '../../src/core/silo-account-access.ts';
 import { ExtensionRegistry } from '../../src/extension/registry.ts';
 import { fakeExtension } from '../support/doubles/fake-extension.ts';
 import { pngBytes } from '../support/fixtures/avatar-images.ts';
@@ -18,6 +19,7 @@ import {
 } from '../support/doubles/test-doubles.ts';
 import type { AvatarJobRecord } from '../../src/repository/interface.ts';
 import { InMemoryRepository } from '../support/doubles/in-memory-repository.ts';
+import { testCredentialCipher } from '../support/harness/harness.ts';
 
 /**
  * AvatarWorker's scheduling contract at its own seam: a started worker resumes
@@ -93,6 +95,8 @@ interface World {
   readonly waits: ControllableWait;
   readonly interactionId: string;
   readonly authorId: string;
+  readonly credentialCipher: ReturnType<typeof testCredentialCipher>;
+  readonly accountAccess: SiloAccountAccess;
 }
 
 const image = pngBytes(31);
@@ -106,6 +110,9 @@ async function world(): Promise<World> {
   const uploader = new RecordingUploader();
   const logger = new CollectingLogger();
   const waits = new ControllableWait();
+  const credentialCipher = testCredentialCipher();
+  const registry = new ExtensionRegistry();
+  registry.register(fakeExtension({ id: 'fake' }));
   const account = await repo.createSiloAccount({
     extensionId: 'fake',
     identity: { accountId: '@alice@fake.example', displayName: 'Alice' },
@@ -133,6 +140,12 @@ async function world(): Promise<World> {
     authorIdentity: '@bob@fake.example',
   });
   await repo.updateInteraction({ ...interaction, authorId: author.id });
+  const accountAccess = new SiloAccountAccess({
+    repo,
+    registry,
+    credentialCipher,
+    logger,
+  });
   return {
     repo,
     clock,
@@ -141,6 +154,8 @@ async function world(): Promise<World> {
     waits,
     interactionId: interaction.id,
     authorId: author.id,
+    credentialCipher,
+    accountAccess,
   };
 }
 
@@ -160,6 +175,7 @@ function workerFor(w: World, overrides: Partial<AvatarWorkerOptions> = {}): Avat
   return new AvatarWorker({
     repo: w.repo,
     uploader: w.uploader,
+    accountAccess: w.accountAccess,
     clock: w.clock,
     logger: w.logger,
     idleSleepMs: INTERVAL_MS,
@@ -528,7 +544,13 @@ test('an upload job for an extension absent from the startup registry is preserv
   await enqueueUpload(w, w.clock.now());
 
   const absentRegistry = new ExtensionRegistry();
-  const skipped = await workerFor(w, { registry: absentRegistry }).runOnce();
+  const absentAccess = new SiloAccountAccess({
+    repo: w.repo,
+    registry: absentRegistry,
+    credentialCipher: w.credentialCipher,
+    logger: w.logger,
+  });
+  const skipped = await workerFor(w, { accountAccess: absentAccess }).runOnce();
   assert.deepEqual(skipped, { attempted: 0, succeeded: 0, failed: 0, discarded: 0, skipped: 1 });
   assert.equal(w.uploader.uploads.length, 0, 'a disabled extension performs no avatar work');
   assert.ok(
@@ -536,13 +558,19 @@ test('an upload job for an extension absent from the startup registry is preserv
     'the upload job and its stored bytes stay queued for a later enabled start',
   );
 
-  const forced = await workerFor(w, { registry: absentRegistry }).runOnce({ force: true });
+  const forced = await workerFor(w, { accountAccess: absentAccess }).runOnce({ force: true });
   assert.equal(forced.skipped, 1, 'a forced pass also preserves the job');
   assert.equal(w.uploader.uploads.length, 0);
 
   const enabledRegistry = new ExtensionRegistry();
   enabledRegistry.register(fakeExtension({ id: 'fake' }));
-  const resumed = await workerFor(w, { registry: enabledRegistry }).runOnce();
+  const enabledAccess = new SiloAccountAccess({
+    repo: w.repo,
+    registry: enabledRegistry,
+    credentialCipher: w.credentialCipher,
+    logger: w.logger,
+  });
+  const resumed = await workerFor(w, { accountAccess: enabledAccess }).runOnce();
   assert.equal(resumed.succeeded, 1);
   assert.equal(resumed.discarded, 0);
   assert.equal(w.uploader.uploads.length, 1, 'registering the extension resumes the retained upload');

@@ -229,9 +229,6 @@ test('mapping-triggered promotion renders the author record latest profile and a
   const stillStale = await w.repo.getInteraction(stale.id);
   assert.equal(stillStale?.authorDisplayName, 'Bob B.', 'the targetless record keeps its creation-time snapshot for now');
   assert.equal(stillStale?.authorAvatarUrl, undefined);
-  // Render stored snapshots only: a silo refetch would report the fixture's
-  // older item profile and legitimately replace the current one.
-  await w.repo.updateSiloAccount({ ...w.account, disabledAt: w.clock.now() });
   const deliveredBefore = transport.requests.length;
 
   await w.pipeline.importSyndicationMappings([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]);
@@ -246,6 +243,11 @@ test('mapping-triggered promotion renders the author record latest profile and a
   assert.equal(transport.requests.length, deliveredBefore + 1);
   assert.equal(transport.requests.at(-1)?.target, OWN_POST);
 
+  // Render stored snapshots only: a silo refetch would report the fixture's
+  // older item profile and legitimately replace the current one.
+  const promotedAccount = await w.repo.getSiloAccount(w.account.id);
+  assert.ok(promotedAccount !== undefined);
+  await w.repo.updateSiloAccount({ ...promotedAccount, disabledAt: w.clock.now() });
   const page = await w.repo.findSourcePageByInteraction(stale.id);
   assert.ok(page !== undefined);
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);

@@ -257,6 +257,24 @@ export class SqliteRepository implements Repository {
     });
   }
 
+  async markSiloAccountCredentialError(
+    id: string,
+    credential: string,
+    error: string,
+  ): Promise<boolean> {
+    return this.#write(() => {
+      const result = this.#db
+        .prepare(
+          `UPDATE silo_accounts SET credential_error = ?
+            WHERE id = ? AND credential = ?`,
+        )
+        .run(error, id, credential);
+      return typeof result.changes === 'number'
+        ? result.changes > 0
+        : Number(result.changes) > 0;
+    });
+  }
+
   // -- authors ---------------------------------------------------------------
 
   async createAuthor(author: NewAuthor): Promise<AuthorRecord> {

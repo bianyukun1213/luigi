@@ -14,6 +14,7 @@ import { silentLogger } from '../core/logger.ts';
 import type { OpaqueIdFactory } from '../core/opaque-id.ts';
 import { publicBasePath } from '../core/opaque-id.ts';
 import { Pipeline } from '../core/pipeline.ts';
+import { SiloAccountAccess } from '../core/silo-account-access.ts';
 import { DiscoveryCrawler } from '../crawler/discovery-crawler.ts';
 import type { AddressLookup } from '../delivery/guarded-fetch.ts';
 import { createGuardedFetch } from '../delivery/guarded-fetch.ts';
@@ -471,8 +472,12 @@ export async function startService(options: ServiceOptions): Promise<ConfiguredS
       const worker = new AvatarWorker({
         repo: repository,
         uploader: avatarStorage,
-        registry,
-        credentialCipher: options.credentialCipher,
+        accountAccess: new SiloAccountAccess({
+          repo: repository,
+          registry,
+          credentialCipher: options.credentialCipher,
+          logger,
+        }),
         fetch: extensionFetch,
         clock,
         logger,

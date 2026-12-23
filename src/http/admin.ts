@@ -26,7 +26,7 @@ import type {
 import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
 import type { TaskDescriptor, TaskView } from '../scheduling/task-registry.ts';
 import { TaskRegistry, taskViews } from '../scheduling/task-registry.ts';
-import { isAccountConnected } from './admin/accounts.ts';
+import { isAccountConnected } from '../core/silo-account-state.ts';
 import type { AdminAccountView } from './admin/accounts.ts';
 import { adminAuthorRefreshResponse, adminAuthorView } from './admin/authors.ts';
 import type {

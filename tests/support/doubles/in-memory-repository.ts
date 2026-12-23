@@ -142,6 +142,17 @@ export class InMemoryRepository implements Repository {
     this.#accounts.set(account.id, copy(account));
   }
 
+  async markSiloAccountCredentialError(
+    id: string,
+    credential: string,
+    error: string,
+  ): Promise<boolean> {
+    const current = this.#accounts.get(id);
+    if (current === undefined || current.credential !== credential) return false;
+    this.#accounts.set(id, copy({ ...current, credentialError: error }));
+    return true;
+  }
+
   // -- authors ---------------------------------------------------------------
 
   async createAuthor(author: NewAuthor): Promise<AuthorRecord> {

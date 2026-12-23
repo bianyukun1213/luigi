@@ -7,11 +7,10 @@ import type { AvatarMediaType } from './avatar.ts';
 import type { AvatarUploader } from './avatar-storage.ts';
 import { AvatarUploadError } from './avatar-storage.ts';
 import { scrubCredentialText } from './avatar-redaction.ts';
-import type { CredentialCipher } from './credential-cipher.ts';
-import { CredentialDecryptionError } from './credential-cipher.ts';
 import { errorMessage } from './errors.ts';
+import type { SiloAccountAccess } from './silo-account-access.ts';
 import type { ExtensionContext, DeferredAvatarResult } from '../extension/interface.ts';
-import type { ExtensionRegistry } from '../extension/registry.ts';
+import type { AnyExtension } from '../extension/registry.ts';
 import type {
   AuthorRecord,
   AvatarJobRecord,
@@ -71,10 +70,8 @@ export interface AvatarPassOptions {
 export interface RunAvatarJobsOptions extends AvatarPassOptions {
   readonly repo: Repository;
   readonly uploader?: AvatarUploader;
-  /** Resolves the extension that can run a deferred avatar download. */
-  readonly registry?: ExtensionRegistry;
-  /** Decrypts the account's current credential for a deferred download. */
-  readonly credentialCipher?: CredentialCipher;
+  /** Selects enabled, connected accounts and hands out credentials for downloads. */
+  readonly accountAccess: SiloAccountAccess;
   /** The instrumented client handed to the extension's deferred operation. */
   readonly fetch?: typeof globalThis.fetch;
   readonly clock: Clock;
@@ -94,7 +91,7 @@ function emptySummary(): {
 
 /** One pass over every due job, or over every queued job when forced. */
 export async function runAvatarJobs(options: RunAvatarJobsOptions): Promise<AvatarJobRunSummary> {
-  const { repo, uploader, clock, logger } = options;
+  const { repo, uploader, clock, logger, accountAccess } = options;
   const summary = emptySummary();
   const jobs =
     options.force === true
@@ -107,10 +104,7 @@ export async function runAvatarJobs(options: RunAvatarJobsOptions): Promise<Avat
     clock,
     logger,
     summary,
-    ...(options.registry === undefined ? {} : { registry: options.registry }),
-    ...(options.credentialCipher === undefined
-      ? {}
-      : { credentialCipher: options.credentialCipher }),
+    accountAccess,
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   };
@@ -136,8 +130,7 @@ interface PassContext {
   readonly clock: Clock;
   readonly logger: Logger;
   readonly summary: ReturnType<typeof emptySummary>;
-  readonly registry?: ExtensionRegistry;
-  readonly credentialCipher?: CredentialCipher;
+  readonly accountAccess: SiloAccountAccess;
   readonly fetch?: typeof globalThis.fetch;
   readonly signal?: AbortSignal;
 }
@@ -146,6 +139,7 @@ interface CurrentJobContext {
   readonly author: AuthorRecord;
   readonly account: SiloAccountRecord;
   readonly uploader: AvatarUploader;
+  readonly extension: AnyExtension;
 }
 
 /**
@@ -233,22 +227,17 @@ async function loadCurrentJobContext(
     summary.discarded += 1;
     return undefined;
   }
-  const account = accounts.find(
-    (candidate) =>
-      candidate.disabledAt === undefined &&
-      candidate.credentialError === undefined &&
-      candidate.credential !== '',
-  );
-  if (account === undefined) {
-    summary.skipped += 1;
-    return undefined;
+  let account: SiloAccountRecord | undefined;
+  let extension: AnyExtension | undefined;
+  for (const candidate of accounts) {
+    const assessed = context.accountAccess.assess(candidate);
+    if (assessed.kind === 'usable') {
+      account = assessed.account;
+      extension = assessed.extension;
+      break;
+    }
   }
-
-  // A disabled or absent extension keeps its durable avatar job untouched for a
-  // later start that registers it again. Only an extension present in this
-  // start's registry can reach the download capability check below, where a
-  // missing capability keeps its permanent-discard meaning.
-  if (context.registry !== undefined && context.registry.get(account.extensionId) === undefined) {
+  if (account === undefined || extension === undefined) {
     summary.skipped += 1;
     return undefined;
   }
@@ -260,7 +249,7 @@ async function loadCurrentJobContext(
     return undefined;
   }
 
-  return { author, account, uploader };
+  return { author, account, uploader, extension };
 }
 
 /**
@@ -271,10 +260,11 @@ async function processDownloadJob(
   job: AvatarJobRecord,
   context: PassContext,
 ): Promise<AvatarJobRecord | undefined> {
-  const { repo, clock, logger, summary, registry, credentialCipher } = context;
+  const { repo, clock, logger, summary, accountAccess } = context;
   const ready = await loadCurrentJobContext(job, context);
   if (ready === undefined) return undefined;
-  const { author, account, uploader } = ready;
+  const { author, uploader } = ready;
+  let { account } = ready;
 
   if (typeof job.descriptor !== 'string' || job.descriptor.trim() === '') {
     await repo.deleteAvatarJob(job.id);
@@ -289,21 +279,8 @@ async function processDownloadJob(
     return undefined;
   }
 
-  if (registry === undefined || credentialCipher === undefined) {
-    // Without the core collaborators a download cannot be attempted; keep the
-    // durable row for a runner that has them.
-    summary.skipped += 1;
-    return undefined;
-  }
-
-  const extension = registry.get(account.extensionId);
-  if (extension === undefined) {
-    // The extension is absent from this start's registry; keep the durable job
-    // so a later start that registers it resumes the work.
-    summary.skipped += 1;
-    return undefined;
-  }
-  if (extension.fetchAvatar === undefined) {
+  const fetchAvatar = ready.extension.fetchAvatar;
+  if (fetchAvatar === undefined) {
     await repo.deleteAvatarJob(job.id);
     logger.warn('avatar permanently discarded', {
       jobId: job.id,
@@ -316,18 +293,15 @@ async function processDownloadJob(
     return undefined;
   }
 
-  // The credential is decrypted afresh from the account on every attempt, so
-  // a reconnect while work was paused uses the new credential immediately.
-  const credential = await decryptCurrentCredential(
-    credentialCipher,
-    account,
-    repo,
-    logger,
-  );
-  if (credential === undefined) {
+  // The shared handoff reads the account afresh, checks it is still usable and
+  // decrypts its current credential for this attempt.
+  const accessed = await accountAccess.credentialFor(account.id);
+  if (accessed.kind !== 'credential') {
     summary.skipped += 1;
     return undefined;
   }
+  account = accessed.account;
+  const { credential } = accessed;
 
   const attempts = job.attempts + 1;
   const now = clock.now();
@@ -355,7 +329,8 @@ async function processDownloadJob(
 
   let result: DeferredAvatarResult;
   try {
-    result = await extension.fetchAvatar(
+    result = await fetchAvatar.call(
+      accessed.extension,
       extensionContext,
       account.identity,
       author.authorIdentity,
@@ -573,40 +548,6 @@ async function recordDownloadFailure(input: {
     error: message,
     nextAttemptAt: nextAttemptAt.toISOString(),
   });
-}
-
-async function decryptCurrentCredential(
-  cipher: CredentialCipher,
-  account: SiloAccountRecord,
-  repo: Repository,
-  logger: Logger,
-): Promise<string | undefined> {
-  let current = account;
-  for (;;) {
-    try {
-      return cipher.decrypt(current.credential);
-    } catch (error) {
-      if (!(error instanceof CredentialDecryptionError)) {
-        throw error;
-      }
-      const latest = (await repo.getSiloAccount(current.id)) ?? current;
-      if (latest.credential !== current.credential) {
-        current = latest;
-        continue;
-      }
-      try {
-        await repo.updateSiloAccount({ ...latest, credentialError: error.message });
-      } catch (updateError) {
-        if (!(updateError instanceof NoSuchRecordError)) throw updateError;
-      }
-      logger.warn('stored credential cannot be decrypted', {
-        siloAccountId: current.id,
-        extensionId: current.extensionId,
-        reason: error.message,
-      });
-      return undefined;
-    }
-  }
 }
 
 async function processUploadJob(
@@ -849,8 +790,7 @@ function sanitizeFailureMessage(error: unknown, secrets: readonly string[] = [])
 export interface AvatarWorkerOptions {
   readonly repo: Repository;
   readonly uploader?: AvatarUploader;
-  readonly registry?: ExtensionRegistry;
-  readonly credentialCipher?: CredentialCipher;
+  readonly accountAccess: SiloAccountAccess;
   readonly fetch?: typeof globalThis.fetch;
   readonly clock?: Clock;
   readonly logger?: Logger;
@@ -870,8 +810,7 @@ export interface AvatarWorkerOptions {
 export class AvatarWorker {
   readonly #repo: Repository;
   readonly #uploader: AvatarUploader | undefined;
-  readonly #registry: ExtensionRegistry | undefined;
-  readonly #credentialCipher: CredentialCipher | undefined;
+  readonly #accountAccess: SiloAccountAccess;
   readonly #fetch: typeof globalThis.fetch | undefined;
   readonly #clock: Clock;
   readonly #logger: Logger;
@@ -882,8 +821,7 @@ export class AvatarWorker {
   constructor(options: AvatarWorkerOptions) {
     this.#repo = options.repo;
     this.#uploader = options.uploader;
-    this.#registry = options.registry;
-    this.#credentialCipher = options.credentialCipher;
+    this.#accountAccess = options.accountAccess;
     this.#fetch = options.fetch;
     this.#clock = options.clock ?? systemClock;
     this.#logger = options.logger ?? silentLogger;
@@ -907,10 +845,7 @@ export class AvatarWorker {
       repo: this.#repo,
       uploader: this.#uploader,
       force: options.force === true,
-      ...(this.#registry === undefined ? {} : { registry: this.#registry }),
-      ...(this.#credentialCipher === undefined
-        ? {}
-        : { credentialCipher: this.#credentialCipher }),
+      accountAccess: this.#accountAccess,
       ...(this.#fetch === undefined ? {} : { fetch: this.#fetch }),
       clock: this.#clock,
       logger: this.#logger,

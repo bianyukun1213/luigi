@@ -243,9 +243,13 @@ test('an extension without single-item fetch proceeds optimistically from stored
   });
   const w = await walkthrough({ extension, transport, ownSites: ['own.example'] });
   await w.pipeline.recordPoll(w.account.id);
+  await w.pipeline.disconnectAccount(w.account.id);
+  const disconnected = await w.repo.getSiloAccount(w.account.id);
+  assert.ok(disconnected?.disabledAt !== undefined);
 
   // Even if a deletion would have been reported, an extension without the
-  // capability is never asked and the stored record proceeds.
+  // capability is never asked and the stored record proceeds while the account
+  // is disconnected because no silo credential is needed for that path.
   await w.pipeline.importSyndicationMappings([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]);
   assert.equal(fetchItemCalls(w.log), 0, 'no single-item fetch is attempted without the capability');
   const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'like-1');
@@ -387,6 +391,47 @@ test('a disconnected account with a supporting extension defers mapping and star
   assert.equal(await w.repo.findSourcePageByInteraction(interaction.id), undefined);
   assert.equal(transport.requests.length, 0);
 });
+
+for (const gate of ['disabled', 'credential-error'] as const) {
+  test(`a supporting extension defers promotion when the account has a ${gate} mark`, async () => {
+    const like = item({
+      id: 'like-1',
+      classified: 'like-of',
+      siloPermalink: COPY,
+      links: [],
+      body: `A targetless like on an account with a ${gate} mark.`,
+    });
+    const w = await walkthrough({ ownSites: ['own.example'], items: [like] });
+    await w.pipeline.recordPoll(w.account.id);
+    w.extension.setItems([]);
+    const stored = await w.repo.getSiloAccount(w.account.id);
+    assert.ok(stored !== undefined);
+    await w.repo.updateSiloAccount({
+      ...stored,
+      ...(gate === 'disabled'
+        ? { disabledAt: w.clock.now(), disabledReason: 'the operator disabled it' }
+        : { credentialError: 'the stored credential could not be decrypted' }),
+    });
+
+    await w.pipeline.importSyndicationMappings([{ siloCopyUrl: COPY, ownSiteUrl: OWN_POST }]);
+
+    const interaction = await w.repo.findInteractionBySiloItem(w.account.id, 'like-1');
+    assert.ok(interaction !== undefined);
+    assert.equal(fetchItemCalls(w.log), 0, 'the ineligible account never asks the silo');
+    assert.equal(interaction.goneAt, undefined);
+    assert.equal(await w.repo.findSourcePageByInteraction(interaction.id), undefined);
+
+    await w.repo.updateSiloAccount({
+      ...stored,
+      disabledAt: undefined,
+      disabledReason: undefined,
+      credentialError: undefined,
+    });
+    await w.pipeline.recalculateTargetsForRecordedInteractions();
+    assert.equal(fetchItemCalls(w.log), 1);
+    assert.ok((await w.repo.getInteraction(interaction.id))?.goneAt !== undefined);
+  });
+}
 
 test('an unregistered extension defers startup promotion instead of minting from stored data', async () => {
   const transport = new ScriptedTransport();

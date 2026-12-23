@@ -553,6 +553,16 @@ export interface Repository {
   getSiloAccount(id: string): Promise<SiloAccountRecord | undefined>;
   listSiloAccounts(): Promise<SiloAccountRecord[]>;
   updateSiloAccount(account: SiloAccountRecord): Promise<void>;
+  /**
+   * Record that a stored credential cannot be decrypted, only while the stored
+   * ciphertext is still the one the failed attempt read. Returns whether the
+   * row was changed; a reconnect that replaced it is left to its new owner.
+   */
+  markSiloAccountCredentialError(
+    id: string,
+    credential: string,
+    error: string,
+  ): Promise<boolean>;
 
   // Authors.
   /**

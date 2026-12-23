@@ -47,6 +47,10 @@ _Avoid_: active extension, loaded extension, turned-on extension
 **silo account**: One authenticated identity on one silo, such as a Mastodon account on one instance or a Telegram bot with access to one channel. A silo account is what `luigi` polls.
 _Avoid_: source, connection, profile
 
+**connected silo account**: A **silo account** whose stored credential is non-empty and which has neither a disabled mark nor a recorded credential error. This is a fact about the account alone, independent of whether its extension is enabled. Reading it never decrypts the credential or calls the silo.
+
+**usable silo account**: A **connected silo account** whose extension is in the startup registry. Workflows may still require an extension capability or a scheduling condition of their own.
+
 **silo account identity**: The stable comparable key of one **silo account**. When that account can appear as an author on its silo, this key equals the account's canonical **author identity**. It names the account across reconnects and is the account key an extension without channels uses for its **channel scope**.
 _Avoid_: username, account id
 

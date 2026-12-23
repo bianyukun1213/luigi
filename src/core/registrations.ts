@@ -6,6 +6,8 @@ import type {
   SiloAccountRecord,
 } from '../repository/interface.ts';
 import type { Logger } from './logger.ts';
+import type { SiloAccountAccess } from './silo-account-access.ts';
+import { isAccountConnected } from './silo-account-state.ts';
 
 /**
  * Reconciliation of extension-owned external registrations (for example, a
@@ -48,8 +50,8 @@ export interface ExtensionRegistrationCoordinatorOptions {
   >;
   readonly registry: ExtensionRegistry;
   readonly logger: Logger;
-  /** Decrypt one stored account credential; a failure is logged and skipped. */
-  readonly decryptCredential: (account: SiloAccountRecord) => Promise<string>;
+  /** Hands out the current credential of a connected account, or reports why not. */
+  readonly accountAccess: SiloAccountAccess;
   /** Build the extension context for one apply call. */
   readonly context: () => ExtensionContext;
 }
@@ -58,7 +60,7 @@ export class ExtensionRegistrationCoordinator {
   readonly #repo: ExtensionRegistrationCoordinatorOptions['repo'];
   readonly #registry: ExtensionRegistry;
   readonly #logger: Logger;
-  readonly #decryptCredential: (account: SiloAccountRecord) => Promise<string>;
+  readonly #accountAccess: SiloAccountAccess;
   readonly #context: () => ExtensionContext;
   /** Account id -> registration key -> in-process attempt state. */
   readonly #state = new Map<string, Map<string, RegistrationAttemptState>>();
@@ -67,7 +69,7 @@ export class ExtensionRegistrationCoordinator {
     this.#repo = options.repo;
     this.#registry = options.registry;
     this.#logger = options.logger;
-    this.#decryptCredential = options.decryptCredential;
+    this.#accountAccess = options.accountAccess;
     this.#context = options.context;
   }
 
@@ -89,7 +91,7 @@ export class ExtensionRegistrationCoordinator {
       return;
     }
     for (const account of accounts) {
-      if (!isConnected(account)) {
+      if (!isAccountConnected(account)) {
         this.#state.delete(account.id);
         continue;
       }
@@ -218,15 +220,18 @@ export class ExtensionRegistrationCoordinator {
 
       if (desired.length === 0 && removals.length === 0) return;
       if (credential === undefined) {
-        try {
-          credential = await this.#decryptCredential(account);
-        } catch {
-          this.#logger.warn('extension registrations skipped because the credential could not be decrypted', {
-            siloAccountId: account.id,
-            extensionId: account.extensionId,
-          });
+        const accessed = await this.#accountAccess.credentialFor(account.id);
+        if (accessed.kind !== 'credential') {
+          this.#logger.warn(
+            'extension registrations skipped because the credential is not available',
+            {
+              siloAccountId: account.id,
+              extensionId: account.extensionId,
+            },
+          );
           return;
         }
+        credential = accessed.credential;
       }
       for (const key of desired) {
         await this.#attempt(extension, account, credential, key, true);
@@ -384,14 +389,6 @@ export class ExtensionRegistrationCoordinator {
       desired,
     });
   }
-}
-
-function isConnected(account: SiloAccountRecord): boolean {
-  return (
-    account.credential !== '' &&
-    account.disabledAt === undefined &&
-    account.credentialError === undefined
-  );
 }
 
 function errorText(error: unknown): string {
