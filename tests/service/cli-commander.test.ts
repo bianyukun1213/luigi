@@ -1,11 +1,13 @@
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { runCli, type CliDependencies } from '../../src/cli.ts';
+import { REQUIRED_EXTENSIONS } from '../support/fixtures/command-message-fixtures.ts';
 import { removeScratchDirectory } from '../support/harness/scratch-directory.ts';
+import { serviceEnvironment } from '../support/harness/harness.ts';
 
 /**
  * Ticket 84: the CLI is defined to Commander. Help, usage and errors come from
@@ -19,6 +21,29 @@ interface CapturedCli {
   readonly stderr: string;
 }
 
+let configuredDirectory = '';
+let configuredEnvironment: Readonly<Record<string, string>> = {};
+
+before(() => {
+  configuredDirectory = mkdtempSync(join(tmpdir(), 'luigi-cli-commander-config-'));
+  writeFileSync(
+    join(configuredDirectory, 'luigi.config.json'),
+    JSON.stringify({
+      ownSites: ['example.test'],
+      publicUrl: 'https://public.example',
+      dataDir: join(configuredDirectory, 'data'),
+      listen: '127.0.0.1:1',
+      extensions: REQUIRED_EXTENSIONS,
+    }),
+    'utf8',
+  );
+  configuredEnvironment = serviceEnvironment();
+});
+
+after(async () => {
+  if (configuredDirectory !== '') await removeScratchDirectory(configuredDirectory);
+});
+
 function runCapturing(
   argv: readonly string[],
   dependencies: Omit<CliDependencies, 'stdout' | 'stderr'> = {},
@@ -26,6 +51,8 @@ function runCapturing(
   let stdout = '';
   let stderr = '';
   return runCli(argv, {
+    cwd: configuredDirectory,
+    env: configuredEnvironment,
     ...dependencies,
     stdout: (text) => {
       stdout += text;
@@ -148,7 +175,7 @@ test('missing option values and missing or unexpected arguments are usage errors
   assert.equal(accountMissing.stdout, '');
   assert.equal(accountMissing.stderr, "error: option '--account <id>' argument missing\n");
 
-  const bundleMissing = await runCapturing(['telegram', 'import', '--config', 'missing.json']);
+  const bundleMissing = await runCapturing(['telegram', 'import']);
   assert.equal(bundleMissing.code, 1);
   assert.equal(bundleMissing.stdout, '');
   assert.equal(bundleMissing.stderr, "error: missing required argument 'bundle.zip'\n");

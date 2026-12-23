@@ -166,7 +166,53 @@ Swapping in either fixture means registering it as the chosen extension. The ref
 
 Exercised by: “no application name appears in the source tree outside the extensions area” and “the fixtures depend only on the extension seam, and no production module imports a fixture”.
 
-## 5. Check the whole path
+## 5. Contribute CLI commands (optional)
+
+An enabled extension may contribute CLI commands through the optional `cli?: ExtensionCli` property on `SiloExtension`. The contribution is library-neutral data declared in `src/extension/cli.ts` and re-exported from `src/extension/interface.ts`; extension modules never import Commander. The boundary check allows extension code to import only the extension interface and its CLI contract module.
+
+The extension id is the top-level command name (`luigi telegram ...`, `luigi mastodon-work ...`). The extension owns the subcommands beneath it: each declares a name, a summary, positional arguments, option declarations, optional extra help lines, and a handler. The core builds one Commander program, adapts these descriptors, generates subcommand help, and namespaces the top-level command under the extension id. A command whose top-level name duplicates a core command, or two sibling subcommands with the same name, fail when commands are assembled. A disabled or unregistered extension contributes nothing: its command is absent from help and behaves as an unknown command. Option definitions belong to the command that declares them; core keeps only the global `--config`/`-c` and `--help`/`-h` options and never includes them in the parsed values an extension handler receives.
+
+```ts
+const extension: SiloExtension<Item> = {
+  // ... the required extension members
+  cli: {
+    summary: 'manage the Example extension',
+    commands: [
+      {
+        name: 'sync',
+        summary: 'sync one connected account through the running service',
+        arguments: [{ name: 'account', description: 'silo account id', required: true }],
+        options: [{ name: 'force', description: 'request a full sync' }],
+        handler: async ({ args, options, host }) => {
+          const account = args['account'];
+          if (typeof account !== 'string') return;
+          const payload = options['force'] === true ? { force: true } : {};
+          const result = await host.request.json(
+            'POST',
+            `/api/example/syncs?accountId=${encodeURIComponent(account)}`,
+            payload,
+          );
+          host.stdout(`${JSON.stringify(result)}\n`);
+        },
+      },
+    ],
+  },
+};
+```
+
+A handler receives `args` keyed by each declared argument name (a variadic argument is an array; a missing optional argument is `undefined`) and `options` keyed by the long option name in camelCase (`--account-id` becomes `accountId`). Only that command's declared options appear. The handler returns nothing for success and throws an error for failure; the core prints the error message and returns exit code 1. Ask questions with `host.stdin`/`host.stdout` and write diagnostics through `host.stderr`.
+
+CLI handlers run in the CLI process as clients of the running `serve` process over the admin JSON API (ADR-0012, ADR-0035, ADR-0043). The core injects a narrow `ExtensionCliHost`:
+
+- `request.json(method, path, body?)` and `request.bytes(method, path, contentType, body)` send an authenticated request carrying the admin root and management token. `path` is relative to the admin root and begins with `/api/`.
+- `fetch`, the fetch implementation the CLI was given, for anything that is not an authenticated admin API request.
+- `cwd`, `stdin`, `stdout`, `stderr`, and `signal`, the CLI process's working directory, standard streams, and abort signal.
+
+The handler has no service, pipeline, repository, database or stored-credential access. It must send state changes through the admin API so `serve` remains the single writer. The Telegram extension's CLI contribution in [`src/extensions/telegram-cli.ts`](../src/extensions/telegram-cli.ts) is the worked example: it owns the whole `telegram import` command, including its option declarations, account selection, confirmation prompt, response readers, output formatting and `/api/telegram/imports` calls.
+
+CLI help follows the enabled set. `luigi --help`, `luigi -h`, `luigi help` and a bare `luigi` load the configuration named by `--config` (the default `luigi.config.json` otherwise), list core commands plus registered extension commands, and show framework-generated subcommand help such as `luigi telegram import --help`. An explicit root help request whose configuration cannot be read or is invalid still prints the core commands with a note that extension commands could not be listed, and exits 0. Executing a concrete command with an unreadable or invalid configuration still fails with exit code 1.
+
+## 6. Check the whole path
 
 After registration, exercise the application through the core's public seams:
 
