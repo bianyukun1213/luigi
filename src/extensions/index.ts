@@ -6,7 +6,7 @@ import {
   mastodonExtension,
 } from './mastodon.ts';
 import type { MastodonExtensionOptions } from './mastodon.ts';
-import { settingsRecord } from './configuration.ts';
+import { extensionEnabled, settingsRecord } from './configuration.ts';
 import { telegramExtension } from './telegram.ts';
 import type { TelegramExtensionOptions } from './telegram.ts';
 import { parseTelegramCommandMessages } from './command-messages.ts';
@@ -47,6 +47,7 @@ export function createExtensionRegistry(
     ...new Set([MASTODON_EXTENSION_ID, ...Object.keys(settings).filter(isMastodonExtensionId)]),
   ];
   for (const id of ids) {
+    if (!extensionEnabled(id, settings[id])) continue;
     const options = mastodonSettings(settings[id]);
     const displayName =
       id === MASTODON_EXTENSION_ID
@@ -54,7 +55,9 @@ export function createExtensionRegistry(
         : `${MASTODON_DISPLAY_NAME} (${id.slice(MASTODON_EXTENSION_ID.length + 1)})`;
     registry.register(mastodonExtension({ ...options, id, displayName }));
   }
-  registry.register(telegramExtension(telegramSettings(settings['telegram'])));
+  if (extensionEnabled('telegram', settings['telegram'])) {
+    registry.register(telegramExtension(telegramSettings(settings['telegram'])));
+  }
   return registry;
 }
 

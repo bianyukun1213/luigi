@@ -10,6 +10,7 @@ import { adminRootPath, publicBasePath } from '../../../src/core/opaque-id.ts';
 import { listenOnFetchableEphemeralPort } from '../../../src/http/fetch-port.ts';
 import type { AnyExtension } from '../../../src/extension/registry.ts';
 import { ExtensionRegistry } from '../../../src/extension/registry.ts';
+import { createExtensionRegistry } from '../../../src/extensions/index.ts';
 import { REQUIRED_EXTENSIONS } from '../fixtures/command-message-fixtures.ts';
 import { ADMIN_COOKIE_NAME } from '../../../src/http/admin.ts';
 import type { WaitUntil } from '../../../src/scheduling/scheduled-loop.ts';
@@ -86,6 +87,13 @@ export interface RunningStartOptions {
   readonly dormant?: boolean;
   /** Per-process service overrides: clock, logger, transport, fetch, loops, guards. */
   readonly service?: RunningServiceOverrides;
+  /**
+   * Build the registry from the parsed configuration's extensions through the
+   * shipped `createExtensionRegistry` instead of registering the fixture
+   * extensions. Used by the startup enabled-set scenarios; the returned
+   * fixture extension handles stay available for compatibility.
+   */
+  readonly configuredRegistry?: boolean;
 }
 
 /** Context for the named extensions a test registers before each process starts. */
@@ -173,10 +181,6 @@ export function runningService<E extends object = Record<string, FakeExtension>>
       const extensions = options.extensions
         ? options.extensions({ items, extension })
         : defaultExtensions({ items, extension });
-      const registry = new ExtensionRegistry();
-      for (const value of Object.values(extensions)) {
-        registry.register(value as AnyExtension);
-      }
 
       const env = {
         [ADMIN_TOKEN_ENV]: adminToken,
@@ -206,6 +210,16 @@ export function runningService<E extends object = Record<string, FakeExtension>>
         ...override.config,
       };
       const config = parseConfiguration(JSON.stringify(raw), { env });
+      const registry =
+        override.configuredRegistry === true
+          ? createExtensionRegistry(config.extensions)
+          : (() => {
+              const fixtureRegistry = new ExtensionRegistry();
+              for (const value of Object.values(extensions)) {
+                fixtureRegistry.register(value as AnyExtension);
+              }
+              return fixtureRegistry;
+            })();
 
       const service = await startService({
         ...serviceOverrides,
@@ -230,7 +244,7 @@ export function runningService<E extends object = Record<string, FakeExtension>>
           dataDir: dataDirectory,
           listen: `127.0.0.1:${service.address.port}`,
           publicUrl,
-          extensions: REQUIRED_EXTENSIONS,
+          extensions: raw['extensions'],
         }),
         'utf8',
       );

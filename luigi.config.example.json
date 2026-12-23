@@ -6,10 +6,12 @@
   "outboundProxy": null,
   "extensions": {
     "mastodon": {
+      "enabled": true,
       "instanceUrl": "https://mastodon.social",
       "clientId": "replace-with-your-application-client-id"
     },
     "telegram": {
+      "enabled": true,
       "commandMessages": {
         "default": {
           "menuDescriptions": {

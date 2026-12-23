@@ -47,6 +47,7 @@ const LOGGING_KEYS = [
   'zippedArchive',
 ] as const;
 const MASTODON_SETTINGS = {
+  enabled: true,
   instanceUrl: 'https://mastodon.social',
   clientId: 'replace-with-your-application-client-id',
 };
@@ -91,11 +92,12 @@ test('the starter configuration uses the documented setting order and complete s
   const extensions = asRecord(SAMPLE['extensions']);
   assert.deepEqual(Object.keys(extensions), ['mastodon', 'telegram']);
   const mastodon = asRecord(extensions['mastodon']);
-  assert.deepEqual(Object.keys(mastodon), ['instanceUrl', 'clientId']);
+  assert.deepEqual(Object.keys(mastodon), ['enabled', 'instanceUrl', 'clientId']);
   assert.deepEqual(mastodon, MASTODON_SETTINGS);
 
   const telegram = asRecord(extensions['telegram']);
-  assert.deepEqual(Object.keys(telegram), ['commandMessages']);
+  assert.deepEqual(Object.keys(telegram), ['enabled', 'commandMessages']);
+  assert.equal(telegram['enabled'], true);
   const commandMessages = asRecord(telegram['commandMessages']);
   assert.deepEqual(Object.keys(commandMessages), ['default', 'en', 'zh', 'ru']);
   for (const [language, blockValue] of Object.entries(commandMessages)) {

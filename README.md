@@ -41,7 +41,7 @@ setting and the fresh-machine procedure are documented in the
 [deployment guide](docs/deployment.md).
 
 Deployment secrets come only from the environment. `LUIGI_ADMIN_TOKEN` and
-`LUIGI_ENCRYPTION_KEY` are always required. A configured Mastodon extension also
+`LUIGI_ENCRYPTION_KEY` are always required. An enabled Mastodon extension also
 reads `LUIGI_MASTODON_CLIENT_SECRET` (an alias such as `mastodon-work` reads
 `LUIGI_MASTODON_WORK_CLIENT_SECRET`), and optional avatar storage reads
 `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The
@@ -54,6 +54,43 @@ LUIGI_ENCRYPTION_KEY=<64 hex characters> \
 LUIGI_MASTODON_CLIENT_SECRET=<Mastodon application client secret> \
   node src/cli.ts serve --config ./luigi.config.json
 ```
+
+### Enabling and disabling extensions
+
+Set `extensions.<id>.enabled` to `false` to start without an extension; it
+defaults to `true`. The switch applies uniformly to `mastodon`, every configured
+`mastodon-*` alias and `telegram`. Each Mastodon alias is an independent
+extension with its own switch, credential, schedule and secret variable. The
+switch is read once at startup, so a change takes effect on the next start.
+There is no runtime toggle, admin API field or persisted setting for it.
+
+Configuration keys still decide which extensions exist: `enabled` only removes
+an extension from the startup registry, and an unknown key stays ignored. A
+disabled extension skips its settings validation and deployment-secret
+requirement, so a disabled Telegram needs no `commandMessages` and a disabled
+Mastodon id needs no `LUIGI_<ID>_CLIENT_SECRET`. The `enabled` field belongs to
+the configuration and registry factory and never reaches the extension's own
+options.
+
+A disabled extension is absent from `/api/extensions`, its admin page, routes,
+client modules and CLI command and help entry, and its connect and OAuth entry
+points answer as unknown. It performs no silo-side work: polling (including a
+forced run), source-page refresh, author refresh, avatar retrieval, external
+registrations, history import and manual extension-backed actions are skipped
+or refused. Disabling itself makes no cleanup request to the silo, so external
+state such as Telegram command menus stays in place.
+
+All stored state is preserved while disabled: accounts, credentials, cursors,
+`nextPollAt`, authors, interactions, source pages, targets, registration ledger
+rows, avatar jobs and blocklist entries. Existing blocklist entries for a
+disabled extension stay listed, removable and effective for existing data;
+adding a new entry under its scope is refused. Core work continues: stored
+source pages stay served, recorded Webmentions are delivered, own-site discovery
+runs, and the core admin pages keep showing the extension's existing records.
+On a later start with the extension enabled again, overdue `nextPollAt` values
+are immediately due, loss windows follow the extension's existing rules,
+registrations reconcile from the retained ledger and retained avatar jobs
+resume.
 
 ## Connecting accounts
 
@@ -71,8 +108,8 @@ luigi disconnect <account-id-or-identity> --config ./luigi.config.json
 flow, and `disconnect` deletes the stored credential and stops polling.
 `luigi --help` (or `luigi help`) loads the configuration named by `--config`
 and lists the core commands, including the client commands for own sites,
-mappings and blocklist, plus the commands contributed by registered extensions,
-such as `telegram import` while Telegram is registered. `luigi <command> --help`
+mappings and blocklist, plus the commands contributed by enabled extensions,
+such as `telegram import` while Telegram is enabled. `luigi <command> --help`
 prints a command's generated usage, arguments, and options; for example
 `luigi telegram import --help` lists `--account <id>` and
 `--yes` alongside the global `--config` option. An explicit root help request
@@ -91,7 +128,9 @@ the instance origin and client id under `extensions.mastodon`, set the client
 secret as `LUIGI_MASTODON_CLIENT_SECRET`, then run
 `luigi connect mastodon --config ./luigi.config.json`. Accounts on additional
 instances use alias ids beginning with `mastodon-` (for example `mastodon-work`),
-each with its own credential, schedule, and secret variable.
+each with its own credential, schedule, `enabled` switch, and secret variable.
+While a Mastodon extension is disabled, its client-secret variable is not
+required.
 
 ### Connecting Telegram
 
@@ -107,7 +146,8 @@ For a self-hosted Bot API server, set `extensions.telegram.apiBaseUrl`. The bot'
 private-chat commands (`/webmention_off`, `/webmention_on`, `/webmention_status`,
 `/help`), their localized replies, and menu registration are configured in
 `extensions.telegram.commandMessages`, which requires a `default` block even
-without a Telegram account. See the
+without a Telegram account while Telegram is enabled. A disabled Telegram needs
+no `commandMessages`. See the
 [Telegram private-chat commands](docs/deployment.md#telegram-private-chat-commands).
 
 ### Telegram history import
@@ -140,7 +180,8 @@ with the import form, preview, confirmation and messages. The UI and CLI share
 the RESTful Admin JSON API under `<admin root>/api/*`. An extension owns its
 JSON routes under its own namespace, `<admin root>/api/<extensionId>/*`: the
 Telegram extension serves history import at `<admin root>/api/telegram/imports`,
-and a disabled or unregistered extension contributes no page or route. Extension
+and a disabled or unregistered extension contributes no page or route: its page
+and API answer 404 and its top-level CLI command is unknown. Extension
 admin routes sit behind the same authentication, validation, response
 serialization and contract gate as core routes; the generated
 [Admin JSON API reference](contracts/admin-json-api/generated/reference.md) owns methods, paths,

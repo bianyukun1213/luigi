@@ -162,13 +162,47 @@ registry.register(extension);
 
 The pipeline, scheduler, admin surface, and CLI discover everything through `SiloExtension`. Keep application names and application-specific conditionals under `src/extensions/`; the boundary test walks the rest of production `src/` and fails on any application name. It also checks that the shared reference and hostile fixtures reach production only through the extension seam. `tests/structure.test.ts` keeps test code under `tests/` and production code from importing it.
 
+The shipped `createExtensionRegistry(settings)` registers only the enabled
+extensions. An operator removes an extension from a start with
+`extensions.<id>.enabled: false` in configuration; the switch defaults to `true`
+and applies uniformly to `mastodon`, every configured `mastodon-*` alias and
+`telegram`. Each alias is an independent extension with its own switch,
+credential, schedule and secret variable. Configuration keys still decide which
+extensions exist: `enabled` only removes an extension, and unknown keys stay
+ignored.
+
+Enablement is core-owned startup configuration, read once by configuration
+validation, deployment-secret resolution and the registry factory. It is not an
+extension option: the core never passes `enabled` into the options an extension
+receives, and an extension must not carry its own enable flag, runtime toggle or
+persisted enablement state. The core decides every extension surface by
+registry membership alone. When your extension is disabled it is absent from the
+registry: it is not validated and its deployment secret is not required, no
+extension method or registration is called, its admin pages, routes, client
+modules, CLI commands and help entry do not exist, and its connect and OAuth
+entry points answer as unknown. A request already in flight may finish.
+
+Nothing your extension stored is deleted while it is disabled: accounts,
+credentials, cursors, `nextPollAt`, authors, interactions, source pages,
+targets, registration ledger rows and avatar jobs stay stored. Core-owned work
+continues over those records, including serving stored source pages, delivering
+recorded Webmentions, own-site discovery and the core admin pages. Existing
+blocklist entries stay listed, removable and effective while new ones under a
+disabled extension's scope are refused. Disabling makes no cleanup request to
+the silo, so external state such as command menus stays in place. On a later
+enabled start the core resumes from the retained state: overdue polls are
+immediately due, the extension records loss windows by its own rules,
+registrations reconcile from the ledger and avatar jobs resume. Keep your
+extension able to resume from stored state for this reason, and do not schedule
+side work of its own outside the core-managed operations.
+
 Swapping in either fixture means registering it as the chosen extension. The reference fixture's tests drive the ordinary `Pipeline`, `PollScheduler`, `AdminSurface`, and `LuigiHttpServer`; the hostile fixture uses the same `ExtensionRegistry.register` and the same pipeline. Neither needs a core branch.
 
 Exercised by: “no application name appears in the source tree outside the extensions area” and “the fixtures depend only on the extension seam, and no production module imports a fixture”.
 
 ## 5. Contribute an admin page and JSON routes (optional)
 
-An extension may contribute its own admin pages and JSON routes through the optional `admin?: ExtensionAdmin` field of `SiloExtension`. The host contract lives in [`src/extension/admin.ts`](../src/extension/admin.ts) and its types are re-exported from [`src/extension/interface.ts`](../src/extension/interface.ts); import them with the rest of the seam. The core invokes the contribution once while building the admin surface, for enabled extensions only. A disabled or unregistered extension contributes no page, no client module and no JSON route; its addresses answer 404.
+An extension may contribute its own admin pages and JSON routes through the optional `admin?: ExtensionAdmin` field of `SiloExtension`. The host contract lives in [`src/extension/admin.ts`](../src/extension/admin.ts) and its types are re-exported from [`src/extension/interface.ts`](../src/extension/interface.ts); import them with the rest of the seam. The core invokes the contribution once while building the admin surface, for enabled extensions only. A disabled or unregistered extension contributes no page, no client module and no JSON route; its addresses answer 404. An extension tab exists whenever its extension is enabled, independent of whether any account is connected.
 
 ```ts
 import { fileURLToPath } from 'node:url';
