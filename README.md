@@ -69,13 +69,18 @@ luigi disconnect <account-id-or-identity> --config ./luigi.config.json
 
 `link` prints the admin web UI URL. `connect` follows the extension's credential
 flow, and `disconnect` deletes the stored credential and stops polling.
-`luigi --help` (or `luigi help`) lists every command, including the client
-commands for own sites, mappings, blocklist, and Telegram history import.
-`luigi <command> --help` prints a command's generated usage, arguments, and
-options; for example `luigi telegram import --help` lists `--account <id>` and
-`--yes` alongside the global `--config` option. Unknown options, missing
-option values, and missing or unexpected arguments print a usage error to
-standard error and exit non-zero.
+`luigi --help` (or `luigi help`) loads the configuration named by `--config`
+and lists the core commands, including the client commands for own sites,
+mappings and blocklist, plus the commands contributed by registered extensions,
+such as `telegram import` while Telegram is registered. `luigi <command> --help`
+prints a command's generated usage, arguments, and options; for example
+`luigi telegram import --help` lists `--account <id>` and
+`--yes` alongside the global `--config` option. An explicit root help request
+whose configuration cannot be read or is invalid still prints the core commands
+with a note that extension commands could not be listed, and exits 0.
+Executing a concrete command with an unreadable or invalid configuration exits
+non-zero. Unknown options, missing option values, and missing or unexpected
+arguments print a usage error to standard error and exit non-zero.
 
 ### Mastodon
 

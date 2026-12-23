@@ -69,6 +69,7 @@ test('shipped extensions reach the core only through the declared extension inte
       const allowed =
         target === join(SRC, 'extension', 'interface.ts') ||
         target === join(SRC, 'extension', 'admin.ts') ||
+        target === join(SRC, 'extension', 'cli.ts') ||
         (path === 'extensions/index.ts' && target === join(SRC, 'extension', 'registry.ts'));
       if (!allowed) offenders.push(`${path}: ${specifier}`);
     }
@@ -76,7 +77,26 @@ test('shipped extensions reach the core only through the declared extension inte
   assert.deepEqual(
     offenders,
     [],
-    'an extension imports only the extension interface, its admin host contract, and its own helpers',
+    'an extension imports only through the extension interface, its admin and CLI host contracts, and its own helpers',
+  );
+});
+
+test('no extension module imports the CLI framework', () => {
+  const offenders: string[] = [];
+  for (const file of sourceFiles(join(SRC, EXTENSIONS_AREA))) {
+    const path = relativeToSrc(file);
+    const text = readFileSync(file, 'utf8');
+    for (const match of text.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) {
+      const specifier = match[1] ?? '';
+      if (specifier === 'commander' || specifier.startsWith('commander/')) {
+        offenders.push(`${path}: ${specifier}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    'extensions describe CLI commands as library-neutral data; core adapts them to Commander',
   );
 });
 

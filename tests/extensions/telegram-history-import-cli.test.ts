@@ -711,9 +711,14 @@ test('CLI uploads the raw ZIP with bearer auth and preserves 413 and 409 API mes
   assert.ok(committed.result.stdout.includes('telegram history import committed preview-1 for account acc-telegram (telegram telegram:private:123456)\n'));
 });
 
-test('help documents the telegram import command', async () => {
+test('help documents the telegram import command', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-telegram-cli-help-'));
+  t.after(() => removeScratchDirectory(directory));
+  const configPath = injectedConfig(directory);
+
   let rootStdout = '';
-  const rootCode = await runCli(['help'], {
+  const rootCode = await runCli(['help', '--config', configPath], {
+    cwd: directory,
     env: KEY_ENV,
     stdout: (text) => {
       rootStdout += text;
@@ -724,7 +729,8 @@ test('help documents the telegram import command', async () => {
   assert.match(rootStdout, /^\s+telegram\s+manage the Telegram extension$/m);
 
   let stdout = '';
-  const code = await runCli(['telegram', 'import', '--help'], {
+  const code = await runCli(['telegram', 'import', '--config', configPath, '--help'], {
+    cwd: directory,
     env: KEY_ENV,
     stdout: (text) => {
       stdout += text;

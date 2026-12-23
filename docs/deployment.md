@@ -83,10 +83,19 @@ default config path.
    service when it is stopped. A wildcard bind prints the loopback address a
    local client can use. Run `luigi --help` (or `luigi help`) for the generated
    command list and `luigi <command> --help` for a command's usage, arguments,
-   and options, including the global `--config`/`-c`. For example,
-   `luigi telegram import --help` lists `--account <id>` and `--yes`. Unknown
-   options, missing option values, and missing or unexpected arguments print a
-   usage error to standard error and exit non-zero.
+   and options, including the global `--config`/`-c`. Help loads the
+   configuration named by `--config` (the default `luigi.config.json`
+   otherwise) and lists the core commands plus the commands contributed by
+   registered extensions; `luigi <extension> --help` and
+   `luigi <extension> <subcommand> --help` show the generated subcommand help.
+   For example, `luigi telegram import --help` lists the Telegram-declared
+   `--account <id>` and `--yes` options. An explicit root help request whose
+   configuration cannot be read or is invalid still prints the core commands
+   with a note that extension commands could not be listed, and exits 0.
+   Executing a concrete command with an unreadable or invalid configuration
+   exits non-zero. Unknown options, missing option values, and missing or
+   unexpected arguments print Commander's usage error to standard error and
+   exit non-zero.
 
 6. Connect an account from the terminal. A redirect extension prints an
    authorization URL and completes on the admin callback; a paste-token or
@@ -497,7 +506,9 @@ The luigi-side workflow is:
    luigi telegram import bundle.zip --yes --config ./luigi.config.json
    ```
 
-   With one connected Telegram account, that account is selected by default;
+   The `telegram` command is contributed by the Telegram extension, so it is
+   listed in help and available only while Telegram is registered. With one
+   connected Telegram account, that account is selected by default;
    with several, the Admin page requires a selection and the CLI requires
    `--account`. The CLI prints the preview and asks
    `Commit this Telegram history import? [y/N]`; `--yes` skips the prompt.

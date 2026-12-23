@@ -14,6 +14,22 @@
 
 import type { Classification } from '../core/interaction-types.ts';
 import type { ExtensionAdmin } from './admin.ts';
+import type { ExtensionCli } from './cli.ts';
+
+/**
+ * The library-neutral CLI contribution contract (ADR-0043). Re-exported here
+ * so an extension needs only this file for the seam and its contract types.
+ */
+export type {
+  ExtensionCli,
+  ExtensionCliArgument,
+  ExtensionCliCommand,
+  ExtensionCliHandler,
+  ExtensionCliHost,
+  ExtensionCliInvocation,
+  ExtensionCliOption,
+  ExtensionCliRequest,
+} from './cli.ts';
 
 /**
  * Pure avatar helpers an extension may use to choose a candidate. The core
@@ -545,6 +561,15 @@ export interface SiloExtension<Item> {
    * surface; an absent contribution means the extension adds no admin pages.
    */
   readonly admin?: ExtensionAdmin;
+
+  /**
+   * Optional CLI contribution (ADR-0043). The extension id is the top-level
+   * command name and the extension owns the subcommands, arguments, options,
+   * help lines and handlers beneath it. Core adapts the neutral descriptors
+   * and injects a narrow admin API client host; extensions never import the
+   * CLI framework.
+   */
+  readonly cli?: ExtensionCli;
 
   /** Read the authenticated account's identity. Called once per credential. */
   deriveIdentity(ctx: ExtensionContext, credential: string): Promise<SiloIdentity>;
