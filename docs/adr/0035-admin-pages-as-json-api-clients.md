@@ -6,6 +6,10 @@ Accepted. Extends ADR-0034's Fastify and Eta web stack: Eta continues to own
 the HTML document shell, and browser JavaScript becomes a client of the same
 admin JSON API as the CLI.
 
+Amended by ADR-0042: built-in extensions are registered only when enabled
+for the start, and extension-specific admin pages, routes and CLI commands
+exist only while their extension is enabled.
+
 ## Context
 
 The admin pages render their data with server-side Eta views and change state
@@ -62,6 +66,8 @@ Built-in extensions remain always registered: the Mastodon and Telegram
 extensions, and configured Mastodon aliases, have no enable/disable switch.
 Extension-specific entries such as the Telegram history-import area are not
 conditional on a separate extension-enabled state.
+
+This paragraph is superseded by ADR-0042.
 
 ## Consequences
 

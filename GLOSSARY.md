@@ -41,6 +41,9 @@ _Avoid_: platform, provider, network, service
 **extension**: The unit of per-silo support, providing that silo's authentication, fetching, normalization, and write-back. Extensions live in this repo.
 _Avoid_: plugin, adapter, driver, connector
 
+**enabled extension**: An **extension** that a particular start of the service knows. Only enabled extensions take part in that run; every other extension is indistinguishable from absent.
+_Avoid_: active extension, loaded extension, turned-on extension
+
 **silo account**: One authenticated identity on one silo, such as a Mastodon account on one instance or a Telegram bot with access to one channel. A silo account is what `luigi` polls.
 _Avoid_: source, connection, profile
 
@@ -159,6 +162,12 @@ _Avoid_: manual entry, override
 _Avoid_: manual sync, bulk mapping upload
 
 ## Admin terms
+
+**extension admin page**: An admin page contributed by one **enabled extension**, reached through its own tab in the admin navigation. The contributing extension owns the page's content, browser behaviour and API; the service owns navigation, layout, authentication and the API contract gate. The page exists while its extension is enabled.
+_Avoid_: extension tab, plugin page, custom tab
+
+**extension CLI command**: A CLI command contributed by one **enabled extension** under the extension's id as its top-level command. It runs as a client of the running service's admin JSON API. It exists while its extension is enabled.
+_Avoid_: plugin command, extension subcommand
 
 **scheduled task**: One of the service's five recurring background passes: account polling, Webmention delivery, own-site discovery, author refresh, or avatar work.
 _Avoid_: cron job, timer, worker
