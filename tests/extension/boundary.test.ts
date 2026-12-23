@@ -65,16 +65,18 @@ test('shipped extensions reach the core only through the declared extension inte
     for (const match of text.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
       const specifier = match[1] ?? '';
       if (!specifier.startsWith('..')) continue;
+      const target = resolve(dirname(file), specifier);
       const allowed =
-        specifier === '../extension/interface.ts' ||
-        (path === 'extensions/index.ts' && specifier === '../extension/registry.ts');
+        target === join(SRC, 'extension', 'interface.ts') ||
+        target === join(SRC, 'extension', 'admin.ts') ||
+        (path === 'extensions/index.ts' && target === join(SRC, 'extension', 'registry.ts'));
       if (!allowed) offenders.push(`${path}: ${specifier}`);
     }
   }
   assert.deepEqual(
     offenders,
     [],
-    'an extension imports its contract and pure helpers only through src/extension/interface.ts',
+    'an extension imports only the extension interface, its admin host contract, and its own helpers',
   );
 });
 

@@ -36,7 +36,9 @@ export function registerAuthorsRoutes(
   const { admin, adminRoot } = context;
 
   plugin.get('/authors', async (_request, reply) =>
-    reply.type('text/html; charset=utf-8').send(renderAuthorsShell(adminRoot)),
+    reply
+      .type('text/html; charset=utf-8')
+      .send(renderAuthorsShell(adminRoot, admin.navigation?.tabs)),
   );
 
   plugin.get(

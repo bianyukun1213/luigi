@@ -39,7 +39,9 @@ export function registerBlocklistRoutes(
   const { admin, adminRoot } = context;
 
   plugin.get('/blocklist', async (_request, reply) =>
-    reply.type('text/html; charset=utf-8').send(renderBlocklistShell(adminRoot)),
+    reply
+      .type('text/html; charset=utf-8')
+      .send(renderBlocklistShell(adminRoot, admin.navigation?.tabs)),
   );
 
   plugin.get(

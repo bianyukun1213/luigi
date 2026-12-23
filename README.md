@@ -105,7 +105,8 @@ without a Telegram account. See the
 luigi can import comments from before the bot was polling from a
 `telegram-history-bundle/v2` ZIP produced by the separate
 [telegram-history-exporter](tools/telegram-history-exporter/README.md). Use the
-Telegram history-import area on the Admin Interactions page or the CLI:
+Telegram extension's **History import** admin page at
+`<admin root>/telegram/history-import`, or the CLI:
 
 ```sh
 luigi telegram import <bundle.zip> [--account <id>] [--yes] --config ./luigi.config.json
@@ -118,9 +119,15 @@ workflow and constraints.
 ## Admin UI
 
 The link printed by `luigi link` opens the admin web UI on the configured
-listener. Its tabs are Accounts, Interactions, Authors, Blocklist, Mappings,
-Tasks, and Own sites. The UI and CLI share the RESTful Admin JSON API under
-`<admin root>/api/*`; the generated
+listener. Its core tabs are Accounts, Interactions, Authors, Blocklist,
+Mappings, Tasks, and Own sites. A registered extension can contribute admin
+pages; each page is its own tab and its own full HTML document at
+`<admin root>/<extensionId>/<pageId>`. Extension tabs follow the core tab named
+by their `after` anchor, or the end of the core tabs by default, and keep
+registry order within one anchor. Telegram contributes **History import** after
+Interactions at `<admin root>/telegram/history-import`; it is a standalone page
+with the import form, preview, confirmation and messages. The UI and CLI share
+the RESTful Admin JSON API under `<admin root>/api/*`; the generated
 [Admin JSON API reference](contracts/admin-json-api/generated/reference.md) owns methods, paths,
 fields, types, and status codes. Operator usage is in the
 [deployment guide](docs/deployment.md).

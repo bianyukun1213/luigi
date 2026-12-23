@@ -7,15 +7,13 @@
  * navigation markup, inline style and inline script.
  */
 
-/** The admin tabs the shell can mark as current. */
-export type AdminTabKey =
-  | 'accounts'
-  | 'interactions'
-  | 'authors'
-  | 'blocklist'
-  | 'mappings'
-  | 'tasks'
-  | 'own-sites';
+import type { ExtensionAdminCoreTab } from '../../extension/admin.ts';
+
+/** The admin tabs the shell can mark as current: core tabs or extension page paths. */
+export type AdminTabKey = string;
+
+/** The fixed core admin tab keys an extension page may follow through `after`. */
+export type AdminCoreTabKey = ExtensionAdminCoreTab;
 
 /** One entry of the shared tab header. */
 export interface AdminTab {
@@ -69,12 +67,15 @@ export function adminPageShell(options: {
   readonly adminRoot: string;
   readonly activeTab: AdminTabKey;
   readonly clientModule?: string;
+  /** The full ordered tab list; defaults to the core tabs. */
+  readonly tabs?: readonly AdminTab[];
 }): AdminPageShell {
+  const tabs = options.tabs ?? ADMIN_TABS;
   return {
     title: options.title,
     adminRoot: options.adminRoot,
     activeTab: options.activeTab,
-    tabs: ADMIN_TABS.map((tab) => ({
+    tabs: tabs.map((tab) => ({
       key: tab.key,
       label: tab.label,
       href: adminTabHref(tab, options.adminRoot),

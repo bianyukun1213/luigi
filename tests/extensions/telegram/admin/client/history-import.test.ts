@@ -1,22 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { FakeDocument, FakeElementNode } from '../../support/doubles/fake-dom.ts';
-import { SESSION_EXPIRED_MESSAGE } from '../../../src/http/client/shared.js';
+import { FakeDocument, FakeElementNode } from '../../../../support/doubles/fake-dom.ts';
+import { SESSION_EXPIRED_MESSAGE } from '../../../../../src/http/client/shared.js';
 import {
   emptyHistoryImportMessage,
   historyImportHeading,
   historyImportSuccessMessage,
   mountHistoryImport,
-} from '../../../src/http/client/history-import.js';
-import { mountInteractionsListPage } from '../../../src/http/client/interactions.js';
+} from '../../../../../src/extensions/telegram/admin/client/history-import.js';
 
 /**
- * Ticket 59: the bundle history import area rendered at the top of the
- * Interactions list page. The native module reads the connected accounts and
- * the import resource through the same-origin cookie, renders the preview
- * summary through DOM text APIs, commits only after an explicit confirmation
- * and refreshes the interaction collections only after a successful commit.
+ * Telegram's standalone History import admin page client. The native module
+ * lives in the extension's own admin directory and reads the connected
+ * accounts and the import resource through the same-origin admin JSON API. It
+ * renders the preview summary through DOM text APIs and commits only after an
+ * explicit confirmation.
  */
 
 const EXTENSION_ID = 'fake-ext';
@@ -107,10 +106,6 @@ function oneByClass(root: FakeElementNode, className: string, what: string): Fak
 
 function byTag(root: FakeElementNode, tagName: string): FakeElementNode[] {
   return findAll(root, (element) => element.tagName === tagName);
-}
-
-function byAttr(root: FakeElementNode, attribute: string, value: string): FakeElementNode[] {
-  return findAll(root, (element) => element.getAttribute(attribute) === value);
 }
 
 function definitions(container: FakeElementNode, className: string): Record<string, string> {
@@ -1013,220 +1008,4 @@ test('401 responses at the accounts, preview and commit steps show the shared se
     oneByClass(commitFixture.container, 'history-import-account', 'account selector').value,
     'acct-1',
   );
-});
-
-function listPageFixture(document: FakeDocument): {
-  readonly main: FakeElementNode;
-  readonly importRoot: FakeElementNode;
-  readonly listRoot: FakeElementNode;
-} {
-  const main = document.createElement('main');
-  main.setAttribute('data-admin-root', ADMIN_ROOT);
-  document.body.appendChild(main);
-  const importRoot = document.createElement('section');
-  importRoot.setAttribute('data-history-import-root', '');
-  importRoot.setAttribute('data-import-collection', COLLECTION);
-  importRoot.setAttribute('data-import-extension-id', EXTENSION_ID);
-  importRoot.setAttribute('data-import-label', LABEL);
-  importRoot.setAttribute('data-import-command', COMMAND);
-  main.appendChild(importRoot);
-  const listRoot = document.createElement('div');
-  listRoot.setAttribute('data-interactions-root', '');
-  main.appendChild(listRoot);
-  return { main, importRoot, listRoot };
-}
-
-test('a 401 while refetching interactions after a commit shows the session-expired notice and no success notice', async () => {
-  const document = new FakeDocument();
-  const { importRoot, listRoot } = listPageFixture(document);
-  let interactionsCalls = 0;
-  let examinedCalls = 0;
-  let committed = false;
-  const fetchImpl = (async (input: string | URL | Request) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url === `${ADMIN_ROOT}/api/silo-accounts`) {
-      return jsonResponse(200, { items: [account()] });
-    }
-    if (url === `${ADMIN_ROOT}/api/interactions?scope=default`) {
-      interactionsCalls += 1;
-      if (committed) {
-        return jsonResponse(401, {
-          statusCode: 401,
-          error: 'Unauthorized',
-          message: 'unauthorized',
-        });
-      }
-      return jsonResponse(200, { items: [], scope: 'default' });
-    }
-    if (url === `${ADMIN_ROOT}/api/examined-interactions`) {
-      examinedCalls += 1;
-      return jsonResponse(200, { items: [] });
-    }
-    if (url.startsWith(`${ADMIN_ROOT}/api/${COLLECTION}?`)) {
-      return jsonResponse(201, previewResource());
-    }
-    if (url === `${ADMIN_ROOT}/api/${COLLECTION}/preview-1/commits`) {
-      committed = true;
-      return jsonResponse(200, committedResource());
-    }
-    return jsonResponse(500, { message: `unexpected ${url}` });
-  }) as typeof globalThis.fetch;
-
-  const mounted = await mountInteractionsListPage({
-    document: document as unknown as AdminDomDocument,
-    fetch: fetchImpl,
-    location: { search: '' },
-  });
-  assert.equal(mounted.ok, true);
-  assert.equal(interactionsCalls, 1);
-  assert.equal(examinedCalls, 1);
-
-  selectFile(
-    oneByClass(importRoot, 'history-import-file', 'file input'),
-    fakeFile('bundle.zip', [0x50, 0x4b]),
-  );
-  await oneByClass(importRoot, 'history-import-preview-button', 'preview button').click();
-  assert.equal(byClass(importRoot, 'history-import-summary').length, 1);
-  await oneByClass(importRoot, 'history-import-confirm', 'confirm button').click();
-
-  assert.equal(interactionsCalls, 2, 'the interactions collection is refetched after the commit');
-  assert.equal(committed, true, 'the commit was accepted once');
-  const sessionNotice = oneByClass(importRoot, 'notice-session-expired', 'session notice');
-  assert.equal(sessionNotice.getAttribute('role'), 'alert');
-  assert.equal(sessionNotice.textContent.includes(SESSION_EXPIRED_MESSAGE), true);
-  assert.match(sessionNotice.textContent, /luigi link/);
-  assert.equal(byClass(importRoot, 'notice-success').length, 0, 'a failed refresh never claims success');
-  assert.equal(byClass(importRoot, 'history-import-summary').length, 0, 'the consumed preview is removed');
-  assert.equal(byClass(listRoot, 'interactions').length, 0, 'no stale interaction table is shown');
-  const listNotice = oneByClass(listRoot, 'notice-session-expired', 'list session notice');
-  assert.equal(listNotice.textContent.includes(SESSION_EXPIRED_MESSAGE), true);
-  assert.equal(
-    oneByClass(importRoot, 'history-import-preview-button', 'preview button').getAttribute('disabled'),
-    null,
-  );
-  assert.equal(oneByClass(importRoot, 'history-import-account', 'account selector').value, 'acct-1');
-  assert.equal(
-    oneByClass(importRoot, 'history-import-file-name', 'selected file name').textContent,
-    'bundle.zip',
-  );
-});
-
-test('a successful commit through the mounted list page re-fetches and renders the refreshed interactions beside the import area', async () => {
-  const document = new FakeDocument();
-  const { main, importRoot, listRoot } = listPageFixture(document);
-  const requests: RecordedRequest[] = [];
-  let interactionsCalls = 0;
-  let examinedCalls = 0;
-  let committed = false;
-  const summaryItem = {
-    id: 'new-interaction',
-    type: 'in-reply-to',
-    authorIdentity: '@dave@fake.example',
-    siloItemId: 'silo-new-1',
-    body: 'Imported comment body',
-    excerpt: 'Imported comment body',
-    siloPermalink: 'https://fake.example/@dave/1',
-    publishedAt: '2026-01-01T00:00:00.000Z',
-    gone: false,
-    goneAt: null,
-    account: {
-      extensionId: EXTENSION_ID,
-      extensionName: LABEL,
-      accountId: '@alice@fake.example',
-      displayName: 'Alice',
-    },
-    targets: [{ id: 'new-target', state: 'unsent', lastReason: null }],
-  };
-  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    requests.push({ url, init });
-    if (url === `${ADMIN_ROOT}/api/silo-accounts`) {
-      return jsonResponse(200, { items: [account()] });
-    }
-    if (url === `${ADMIN_ROOT}/api/interactions?scope=default`) {
-      interactionsCalls += 1;
-      return jsonResponse(200, { scope: 'default', items: committed ? [summaryItem] : [] });
-    }
-    if (url === `${ADMIN_ROOT}/api/examined-interactions`) {
-      examinedCalls += 1;
-      return jsonResponse(200, {
-        items: committed
-          ? [
-              {
-                siloAccountId: 'acct-1',
-                siloItemId: 'silo-new-1',
-                type: 'in-reply-to',
-                authorIdentity: '@dave@fake.example',
-                channelScope: null,
-                body: 'Imported comment body',
-                excerpt: 'Imported comment body',
-                reason: 'not public',
-                examinedAt: '2026-01-01T00:00:00.000Z',
-                account: summaryItem.account,
-              },
-            ]
-          : [],
-      });
-    }
-    if (url.startsWith(`${ADMIN_ROOT}/api/${COLLECTION}?`)) {
-      return jsonResponse(201, previewResource());
-    }
-    if (url === `${ADMIN_ROOT}/api/${COLLECTION}/preview-1/commits`) {
-      committed = true;
-      return jsonResponse(200, committedResource());
-    }
-    return jsonResponse(500, { message: `unexpected ${url}` });
-  }) as typeof globalThis.fetch;
-
-  const mounted = await mountInteractionsListPage({
-    document: document as unknown as AdminDomDocument,
-    fetch: fetchImpl,
-    location: { search: '' },
-  });
-  assert.equal(mounted.ok, true);
-  assert.equal(interactionsCalls, 1);
-  assert.equal(examinedCalls, 1);
-  assert.equal(byClass(listRoot, 'interaction').length, 0);
-  assert.equal(importRoot.parentNode, main, 'the import area starts above the list');
-
-  selectFile(
-    oneByClass(importRoot, 'history-import-file', 'file input'),
-    fakeFile('bundle.zip', [0x50, 0x4b, 0x03, 0x04]),
-  );
-  await oneByClass(importRoot, 'history-import-preview-button', 'preview button').click();
-  assert.equal(byClass(importRoot, 'history-import-summary').length, 1);
-  await oneByClass(importRoot, 'history-import-confirm', 'confirm button').click();
-
-  assert.equal(interactionsCalls, 2, 'the interactions collection is refetched');
-  assert.equal(examinedCalls, 2, 'the examined collection is refetched');
-  assert.equal(byAttr(listRoot, 'data-interaction-id', 'new-interaction').length, 1);
-  assert.ok(listRoot.textContent.includes('Imported comment body'));
-  assert.equal(byAttr(listRoot, 'data-silo-item-id', 'silo-new-1').length, 1);
-
-  const commitIndex = requests.findIndex((request) =>
-    request.url.endsWith(`/${COLLECTION}/preview-1/commits`),
-  );
-  assert.ok(commitIndex !== -1);
-  const secondInteractionsIndex = requests.findIndex(
-    (request, index) =>
-      index > commitIndex && request.url === `${ADMIN_ROOT}/api/interactions?scope=default`,
-  );
-  const secondExaminedIndex = requests.findIndex(
-    (request, index) =>
-      index > commitIndex && request.url === `${ADMIN_ROOT}/api/examined-interactions`,
-  );
-  assert.ok(secondInteractionsIndex > commitIndex, 'the refetch follows the successful commit');
-  assert.ok(secondExaminedIndex > commitIndex);
-
-  const notice = oneByClass(importRoot, 'notice-success', 'success notice');
-  assert.match(notice.textContent, /Import committed/);
-  assert.match(notice.textContent, /queued 7 target\(s\)/);
-  assert.equal(byClass(importRoot, 'history-import-summary').length, 0);
-  assert.equal(byClass(importRoot, 'history-import-confirm').length, 0);
-  assert.equal(importRoot.parentNode, main, 'the import area survives the interactions refresh');
-  assert.equal(
-    oneByClass(importRoot, 'history-import-preview-button', 'preview button').getAttribute('disabled'),
-    null,
-  );
-  assert.equal(oneByClass(importRoot, 'history-import-account', 'account selector').value, 'acct-1');
 });

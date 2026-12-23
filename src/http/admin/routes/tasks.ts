@@ -34,7 +34,9 @@ export function registerTasksRoutes(
   const { admin, adminRoot } = context;
 
   plugin.get('/tasks', async (_request, reply) => {
-    return reply.type('text/html; charset=utf-8').send(renderTasksShell(adminRoot));
+    return reply
+      .type('text/html; charset=utf-8')
+      .send(renderTasksShell(adminRoot, admin.navigation?.tabs));
   });
 
   plugin.get(

@@ -29,7 +29,9 @@ export function registerMappingsRoutes(
   const { admin, adminRoot } = context;
 
   plugin.get('/mappings', async (_request, reply) =>
-    reply.type('text/html; charset=utf-8').send(renderMappingsShell(adminRoot)),
+    reply
+      .type('text/html; charset=utf-8')
+      .send(renderMappingsShell(adminRoot, admin.navigation?.tabs)),
   );
 
   plugin.get(

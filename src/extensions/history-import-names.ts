@@ -1,19 +1,12 @@
 /**
  * User-facing names of the bundle history import feature.
  *
- * These values live in the extensions area so the generic administration
- * surface and CLI can build their resource paths, command line and messages
- * from the same definitions without naming an application in core code.
+ * The names now live with the Telegram extension's admin area; this module
+ * keeps the stable path the core-owned history-import JSON route imports.
  */
-
-/** The silo extension whose connected accounts accept history bundles. */
-export const HISTORY_IMPORT_EXTENSION_ID = 'telegram';
-
-/** The CLI command name that owns the `import` subcommand. */
-export const HISTORY_IMPORT_COMMAND = 'telegram';
-
-/** The human-facing application name used in operator messages. */
-export const HISTORY_IMPORT_LABEL = 'Telegram';
-
-/** The API collection path under `/api/`. */
-export const HISTORY_IMPORT_COLLECTION = 'telegram/imports';
+export {
+  HISTORY_IMPORT_COLLECTION,
+  HISTORY_IMPORT_COMMAND,
+  HISTORY_IMPORT_EXTENSION_ID,
+  HISTORY_IMPORT_LABEL,
+} from './telegram/admin/names.ts';

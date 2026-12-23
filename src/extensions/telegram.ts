@@ -35,6 +35,7 @@ import {
   parseTelegramCommandMessages,
   selectTelegramCommandLanguage,
 } from './command-messages.ts';
+import { telegramAdmin } from './telegram/admin/index.ts';
 import type {
   TelegramCommandLanguageBlock,
   TelegramCommandMessages,
@@ -383,6 +384,7 @@ export function telegramExtension(
     capabilities: TELEGRAM_CAPABILITIES,
     pollBounds: TELEGRAM_POLL_BOUNDS,
     pollingMode: 'long-poll',
+    admin: telegramAdmin(id),
 
     async deriveIdentity(ctx: ExtensionContext, credential: string): Promise<SiloIdentity> {
       const result = await telegramCall(ctx, apiBase, credential, 'getMe');

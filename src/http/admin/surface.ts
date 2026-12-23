@@ -25,6 +25,7 @@ import type {
 } from './views/interactions.ts';
 import type { AuthorizationFlowResource } from './schemas/accounts.ts';
 import type { ExtensionResource } from './schemas/extensions.ts';
+import type { AdminNavigation } from './navigation.ts';
 
 /**
  * The administration surface the protected Fastify plugin depends on. The
@@ -78,6 +79,11 @@ export type AdminSourcePageTombstoneOutcome =
 
 export interface AdminRouteSurface {
   readonly adminRoot: string;
+  /**
+   * The ordered navigation and registered extension admin pages fixed for this
+   * surface. Absent only on route-contract doubles, which render core tabs.
+   */
+  readonly navigation?: AdminNavigation;
   /** The canonical own-site domains from configuration, shown read-only. */
   readonly ownSites: readonly string[];
   /** Luigi's administration credential policy and cookie settings. */
