@@ -69,7 +69,10 @@ export interface TickReport {
   readonly runs: readonly PollRun[];
   /** Accounts selected by this pass that another pass was already polling. */
   readonly skippedInFlight: readonly string[];
-  /** The earliest run the store now holds, or absent when nothing is scheduled. */
+  /**
+   * The earliest run the store now holds for a registered extension's pollable
+   * account, or absent when nothing is scheduled.
+   */
   readonly nextDueAt?: Date;
 }
 
@@ -133,16 +136,19 @@ export class PollScheduler {
    * Poll every account selected by this pass, once. An ordinary pass selects
    * only due accounts; a forced pass selects every enabled account without a
    * credential error, ignoring `nextPollAt`. Disabled and credential-error
-   * accounts never poll, and an account already in flight is skipped either way.
+   * accounts never poll; accounts whose extension is not registered are skipped
+   * in either pass, and an account already in flight is skipped either way.
    */
   async tick(
     now: Date = this.#clock.now(),
     options: PollTickOptions = {},
   ): Promise<TickReport> {
     const accounts = await this.#repo.listSiloAccounts();
-    const selected = accounts.filter((account) =>
-      options.force === true ? isPollable(account) : isDue(account, now),
-    );
+    const selected = accounts
+      .filter((account) => this.#registry.get(account.extensionId) !== undefined)
+      .filter((account) =>
+        options.force === true ? isPollable(account) : isDue(account, now),
+      );
     const ready = selected.filter((account) => !this.#inFlight.has(account.id));
     const skippedInFlight = selected
       .filter((account) => this.#inFlight.has(account.id))
@@ -163,7 +169,7 @@ export class PollScheduler {
     );
 
     const after = await this.#repo.listSiloAccounts();
-    return { runs, skippedInFlight, nextDueAt: earliestRun(after) };
+    return { runs, skippedInFlight, nextDueAt: earliestRun(after, this.#registry) };
   }
 
   /** Start the loop. Starting a started loop does nothing. */
@@ -186,11 +192,12 @@ export class PollScheduler {
   }
 
   /**
-   * The earliest `nextPollAt` among enabled, credential-valid accounts: the
-   * persisted business due time the Tasks tab reports.
+   * The earliest `nextPollAt` among registered extensions' enabled,
+   * credential-valid accounts: the persisted business due time the Tasks tab
+   * reports. Accounts of unregistered extensions are ignored.
    */
   async nextDueAt(): Promise<Date | undefined> {
-    return earliestRun(await this.#repo.listSiloAccounts());
+    return earliestRun(await this.#repo.listSiloAccounts(), this.#registry);
   }
 
   /** Stop the loop and let any pass already under way finish. */
@@ -333,9 +340,15 @@ function isPollable(account: SiloAccountRecord): boolean {
   return account.disabledAt === undefined && account.credentialError === undefined;
 }
 
-function earliestRun(accounts: readonly SiloAccountRecord[]): Date | undefined {
+function earliestRun(
+  accounts: readonly SiloAccountRecord[],
+  registry: ExtensionRegistry,
+): Date | undefined {
   const scheduled = accounts
-    .filter((account) => isPollable(account))
+    .filter(
+      (account) =>
+        registry.get(account.extensionId) !== undefined && isPollable(account),
+    )
     .map((account) => account.nextPollAt?.getTime())
     .filter((at): at is number => at !== undefined);
 
