@@ -2,7 +2,7 @@
 
 A new application is a new `SiloExtension<Item>` implementation. The core owns classification policy, visibility, edit detection, target computation, source pages, and delivery; an extension supplies authentication, fetching, and pure normalization. The authoritative contract is [`src/extension/interface.ts`](../src/extension/interface.ts); implement it and register the object. This guide is the worked explanation; when it and the interface differ, the interface and its tests are authoritative. No core module needs to learn the application's name.
 
-The worked example is [`reference-extension.ts`](../tests/support/doubles/reference-extension.ts). It talks to a recorded reference API over the injected HTTP client. [`hostile-extension.ts`](../tests/support/doubles/hostile-extension.ts) is the counter-example: it tries the prior art's shortcuts and must be refused. [`invariant-fixtures.test.ts`](../tests/support/doubles/invariant-fixtures.test.ts) exercises the reference fixture's core path: pure rules, credential flow, cursor, poll cadence, single-item refresh, and URL canonicalization. Optional hooks it does not implement (`fetchAvatar`, `fetchAuthorProfile`, `expandLinkUrl`, typed stream events, registration lifecycle, admin pages) are covered by the extension and core tests for those features.
+The worked example is [`reference-extension.ts`](../tests/support/doubles/reference-extension.ts), a recorded reference API behind the injected HTTP client; [`hostile-extension.ts`](../tests/support/doubles/hostile-extension.ts) is the counter-example that must be refused. [`invariant-fixtures.test.ts`](../tests/support/doubles/invariant-fixtures.test.ts) exercises the reference fixture's core path end to end, and the relevant extension and core tests cover optional hooks such as avatars, author profiles, link wrappers, stream events, registrations, and admin pages.
 
 ## 1. Model raw items and write pure rules
 
@@ -26,18 +26,14 @@ The core rejects any value outside the closed table with `InvalidClassificationE
 
 `silo-post` is the structural classification for a top-level post fetched as a discussion subject: it is stored as a silo post and never becomes a source page. It is not an author-admission rule. Report a public interaction authored by the connected account or bot exactly as you report any other author's; the core's account blocklist is the only author-level refusal, and extensions do not apply their own author filter.
 
-Exercised by: “the reference fixture maps recorded API items with pure classify and normalize” and “the hostile fixture type outside the closed vocabulary is rejected before rendering”.
-
 ## 2. Declare the credential flow, capabilities, bounds, and error mapping
 
 The extension object declares:
 
 - **`credentialFlow`** — one of the three closed shapes: `redirect` (`startUrl`, `scopes`), `pasteToken` (`label`, optional `hint`), or `pasteBotToken` (`label`, optional `hint`, `registrationUrl`). The CLI and admin callback render whatever is declared. An extension whose redirect silo issues a one-time authorization code implements the optional `exchangeAuthorizationCode(ctx, { code, state, redirectUri })`; the core stores the credential it returns and hands that to `deriveIdentity`, `fetchItems`, and `fetchItem`. Without that method the callback's code itself is stored as the credential. The reference fixture chooses a redirect flow with read-only scopes; its test starts the flow through the admin API, follows the authorization URL to its redirect, and checks that the account's identity came from the declared identity route.
-- **`capabilities`** — declared, never probed by the core. `supportsSingleItemFetch` lets the core call `fetchItem` for a background source page refresh after a request for a live source page and when a mapping or startup recalculation would promote a dormant targetless interaction before its first page. A background refresh runs after the stored snapshot response, which a live page always answers with 200 or 304 and never 503: at most one refresh per interaction is pending or running (concurrent requests coalesce), at most two run at once across the process, and another refresh for an interaction is eligible only once 10 minutes have passed since its last finished refresh. These limits are fixed internal constants with no configuration setting, and the capability uses the existing `fetchItem` with no new extension method. `canEnumerateReactions` tells the core whether reaction enumeration is possible; `canBackfillHistory` records whether the application can reach past items. The reference fixture declares reaction enumeration and single-item fetch with no history backfill, a profile unlike the shipped applications. A test compares the declaration against every shipped extension in `createExtensionRegistry()`, so the distinction is checked as those land. Its single-item capability is observed when a source page refresh picks up an edit and a deletion.
-- **`pollBounds`** — positive finite `minMs < maxMs`. The core owns the cadence policy inside them. The reference fixture declares 1 second to 30 days, outside the shipped applications' ranges; the same registry comparison checks that each shipped extension's bounds sit strictly inside the reference range. Its test lands a successful poll on the floor, backs off through the declared transient and rate-limited mappings, and reaches the ceiling on a permanently refused poll. An extension whose fetch holds a request open for new work declares the optional **`pollingMode: 'long-poll'`**; every successful poll then re-arms at `minMs`, including a quiet poll, while failures and rate limits keep the ordinary backoff. Omitting the field selects the adaptive `interval` mode.
+- **`capabilities`** — declared, never probed by the core. `supportsSingleItemFetch` lets the core call `fetchItem` for a background source-page refresh and when a mapping or startup recalculation would promote a dormant targetless interaction before its first page. `canEnumerateReactions` tells the core whether reaction enumeration is possible; `canBackfillHistory` records whether the application can reach past items. The reference fixture declares reaction enumeration and single-item fetch with no history backfill, a profile unlike the shipped applications; a registry comparison checks the declaration against every shipped extension.
+- **`pollBounds`** — positive finite `minMs < maxMs`. The core owns the cadence policy inside them. The reference fixture declares 1 second to 30 days, outside the shipped applications' ranges; a registry comparison checks each shipped extension's bounds sit strictly inside the reference range. An extension whose fetch holds a request open for new work declares the optional **`pollingMode: 'long-poll'`**; every successful poll then re-arms at `minMs`, including a quiet poll, while failures and rate limits keep the ordinary backoff. Omitting the field selects the adaptive `interval` mode.
 - **`classifyError(error)`** — maps an error onto `disable`, `rateLimited`, `transient`, or `permanent`. The reference fixture returns `disable` for 401/403, `rateLimited` for 425/429, `transient` for 408, 409, 5xx, and non-`SiloError` failures, and `permanent` otherwise. Throw `SiloError` with the HTTP status (and an optional retry hint) from fetch methods so this mapping has a status to read.
-
-Exercised by: “the reference fixture declares a redirect flow, a distinct capability profile, wide bounds, and its own error mapping”, “the reference fixture declaration differs from every shipped extension that is registered”, “the reference fixture connects through the redirect flow it declares and uses the injected client”, and “the reference fixture poll bounds and error mapping shape the cadence from its floor to its ceiling”.
 
 ## 3. Authenticate and fetch with the injected services
 
@@ -45,10 +41,8 @@ Every async extension method receives `ctx` (`fetch`, `signal`, `logger`, and op
 
 - **`deriveIdentity(ctx, credential)`** returns the account's `SiloIdentity`. When the connected account can appear as an author on its silo, `accountId` equals that account's canonical author identity as a string; an extension whose connected accounts never author items keeps a stable account identity of its own choosing. Equality concerns the string value and creates no author record until an interaction is recorded. The reference fixture sends the credential as a bearer header to its identity route. The core calls this once when connecting.
 - **`fetchItems(ctx, identity, credential)`** returns `{ items: [{ itemId: siloItemId(item.id), item }], nextCursor?, stream?, lossWindows? }`. `ctx.cursor` is opaque; pass it to the application's API verbatim. Return `nextCursor` to persist the next mark, omit it to leave the stored cursor untouched, or return `''` to clear it. Return optional `lossWindows` to report periods in which the application discarded interactions before the extension could read them; each window has `from` and `to` dates and an extension-worded `reason`. The core persists and displays these windows on the account. The optional ordered `stream` is described under [Channel keys and blocklist policy](#channel-keys-and-blocklist-policy). The reference fixture sends the cursor as a query parameter and the decrypted credential as a bearer header; its test checks both and sees the next poll resume from the stored cursor.
-- **`fetchItem(ctx, identity, id, credential)`** returns `{ kind: 'ok', item }`, `{ kind: 'deleted' }`, or `{ kind: 'unavailable' }`. For a live source page, a background source page refresh applies the result after that request's stored snapshot has been served: `deleted` tombstones the permanent page with 410 and re-notifies its targets, while `unavailable` leaves the stored snapshot in place and is retried by a later eligible refresh after the 10-minute TTL without notifying. A live source page is always answered from that stored snapshot and never returns 503; a thrown fetch error keeps the snapshot in the same way and is logged as a failed refresh. `supportsSingleItemFetch` is the existing capability that enables this path, with no new extension method and no configuration setting for the refresh limits; each refresh follows the per-interaction single-flight, 10-minute TTL and process-wide limit of two described under `capabilities`. The core also calls `fetchItem` for a dormant targetless interaction before its first page when a mapping or startup recalculation would promote it: there `deleted` records a gone interaction with no page, target, tombstone or notification, and `unavailable` defers promotion to a later recalculation. An extension that does not support single-item fetch proceeds optimistically from stored interaction data for that promotion. The reference fixture treats 404/410 as deleted and other failures as unavailable; its test observes a source page refresh following an edit and a deletion.
+- **`fetchItem(ctx, identity, id, credential)`** returns `{ kind: 'ok', item }`, `{ kind: 'deleted' }`, or `{ kind: 'unavailable' }`. A live source page is always answered from its stored snapshot (200 or 304, never 503); the refresh runs afterwards. `deleted` tombstones the permanent page with 410 and re-notifies its targets, while `unavailable` or a thrown fetch error leaves the snapshot in place and a later eligible refresh retries. The core owns the refresh schedule: at most one refresh per interaction is pending or running, at most two run process-wide, and a finished refresh suppresses the next one for that interaction for 10 minutes. When a mapping or startup recalculation would promote a dormant targetless interaction to its first page, the core can call `fetchItem` first: there `deleted` records a gone interaction with no page, target, tombstone, or notification, and `unavailable` defers promotion. An extension without `supportsSingleItemFetch` proceeds optimistically from stored interaction data. The reference fixture treats 404/410 as deleted and other failures as unavailable.
 - **`canonicalizeSiloUrl(url, identity)`** returns a stable `SiloItemId` only for URLs belonging to this account's application, and `null` for any other origin. A silo identifier may contain any characters because the core builds the source URL from its own opaque identifier. The reference fixture's item permalink round-trips to its silo item id; foreign origins and non-item paths return `null`.
-
-Exercised by: “the reference fixture canonicalizes only URLs on its own application origin”, “the reference fixture poll runs through the shared pipeline with the decrypted credential and its cursor”, “the reference fixture single-item capability is honoured when a source page is rendered”, and “the hostile fixture cannot influence a permanent source-page URL through its identifier encoding”.
 
 ### Link wrappers and link destinations
 
@@ -62,7 +56,7 @@ Read the destination from the URL itself, with no network request: follow no red
 
 The returned destination is trimmed of surrounding whitespace and otherwise kept exactly as returned; the core does not re-encode, canonicalize or rewrite it. The core still owns the own-site decision, direct-target deduplication and role priority, mapping lookup, source page rendering and delivery. The stored `LinkRef` keeps the published wrapper URL, normalization output and the content hash stay raw, and syndication mapping triggers still compare the published reply-to, quoted-post, permalink and silo-copy URLs with `canonicalizeSiloUrl`. Target computation applies the expansion whenever it runs from stored links, including recording an observation, rendering a stored source page, a source page refresh and the startup recalculation.
 
-Exercised by: “a link wrapper expands to its link destination before own-site matching”, “a resolver returning null leaves the published URL as the candidate”, “a resolver returning an empty or whitespace-only string yields no candidate instead of falling back”, “a wrapper whose destination is on a foreign site produces no target”, “wrappers and a plain link to the same destination dedupe under the existing role priority”, “mapping triggers compare the raw silo-published URL under the existing canonicalizer” and “a mapped target and a resolved direct target naming the same URL merge under role priority” in [`targets.test.ts`](../tests/core/targets.test.ts); “recording an observation computes targets from the resolved link destination while storing the raw link and hash” and “a source page refresh resolves the edited stored wrapper link and adds the decoded target” in [`pipeline.test.ts`](../tests/core/pipeline.test.ts). The Telegram Instant View implementation itself is exercised by [`telegram.test.ts`](../tests/extensions/telegram.test.ts).
+Core tests cover expansion, `null` and blank returns, foreign origins, deduplication, mapping triggers, and refresh behavior in [`targets.test.ts`](../tests/core/targets.test.ts) and [`pipeline.test.ts`](../tests/core/pipeline.test.ts); the Telegram Instant View implementation is covered by [`telegram.test.ts`](../tests/extensions/telegram.test.ts).
 
 An extension that omits `expandLinkUrl` keeps its current target computation. See [ADR-0033](adr/0033-resolve-link-wrappers-when-computing-targets.md).
 
@@ -127,7 +121,9 @@ export type AuthorProfileResult =
   | { readonly kind: 'unavailable' };
 ```
 
-The core calls it with the stable `authorNativeId` an earlier normalized interaction supplied and the chosen account's current decrypted credential. Look the author up by that native id using only the injected `ctx.fetch` (for Mastodon, `GET /api/v1/accounts/<numeric id>` on the configured instance; for Telegram, the Bot API `getChat` method). A handle is mutable and is never the lookup key. Telegram supplies the shared sender-to-key interpretation for all four effective sender kinds: `private:<user id>` for users and bots, `group:<dialog id>` for basic groups, `supergroup:<dialog id>` for supergroups (including anonymous administrators), and `channel:<dialog id>` for broadcast channels, where each dialog id is the Bot API chat id and each author identity is `telegram:` plus that native id. Older bare numeric native ids are not aliases. The built-in Telegram extension looks up all four kinds with `getChat`. A `private:` author uses its positive user id, requires the returned chat to be `private`, maps the user's first and last name and username, and keeps the existing ChatFullInfo photo then `getUserProfilePhotos` avatar fallback. A `group:`, `supergroup:` or `channel:` author uses its negative dialog id, requires the returned ChatFullInfo id and type to agree with the key, and maps title and optional username to the same display name, handle and profile link live comments use. Its only avatar candidate is the returned chat photo; an absent photo returns a successful text profile with no avatar candidate so the last uploaded avatar stays in place. A returned id or type mismatch, or a malformed answer, is a retryable 502 service error that writes no profile fields and does not mark the author unavailable. Return `{ kind: 'ok', profile }` with the author's current `AuthorProfile`; absent text fields clear the stored values, while a missing avatar candidate keeps the last uploaded avatar. Return `{ kind: 'unavailable' }` when the silo permanently reports the author missing or disabled: for Telegram this is a definitive missing chat, deactivated account, or a Bot API answer that the bot was kicked from, removed from, or is no longer a member of the chat. The core marks the author unavailable, keeps every stored snapshot, cancels pending avatar work so automatic avatar retries stop, and stops automatic refresh until a later success clears the mark. Throw for a retryable failure (transport, rate limit, server error, invalid token) so the core backs off and retries. `ctx.avatarsEnabled === true` gates every avatar network request exactly as for the fetch methods; with it absent or false return the text profile only. Keep the credential out of URLs, descriptors, error messages and logs. An extension without `fetchAuthorProfile` remains valid: its authors stay recorded and listed but cannot be refreshed.
+The core calls it with the stable `authorNativeId` an earlier normalized interaction supplied and the chosen account's current decrypted credential. Look the author up by that native id using only the injected `ctx.fetch`; a handle is mutable and is never the lookup key. Return `{ kind: 'ok', profile }` with the author's current `AuthorProfile`: absent text fields clear the stored values, while a missing avatar candidate keeps the last uploaded avatar. Return `{ kind: 'unavailable' }` when the silo permanently reports the author missing or disabled; the core marks the author unavailable, keeps stored snapshots, cancels pending avatar retries, and stops automatic refresh until a later success clears the mark. Throw for a retryable failure (transport, rate limit, server error, invalid token) so the core backs off and retries. `ctx.avatarsEnabled === true` gates every avatar network request exactly as for the fetch methods; with it absent or false return the text profile only. Keep the credential out of URLs, descriptors, error messages, and logs. An extension without `fetchAuthorProfile` remains valid: its authors stay recorded and listed but are not refreshed.
+
+The built-in Telegram extension is the worked example. It resolves `private:<user id>` for users and bots, `group:<dialog id>` for basic groups, `supergroup:<dialog id>` for supergroups, and `channel:<dialog id>` for broadcast channels, and looks each up with `getChat`. A returned id or type mismatch, or a malformed answer, is a retryable 502 error that writes no profile fields and does not mark the author unavailable. The only avatar candidate is the returned chat photo; an absent photo returns a successful text profile with no candidate, so the last uploaded avatar stays in place.
 
 ### Channel keys and blocklist policy
 
@@ -162,43 +158,30 @@ registry.register(extension);
 
 The pipeline, scheduler, admin surface, and CLI discover everything through `SiloExtension`. Keep application names and application-specific conditionals under `src/extensions/`; the boundary test walks the rest of production `src/` and fails on any application name. It also checks that the shared reference and hostile fixtures reach production only through the extension seam. `tests/structure.test.ts` keeps test code under `tests/` and production code from importing it.
 
-The shipped `createExtensionRegistry(settings)` registers only the enabled
-extensions. An operator removes an extension from a start with
-`extensions.<id>.enabled: false` in configuration; the switch defaults to `true`
-and applies uniformly to `mastodon`, every configured `mastodon-*` alias and
-`telegram`. Each alias is an independent extension with its own switch,
-credential, schedule and secret variable. Configuration keys still decide which
-extensions exist: `enabled` only removes an extension, and unknown keys stay
-ignored.
+The shipped `createExtensionRegistry(settings)` registers only enabled
+extensions. `extensions.<id>.enabled` is core-owned startup configuration: it
+defaults to `true`, applies uniformly to `mastodon`, every configured
+`mastodon-*` alias, and `telegram`, and each alias is an independent extension.
+Configuration keys still decide which extensions exist.
 
-Enablement is core-owned startup configuration, read once by configuration
-validation, deployment-secret resolution and the registry factory. It is not an
-extension option: the core never passes `enabled` into the options an extension
-receives, and an extension must not carry its own enable flag, runtime toggle or
-persisted enablement state. The core decides every extension surface by
-registry membership alone. When your extension is disabled it is absent from the
-registry: it is not validated and its deployment secret is not required, no
-extension method or registration is called, its admin pages, routes, client
-modules, CLI commands and help entry do not exist, and its connect and OAuth
-entry points answer as unknown. A request already in flight may finish.
+Enablement never reaches an extension. The core decides every surface by
+registry membership alone: a disabled extension is absent from the registry, so
+none of its methods or registrations runs, its settings and deployment secret
+are not required, and its admin pages, routes, client modules, CLI commands,
+help entries, and connect and OAuth entry points do not exist. A request
+already in flight may finish. Do not give your extension its own enable flag,
+runtime toggle, or persisted enablement state.
 
-Nothing your extension stored is deleted while it is disabled: accounts,
-credentials, cursors, `nextPollAt`, authors, interactions, source pages,
-targets, registration ledger rows and avatar jobs stay stored. Core-owned work
-continues over those records, including serving stored source pages, delivering
-recorded Webmentions, own-site discovery and the core admin pages. Existing
-blocklist entries stay listed, removable and effective while new ones under a
-disabled extension's scope are refused. Disabling makes no cleanup request to
-the silo, so external state such as command menus stays in place. On a later
-enabled start the core resumes from the retained state: overdue polls are
-immediately due, the extension records loss windows by its own rules,
-registrations reconcile from the ledger and avatar jobs resume. Keep your
-extension able to resume from stored state for this reason, and do not schedule
-side work of its own outside the core-managed operations.
+Disabling deletes nothing and sends no cleanup request to the silo. Accounts,
+credentials, cursors, authors, interactions, source pages, targets,
+registration ledger rows, avatar jobs, and blocklist entries stay stored, and
+core-owned work over them continues. External state such as command menus stays
+in place. On a later enabled start, overdue polls are immediately due,
+registrations reconcile from the retained ledger, and avatar jobs resume. Keep
+your extension able to resume from stored state, and schedule no side work of
+its own outside the core-managed operations.
 
 Swapping in either fixture means registering it as the chosen extension. The reference fixture's tests drive the ordinary `Pipeline`, `PollScheduler`, `AdminSurface`, and `LuigiHttpServer`; the hostile fixture uses the same `ExtensionRegistry.register` and the same pipeline. Neither needs a core branch.
-
-Exercised by: “no application name appears in the source tree outside the extensions area” and “the fixtures depend only on the extension seam, and no production module imports a fixture”.
 
 ## 5. Contribute an admin page and JSON routes (optional)
 
@@ -234,7 +217,7 @@ const admin: ExtensionAdmin = {
 - The core admin browser toolkit ([`src/http/client/shared.js`](../src/http/client/shared.js)) is published to extension pages as the bare module specifier `luigi-admin-toolkit`. The shared layout emits an import map before the page's module script, mapping that specifier to `<adminRoot>/client/shared.js` behind the same admin authentication. Import the toolkit's helpers from this specifier; the configured admin root and the client entry's directory depth stay core-owned. The toolkit owns admin-root URL joining, same-origin cookie requests and errors, session-expiry and ordinary notices, safe DOM construction, and local timestamp formatting. It is the only core browser module an extension browser module may import.
 - Browser modules are native ES modules and stay extension-owned. Scope the client to its own mount through `data-*` attributes such as `[data-history-import-root]`, read the configured admin root from the layout's `data-admin-root`, render untrusted text through DOM text APIs, and prefix ids of repeated components within one page. Core chrome uses data attributes and reserves no reusable id.
 
-Exercised by: “core orders extension admin tabs after their anchor, in registry order, with the default at the end”, “duplicate extension admin page ids or paths fail startup”, “a registered extension page is a full admin document at its fixed address with shared layout, navigation and client entry”, “only declared extension browser modules of registered pages are served behind admin authentication”, “two aliases contributing the same page render two separate full documents and tabs without id conflict” in [`admin-navigation.test.ts`](../tests/http/admin-navigation.test.ts) and [`admin-extension-pages.test.ts`](../tests/http/admin-extension-pages.test.ts), and “Telegram declares History import after Interactions with an empty body mount” in [`page.test.ts`](../tests/extensions/telegram/admin/page.test.ts).
+Tests: [`admin-navigation.test.ts`](../tests/http/admin-navigation.test.ts) and [`admin-extension-pages.test.ts`](../tests/http/admin-extension-pages.test.ts).
 
 ### Contribute JSON routes
 
@@ -297,7 +280,7 @@ The extension owns the TypeBox schemas and their coverage duties:
 
 The Telegram extension is the worked example: its preview store, history-import routes, schemas and resource mappers live under [`src/extensions/telegram/admin/`](../src/extensions/telegram/admin/), register through the host at `/api/telegram/imports`, and keep core source free of history-import names, helpers and schemas.
 
-Exercised by: “an extension admin route registers under /api/<extensionId> with auth, validation and response serialization”, “extension admin routes reject out-of-namespace paths and duplicate routes at startup”, “extension admin routes exist only while their extension is registered” in [`admin-extension-routes.test.ts`](../tests/http/admin-extension-routes.test.ts); “the generated OpenAPI document marks every built-in extension admin route as owned and available while enabled” in [`admin-openapi.test.ts`](../tests/http/admin-openapi.test.ts); and “every protected /api operation on the assembled app is contracted” in [`admin-route-coverage.test.ts`](../tests/http/admin-route-coverage.test.ts).
+Tests: [`admin-extension-routes.test.ts`](../tests/http/admin-extension-routes.test.ts), [`admin-openapi.test.ts`](../tests/http/admin-openapi.test.ts), and [`admin-route-coverage.test.ts`](../tests/http/admin-route-coverage.test.ts).
 
 ## 6. Contribute CLI commands (optional)
 
@@ -343,7 +326,7 @@ CLI handlers run in the CLI process as clients of the running `serve` process ov
 
 The handler has no service, pipeline, repository, database or stored-credential access. It must send state changes through the admin API so `serve` remains the single writer. The Telegram extension's CLI contribution in [`src/extensions/telegram-cli.ts`](../src/extensions/telegram-cli.ts) is the worked example: it owns the whole `telegram import` command, including its option declarations, account selection, confirmation prompt, response readers, output formatting and `/api/telegram/imports` calls.
 
-CLI help follows the enabled set. `luigi --help`, `luigi -h`, `luigi help` and a bare `luigi` load the configuration named by `--config` (the default `luigi.config.json` otherwise), list core commands plus registered extension commands, and show framework-generated subcommand help such as `luigi telegram import --help`. An explicit root help request whose configuration cannot be read or is invalid still prints the core commands with a note that extension commands could not be listed, and exits 0. Executing a concrete command with an unreadable or invalid configuration still fails with exit code 1.
+CLI help lists core commands plus those of registered extensions, so an absent or disabled extension has no command or help entry. `luigi <command> --help` shows generated usage for a command and its subcommands.
 
 ## 7. Check the whole path
 
@@ -352,7 +335,7 @@ After registration, exercise the application through the core's public seams:
 1. Connect an account and confirm `deriveIdentity` stored the declared identity and that the credential is encrypted at rest.
 2. Poll once and observe interactions of every supported type, a silo post stored without a source page, and unclassifiable items dropped.
 3. Fetch a source page and confirm the microformats2 property matches the interaction type, the target comes from the configured own sites, and delivery records its outcome. The poll test covers all six supported types end to end.
-4. A request for a live page enqueues a background source page refresh when `supportsSingleItemFetch` is true; the response itself is the stored snapshot, and a live page never returns 503. The capability needs no new extension method: it uses the existing `fetchItem`. One refresh per interaction is pending or running at a time (concurrent requests coalesce), at most two refreshes run at once across the process, and a finished refresh suppresses the next one for that interaction until 10 minutes have passed; all three limits are internal constants with no configuration setting. An available refresh result updates the same permanent URL after an edit, and a deletion reports 410; an `unavailable` result or a thrown error leaves the stored snapshot in place and is logged so a later eligible request retries after the TTL. Mapping and startup recalculation also call `fetchItem` for a dormant targetless interaction before its first page; a `deleted` result records a gone interaction there with no tombstone or notification, while `unavailable` defers promotion.
+4. Confirm that a request for a live page returns the stored snapshot and schedules a background refresh when `supportsSingleItemFetch` is declared: an edit updates the same permanent URL, a deletion reports 410, and an `unavailable` result or thrown error leaves the stored snapshot in place. For a dormant targetless interaction, a `deleted` result records a gone interaction with no tombstone or notification, while `unavailable` defers promotion.
 5. Advance the scheduler across its floor and ceiling and confirm `classifyError` changes the cadence as declared: a conflict grows the interval, a rate-limit status honours `Retry-After`, and a permanent refusal reaches the ceiling.
 6. Run the hostile fixture tests as the negative checklist: identifier text cannot steer the URL, a fetch result claiming to be pre-processed still goes through `classify` and `normalize`, and an unknown type is rejected before any page or delivery exists.
 
@@ -364,5 +347,3 @@ node --test tests/extension/boundary.test.ts
 npm run typecheck
 npm test
 ```
-
-Exercised by: every test in [`invariant-fixtures.test.ts`](../tests/support/doubles/invariant-fixtures.test.ts), including the reference fixture's pure rules, declared flow, poll delivery, cursor, single-item refetch, and cadence, plus the hostile fixture's URL, bypass, and invalid-type attempts.
