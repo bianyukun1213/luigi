@@ -1,5 +1,5 @@
 import { renderTemplate } from '../../template-engine.ts';
-import { adminClientModuleHref, adminPageShell } from '../shell.ts';
+import { coreAdminPageShell } from '../shell.ts';
 import type { AdminTab } from '../shell.ts';
 
 /**
@@ -13,13 +13,14 @@ export function renderAuthorsShell(
   adminRoot = '/admin',
   tabs?: readonly AdminTab[],
 ): string {
-  return renderTemplate('admin/authors-shell', {
-    ...adminPageShell({
+  return renderTemplate(
+    'admin/authors-shell',
+    coreAdminPageShell({
       title: 'Authors',
       adminRoot,
       activeTab: 'authors',
-      clientModule: adminClientModuleHref('authors', adminRoot),
-      ...(tabs === undefined ? {} : { tabs }),
+      clientModule: 'authors',
+      tabs,
     }),
-  });
+  );
 }

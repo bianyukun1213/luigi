@@ -20,6 +20,7 @@ import { EmptyQuerySchema, ErrorEnvelopeRef, NoContentResponseSchema } from '../
 import type { AdminAuthorizationFlow } from '../surface.ts';
 import { renderAccountsShell } from '../views/accounts-shell.ts';
 import type { AdminRouteContext } from './context.ts';
+import { sendCoreAdminShell } from './context.ts';
 
 /**
  * The Accounts family: the Eta shell for the browser client and the
@@ -41,9 +42,7 @@ export function registerAccountsRoutes(
   const { admin, adminRoot } = context;
 
   plugin.get('/', async (_request, reply) =>
-    reply
-      .type('text/html; charset=utf-8')
-      .send(renderAccountsShell(adminRoot, admin.navigation?.tabs)),
+    sendCoreAdminShell(reply, context, renderAccountsShell),
   );
 
   plugin.get(

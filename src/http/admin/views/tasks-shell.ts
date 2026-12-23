@@ -1,5 +1,5 @@
 import { renderTemplate } from '../../template-engine.ts';
-import { adminClientModuleHref, adminPageShell } from '../shell.ts';
+import { coreAdminPageShell } from '../shell.ts';
 import type { AdminTab } from '../shell.ts';
 
 /**
@@ -13,13 +13,14 @@ export function renderTasksShell(
   adminRoot = '/admin',
   tabs?: readonly AdminTab[],
 ): string {
-  return renderTemplate('admin/tasks-shell', {
-    ...adminPageShell({
+  return renderTemplate(
+    'admin/tasks-shell',
+    coreAdminPageShell({
       title: 'Scheduled tasks',
       adminRoot,
       activeTab: 'tasks',
-      clientModule: adminClientModuleHref('tasks', adminRoot),
-      ...(tabs === undefined ? {} : { tabs }),
+      clientModule: 'tasks',
+      tabs,
     }),
-  });
+  );
 }

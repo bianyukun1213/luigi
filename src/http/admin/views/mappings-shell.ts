@@ -1,5 +1,5 @@
 import { renderTemplate } from '../../template-engine.ts';
-import { adminClientModuleHref, adminPageShell } from '../shell.ts';
+import { coreAdminPageShell } from '../shell.ts';
 import type { AdminTab } from '../shell.ts';
 
 /**
@@ -12,13 +12,14 @@ export function renderMappingsShell(
   adminRoot = '/admin',
   tabs?: readonly AdminTab[],
 ): string {
-  return renderTemplate('admin/mappings-shell', {
-    ...adminPageShell({
+  return renderTemplate(
+    'admin/mappings-shell',
+    coreAdminPageShell({
       title: 'Syndication mappings',
       adminRoot,
       activeTab: 'mappings',
-      clientModule: adminClientModuleHref('mappings', adminRoot),
-      ...(tabs === undefined ? {} : { tabs }),
+      clientModule: 'mappings',
+      tabs,
     }),
-  });
+  );
 }

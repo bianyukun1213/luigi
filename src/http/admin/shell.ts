@@ -84,3 +84,31 @@ export function adminPageShell(options: {
     ...(options.clientModule === undefined ? {} : { clientModule: options.clientModule }),
   };
 }
+
+/** The page metadata one core administration shell supplies to the layout. */
+export interface CoreAdminPageShellOptions {
+  readonly title: string;
+  readonly adminRoot?: string;
+  readonly activeTab: AdminTabKey;
+  /** The core browser module name without its `.js` suffix. */
+  readonly clientModule: string;
+  /** The full ordered tab list; defaults to the core tabs. */
+  readonly tabs?: readonly AdminTab[];
+}
+
+/**
+ * Build the shared layout data for one core administration page: its active
+ * tab, the ordered tabs of the running admin surface and the admin-root-
+ * prefixed client module URL. Extension page shells use `adminPageShell`
+ * directly because they declare their own client path.
+ */
+export function coreAdminPageShell(options: CoreAdminPageShellOptions): AdminPageShell {
+  const adminRoot = options.adminRoot ?? '/admin';
+  return adminPageShell({
+    title: options.title,
+    adminRoot,
+    activeTab: options.activeTab,
+    clientModule: adminClientModuleHref(options.clientModule, adminRoot),
+    ...(options.tabs === undefined ? {} : { tabs: options.tabs }),
+  });
+}

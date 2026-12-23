@@ -17,6 +17,7 @@ import type {
 } from '../schemas/authors.ts';
 import { renderAuthorsShell } from '../views/authors-shell.ts';
 import type { AdminRouteContext } from './context.ts';
+import { sendCoreAdminShell } from './context.ts';
 
 /**
  * The Authors JSON family (ticket 45): list recorded authors with the
@@ -33,12 +34,10 @@ export function registerAuthorsRoutes(
   plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
-  const { admin, adminRoot } = context;
+  const { admin } = context;
 
   plugin.get('/authors', async (_request, reply) =>
-    reply
-      .type('text/html; charset=utf-8')
-      .send(renderAuthorsShell(adminRoot, admin.navigation?.tabs)),
+    sendCoreAdminShell(reply, context, renderAuthorsShell),
   );
 
   plugin.get(

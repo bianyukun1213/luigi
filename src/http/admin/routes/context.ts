@@ -1,4 +1,7 @@
+import type { FastifyReply } from 'fastify';
+
 import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
+import type { AdminTab } from '../shell.ts';
 import type { AdminRouteSurface } from '../surface.ts';
 
 /**
@@ -17,3 +20,19 @@ export type AdminRouteRegistrar = (
   plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ) => void;
+
+/**
+ * Send one core admin shell page: the admin surface's ordered tabs (core tabs
+ * plus registered extension pages) are handed to the view renderer, and the
+ * HTML content type stays in one place. Route-contract doubles have no
+ * navigation, so the views fall back to the core tabs.
+ */
+export function sendCoreAdminShell(
+  reply: FastifyReply,
+  context: AdminRouteContext,
+  render: (adminRoot: string, tabs?: readonly AdminTab[]) => string,
+): FastifyReply {
+  return reply
+    .type('text/html; charset=utf-8')
+    .send(render(context.adminRoot, context.admin.navigation?.tabs));
+}

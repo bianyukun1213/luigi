@@ -1,5 +1,5 @@
 import { renderTemplate } from '../../template-engine.ts';
-import { adminClientModuleHref, adminPageShell } from '../shell.ts';
+import { coreAdminPageShell } from '../shell.ts';
 import type { AdminTab } from '../shell.ts';
 
 /**
@@ -13,13 +13,14 @@ export function renderAccountsShell(
   adminRoot = '/admin',
   tabs?: readonly AdminTab[],
 ): string {
-  return renderTemplate('admin/accounts-shell', {
-    ...adminPageShell({
+  return renderTemplate(
+    'admin/accounts-shell',
+    coreAdminPageShell({
       title: 'Accounts',
       adminRoot,
       activeTab: 'accounts',
-      clientModule: adminClientModuleHref('accounts', adminRoot),
-      ...(tabs === undefined ? {} : { tabs }),
+      clientModule: 'accounts',
+      tabs,
     }),
-  });
+  );
 }
