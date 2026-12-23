@@ -81,7 +81,12 @@ default config path.
    `http://127.0.0.1:8731/luigi/admin?token=…` when `publicUrl` is
    `https://example.com/luigi`). Client commands exit non-zero and name the
    service when it is stopped. A wildcard bind prints the loopback address a
-   local client can use.
+   local client can use. Run `luigi --help` (or `luigi help`) for the generated
+   command list and `luigi <command> --help` for a command's usage, arguments,
+   and options, including the global `--config`/`-c`. For example,
+   `luigi telegram import --help` lists `--account <id>` and `--yes`. Unknown
+   options, missing option values, and missing or unexpected arguments print a
+   usage error to standard error and exit non-zero.
 
 6. Connect an account from the terminal. A redirect extension prints an
    authorization URL and completes on the admin callback; a paste-token or

@@ -260,5 +260,5 @@ test('DELETE /api/source-pages/{pageId} tombstones one live page, is idempotent,
   assert.equal(help.stdout.toLowerCase().includes('tombstone'), false);
   const cli = await runCliResult(['tombstone', 'source-page', page.id], started.directory);
   assert.equal(cli.code, 1);
-  assert.match(cli.stderr, /unknown command: tombstone/i);
+  assert.match(cli.stderr, /unknown command 'tombstone'/i);
 });

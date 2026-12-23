@@ -157,12 +157,19 @@ test('luigi own-sites list exits non-zero when the service rejects the managemen
 });
 
 test('the CLI help names own-sites list and an own-sites command requires its list subcommand', async () => {
-  const help = await cli(['help'], { cwd: process.cwd() });
+  const rootHelp = await cli(['--help'], { cwd: process.cwd() });
+  assert.equal(rootHelp.code, 0);
+  assert.match(rootHelp.stdout, /^\s+own-sites\s+manage the configured own sites$/m);
+
+  const help = await cli(['own-sites', '--help'], { cwd: process.cwd() });
   assert.equal(help.code, 0);
-  assert.match(help.stdout, /own-sites list/);
+  assert.equal(help.stderr, '');
+  assert.match(help.stdout, /^Usage: luigi own-sites \[options\] \[command\]$/m);
+  assert.match(help.stdout, /^\s+list\s+/m);
+  assert.match(help.stdout, /list the configured own sites/);
 
   const missing = await cli(['own-sites'], { cwd: process.cwd() });
   assert.equal(missing.code, 1);
   assert.equal(missing.stdout, '');
-  assert.match(missing.stderr, /own-sites requires a subcommand: list/);
+  assert.match(missing.stderr, /^Usage: luigi own-sites \[options\] \[command\]/);
 });

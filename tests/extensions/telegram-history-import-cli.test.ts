@@ -496,7 +496,7 @@ test('malformed, incomplete and invalid-avatar bundles exit non-zero with the do
   assert.equal(noFile.stdout, '');
   assert.equal(
     noFile.stderr,
-    'luigi: telegram import requires a bundle ZIP file: luigi telegram import <bundle.zip> [--account <id>]\n',
+    "error: missing required argument 'bundle.zip'\n",
   );
 });
 
@@ -712,8 +712,19 @@ test('CLI uploads the raw ZIP with bearer auth and preserves 413 and 409 API mes
 });
 
 test('help documents the telegram import command', async () => {
+  let rootStdout = '';
+  const rootCode = await runCli(['help'], {
+    env: KEY_ENV,
+    stdout: (text) => {
+      rootStdout += text;
+    },
+    stderr: () => {},
+  });
+  assert.equal(rootCode, 0);
+  assert.match(rootStdout, /^\s+telegram\s+manage the Telegram extension$/m);
+
   let stdout = '';
-  const code = await runCli(['help'], {
+  const code = await runCli(['telegram', 'import', '--help'], {
     env: KEY_ENV,
     stdout: (text) => {
       stdout += text;
@@ -721,5 +732,8 @@ test('help documents the telegram import command', async () => {
     stderr: () => {},
   });
   assert.equal(code, 0);
-  assert.ok(stdout.includes('telegram import <bundle.zip> [--account <id>] [--yes]'));
+  assert.match(stdout, /^Usage: luigi telegram import \[options\] <bundle\.zip>$/m);
+  assert.ok(stdout.includes('--account <id>'));
+  assert.ok(stdout.includes('--yes'));
+  assert.ok(stdout.includes('-c, --config <path>'));
 });
