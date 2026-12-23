@@ -57,6 +57,52 @@ test('no application name appears in the source tree outside the extensions area
   );
 });
 
+test('core production source carries no history-import names, helpers, schemas or extension imports', () => {
+  const found: string[] = [];
+  const historyImportName = /history[-_ ]?import/i;
+  const extensionArea = join(SRC, EXTENSIONS_AREA);
+  for (const file of sourceFiles(SRC)) {
+    const path = relativeToSrc(file);
+    if (path === EXTENSIONS_AREA || path.startsWith(`${EXTENSIONS_AREA}/`)) continue;
+    const text = readFileSync(file, 'utf8');
+    text.split(/\r?\n/).forEach((line, index) => {
+      if (historyImportName.test(line)) found.push(`${path}:${index + 1}: ${line.trim()}`);
+    });
+    for (const match of text.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
+      const specifier = match[1] ?? '';
+      if (!specifier.startsWith('.')) continue;
+      const target = resolve(dirname(file), specifier);
+      if (
+        target === join(extensionArea, 'telegram') ||
+        target.startsWith(`${join(extensionArea, 'telegram')}${sep}`) ||
+        target.startsWith(join(extensionArea, 'telegram-'))
+      ) {
+        found.push(`${path}: imports the Telegram extension: ${specifier}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    found,
+    [],
+    'history-import routes, schemas, account selection and runtime helpers belong to the extension admin contribution',
+  );
+});
+
+/**
+ * The extension namespace a production path under `src/extensions/` belongs
+ * to: the directory name or the first `-`-separated token of a file name, so
+ * `telegram/`, `telegram.ts`, `telegram-cli.ts` and `telegram-history.ts`
+ * share one owner. Shared core helpers and the composition root belong to no
+ * extension.
+ */
+function extensionOwner(path: string): string | undefined {
+  if (!path.startsWith(`${EXTENSIONS_AREA}/`)) return undefined;
+  const head = path.slice(`${EXTENSIONS_AREA}/`.length).split('/')[0] ?? '';
+  if (head === 'index.ts') return undefined;
+  const stem = head.endsWith('.ts') ? head.slice(0, -3) : head;
+  return stem.split('-')[0];
+}
+
 test('shipped extensions reach the core only through the declared extension interface', () => {
   const offenders: string[] = [];
   for (const file of sourceFiles(join(SRC, EXTENSIONS_AREA))) {
@@ -65,16 +111,45 @@ test('shipped extensions reach the core only through the declared extension inte
     for (const match of text.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
       const specifier = match[1] ?? '';
       if (!specifier.startsWith('..')) continue;
+      const target = resolve(dirname(file), specifier);
+      const targetPath = relativeToSrc(target);
+      const owner = extensionOwner(path);
+      const insideOwnExtension =
+        owner !== undefined &&
+        targetPath.startsWith(`${EXTENSIONS_AREA}/`) &&
+        extensionOwner(targetPath) === owner;
       const allowed =
-        specifier === '../extension/interface.ts' ||
-        (path === 'extensions/index.ts' && specifier === '../extension/registry.ts');
+        target === join(SRC, 'extension', 'interface.ts') ||
+        target === join(SRC, 'extension', 'admin.ts') ||
+        target === join(SRC, 'extension', 'cli.ts') ||
+        insideOwnExtension ||
+        (path === 'extensions/index.ts' && target === join(SRC, 'extension', 'registry.ts'));
       if (!allowed) offenders.push(`${path}: ${specifier}`);
     }
   }
   assert.deepEqual(
     offenders,
     [],
-    'an extension imports its contract and pure helpers only through src/extension/interface.ts',
+    'an extension imports only the extension interface, the admin and CLI host contracts, and its own modules; extensions/index.ts may import the registry',
+  );
+});
+
+test('no extension module imports the CLI framework', () => {
+  const offenders: string[] = [];
+  for (const file of sourceFiles(join(SRC, EXTENSIONS_AREA))) {
+    const path = relativeToSrc(file);
+    const text = readFileSync(file, 'utf8');
+    for (const match of text.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) {
+      const specifier = match[1] ?? '';
+      if (specifier === 'commander' || specifier.startsWith('commander/')) {
+        offenders.push(`${path}: ${specifier}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    'extensions describe CLI commands as library-neutral data; core adapts them to Commander',
   );
 });
 

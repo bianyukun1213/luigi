@@ -21,10 +21,41 @@ export function settingsRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+/**
+ * Whether one configured extension takes part in this start (ADR-0042).
+ *
+ * `enabled` is read from the extension's own settings block, defaults to true
+ * when omitted, and must be a real boolean. The setting path names the complete
+ * configuration location. Configuration validation, deployment-secret
+ * resolution and the registry factory share this one reading so enablement is
+ * decided once at startup and never becomes an extension option.
+ */
+export function extensionEnabled(
+  extensionId: string,
+  value: unknown,
+  configurationError: ExtensionConfigurationErrorFactory = (setting, message) =>
+    new Error(`${setting}: ${message}`),
+): boolean {
+  const enabled = settingsRecord(value)['enabled'];
+  if (enabled === undefined) return true;
+  if (typeof enabled !== 'boolean') {
+    const setting = `extensions.${extensionId}.enabled`;
+    throw configurationError(setting, `${setting} must be true or false`);
+  }
+  return enabled;
+}
+
 export function validateExtensionSettings(
   extensions: Readonly<Record<string, unknown>>,
   configurationError: ExtensionConfigurationErrorFactory,
 ): void {
+  for (const [id, value] of Object.entries(extensions)) {
+    if (isMastodonExtensionId(id)) {
+      extensionEnabled(id, value, configurationError);
+    }
+  }
+  const telegramEnabled = extensionEnabled('telegram', extensions['telegram'], configurationError);
+  if (!telegramEnabled) return;
   const record = settingsRecord(extensions['telegram']);
   try {
     parseTelegramCommandMessages(record['commandMessages']);
@@ -49,6 +80,7 @@ export function resolveExtensionSecrets(
   const resolved: Record<string, unknown> = { ...extensions };
   for (const [id, value] of Object.entries(extensions)) {
     if (!isMastodonExtensionId(id)) continue;
+    if (!extensionEnabled(id, value, configurationError)) continue;
     const record = settingsRecord(value);
     const variable = extensionClientSecretEnvName(id);
     const raw = env[variable];

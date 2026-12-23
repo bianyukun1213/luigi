@@ -55,7 +55,10 @@ export interface AvatarJobRunSummary {
   readonly failed: number;
   /** Jobs discarded as invalid, stale, or belonging to a missing interaction/account. */
   readonly discarded: number;
-  /** Jobs left untouched (disabled or undecryptable accounts, no storage configured). */
+  /**
+   * Jobs left untouched (unregistered extensions, disabled or undecryptable
+   * accounts, no storage configured).
+   */
   readonly skipped: number;
 }
 
@@ -241,6 +244,15 @@ async function loadCurrentJobContext(
     return undefined;
   }
 
+  // A disabled or absent extension keeps its durable avatar job untouched for a
+  // later start that registers it again. Only an extension present in this
+  // start's registry can reach the download capability check below, where a
+  // missing capability keeps its permanent-discard meaning.
+  if (context.registry !== undefined && context.registry.get(account.extensionId) === undefined) {
+    summary.skipped += 1;
+    return undefined;
+  }
+
   if (uploader === undefined) {
     // No storage configured means the pipeline creates no jobs; a stray job is
     // left untouched rather than guessed at.
@@ -286,15 +298,9 @@ async function processDownloadJob(
 
   const extension = registry.get(account.extensionId);
   if (extension === undefined) {
-    await repo.deleteAvatarJob(job.id);
-    logger.warn('avatar permanently discarded', {
-      jobId: job.id,
-      authorId: job.authorId,
-      siloAccountId: account.id,
-      mode: job.mode,
-      reason: 'the silo extension is not registered',
-    });
-    summary.discarded += 1;
+    // The extension is absent from this start's registry; keep the durable job
+    // so a later start that registers it resumes the work.
+    summary.skipped += 1;
     return undefined;
   }
   if (extension.fetchAvatar === undefined) {

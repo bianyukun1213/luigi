@@ -962,10 +962,16 @@ test('mappings list prints the exact accepted summary and per-row format, includ
 });
 
 test('the CLI help names mappings list and import, and the import-mappings alias is removed with no hint', async (t) => {
-  const help = await cli(['--help'], { cwd: process.cwd() });
+  const rootHelp = await cli(['--help'], { cwd: process.cwd() });
+  assert.equal(rootHelp.code, 0);
+  assert.match(rootHelp.stdout, /^\s+mappings\s+manage syndication mappings$/m);
+
+  const help = await cli(['mappings', '--help'], { cwd: process.cwd() });
   assert.equal(help.code, 0);
-  assert.match(help.stdout, /mappings list/);
-  assert.match(help.stdout, /mappings import <file>/);
+  assert.equal(help.stderr, '');
+  assert.match(help.stdout, /^Usage: luigi mappings \[options\] \[command\]$/m);
+  assert.match(help.stdout, /^\s+list\s+/m);
+  assert.match(help.stdout, /import <file>/);
   assert.ok(help.stdout.includes('{siloCopyUrl, ownSiteUrl}'), help.stdout);
   assert.equal(help.stdout.includes('import-mappings'), false);
   assert.equal(help.stdout.includes(`{${RETIRED_LINK_FIELD}, ownSiteUrl}`), false);
@@ -977,18 +983,17 @@ test('the CLI help names mappings list and import, and the import-mappings alias
   });
   assert.equal(alias.code, 1);
   assert.equal(alias.stdout, '');
-  assert.match(alias.stderr, /unknown command: import-mappings/);
-  assert.equal(alias.stderr.includes('mappings import <file>'), true, 'the error names only the canonical command');
+  assert.equal(alias.stderr, "error: unknown command 'import-mappings'\n");
 
   const missingSubcommand = await cli(['mappings'], { cwd: directory });
   assert.equal(missingSubcommand.code, 1);
   assert.equal(missingSubcommand.stdout, '');
-  assert.match(missingSubcommand.stderr, /mappings requires a subcommand: list or import/);
+  assert.match(missingSubcommand.stderr, /^Usage: luigi mappings \[options\] \[command\]/);
 
   const missingFile = await cli(['mappings', 'import'], { cwd: directory });
   assert.equal(missingFile.code, 1);
   assert.equal(missingFile.stdout, '');
-  assert.match(missingFile.stderr, /mappings import requires a local file/);
+  assert.equal(missingFile.stderr, "error: missing required argument 'file'\n");
 });
 
 test('mappings import with the service not running exits non-zero and names the service', async (t) => {

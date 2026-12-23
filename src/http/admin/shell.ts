@@ -7,15 +7,13 @@
  * navigation markup, inline style and inline script.
  */
 
-/** The admin tabs the shell can mark as current. */
-export type AdminTabKey =
-  | 'accounts'
-  | 'interactions'
-  | 'authors'
-  | 'blocklist'
-  | 'mappings'
-  | 'tasks'
-  | 'own-sites';
+import type { ExtensionAdminCoreTab } from '../../extension/admin.ts';
+
+/** The admin tabs the shell can mark as current: core tabs or extension page paths. */
+export type AdminTabKey = string;
+
+/** The fixed core admin tab keys an extension page may follow through `after`. */
+export type AdminCoreTabKey = ExtensionAdminCoreTab;
 
 /** One entry of the shared tab header. */
 export interface AdminTab {
@@ -69,12 +67,15 @@ export function adminPageShell(options: {
   readonly adminRoot: string;
   readonly activeTab: AdminTabKey;
   readonly clientModule?: string;
+  /** The full ordered tab list; defaults to the core tabs. */
+  readonly tabs?: readonly AdminTab[];
 }): AdminPageShell {
+  const tabs = options.tabs ?? ADMIN_TABS;
   return {
     title: options.title,
     adminRoot: options.adminRoot,
     activeTab: options.activeTab,
-    tabs: ADMIN_TABS.map((tab) => ({
+    tabs: tabs.map((tab) => ({
       key: tab.key,
       label: tab.label,
       href: adminTabHref(tab, options.adminRoot),
@@ -82,4 +83,32 @@ export function adminPageShell(options: {
     })),
     ...(options.clientModule === undefined ? {} : { clientModule: options.clientModule }),
   };
+}
+
+/** The page metadata one core administration shell supplies to the layout. */
+export interface CoreAdminPageShellOptions {
+  readonly title: string;
+  readonly adminRoot?: string;
+  readonly activeTab: AdminTabKey;
+  /** The core browser module name without its `.js` suffix. */
+  readonly clientModule: string;
+  /** The full ordered tab list; defaults to the core tabs. */
+  readonly tabs?: readonly AdminTab[];
+}
+
+/**
+ * Build the shared layout data for one core administration page: its active
+ * tab, the ordered tabs of the running admin surface and the admin-root-
+ * prefixed client module URL. Extension page shells use `adminPageShell`
+ * directly because they declare their own client path.
+ */
+export function coreAdminPageShell(options: CoreAdminPageShellOptions): AdminPageShell {
+  const adminRoot = options.adminRoot ?? '/admin';
+  return adminPageShell({
+    title: options.title,
+    adminRoot,
+    activeTab: options.activeTab,
+    clientModule: adminClientModuleHref(options.clientModule, adminRoot),
+    ...(options.tabs === undefined ? {} : { tabs: options.tabs }),
+  });
 }

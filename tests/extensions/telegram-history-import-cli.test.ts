@@ -496,7 +496,7 @@ test('malformed, incomplete and invalid-avatar bundles exit non-zero with the do
   assert.equal(noFile.stdout, '');
   assert.equal(
     noFile.stderr,
-    'luigi: telegram import requires a bundle ZIP file: luigi telegram import <bundle.zip> [--account <id>]\n',
+    "error: missing required argument 'bundle.zip'\n",
   );
 });
 
@@ -594,12 +594,12 @@ test('CLI uploads the raw ZIP with bearer auth and preserves 413 and 409 API mes
       if (method === 'GET' && url.pathname === '/admin/api/silo-accounts') {
         return Response.json({ items: [INJECTED_ACCOUNT] });
       }
-      if (method === 'POST' && url.pathname === '/admin/api/telegram-imports') {
+      if (method === 'POST' && url.pathname === '/admin/api/telegram/imports') {
         return uploadResponse();
       }
       if (
         method === 'POST' &&
-        url.pathname === '/admin/api/telegram-imports/preview-1/commits'
+        url.pathname === '/admin/api/telegram/imports/preview-1/commits'
       ) {
         return commitResponse();
       }
@@ -634,7 +634,7 @@ test('CLI uploads the raw ZIP with bearer auth and preserves 413 and 409 API mes
     'luigi: telegram history import requires an application/zip request body under 64 MiB\n',
   );
   const uploadCall = tooLarge.calls.find(
-    (call) => call.method === 'POST' && call.path === '/admin/api/telegram-imports?accountId=acc-telegram',
+    (call) => call.method === 'POST' && call.path === '/admin/api/telegram/imports?accountId=acc-telegram',
   );
   assert.ok(uploadCall !== undefined);
   assert.equal(uploadCall.authorization, `Bearer ${ADMIN_TOKEN}`);
@@ -664,7 +664,7 @@ test('CLI uploads the raw ZIP with bearer auth and preserves 413 and 409 API mes
   );
   assert.ok(!conflicted.result.stdout.includes('telegram history import committed'));
   const commitCall = conflicted.calls.find((call) =>
-    call.path.endsWith('/admin/api/telegram-imports/preview-1/commits'),
+    call.path.endsWith('/admin/api/telegram/imports/preview-1/commits'),
   );
   assert.ok(commitCall !== undefined);
   assert.equal(commitCall.authorization, `Bearer ${ADMIN_TOKEN}`);
@@ -711,9 +711,26 @@ test('CLI uploads the raw ZIP with bearer auth and preserves 413 and 409 API mes
   assert.ok(committed.result.stdout.includes('telegram history import committed preview-1 for account acc-telegram (telegram telegram:private:123456)\n'));
 });
 
-test('help documents the telegram import command', async () => {
+test('help documents the telegram import command', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-telegram-cli-help-'));
+  t.after(() => removeScratchDirectory(directory));
+  const configPath = injectedConfig(directory);
+
+  let rootStdout = '';
+  const rootCode = await runCli(['help', '--config', configPath], {
+    cwd: directory,
+    env: KEY_ENV,
+    stdout: (text) => {
+      rootStdout += text;
+    },
+    stderr: () => {},
+  });
+  assert.equal(rootCode, 0);
+  assert.match(rootStdout, /^\s+telegram\s+manage the Telegram extension$/m);
+
   let stdout = '';
-  const code = await runCli(['help'], {
+  const code = await runCli(['telegram', 'import', '--config', configPath, '--help'], {
+    cwd: directory,
     env: KEY_ENV,
     stdout: (text) => {
       stdout += text;
@@ -721,5 +738,8 @@ test('help documents the telegram import command', async () => {
     stderr: () => {},
   });
   assert.equal(code, 0);
-  assert.ok(stdout.includes('telegram import <bundle.zip> [--account <id>] [--yes]'));
+  assert.match(stdout, /^Usage: luigi telegram import \[options\] <bundle\.zip>$/m);
+  assert.ok(stdout.includes('--account <id>'));
+  assert.ok(stdout.includes('--yes'));
+  assert.ok(stdout.includes('-c, --config <path>'));
 });

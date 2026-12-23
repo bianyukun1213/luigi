@@ -2456,13 +2456,15 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
-### `POST /api/telegram-imports`
+### `POST /api/telegram/imports`
 
 **Create a history import preview**
 
 Validates a raw history bundle ZIP archive as application/zip, holds its parsed snapshot as an in-memory preview for ten minutes and returns the preview resource with an admin-root-prefixed Location header. An optional single accountId selects the connected importing account; an absent one uses the sole connected account of the importing extension. A blank accountId, a bad account binding, an invalid archive or an archive budget failure answers 400 or 413, an unknown account answers 404, another media type answers 415 and an oversize body answers 413.
 
-Operation ID: `createHistoryImport` · Tags: `History imports`
+Owned by the `telegram` extension; available while the `telegram` extension is enabled.
+
+Operation ID: `createHistoryImport` · Tags: `History imports`, `extension:telegram`
 
 #### Parameters
 
@@ -2534,13 +2536,15 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
-### `GET /api/telegram-imports/{importId}`
+### `GET /api/telegram/imports/{importId}`
 
 **Read a history import preview or committed import**
 
 Returns the still-live preview resource or the committed resource for an import id. An unknown id or an expired preview answers 404.
 
-Operation ID: `getHistoryImport` · Tags: `History imports`
+Owned by the `telegram` extension; available while the `telegram` extension is enabled.
+
+Operation ID: `getHistoryImport` · Tags: `History imports`, `extension:telegram`
 
 #### Parameters
 
@@ -2625,13 +2629,15 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
-### `POST /api/telegram-imports/{importId}/commits`
+### `POST /api/telegram/imports/{importId}/commits`
 
 **Commit a history import preview**
 
 Commits one preview once against the current state and returns the committed resource with the actual created, skipped, blocked, ignored, source-page and target counts. An absent body or an empty object is accepted. An unknown or expired import answers 404; a repeated or concurrent commit or an account that is no longer connected answers 409.
 
-Operation ID: `commitHistoryImport` · Tags: `History imports`
+Owned by the `telegram` extension; available while the `telegram` extension is enabled.
+
+Operation ID: `commitHistoryImport` · Tags: `History imports`, `extension:telegram`
 
 #### Parameters
 

@@ -33,6 +33,7 @@ import {
   renderInteractionsShell,
 } from '../views/interactions-shell.ts';
 import type { AdminRouteContext } from './context.ts';
+import { sendCoreAdminShell } from './context.ts';
 
 /**
  * The Interactions family (ticket 49): the Eta page shells, the RESTful
@@ -50,14 +51,14 @@ export function registerInteractionsRoutes(
   plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
-  const { admin, adminRoot } = context;
+  const { admin } = context;
 
   plugin.get('/interactions', async (_request, reply) =>
-    reply.type('text/html; charset=utf-8').send(renderInteractionsShell(adminRoot)),
+    sendCoreAdminShell(reply, context, renderInteractionsShell),
   );
 
   plugin.get('/interactions/:id', async (_request, reply) =>
-    reply.type('text/html; charset=utf-8').send(renderInteractionDetailShell(adminRoot)),
+    sendCoreAdminShell(reply, context, renderInteractionDetailShell),
   );
 
   plugin.get(

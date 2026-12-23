@@ -4,6 +4,7 @@ import { OwnSiteCollectionSchema, OwnSiteQuerySchema } from '../schemas/own-site
 import type { OwnSiteCollection } from '../schemas/own-sites.ts';
 import { renderOwnSitesShell } from '../views/own-sites-shell.ts';
 import type { AdminRouteContext } from './context.ts';
+import { sendCoreAdminShell } from './context.ts';
 
 /**
  * The own-sites family: the browser shell and its read-only JSON collection.
@@ -15,9 +16,9 @@ export function registerOwnSitesRoutes(
   plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
-  const { admin, adminRoot } = context;
+  const { admin } = context;
   plugin.get('/own-sites', async (_request, reply) =>
-    reply.type('text/html; charset=utf-8').send(renderOwnSitesShell(adminRoot)),
+    sendCoreAdminShell(reply, context, renderOwnSitesShell),
   );
   plugin.get(
     '/api/own-sites',

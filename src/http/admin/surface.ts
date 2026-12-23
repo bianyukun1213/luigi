@@ -12,12 +12,7 @@ import type { TaskDescriptor, TaskView } from '../../scheduling/task-registry.ts
 import type { AdminAuthorRefreshResponse, AdminAuthorView } from './authors.ts';
 import type { AdminAuthenticator } from './auth.ts';
 import type { AdminAccountView } from './accounts.ts';
-import type {
-  AdminHistoryImportCommittedResource,
-  AdminHistoryImportCreateInput,
-  AdminHistoryImportPreviewResource,
-  AdminHistoryImportResource,
-} from './history-imports.ts';
+import type { ExtensionAdminBoundRoutes } from './extension-routes.ts';
 import type {
   AdminExaminedView,
   AdminInteractionView,
@@ -25,6 +20,7 @@ import type {
 } from './views/interactions.ts';
 import type { AuthorizationFlowResource } from './schemas/accounts.ts';
 import type { ExtensionResource } from './schemas/extensions.ts';
+import type { AdminNavigation } from './navigation.ts';
 
 /**
  * The administration surface the protected Fastify plugin depends on. The
@@ -78,6 +74,16 @@ export type AdminSourcePageTombstoneOutcome =
 
 export interface AdminRouteSurface {
   readonly adminRoot: string;
+  /**
+   * The ordered navigation and registered extension admin pages fixed for this
+   * surface. Absent only on route-contract doubles, which render core tabs.
+   */
+  readonly navigation?: AdminNavigation;
+  /**
+   * The extension-owned admin JSON routes fixed for this surface. Absent on
+   * route-contract doubles that register only core routes.
+   */
+  readonly extensionRoutes?: ExtensionAdminBoundRoutes;
   /** The canonical own-site domains from configuration, shown read-only. */
   readonly ownSites: readonly string[];
   /** Luigi's administration credential policy and cookie settings. */
@@ -148,20 +154,4 @@ export interface AdminRouteSurface {
   listTaskViews(): Promise<TaskView[]>;
   /** Wake one scheduled task's loop; rejections carry a public HTTP status. */
   triggerTask(id: string, options?: ScheduledLoopWakeOptions): TaskDescriptor;
-  /**
-   * Validate one history bundle and hold its parsed snapshot as an in-memory
-   * preview for ten minutes. Account selection and bundle failures throw
-   * `AdminHttpError` with the public status.
-   */
-  createHistoryImport(
-    input: AdminHistoryImportCreateInput,
-  ): Promise<AdminHistoryImportPreviewResource>;
-  /** Read one still-live preview or committed history import resource. */
-  getHistoryImport(importId: string): AdminHistoryImportResource;
-  /**
-   * Commit one preview once against the current state, revalidating its bound
-   * account and reporting the actual created/skipped/blocked/ignored/queued
-   * counts. A repeated commit is a 409; unknown or expired ids are 404.
-   */
-  commitHistoryImport(importId: string): Promise<AdminHistoryImportCommittedResource>;
 }

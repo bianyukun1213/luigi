@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 
 import type { FastifySchema, RouteOptions } from 'fastify';
 
-import { stubAdminSurface } from '../support/doubles/admin-surface-double.ts';
-import { HISTORY_IMPORT_COLLECTION } from '../../src/extensions/history-import-names.ts';
+import { HISTORY_IMPORT_COLLECTION } from '../../src/extensions/telegram/admin/names.ts';
 import {
   ADMIN_ROOT,
   assertAdminRouteContract,
@@ -14,10 +13,11 @@ import {
 } from '../support/assertions/admin-contract-coverage.ts';
 import { buildHttpApp } from '../../src/http/app.ts';
 import type { SourcePageRenderer } from '../../src/http/app.ts';
+import { documentationAdminSurface } from '../../src/http/admin/documentation-surface.ts';
 import {
   HISTORY_IMPORT_UPLOAD_MEDIA_TYPE,
   historyImportUploadSwaggerTransform,
-} from '../../src/http/admin/schemas/history-imports.ts';
+} from '../../src/extensions/telegram/admin/schemas.ts';
 
 /**
  * Admin JSON API route coverage: every protected `/api/*` operation on the
@@ -92,7 +92,7 @@ test('every protected /api operation on the assembled app is contracted', async 
   const routes: RouteOptions[] = [];
   const app = buildHttpApp({
     pipeline: missingPages,
-    admin: stubAdminSurface({ adminRoot: ADMIN_ROOT }),
+    admin: documentationAdminSurface(ADMIN_ROOT),
     onRoute(route) {
       routes.push(route);
     },

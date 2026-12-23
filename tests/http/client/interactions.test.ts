@@ -6,6 +6,7 @@ import {
   GONE_EXPLANATION,
   NO_TARGETS_EXPLANATION,
   mountInteractionDetailPage,
+  mountInteractionsListPage,
   mountInteractionsPage,
 } from '../../../src/http/client/interactions.js';
 
@@ -1449,4 +1450,39 @@ test('a rejected operator tombstone shows the API or session-expired message, re
     assert.equal(oneByClass(container, 'source-state', 'source state').textContent.trim(), '(live)', testCase.label);
     assert.equal(byClass(container, 'loading').length, 0, `${testCase.label}: loading is cleared`);
   }
+});
+
+test('the Interactions list client mounts only interactions and leaves an extension history import mount untouched', async () => {
+  const { document, container } = pageFixture();
+  container.setAttribute('data-interactions-root', '');
+  document.body.appendChild(container);
+  const importRoot = document.createElement('section');
+  importRoot.setAttribute('data-history-import-root', '');
+  importRoot.setAttribute('data-import-collection', 'telegram/imports');
+  document.body.appendChild(importRoot);
+  const requests: string[] = [];
+  const fetchImpl = (async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    requests.push(url);
+    if (url === '/admin/api/interactions?scope=default') {
+      return jsonResponse(200, { items: [], scope: 'default' });
+    }
+    if (url === '/admin/api/examined-interactions') {
+      return jsonResponse(200, { items: [] });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as typeof globalThis.fetch;
+
+  const mounted = await mountInteractionsListPage({
+    document: document as unknown as AdminDomDocument,
+    fetch: fetchImpl,
+    location: { search: '' },
+  });
+  assert.deepEqual(mounted, { ok: true });
+  assert.deepEqual(requests, [
+    '/admin/api/interactions?scope=default',
+    '/admin/api/examined-interactions',
+  ]);
+  assert.equal(importRoot.children.length, 0, 'the core Interactions client leaves extension mounts alone');
+  assert.equal(importRoot.textContent, '');
 });

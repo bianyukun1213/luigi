@@ -33,6 +33,10 @@ Every rule below is a top-level bullet followed by a `Tests:` line. Each link te
   Tests: [`the generated OpenAPI document and Markdown reference match the committed artifacts`](../../tests/http/admin-openapi.test.ts); [`OpenAPI generation is deterministic and the running service registers no documentation route or Swagger UI`](../../tests/http/admin-openapi.test.ts)
 - Every protected `/api/*` operation declares its applicable request schemas and a meaningful response schema for every contractual status, including its 401 and default error responses and, for JSON-body mutations, its 413 and 415 request-parser outcomes.
   Tests: [`every protected /api operation on the assembled app is contracted`](../../tests/http/admin-route-coverage.test.ts)
+- Extension admin routes register only under `/api/<extensionId>/...`, through the extension admin host, with the extension owning their request and response TypeBox schemas. They sit behind the same admin authentication, request validation, response serialization and contract gate as core routes; a route outside the namespace, a duplicate route inside one extension, or a missing schema or response contract fails. A route exists only while its extension is registered.
+  Tests: [`an extension admin route registers under /api/<extensionId> with auth, validation and response serialization`](../../tests/http/admin-extension-routes.test.ts); [`extension admin routes reject out-of-namespace paths and duplicate routes at startup`](../../tests/http/admin-extension-routes.test.ts); [`extension admin routes exist only while their extension is registered`](../../tests/http/admin-extension-routes.test.ts)
+- OpenAPI generation registers every built-in extension's admin pages and routes through the documentation surface, independent of any deployment's enabled set. Each extension route is documented as owned by its extension and available while that extension is enabled, and the route-coverage gate includes every built-in extension admin route.
+  Tests: [`the generated OpenAPI document marks every built-in extension admin route as owned and available while enabled`](../../tests/http/admin-openapi.test.ts); [`every protected /api operation on the assembled app is contracted`](../../tests/http/admin-route-coverage.test.ts)
 
 ## Accounts and authorization flows
 
@@ -92,6 +96,8 @@ Every rule below is a top-level bullet followed by a `Tests:` line. Each link te
 
 ## Telegram history imports
 
+- The Telegram history import resource lives under `/api/telegram/imports`: `POST /api/telegram/imports` creates a preview, `GET /api/telegram/imports/{importId}` reads the preview or committed resource and `POST /api/telegram/imports/{importId}/commits` commits the preview. Creation answers with a `Location` header at `<admin root>/api/telegram/imports/{importId}`. The former `/api/telegram-imports` collection and its subresources are unregistered and answer the standard unknown-route 404 with no redirect, alias or deprecation route.
+  Tests: [`telegram history import lives only at /api/telegram/imports and the old /api/telegram-imports paths answer the standard 404`](../../tests/http/admin-history-import-contract.test.ts)
 - The history-import collection accepts only a raw `application/zip` body, handled by its dedicated content-type parser as a Buffer; another media type answers 415, and JSON schema validation does not inspect archive bytes.
   Tests: [`the route accepts only ZIP bodies and preserves domain and budget errors`](../../tests/extensions/telegram-history-import-api.test.ts); [`history-import domain outcomes keep their status, message and error envelope while ZIP handling stays in its owners`](../../tests/http/admin-history-import-contract.test.ts)
 - A preview lives only in process memory for ten minutes and is one-shot. An unknown or expired preview answers 404 and cannot commit.

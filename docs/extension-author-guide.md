@@ -2,7 +2,7 @@
 
 A new application is a new `SiloExtension<Item>` implementation. The core owns classification policy, visibility, edit detection, target computation, source pages, and delivery; an extension supplies authentication, fetching, and pure normalization. The authoritative contract is [`src/extension/interface.ts`](../src/extension/interface.ts); implement it and register the object. This guide is the worked explanation; when it and the interface differ, the interface and its tests are authoritative. No core module needs to learn the application's name.
 
-The worked example is [`reference-extension.ts`](../tests/support/doubles/reference-extension.ts). It talks to a recorded reference API over the injected HTTP client. [`hostile-extension.ts`](../tests/support/doubles/hostile-extension.ts) is the counter-example: it tries the prior art's shortcuts and must be refused. [`invariant-fixtures.test.ts`](../tests/support/doubles/invariant-fixtures.test.ts) exercises the reference fixture's core path: pure rules, credential flow, cursor, poll cadence, single-item refresh, and URL canonicalization. Optional hooks it does not implement (`fetchAvatar`, `fetchAuthorProfile`, `expandLinkUrl`, typed stream events, registration lifecycle) are covered by the extension and core tests for those features.
+The worked example is [`reference-extension.ts`](../tests/support/doubles/reference-extension.ts). It talks to a recorded reference API over the injected HTTP client. [`hostile-extension.ts`](../tests/support/doubles/hostile-extension.ts) is the counter-example: it tries the prior art's shortcuts and must be refused. [`invariant-fixtures.test.ts`](../tests/support/doubles/invariant-fixtures.test.ts) exercises the reference fixture's core path: pure rules, credential flow, cursor, poll cadence, single-item refresh, and URL canonicalization. Optional hooks it does not implement (`fetchAvatar`, `fetchAuthorProfile`, `expandLinkUrl`, typed stream events, registration lifecycle, admin pages) are covered by the extension and core tests for those features.
 
 ## 1. Model raw items and write pure rules
 
@@ -162,11 +162,187 @@ registry.register(extension);
 
 The pipeline, scheduler, admin surface, and CLI discover everything through `SiloExtension`. Keep application names and application-specific conditionals under `src/extensions/`; the boundary test walks the rest of production `src/` and fails on any application name. It also checks that the shared reference and hostile fixtures reach production only through the extension seam. `tests/structure.test.ts` keeps test code under `tests/` and production code from importing it.
 
+The shipped `createExtensionRegistry(settings)` registers only the enabled
+extensions. An operator removes an extension from a start with
+`extensions.<id>.enabled: false` in configuration; the switch defaults to `true`
+and applies uniformly to `mastodon`, every configured `mastodon-*` alias and
+`telegram`. Each alias is an independent extension with its own switch,
+credential, schedule and secret variable. Configuration keys still decide which
+extensions exist: `enabled` only removes an extension, and unknown keys stay
+ignored.
+
+Enablement is core-owned startup configuration, read once by configuration
+validation, deployment-secret resolution and the registry factory. It is not an
+extension option: the core never passes `enabled` into the options an extension
+receives, and an extension must not carry its own enable flag, runtime toggle or
+persisted enablement state. The core decides every extension surface by
+registry membership alone. When your extension is disabled it is absent from the
+registry: it is not validated and its deployment secret is not required, no
+extension method or registration is called, its admin pages, routes, client
+modules, CLI commands and help entry do not exist, and its connect and OAuth
+entry points answer as unknown. A request already in flight may finish.
+
+Nothing your extension stored is deleted while it is disabled: accounts,
+credentials, cursors, `nextPollAt`, authors, interactions, source pages,
+targets, registration ledger rows and avatar jobs stay stored. Core-owned work
+continues over those records, including serving stored source pages, delivering
+recorded Webmentions, own-site discovery and the core admin pages. Existing
+blocklist entries stay listed, removable and effective while new ones under a
+disabled extension's scope are refused. Disabling makes no cleanup request to
+the silo, so external state such as command menus stays in place. On a later
+enabled start the core resumes from the retained state: overdue polls are
+immediately due, the extension records loss windows by its own rules,
+registrations reconcile from the ledger and avatar jobs resume. Keep your
+extension able to resume from stored state for this reason, and do not schedule
+side work of its own outside the core-managed operations.
+
 Swapping in either fixture means registering it as the chosen extension. The reference fixture's tests drive the ordinary `Pipeline`, `PollScheduler`, `AdminSurface`, and `LuigiHttpServer`; the hostile fixture uses the same `ExtensionRegistry.register` and the same pipeline. Neither needs a core branch.
 
 Exercised by: “no application name appears in the source tree outside the extensions area” and “the fixtures depend only on the extension seam, and no production module imports a fixture”.
 
-## 5. Check the whole path
+## 5. Contribute an admin page and JSON routes (optional)
+
+An extension may contribute its own admin pages and JSON routes through the optional `admin?: ExtensionAdmin` field of `SiloExtension`. The host contract lives in [`src/extension/admin.ts`](../src/extension/admin.ts) and its types are re-exported from [`src/extension/interface.ts`](../src/extension/interface.ts); import them with the rest of the seam. The core invokes the contribution once while building the admin surface, for enabled extensions only. A disabled or unregistered extension contributes no page, no client module and no JSON route; its addresses answer 404. An extension tab exists whenever its extension is enabled, independent of whether any account is connected.
+
+```ts
+import { fileURLToPath } from 'node:url';
+import type { ExtensionAdmin } from '../extension/interface.ts';
+
+const admin: ExtensionAdmin = {
+  directory: fileURLToPath(new URL('./admin/', import.meta.url)),
+  pages: [
+    {
+      id: 'history-import',
+      label: 'History import',
+      after: 'interactions',
+      render: () => ({
+        title: 'History import',
+        body: '<h1>History import</h1><section data-history-import-root></section>',
+        client: 'history-import.js',
+      }),
+    },
+  ],
+};
+```
+
+- `pages` declares one tab per page. `id` is unique within the extension, `label` is the tab text, and the optional `after` names a core tab: `accounts`, `interactions`, `authors`, `blocklist`, `mappings`, `tasks` or `own-sites`. An absent `after` puts the tab at the end of the core tabs. Core tabs keep their fixed order; extension tabs follow the chosen anchor in registry order and, within one extension, declaration order. Duplicate page ids or paths, an unknown anchor or an invalid client entry fail startup.
+- The core fixes the page address to `<adminRoot>/<extensionId>/<pageId>`; an extension never claims a top-level admin path. Each tab is a separate full HTML document loaded by ordinary navigation, so HTML `id` values are scoped to one document. Two aliases contributing the same page id still get two tabs and two documents. One page maps to one tab.
+- `render()` supplies the page `title`, the `body` HTML fragment and the `client` browser module entry. The core wraps the fragment in the shared Eta admin layout with navigation, styles, admin authentication and the module script tag. Keep the body data-free: it holds empty mount points, and the page reads its data through the Admin JSON API (ADR-0035) with the same-origin HttpOnly cookie. Telegram's History import page uses the existing `/api/telegram/imports` operations.
+- `directory` is the extension's own admin directory on disk; `client` is an entry relative to its `client/` subdirectory. The core serves a declared entry at `<adminRoot>/<extensionId>/client/<client>` behind admin authentication with the existing path-escape protection. Only client entries declared by pages of registered extensions are reachable; other files in the admin directory stay unreachable.
+- Browser modules are native ES modules and stay extension-owned. Scope the client to its own mount through `data-*` attributes such as `[data-history-import-root]`, read the configured admin root from the layout's `data-admin-root`, render untrusted text through DOM text APIs, and prefix ids of repeated components within one page. Core chrome uses data attributes and reserves no reusable id.
+
+Exercised by: “core orders extension admin tabs after their anchor, in registry order, with the default at the end”, “duplicate extension admin page ids or paths fail startup”, “a registered extension page is a full admin document at its fixed address with shared layout, navigation and client entry”, “only declared extension browser modules of registered pages are served behind admin authentication”, “two aliases contributing the same page render two separate full documents and tabs without id conflict” in [`admin-navigation.test.ts`](../tests/http/admin-navigation.test.ts) and [`admin-extension-pages.test.ts`](../tests/http/admin-extension-pages.test.ts), and “Telegram declares History import after Interactions with an empty body mount” in [`page.test.ts`](../tests/extensions/telegram/admin/page.test.ts).
+
+### Contribute JSON routes
+
+The same `admin` contribution may implement `routes(host)`. Core calls it once with an `ExtensionAdminRouteHost`: the fixed `extensionId`, the configured `adminRoot`, the running `pipeline`, `repository`, enabled-extension `registry`, canonical `ownSites` and the admin clock `now()`, plus two registration operations. `host.registerRoute(route)` declares one route and `host.addSchema(schema)` registers one reusable TypeBox component referenced by `$ref`.
+
+```ts
+import { Type } from '@sinclair/typebox';
+import { AdminHttpError, EmptyQuerySchema, ErrorEnvelopeRef } from '../extension/interface.ts';
+import type { ExtensionAdmin } from '../extension/interface.ts';
+
+const WidgetSchema = Type.Object(
+  { id: Type.String() },
+  { $id: 'Widget', title: 'Widget', additionalProperties: false },
+);
+
+const admin: ExtensionAdmin = {
+  directory: fileURLToPath(new URL('./admin/', import.meta.url)),
+  pages: [],
+  routes(host) {
+    host.addSchema(WidgetSchema);
+    host.registerRoute({
+      method: 'GET',
+      path: '/widgets/:widgetId',
+      schema: {
+        tags: ['Widgets'],
+        summary: 'Read one widget',
+        operationId: 'getWidget',
+        params: Type.Object(
+          { widgetId: Type.String({ pattern: '\\S' }) },
+          { additionalProperties: false },
+        ),
+        querystring: EmptyQuerySchema,
+        response: {
+          200: Type.Ref(WidgetSchema),
+          400: ErrorEnvelopeRef,
+          401: ErrorEnvelopeRef,
+          404: ErrorEnvelopeRef,
+          default: ErrorEnvelopeRef,
+        },
+      },
+      handler(request) {
+        if (request.params['widgetId'] === 'missing') {
+          throw new AdminHttpError(404, 'no such widget');
+        }
+        return { id: request.params['widgetId'], undeclaredField: 'stripped' };
+      },
+    });
+  },
+};
+```
+
+`route.path` is relative to the extension's own namespace: `/widgets/:widgetId` registers at `<adminRoot>/api/<extensionId>/widgets/:widgetId`. Core injects the admin root and `/api/<extensionId>` prefix and keeps the top-level `/api` namespace and every core resource family. A path must begin with `/` and must not name `/api/...`, use `.` or `..` segments, or carry a query, hash, whitespace or percent escape. Registering outside the namespace or registering the same method and path twice inside one extension fails startup; extension prefixes make collisions across extensions impossible. The handler reads `request.params`, `request.query`, `request.body` and `request.headers`, and chooses a status or response header through `reply.code()` and `reply.header()`. Throw `AdminHttpError` for a public domain failure. `prepare(request)` optionally adjusts the request after body parsing and before validation, such as accepting an absent body as `{}`.
+
+The extension owns the TypeBox schemas and their coverage duties:
+
+- Every route declares a `response` map with a meaningful schema for each contractual status: a success status, `400`, `401` and `default`, using the shared `ErrorEnvelopeRef` for failures. A JSON-body `POST`, `PUT` or `PATCH` also declares `413` and `415`. Path parameters declare a closed `params` schema with the non-blank `pattern: '\\S'`; every operation declares a closed `querystring` schema and any JSON body a closed `body` schema. Request validation, response serialization, the shared error envelope, and authentication are the same core Fastify gates that cover core routes; undeclared handler fields never reach the wire.
+- A raw-body route such as a ZIP upload declares `rawBody: { mediaType, bodyLimit }`, `bodyLimit` and a `swaggerTransform` describing the raw media type, and omits `body` so JSON schema validation never inspects the bytes. `request.body` then arrives as a `Buffer`.
+- The route-coverage gate walks every registered `/api/*` operation, including every built-in extension route, and a missing schema or response contract fails. OpenAPI generation registers every built-in extension's admin pages and routes through the documentation surface, independent of any deployment's enabled set. Core adds the `extension:<extensionId>` operation tag, the `x-luigi-extension` owner and `x-luigi-available-when` condition, and states in the description that the route belongs to its extension and is available while that extension is enabled.
+- Extensions import only the extension interface, the admin and CLI host contracts, and their own helpers. Generic core rules and schema pieces an admin route needs are re-exported from `interface.ts`: `computeTargets`, `resolveChannelScope`, `ownSiteDomainsFrom`, `AdminHttpError`, `EmptyQuerySchema`, `EmptyBodySchema`, `NonBlankStringSchema`, `LocationHeaderSchema` and `ErrorEnvelopeRef`. Keep application-specific preview stores, route handlers, schemas and view mappers with the extension.
+
+The Telegram extension is the worked example: its preview store, history-import routes, schemas and resource mappers live under [`src/extensions/telegram/admin/`](../src/extensions/telegram/admin/), register through the host at `/api/telegram/imports`, and keep core source free of history-import names, helpers and schemas.
+
+Exercised by: “an extension admin route registers under /api/<extensionId> with auth, validation and response serialization”, “extension admin routes reject out-of-namespace paths and duplicate routes at startup”, “extension admin routes exist only while their extension is registered” in [`admin-extension-routes.test.ts`](../tests/http/admin-extension-routes.test.ts); “the generated OpenAPI document marks every built-in extension admin route as owned and available while enabled” in [`admin-openapi.test.ts`](../tests/http/admin-openapi.test.ts); and “every protected /api operation on the assembled app is contracted” in [`admin-route-coverage.test.ts`](../tests/http/admin-route-coverage.test.ts).
+
+## 6. Contribute CLI commands (optional)
+
+An enabled extension may contribute CLI commands through the optional `cli?: ExtensionCli` property on `SiloExtension`. The contribution is library-neutral data declared in `src/extension/cli.ts` and re-exported from `src/extension/interface.ts`; extension modules never import Commander. The boundary check allows extension code to import only the extension interface, its admin contract module and its CLI contract module.
+
+The extension id is the top-level command name (`luigi telegram ...`, `luigi mastodon-work ...`). The extension owns the subcommands beneath it: each declares a name, a summary, positional arguments, option declarations, optional extra help lines, and a handler. The core builds one Commander program, adapts these descriptors, generates subcommand help, and namespaces the top-level command under the extension id. A command whose top-level name duplicates a core command, or two sibling subcommands with the same name, fail when commands are assembled. A disabled or unregistered extension contributes nothing: its command is absent from help and behaves as an unknown command. Option definitions belong to the command that declares them; core keeps only the global `--config`/`-c` and `--help`/`-h` options and never includes them in the parsed values an extension handler receives.
+
+```ts
+const extension: SiloExtension<Item> = {
+  // ... the required extension members
+  cli: {
+    summary: 'manage the Example extension',
+    commands: [
+      {
+        name: 'sync',
+        summary: 'sync one connected account through the running service',
+        arguments: [{ name: 'account', description: 'silo account id', required: true }],
+        options: [{ name: 'force', description: 'request a full sync' }],
+        handler: async ({ args, options, host }) => {
+          const account = args['account'];
+          if (typeof account !== 'string') return;
+          const payload = options['force'] === true ? { force: true } : {};
+          const result = await host.request.json(
+            'POST',
+            `/api/example/syncs?accountId=${encodeURIComponent(account)}`,
+            payload,
+          );
+          host.stdout(`${JSON.stringify(result)}\n`);
+        },
+      },
+    ],
+  },
+};
+```
+
+A handler receives `args` keyed by each declared argument name (a variadic argument is an array; a missing optional argument is `undefined`) and `options` keyed by the long option name in camelCase (`--account-id` becomes `accountId`). Only that command's declared options appear. The handler returns nothing for success and throws an error for failure; the core prints the error message and returns exit code 1. Ask questions with `host.stdin`/`host.stdout` and write diagnostics through `host.stderr`.
+
+CLI handlers run in the CLI process as clients of the running `serve` process over the admin JSON API (ADR-0012, ADR-0035, ADR-0043). The core injects a narrow `ExtensionCliHost`:
+
+- `request.json(method, path, body?)` and `request.bytes(method, path, contentType, body)` send an authenticated request carrying the admin root and management token. `path` is relative to the admin root and begins with `/api/`.
+- `fetch`, the fetch implementation the CLI was given, for anything that is not an authenticated admin API request.
+- `cwd`, `stdin`, `stdout`, `stderr`, and `signal`, the CLI process's working directory, standard streams, and abort signal.
+
+The handler has no service, pipeline, repository, database or stored-credential access. It must send state changes through the admin API so `serve` remains the single writer. The Telegram extension's CLI contribution in [`src/extensions/telegram-cli.ts`](../src/extensions/telegram-cli.ts) is the worked example: it owns the whole `telegram import` command, including its option declarations, account selection, confirmation prompt, response readers, output formatting and `/api/telegram/imports` calls.
+
+CLI help follows the enabled set. `luigi --help`, `luigi -h`, `luigi help` and a bare `luigi` load the configuration named by `--config` (the default `luigi.config.json` otherwise), list core commands plus registered extension commands, and show framework-generated subcommand help such as `luigi telegram import --help`. An explicit root help request whose configuration cannot be read or is invalid still prints the core commands with a note that extension commands could not be listed, and exits 0. Executing a concrete command with an unreadable or invalid configuration still fails with exit code 1.
+
+## 7. Check the whole path
 
 After registration, exercise the application through the core's public seams:
 

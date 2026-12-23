@@ -10,7 +10,6 @@ import {
   showLoading,
   showNotice,
 } from './shared.js';
-import { mountHistoryImport } from './history-import.js';
 
 /**
  * The Interactions Admin page client (ticket 49).
@@ -1107,40 +1106,29 @@ export function mountInteractionDetailPage(options = {}) {
 }
 
 /**
- * Mount the Interactions list page: the bundle history import area at the
- * top of the page and the interaction collections below it. The import
- * area's commit handler re-fetches both collections through the same loader,
- * so a successful commit refreshes the recorded interactions and a failed
- * refresh reports its error instead of claiming success.
+ * Mount the Interactions list page. An extension's admin page is its own
+ * extension admin page loaded as a separate full document, so this core page
+ * neither renders an extension mount nor imports an extension browser module.
  * @param {{
  *   document?: AdminDomDocument,
  *   fetch?: typeof globalThis.fetch,
  *   adminRoot?: string,
  *   container?: AdminDomElement,
- *   importContainer?: AdminDomElement | null,
  *   location?: PageLocation
  * }} [options]
- * @returns {Promise<{ ok: boolean, interactions?: { ok: true } | { ok: false, error: unknown }, historyImport?: { ok: boolean, error?: unknown } }>}
+ * @returns {Promise<{ ok: true } | { ok: false, error: unknown }>}
  */
-export async function mountInteractionsListPage(options = {}) {
+export function mountInteractionsListPage(options = {}) {
   const globalDocument = /** @type {{ document?: AdminDomDocument }} */ (globalThis).document;
   const documentRef = options.document ?? globalDocument;
   if (documentRef === undefined) {
-    return {
-      ok: false,
-      interactions: { ok: false, error: new Error('the document is unavailable') },
-      historyImport: { ok: false, error: new Error('the document is unavailable') },
-    };
+    return Promise.resolve({ ok: false, error: new Error('the document is unavailable') });
   }
   const container =
     options.container ??
     /** @type {AdminDomElement | null} */ (documentRef.querySelector('[data-interactions-root]'));
   if (container === null || container === undefined) {
-    return {
-      ok: false,
-      interactions: { ok: false, error: new Error('the interactions mount is missing') },
-      historyImport: { ok: false, error: new Error('the interactions mount is missing') },
-    };
+    return Promise.resolve({ ok: false, error: new Error('the interactions mount is missing') });
   }
   const adminRoot = resolveAdminRoot(documentRef, container, options.adminRoot);
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
@@ -1148,43 +1136,13 @@ export async function mountInteractionsListPage(options = {}) {
     options.location ??
     /** @type {PageLocation} */ (/** @type {{ location?: PageLocation }} */ (globalThis).location) ??
     {};
-  const importContainer =
-    options.importContainer ?? documentRef.querySelector('[data-history-import-root]');
-  const interactionsPromise = loadInteractionsPage({
+  return loadInteractionsPage({
     document: documentRef,
     fetch: fetchImpl,
     adminRoot,
     container,
     location,
   });
-  const historyImportPromise =
-    importContainer === null || importContainer === undefined
-      ? Promise.resolve({ ok: true })
-      : mountHistoryImport({
-          document: documentRef,
-          fetch: fetchImpl,
-          adminRoot,
-          container: importContainer,
-          onCommitted: async () => {
-            const refreshed = await loadInteractionsPage({
-              document: documentRef,
-              fetch: fetchImpl,
-              adminRoot,
-              container,
-              location,
-            });
-            if (!refreshed.ok) {
-              throw refreshed.error instanceof Error
-                ? refreshed.error
-                : new Error(String(refreshed.error));
-            }
-          },
-        });
-  const [interactions, historyImport] = await Promise.all([
-    interactionsPromise,
-    historyImportPromise,
-  ]);
-  return { ok: interactions.ok && historyImport.ok, interactions, historyImport };
 }
 
 const browserDocument = /** @type {{ document?: AdminDomDocument }} */ (globalThis).document;

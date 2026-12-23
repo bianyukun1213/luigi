@@ -5,6 +5,8 @@ import { inspectAvatarImage } from '../../src/core/avatar.ts';
 import type { AvatarUploader, AvatarUploadInput, AvatarUploadResult } from '../../src/core/avatar-storage.ts';
 import { AvatarWorker } from '../../src/core/avatar-worker.ts';
 import type { AvatarWorkerOptions } from '../../src/core/avatar-worker.ts';
+import { ExtensionRegistry } from '../../src/extension/registry.ts';
+import { fakeExtension } from '../support/doubles/fake-extension.ts';
 import { pngBytes } from '../support/fixtures/avatar-images.ts';
 import {
   CollectingLogger,
@@ -519,4 +521,30 @@ test('a stopped AvatarWorker can be started again', async (t) => {
   assert.equal(w.waits.calls.length, 2, 'and waits again');
 
   await worker.stop();
+});
+
+test('an upload job for an extension absent from the startup registry is preserved and resumes when registered', async () => {
+  const w = await world();
+  await enqueueUpload(w, w.clock.now());
+
+  const absentRegistry = new ExtensionRegistry();
+  const skipped = await workerFor(w, { registry: absentRegistry }).runOnce();
+  assert.deepEqual(skipped, { attempted: 0, succeeded: 0, failed: 0, discarded: 0, skipped: 1 });
+  assert.equal(w.uploader.uploads.length, 0, 'a disabled extension performs no avatar work');
+  assert.ok(
+    (await w.repo.getAvatarJob(w.authorId)) !== undefined,
+    'the upload job and its stored bytes stay queued for a later enabled start',
+  );
+
+  const forced = await workerFor(w, { registry: absentRegistry }).runOnce({ force: true });
+  assert.equal(forced.skipped, 1, 'a forced pass also preserves the job');
+  assert.equal(w.uploader.uploads.length, 0);
+
+  const enabledRegistry = new ExtensionRegistry();
+  enabledRegistry.register(fakeExtension({ id: 'fake' }));
+  const resumed = await workerFor(w, { registry: enabledRegistry }).runOnce();
+  assert.equal(resumed.succeeded, 1);
+  assert.equal(resumed.discarded, 0);
+  assert.equal(w.uploader.uploads.length, 1, 'registering the extension resumes the retained upload');
+  assert.equal(await w.repo.getAvatarJob(w.authorId), undefined);
 });

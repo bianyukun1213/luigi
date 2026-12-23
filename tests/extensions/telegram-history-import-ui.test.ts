@@ -24,21 +24,22 @@ import {
 import { renderSourcePageHtml } from '../../src/http/source-page-renderer.ts';
 import { AdminSurface, ADMIN_COOKIE_NAME } from '../../src/http/admin.ts';
 import { buildHttpApp } from '../../src/http/app.ts';
-import { mountInteractionsListPage } from '../../src/http/client/interactions.js';
+import { mountHistoryImport } from '../../src/extensions/telegram/admin/client/history-import.js';
 import { REQUIRED_COMMAND_MESSAGES } from '../support/fixtures/command-message-fixtures.ts';
 import {
   HISTORY_IMPORT_COLLECTION,
   HISTORY_IMPORT_COMMAND,
   HISTORY_IMPORT_EXTENSION_ID,
   HISTORY_IMPORT_LABEL,
-} from '../../src/extensions/history-import-names.ts';
+} from '../../src/extensions/telegram/admin/names.ts';
 import { TELEGRAM_EXTENSION_ID, telegramExtension } from '../../src/extensions/telegram.ts';
 
 /**
- * Ticket 59 end to end: the real browser modules run against the real
- * Fastify import resource, AdminSurface, Pipeline and repository. The fake
- * fetch routes same-origin cookie requests through app.inject exactly as the
- * browser would, and the bundle bytes come from the shared contract fixture.
+ * Ticket 59 end to end: Telegram's standalone History import admin page client
+ * runs against the real Fastify import resource, AdminSurface, Pipeline and
+ * repository. The fake fetch routes same-origin cookie requests through
+ * app.inject exactly as the browser would, and the bundle bytes come from the
+ * shared contract fixture.
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -165,9 +166,6 @@ test('the real import resource previews and commits a contract bundle through th
   importRoot.setAttribute('data-import-label', HISTORY_IMPORT_LABEL);
   importRoot.setAttribute('data-import-command', HISTORY_IMPORT_COMMAND);
   main.appendChild(importRoot);
-  const listRoot = document.createElement('div');
-  listRoot.setAttribute('data-interactions-root', '');
-  main.appendChild(listRoot);
 
   const seenRequests: { readonly url: string; readonly authorization: string | null }[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -204,10 +202,9 @@ test('the real import resource previews and commits a contract bundle through th
     });
   }) as typeof globalThis.fetch;
 
-  const mounted = await mountInteractionsListPage({
+  const mounted = await mountHistoryImport({
     document: document as unknown as AdminDomDocument,
     fetch: fetchImpl,
-    location: { search: '' },
   });
   assert.equal(mounted.ok, true);
   assert.equal(
@@ -215,8 +212,6 @@ test('the real import resource previews and commits a contract bundle through th
     f.accountId,
     'the single connected account is selected by default',
   );
-  assert.equal(byClass(listRoot, 'interaction').length, 0, 'the fresh repository has no interactions');
-
   const bundle = readFileSync(join(CONTRACT_DIR, 'valid', 'bounded-private-channel', 'bundle.zip'));
   const fileBytes = bundle.buffer.slice(
     bundle.byteOffset,
@@ -257,18 +252,6 @@ test('the real import resource previews and commits a contract bundle through th
   await oneByClass(importRoot, 'history-import-confirm').click();
   const interactions = await f.repo.listInteractions(f.accountId);
   assert.equal(interactions.length, 1, 'the commit records the direct comment');
-  const renderedRows = findAll(
-    listRoot,
-    (element) => element.getAttribute('data-interaction-id') !== null,
-  );
-  assert.equal(
-    renderedRows.length,
-    1,
-    'the interaction list is re-fetched and shows the imported interaction',
-  );
-  const imported = interactions[0];
-  assert.ok(imported !== undefined);
-  assert.equal(renderedRows[0]?.getAttribute('data-interaction-id'), imported.id);
   const notice = oneByClass(importRoot, 'notice-success');
   assert.match(notice.textContent, /Import committed/);
   assert.match(notice.textContent, /Created 1 interaction/);
@@ -280,8 +263,9 @@ test('the real import resource previews and commits a contract bundle through th
   }
   const commitIndex = seenRequests.findIndex((request) => request.url.endsWith('/commits'));
   assert.ok(commitIndex !== -1);
-  assert.ok(
-    seenRequests.slice(commitIndex + 1).some((request) => request.url.includes('/api/interactions')),
-    'the interaction collection is re-fetched after the commit',
+  assert.equal(
+    seenRequests.some((request) => request.url.includes('/api/interactions')),
+    false,
+    'the standalone import page sends no interactions request',
   );
 });

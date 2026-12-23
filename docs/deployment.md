@@ -29,9 +29,12 @@ default config path.
    Set the real public base (origin and optional subdirectory), own-site
    domains, data directory, listener address, and the `extensions.mastodon`
    block with your instance origin and OAuth application's public client id.
-   The configuration file holds no secrets. Keep the required
+   The configuration file holds no secrets. Keep the
    `extensions.telegram.commandMessages.default` block and edit its wording;
    optional `en`, `zh`, and `ru` translation blocks are already in the sample.
+   If you do not run an extension, set its `enabled` field to `false` instead of
+   deleting its configured block; see
+   [Enabling and disabling extensions](#enabling-and-disabling-extensions).
    The default config path is `./luigi.config.json`; pass `--config <path>` (or
    `-c <path>`) to `serve` and to every client command to use another file.
 
@@ -50,7 +53,7 @@ default config path.
    `$env:LUIGI_ENCRYPTION_KEY = "<64 hex characters>"` and
    `$env:LUIGI_ADMIN_TOKEN = "<48-character token>"`. The service and every CLI
    client command read `LUIGI_ADMIN_TOKEN`. Set `LUIGI_MASTODON_CLIENT_SECRET`
-   when the Mastodon extension is configured, and the `AWS_*` variables when
+   when the Mastodon extension is configured and enabled, and the `AWS_*` variables when
    `avatarStorage` is configured; see
    [Deployment secrets and environment variables](#deployment-secrets-and-environment-variables).
 
@@ -65,7 +68,8 @@ default config path.
    creates the schema on an empty database or validates the current one, binds
    the configured listener, and starts polling, delivery, and discovery. A
    relative `dataDir` resolves against the config file's directory. Editing the
-   config takes effect on the next start. A second process on the same
+   config takes effect on the next start, including the
+   `extensions.<id>.enabled` startup set. A second process on the same
    `dataDir` exits non-zero; killing or crashing the first process releases the
    lock.
 
@@ -81,7 +85,21 @@ default config path.
    `http://127.0.0.1:8731/luigi/admin?token=…` when `publicUrl` is
    `https://example.com/luigi`). Client commands exit non-zero and name the
    service when it is stopped. A wildcard bind prints the loopback address a
-   local client can use.
+   local client can use. Run `luigi --help` (or `luigi help`) for the generated
+   command list and `luigi <command> --help` for a command's usage, arguments,
+   and options, including the global `--config`/`-c`. Help loads the
+   configuration named by `--config` (the default `luigi.config.json`
+   otherwise) and lists the core commands plus the commands contributed by
+   registered extensions; `luigi <extension> --help` and
+   `luigi <extension> <subcommand> --help` show the generated subcommand help.
+   For example, `luigi telegram import --help` lists the Telegram-declared
+   `--account <id>` and `--yes` options. An explicit root help request whose
+   configuration cannot be read or is invalid still prints the core commands
+   with a note that extension commands could not be listed, and exits 0.
+   Executing a concrete command with an unreadable or invalid configuration
+   exits non-zero. Unknown options, missing option values, and missing or
+   unexpected arguments print Commander's usage error to standard error and
+   exit non-zero.
 
 6. Connect an account from the terminal. A redirect extension prints an
    authorization URL and completes on the admin callback; a paste-token or
@@ -127,7 +145,7 @@ top-level settings are read once at startup.
 | `listen` | Yes | `host:port` for the single HTTP listener. Any host name or IP literal is accepted, including loopback, LAN, public addresses, and the wildcard `0.0.0.0` / `::`. Port `0` asks the operating system for a free port. The deployment's firewall, security group, or container network controls which networks can reach the listener. |
 | `publicUrl` | Yes | Absolute `http(s)` base used to build permanent source-page URLs: `<publicUrl>/i/<opaqueId>`. It may include a subdirectory, for example `https://example.com/luigi`. Trailing slashes are removed; the pathname also prefixes the admin root as `<pathname>/admin`. Query strings, fragments, credentials, or a raw semicolon in the pathname fail startup naming `publicUrl`; write a semicolon as `%3B`. |
 | `outboundProxy` | No | Absolute `http://` origin of an HTTP proxy, for example `http://proxy:7890` or `http://[::1]:7890`. Omit it or set it to `null` for direct connections. Port defaults to `80`. Credentials, a path, query, fragment, another scheme, and port `0` fail startup naming `outboundProxy`. |
-| `extensions` | Yes | JSON object keyed by registered extension id. `mastodon` and `mastodon-<name>` read `instanceUrl` and `clientId`; the application client secret comes from the environment. It must contain `telegram.commandMessages` with the required `default` block and any optional two-letter language blocks, even when no Telegram account is connected. `telegram` also reads optional `apiBaseUrl` (default `https://api.telegram.org`). |
+| `extensions` | Yes | JSON object keyed by extension id. Every known extension block accepts `enabled`, a real boolean defaulting to `true`; see [Enabling and disabling extensions](#enabling-and-disabling-extensions). `mastodon` and configured `mastodon-<name>` aliases read `instanceUrl` and `clientId`; the application client secret comes from the environment only while the extension is enabled. An enabled `telegram` requires `commandMessages` with the required `default` block and any optional two-letter language blocks, even when no Telegram account is connected, and also reads optional `apiBaseUrl` (default `https://api.telegram.org`). A disabled Telegram needs no `commandMessages`. Configuration keys decide which extensions exist; unknown keys stay ignored. |
 | `avatarStorage` | No | Optional S3-compatible store for immutable, content-addressed avatars. `endpoint`, `bucket`, and `publicBaseUrl` are required; `region` defaults to `auto`, `keyPrefix` to `avatars/`, and `forcePathStyle` to `false`. Credentials come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with optional `AWS_SESSION_TOKEN`. Omit the block to disable avatar work while profile text still renders. |
 | `logging` | No | Optional object controlling the `serve` log files. Every field is optional: `directory` defaults to `<dataDir>/logs` (relative values resolve against the config file's directory), `fileName` to `luigi-%DATE%.log` (a plain file name containing `%DATE%`), `level` to `info` (`debug`, `info`, `warn`, or `error`), `maxSize` to `20m`, `maxFiles` to `14d`, and `zippedArchive` to `true`. See [Logs and diagnosis](#logs-and-diagnosis). |
 
@@ -135,6 +153,55 @@ Invalid JSON, a missing required setting, an empty `ownSites`, malformed
 `listen` syntax, or an invalid `publicUrl`, `dataDir`, `outboundProxy`, or
 `logging` field fails startup with an error naming the config file or the
 setting path to fix. A config change takes effect on the next start.
+
+### Enabling and disabling extensions
+
+`extensions.<id>.enabled` is a real boolean that defaults to `true`. It applies
+uniformly to `mastodon`, every configured `mastodon-*` alias and `telegram`.
+Each Mastodon alias is an independent extension with its own switch,
+credential, schedule and `LUIGI_<ID>_CLIENT_SECRET` variable. An invalid
+`enabled` value fails startup naming `extensions.<id>.enabled`.
+
+Enablement is read once at startup, together with configuration validation,
+deployment-secret resolution and the extension registry factory. There is no
+runtime toggle, admin API field, persisted setting, schema change or data
+migration; changing the switch takes effect on the next start. Configuration
+keys still decide which extensions exist: `enabled` only removes an extension
+from the startup registry and never creates one from an unknown key. Unknown
+extension keys and their fields stay ignored. `enabled` belongs to configuration
+and the registry factory and never reaches an extension's own options.
+
+Validation and deployment secrets apply to enabled extensions only. A disabled
+Telegram needs no `commandMessages`, and a disabled Mastodon id needs no
+`LUIGI_<ID>_CLIENT_SECRET`. Its other settings are retained in the configuration
+file unchanged.
+
+The startup registry contains exactly the enabled extensions. A disabled
+extension is absent from `/api/extensions`; its connect and OAuth entry points,
+lookups, admin tab, page, JSON routes and browser modules answer as unknown
+(404), and its CLI command and help entry are absent (`luigi <extension>` is an
+unknown command). It performs no silo-side work: ordinary and forced polling,
+single-item and background source-page refresh, author profile refresh, avatar
+retrieval, extension-owned external registrations, history import, connect,
+OAuth and manual extension-backed actions are skipped or refused. A request
+already in flight may finish; nothing new starts.
+
+Disabling makes no cleanup request to the silo. Extension-owned external state
+stays in place; for example, Telegram command menus remain on Telegram's side
+and reconcile on the next enabled start. All stored records are retained:
+accounts, encrypted credentials, cursors, `nextPollAt`, authors, interactions,
+source pages, targets, registration ledger rows, avatar jobs and blocklist
+entries. Existing blocklist entries for a disabled extension stay listed,
+removable and effective for existing data; adding a new entry under its scope is
+refused by the existing registered-extension validation.
+
+Core-owned work continues while an extension is disabled: stored source pages
+stay served, recorded Webmentions stay queued and are delivered, own-site
+discovery runs, and the Accounts, Authors, Interactions, Blocklist, Mappings,
+Tasks and Own sites admin pages keep showing the extension's existing records.
+On a later enabled start, overdue `nextPollAt` values are immediately due, the
+extension records loss windows by its own existing rules, registrations
+reconcile from the retained ledger and retained avatar jobs resume.
 
 ## Deployment secrets and environment variables
 
@@ -145,8 +212,8 @@ holds the non-secret structure above.
 | --- | --- | --- |
 | `LUIGI_ADMIN_TOKEN` | Always, for `serve` and every CLI client | Management token. The CLI sends it as `Authorization: Bearer`; the browser exchanges `<admin root>?token=…` for an `HttpOnly`, `SameSite=Strict` admin cookie scoped to the admin root. |
 | `LUIGI_ENCRYPTION_KEY` | Always, for `serve` | The single AES-256-GCM key, exactly 64 hexadecimal characters (32 bytes), that encrypts stored silo-account credentials. |
-| `LUIGI_MASTODON_CLIENT_SECRET` | `serve` with the `extensions.mastodon` block present | OAuth application client secret for that Mastodon extension. |
-| `LUIGI_<EXTENSION_ID>_CLIENT_SECRET` | `serve` with an alias block such as `extensions.mastodon-work` present | OAuth application client secret for the alias. The extension id is uppercased and every character outside `A`–`Z` and `0`–`9` becomes `_`, so `mastodon-work` reads `LUIGI_MASTODON_WORK_CLIENT_SECRET`. |
+| `LUIGI_MASTODON_CLIENT_SECRET` | `serve` with the `extensions.mastodon` block present and enabled | OAuth application client secret for that Mastodon extension. Not required when `enabled` is `false`. |
+| `LUIGI_<EXTENSION_ID>_CLIENT_SECRET` | `serve` with an enabled alias block such as `extensions.mastodon-work` present | OAuth application client secret for the alias. The extension id is uppercased and every character outside `A`–`Z` and `0`–`9` becomes `_`, so `mastodon-work` reads `LUIGI_MASTODON_WORK_CLIENT_SECRET`. A disabled alias needs no secret. |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | `avatarStorage` is present | S3-compatible storage credentials for avatar uploads. |
 | `AWS_SESSION_TOKEN` | Optional with avatar storage | Temporary session token for the storage credentials. |
 
@@ -167,8 +234,10 @@ promptly.
 
 ## Telegram command messages
 
-Every configuration carries `extensions.telegram.commandMessages` with a
-required `default` block, even when no Telegram account is connected. Add
+Every configuration with an enabled Telegram carries
+`extensions.telegram.commandMessages` with a required `default` block, even when
+no Telegram account is connected. A disabled Telegram needs no
+`commandMessages`. Add
 optional dedicated blocks keyed by two-letter lowercase ISO 639-1 codes such as
 `en`, `zh`, or `ru`. Each block contains four `menuDescriptions`
 (`webmentionOff`, `webmentionOn`, `webmentionStatus`, `help`), `helpText`, and
@@ -189,6 +258,9 @@ example
 For each connected bot, luigi registers the private-chat commands through
 `setMyCommands` at startup and after connect, reconnect, or token replacement.
 Changing text or adding or removing a language takes effect after restart.
+While Telegram is disabled, no registration or cleanup request is made:
+existing Telegram command menus stay in place and reconcile from the retained
+registration ledger on the next enabled start.
 
 ## Outbound proxy for silo traffic
 
@@ -339,8 +411,14 @@ keep the prefix. The unprefixed admin path `/admin` answers `404`.
 ## Admin UI and day-to-day operations
 
 The link printed by `luigi link` opens the admin web UI on the configured
-listener. Its tabs are Accounts, Interactions, Authors, Blocklist, Mappings,
-Tasks, and Own sites.
+listener. Its core tabs are Accounts, Interactions, Authors, Blocklist,
+Mappings, Tasks, and Own sites. A registered extension can contribute its own
+admin pages. Each page is a separate full HTML document at
+`<admin root>/<extensionId>/<pageId>` and gets its own tab. Core tabs keep their
+fixed order; an extension tab follows the core tab named by its `after` anchor,
+or the end of the core tabs when it names none, and multiple extension pages
+follow registry order. Telegram contributes **History import** after
+Interactions at `<admin root>/telegram/history-import`.
 
 - **Accounts** shows each silo account's identity, poll and delivery facts,
   current interval, and disabled, credential, or loss-window state. Connect
@@ -348,11 +426,17 @@ Tasks, and Own sites.
   delete its stored credential and stop polling. History and loss-window data
   stay.
 - **Interactions** lists recorded interactions and targets, the
-  examined-without-a-Webmention window, resend controls, and the Telegram
-  history-import area. A detail view offers `Resend` for `failed` and `error`
-  targets and `Re-send anyway` for `sent` targets whose receiver failed
-  verification; `skipped` and `unsent` targets cannot be resent. It also offers
-  the [operator tombstone](#source-pages-and-operator-tombstone).
+  examined-without-a-Webmention window, and resend controls. A detail view
+  offers `Resend` for `failed` and `error` targets and `Re-send anyway` for
+  `sent` targets whose receiver failed verification; `skipped` and `unsent`
+  targets cannot be resent. It also offers the
+  [operator tombstone](#source-pages-and-operator-tombstone).
+- **History import** (contributed by Telegram after Interactions, at
+  `<admin root>/telegram/history-import`) previews a Telegram history bundle for
+  a connected Telegram account and commits it after explicit confirmation. The
+  tab exists while the Telegram extension is enabled; with no connected
+  Telegram account the page shows its empty state. See
+  [Telegram history import](#telegram-history-import).
 - **Authors** lists recorded authors with their profile, avatar, and refresh
   state, and offers Refresh on every row.
 - **Blocklist** lists, filters, adds, and removes channel and extension-wide
@@ -370,6 +454,15 @@ requests, show the API message on errors while preserving form input, and
 re-read affected resources after success. A `401` shows a session-expired notice
 pointing to `luigi link`; browser modules never read or store the management
 token.
+
+Each extension owns its admin JSON routes under its own namespace,
+`<admin root>/api/<extensionId>/*`. Telegram's history import operations live
+at `<admin root>/api/telegram/imports`, not at a core path; the extension owns
+the route schemas and the core applies the same admin authentication, request
+validation, response serialization and committed contract gate as for core
+routes. The extension's page and routes exist while its extension is enabled,
+and the committed OpenAPI reference documents the owning extension and that
+availability condition independent of the deployment's enabled set.
 
 ## Account blocklist
 
@@ -403,6 +496,9 @@ stay as they are and nothing is resent. Removing an entry admits later
 observations and backfills nothing. No entries are seeded; to suppress your own
 future self-interactions, add your author identity before the first poll.
 Entries survive disconnecting, reconnecting, or replacing an account.
+Existing entries for a disabled extension stay listed, removable and effective
+for existing data; adding a new entry under a disabled extension's scope is
+refused until the extension is enabled again.
 
 ## Telegram private-chat commands
 
@@ -471,15 +567,18 @@ The luigi-side workflow is:
 2. Export a complete snapshot of the channel's history with the exporter, for
    example
    `telegram-history-exporter export --channel @username --output bundle.zip`.
-3. Preview and confirm the bundle from the Telegram history-import area on the
-   Admin Interactions page, or from the CLI:
+3. Preview and confirm the bundle from the **History import** admin page at
+   `<admin root>/telegram/history-import` (after Interactions in the navigation),
+   or from the CLI:
 
    ```sh
    luigi telegram import bundle.zip --account <siloAccountId> --config ./luigi.config.json
    luigi telegram import bundle.zip --yes --config ./luigi.config.json
    ```
 
-   With one connected Telegram account, that account is selected by default;
+   The `telegram` command is contributed by the Telegram extension, so it is
+   listed in help and available only while Telegram is enabled. With one
+   connected Telegram account, that account is selected by default;
    with several, the Admin page requires a selection and the CLI requires
    `--account`. The CLI prints the preview and asks
    `Commit this Telegram history import? [y/N]`; `--yes` skips the prompt.

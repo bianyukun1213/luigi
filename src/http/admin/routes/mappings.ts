@@ -15,6 +15,7 @@ import type {
 } from '../schemas/mappings.ts';
 import { renderMappingsShell } from '../views/mappings-shell.ts';
 import type { AdminRouteContext } from './context.ts';
+import { sendCoreAdminShell } from './context.ts';
 
 /**
  * The Mappings family: the browser shell, the syndication mapping collection
@@ -26,10 +27,10 @@ export function registerMappingsRoutes(
   plugin: LuigiFastifyInstance,
   context: AdminRouteContext,
 ): void {
-  const { admin, adminRoot } = context;
+  const { admin } = context;
 
   plugin.get('/mappings', async (_request, reply) =>
-    reply.type('text/html; charset=utf-8').send(renderMappingsShell(adminRoot)),
+    sendCoreAdminShell(reply, context, renderMappingsShell),
   );
 
   plugin.get(

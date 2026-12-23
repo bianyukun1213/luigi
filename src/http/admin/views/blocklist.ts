@@ -4,7 +4,8 @@ import {
   BLOCKLIST_SCOPE_EXAMPLE,
 } from '../../../extensions/blocklist-examples.ts';
 import { renderTemplate } from '../../template-engine.ts';
-import { adminClientModuleHref, adminPageShell } from '../shell.ts';
+import { coreAdminPageShell } from '../shell.ts';
+import type { AdminTab } from '../shell.ts';
 
 /**
  * The Eta document shell for the Blocklist browser client.
@@ -13,13 +14,17 @@ import { adminClientModuleHref, adminPageShell } from '../shell.ts';
  * mount carrying the example placeholders. The native module reads entries,
  * scopes and writes from the admin JSON API through the HttpOnly cookie.
  */
-export function renderBlocklistShell(adminRoot = '/admin'): string {
+export function renderBlocklistShell(
+  adminRoot = '/admin',
+  tabs?: readonly AdminTab[],
+): string {
   return renderTemplate('admin/blocklist-shell', {
-    ...adminPageShell({
+    ...coreAdminPageShell({
       title: 'Blocklist',
       adminRoot,
       activeTab: 'blocklist',
-      clientModule: adminClientModuleHref('blocklist', adminRoot),
+      clientModule: 'blocklist',
+      tabs,
     }),
     interactionsHref: `${adminRoot}/interactions`,
     examples: {

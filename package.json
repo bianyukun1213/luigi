@@ -26,6 +26,7 @@
     "@fastify/swagger": "^9.10.0",
     "@fastify/type-provider-typebox": "^5.2.0",
     "@sinclair/typebox": "^0.34.52",
+    "commander": "^15.1.0",
     "croner": "^11.2.0",
     "eta": "^4.6.1",
     "fast-xml-parser": "^5.12.1",

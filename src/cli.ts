@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { Command, CommanderError } from 'commander';
+
 import {
   ADMIN_TOKEN_ENV,
   DEFAULT_CONFIG_PATH,
@@ -18,18 +20,19 @@ import { formatLogLine } from './core/log-line.ts';
 import type { Logger } from './core/logger.ts';
 import { adminRootPath, publicBasePath } from './core/opaque-id.ts';
 import { parseMappingImportText } from './core/syndication-mappings.ts';
-import {
-  HISTORY_IMPORT_COLLECTION,
-  HISTORY_IMPORT_COMMAND,
-  HISTORY_IMPORT_LABEL,
-} from './extensions/history-import-names.ts';
-import { selectHistoryImportAccount as selectSharedHistoryImportAccount } from './extensions/history-import-account-selection.ts';
+import type {
+  ExtensionCliCommand,
+  ExtensionCliHost,
+  ExtensionCliOption,
+} from './extension/interface.ts';
+import type { CredentialFlow } from './extension/interface.ts';
+import type { AnyExtension, ExtensionRegistry } from './extension/registry.ts';
+import { createBuiltInExtensionRegistry, createExtensionRegistry } from './extensions/index.ts';
 import type { ServeLogger } from './service/serve-logger.ts';
 import { createServeLogger } from './service/serve-logger.ts';
 import type { ConfiguredServiceOptions } from './service/service.ts';
 import { startConfiguredService, startService } from './service/service.ts';
 import type { ConfiguredService } from './service/service.ts';
-import type { CredentialFlow } from './extension/interface.ts';
 
 /**
  * The `luigi` command.
@@ -57,6 +60,12 @@ export interface CliDependencies {
   readonly fetch?: typeof globalThis.fetch;
   /** Injectable service seams, used by tests to register fixture extensions. */
   readonly serviceOptions?: Omit<ConfiguredServiceOptions, 'configPath' | 'env'>;
+  /**
+   * Injectable extension registry for CLI discovery, used by tests to supply
+   * fixture extensions. By default the CLI builds the registry from the
+   * configuration named by `--config`.
+   */
+  readonly registry?: ExtensionRegistry;
 }
 
 class CliUsageError extends Error {
@@ -83,116 +92,481 @@ class AdminHttpError extends Error {
   }
 }
 
-const HELP = [
-  'usage: luigi <command> [options]',
-  '',
-  'commands:',
-  '  serve [--config <path>]              start the service in this process',
-  '  connect <extension> [--config <path>]',
-  '                                      connect a silo account through the',
-  "                                      extension's declared credential flow",
-  '  disconnect <account> [--config <path>]',
-  '                                      delete an account credential and stop polling it',
-  '  link [--config <path>]              print the management link for the web UI',
-  '  mappings list [--config <path>]     list syndication mappings with claims',
-  '                                      and the last discovery time',
-  '  mappings import <file> [--config <path>]',
-  '                                      import a local JSON batch of',
-  '                                      {siloCopyUrl, ownSiteUrl} syndication mappings',
-  '  blocklist add <scope> <authorIdentity> [--config <path>]',
-  '                                      block one author in one channel scope;',
-  '                                      scopes are <extensionId>:<channelKey>',
-  '  blocklist remove <scope> <authorIdentity> [--config <path>]',
-  '                                      unblock one author in one channel scope',
-  '  blocklist list [<scope>] [--config <path>]',
-  '                                      list blocklisted authors, optionally for',
-  '                                      one channel scope',
-  '  own-sites list [--config <path>]    list the configured own sites, one',
-  '                                      normalized domain per line',
-  `  ${HISTORY_IMPORT_COMMAND} import <bundle.zip> [--account <id>] [--yes] [--config <path>]`,
-  `                                      preview and commit a ${HISTORY_IMPORT_LABEL} history`,
-  '                                      bundle ZIP into a connected account',
-  '',
-  `  --config, -c defaults to ./${DEFAULT_CONFIG_PATH}`,
-  `Required environment variables for serve: ${ADMIN_TOKEN_ENV} and ${ENCRYPTION_KEY_ENV}.`,
-  '',
-].join('\n');
-
-const VALUE_OPTIONS = new Set([
-  '--config',
-  '-c',
-  '--extension',
-  '--account',
-  '--account-id',
-  '--id',
-  '--identity',
-]);
-
-const BOOLEAN_OPTIONS = new Set(['--yes']);
-
-interface ParsedArgs {
-  readonly command: string | undefined;
-  readonly configPath: string;
-  readonly positionals: readonly string[];
-  readonly values: ReadonlyMap<string, string>;
-  readonly flags: ReadonlySet<string>;
-  readonly help: boolean;
+interface CliContext {
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly stdout: (text: string) => void;
+  readonly stderr: (text: string) => void;
+  readonly dependencies: CliDependencies;
 }
 
-function parseArgs(argv: readonly string[]): ParsedArgs {
-  let command: string | undefined;
-  let configPath = DEFAULT_CONFIG_PATH;
-  let help = false;
-  const positionals: string[] = [];
-  const values = new Map<string, string>();
-  const flags = new Set<string>();
+interface ConnectOptions {
+  readonly extension?: string;
+}
 
+interface DisconnectOptions {
+  readonly account?: string;
+  readonly accountId?: string;
+  readonly id?: string;
+  readonly identity?: string;
+  readonly extension?: string;
+}
+
+function configPathFor(command: Command, cwd: string): string {
+  const config = command.optsWithGlobals()['config'];
+  return resolve(cwd, typeof config === 'string' ? config : DEFAULT_CONFIG_PATH);
+}
+
+/** A bare help request prints root help to stdout and exits 0. */
+function hasCommandToken(argv: readonly string[]): boolean {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] as string;
-    if (arg === '--help' || arg === '-h') {
-      help = true;
+    if (arg === '--help' || arg === '-h' || arg.startsWith('--config=')) continue;
+    if (arg === '--config' || arg === '-c') {
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith('-')) return true;
+      index += 1;
       continue;
     }
-    if (BOOLEAN_OPTIONS.has(arg)) {
-      flags.add(arg.slice(2));
+    return true;
+  }
+  return false;
+}
+
+function addServeCommand(program: Command, context: CliContext): void {
+  program
+    .command('serve')
+    .description('start the service in this process')
+    .action(async (_options: unknown, command: Command) => {
+      await runServe(
+        configPathFor(command, context.cwd),
+        context.env,
+        context.stdout,
+        context.stderr,
+        context.dependencies,
+      );
+    });
+}
+
+function addConnectCommand(parent: Command, context: CliContext): Command {
+  return parent
+    .command('connect')
+    .description("connect a silo account through the extension's declared credential flow")
+    .argument('[extension]', 'extension id (alternative to --extension)')
+    .option('--extension <id>', 'extension id (alternative to the positional argument)')
+    .action(async (extension: string | undefined, options: ConnectOptions, command: Command) => {
+      await runConnect(
+        options.extension,
+        extension === undefined ? [] : [extension],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+}
+
+function addDisconnectCommand(parent: Command, context: CliContext): Command {
+  return parent
+    .command('disconnect')
+    .description('delete an account credential and stop polling it')
+    .argument('[account...]', 'account id, identity or extension to match')
+    .option('--account <id>', 'match by silo account id')
+    .option('--account-id <id>', 'match by silo account id')
+    .option('--id <id>', 'match by silo account id')
+    .option('--identity <accountId>', 'match by silo account identity')
+    .option('--extension <extensionId>', 'match by extension id')
+    .action(async (accounts: string[], options: DisconnectOptions, command: Command) => {
+      await runDisconnect(
+        options,
+        accounts ?? [],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+}
+
+function addLinkCommand(parent: Command, context: CliContext): Command {
+  return parent
+    .command('link')
+    .aliases(['url', 'admin-link', 'management-link'])
+    .description('print the management link for the web UI')
+    .action(async (_options: unknown, command: Command) => {
+      await runLink(configPathFor(command, context.cwd), context.stdout, context.dependencies);
+    });
+}
+
+function addMappingsCommands(program: Command, context: CliContext): void {
+  const mappings = program.command('mappings').description('manage syndication mappings');
+  mappings
+    .command('list')
+    .description('list syndication mappings with claims and the last discovery time')
+    .action(async (_options: unknown, command: Command) => {
+      await runListMappings(
+        [],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+  mappings
+    .command('import <file>')
+    .description('import a local JSON batch of {siloCopyUrl, ownSiteUrl} syndication mappings')
+    .action(async (file: string, _options: unknown, command: Command) => {
+      await runImportMappings(
+        [file],
+        configPathFor(command, context.cwd),
+        context.cwd,
+        context.stdout,
+        context.dependencies,
+      );
+    });
+}
+
+function addBlocklistCommands(program: Command, context: CliContext): void {
+  const blocklist = program.command('blocklist').description('manage the account blocklist');
+  blocklist
+    .command('add <scope> <authorIdentity>')
+    .description('block one author in one channel scope; scopes are <extensionId>:<channelKey>')
+    .action(async (scope: string, authorIdentity: string, _options: unknown, command: Command) => {
+      await runBlocklist(
+        ['add', scope, authorIdentity],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+  blocklist
+    .command('remove <scope> <authorIdentity>')
+    .description('unblock one author in one channel scope')
+    .action(async (scope: string, authorIdentity: string, _options: unknown, command: Command) => {
+      await runBlocklist(
+        ['remove', scope, authorIdentity],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+  blocklist
+    .command('list [scope]')
+    .description('list blocklisted authors, optionally for one channel scope')
+    .action(async (scope: string | undefined, _options: unknown, command: Command) => {
+      await runBlocklist(
+        scope === undefined ? ['list'] : ['list', scope],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+}
+
+function addOwnSitesCommands(program: Command, context: CliContext): void {
+  const ownSites = program.command('own-sites').description('manage the configured own sites');
+  ownSites
+    .command('list')
+    .description('list the configured own sites, one normalized domain per line')
+    .action(async (_options: unknown, command: Command) => {
+      await runOwnSitesList(
+        ['list'],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+}
+
+/** The old `account`/`accounts` roots were aliases for connect and disconnect. */
+function addLegacyAccountCommands(program: Command, context: CliContext): void {
+  const account = program
+    .command('account', { hidden: true })
+    .aliases(['accounts'])
+    .description('legacy account command aliases');
+  addConnectCommand(account, context);
+  addDisconnectCommand(account, context);
+}
+
+function extensionList(registry: ExtensionRegistry): readonly AnyExtension[] {
+  const extensions: AnyExtension[] = [];
+  for (const id of registry.ids()) {
+    const extension = registry.get(id);
+    if (extension !== undefined) extensions.push(extension);
+  }
+  return extensions;
+}
+
+interface LoadedCliExtensions {
+  readonly extensions: readonly AnyExtension[];
+  readonly configError?: unknown;
+}
+
+/**
+ * The first positional token names the command being invoked. Global options,
+ * including the `--config`/`-c` value, are skipped.
+ */
+function commandNameFromArgv(argv: readonly string[]): string | undefined {
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] as string;
+    if (arg === '--') return argv[index + 1];
+    if (arg === '--help' || arg === '-h') continue;
+    if (arg === '--config' || arg === '-c') {
+      const value = argv[index + 1];
+      if (value !== undefined && !value.startsWith('-')) index += 1;
       continue;
     }
-    if (arg.startsWith('-')) {
-      let name = arg;
-      let value: string | undefined;
-      const equals = arg.indexOf('=');
-      if (equals !== -1) {
-        name = arg.slice(0, equals);
-        value = arg.slice(equals + 1);
-      }
-      if (!VALUE_OPTIONS.has(name)) {
-        throw new CliUsageError(`unknown option: ${arg}`);
-      }
-      if (value === undefined) {
-        value = argv[index + 1];
-        if (value === undefined) {
-          throw new CliUsageError(`${name} requires a value`);
-        }
+    if (arg.startsWith('--config=') || arg.startsWith('-c=')) continue;
+    if (arg.startsWith('-c') && arg.length > 2) continue;
+    if (arg.startsWith('-')) continue;
+    return arg;
+  }
+  return undefined;
+}
+
+function requestsHelp(argv: readonly string[]): boolean {
+  for (const arg of argv) {
+    if (arg === '--') break;
+    if (arg === '--help' || arg === '-h') return true;
+  }
+  return false;
+}
+
+/**
+ * Extension command names the shipped extensions can contribute. Used only
+ * when the configuration cannot be read: a concrete invocation of one of
+ * these commands is hidden by that failure, so the configuration error is
+ * what the operator needs to see.
+ */
+function unlistedExtensionCommandNames(): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const extension of extensionList(createBuiltInExtensionRegistry())) {
+    if (extension.cli !== undefined) names.add(extension.id);
+  }
+  return names;
+}
+
+/**
+ * The global `--config`/`-c` option names the file that decides the enabled
+ * extension set. Reading it before the command tree is built lets root help
+ * follow the same registry the commands come from. The flag itself remains a
+ * core global option handled by Commander; extension handlers never see it.
+ */
+function configPathFromArgv(argv: readonly string[], cwd: string): string {
+  let configured: string | undefined;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] as string;
+    if (arg === '--') break;
+    if (arg === '--config' || arg === '-c') {
+      const value = argv[index + 1];
+      if (value !== undefined && !value.startsWith('-')) {
+        configured = value;
         index += 1;
       }
-      if (value === '') {
-        throw new CliUsageError(`${name} requires a value`);
-      }
-      if (name === '--config' || name === '-c') {
-        configPath = value;
-      } else {
-        values.set(name.slice(2), value);
-      }
       continue;
     }
-    if (command === undefined) {
-      command = arg;
-    } else {
-      positionals.push(arg);
+    if (arg.startsWith('--config=')) {
+      configured = arg.slice('--config='.length);
+      continue;
+    }
+    if (arg.startsWith('-c=')) {
+      configured = arg.slice('-c='.length);
+      continue;
+    }
+    if (arg.startsWith('-c') && arg.length > 2) {
+      configured = arg.slice(2);
     }
   }
+  return resolve(cwd, configured ?? DEFAULT_CONFIG_PATH);
+}
 
-  return { command, configPath, positionals, values, flags, help };
+function loadCliExtensions(
+  configPath: string,
+  env: Readonly<Record<string, string | undefined>>,
+  dependencies: CliDependencies,
+): LoadedCliExtensions {
+  if (dependencies.registry !== undefined) {
+    return { extensions: extensionList(dependencies.registry) };
+  }
+  try {
+    const config = loadConfiguration(configPath, env);
+    return { extensions: extensionList(createExtensionRegistry(config.extensions)) };
+  } catch (error) {
+    return { extensions: [], configError: error };
+  }
+}
+
+function camelCaseOptionName(name: string): string {
+  return name.replace(/-([a-z0-9])/g, (_match, letter: string) => letter.toUpperCase());
+}
+
+function optionFlags(option: ExtensionCliOption): string {
+  const long = option.value === undefined ? `--${option.name}` : `--${option.name} <${option.value}>`;
+  return option.short === undefined ? long : `-${option.short}, ${long}`;
+}
+
+function extensionRequestError(error: unknown, context: AdminClientContext): unknown {
+  if (error instanceof ServiceUnreachableError) {
+    return new Error(
+      `the service is not running at ${context.baseUrl} (${error.message}); ` +
+        `start it with \`luigi serve --config ${context.configPath}\``,
+    );
+  }
+  if (error instanceof AdminHttpError && (error.status === 401 || error.status === 403)) {
+    return new Error(
+      `the service at ${context.baseUrl} rejected the request (${error.status} ${error.message}); ` +
+        `check ${ADMIN_TOKEN_ENV} in the environment`,
+    );
+  }
+  return error;
+}
+
+async function runExtensionCommand(
+  command: ExtensionCliCommand,
+  parsedCommand: Command,
+  context: CliContext,
+): Promise<void> {
+  const configPath = configPathFor(parsedCommand, context.cwd);
+  const admin = adminContext(configPath, context.stdout, context.dependencies);
+  const host: ExtensionCliHost = {
+    request: {
+      json: async (method, path, body) => {
+        try {
+          return await admin.client.request(method, path, body);
+        } catch (error) {
+          throw extensionRequestError(error, admin);
+        }
+      },
+      bytes: async (method, path, contentType, body) => {
+        try {
+          return await admin.client.requestBytes(method, path, contentType, body);
+        } catch (error) {
+          throw extensionRequestError(error, admin);
+        }
+      },
+    },
+    fetch: context.dependencies.fetch ?? globalThis.fetch,
+    cwd: context.cwd,
+    stdin: context.dependencies.stdin,
+    stdout: context.stdout,
+    stderr: context.stderr,
+    signal: context.dependencies.signal,
+  };
+
+  const declaredArguments = command.arguments ?? [];
+  const args: Record<string, string | readonly string[] | undefined> = {};
+  for (let index = 0; index < declaredArguments.length; index += 1) {
+    const argument = declaredArguments[index];
+    if (argument === undefined) continue;
+    const value: unknown = parsedCommand.processedArgs[index];
+    if (typeof value === 'string') args[argument.name] = value;
+    else if (Array.isArray(value)) args[argument.name] = value.map(String);
+    else args[argument.name] = undefined;
+  }
+
+  const rawOptions = parsedCommand.opts() as Record<string, unknown>;
+  const options: Record<string, string | boolean | undefined> = {};
+  for (const option of command.options ?? []) {
+    const key = camelCaseOptionName(option.name);
+    const value = rawOptions[key];
+    options[key] =
+      typeof value === 'string' || typeof value === 'boolean' ? value : undefined;
+  }
+
+  await command.handler({ args, options, host });
+}
+
+function addExtensionCommands(
+  program: Command,
+  extensions: readonly AnyExtension[],
+  context: CliContext,
+): void {
+  const coreCommandNames = new Set<string>(['help']);
+  for (const command of program.commands) {
+    coreCommandNames.add(command.name());
+    for (const alias of command.aliases()) coreCommandNames.add(alias);
+  }
+  for (const extension of extensions) {
+    const cli = extension.cli;
+    if (cli === undefined) continue;
+    if (coreCommandNames.has(extension.id)) {
+      throw new Error(
+        `extension CLI command '${extension.id}' duplicates a core command`,
+      );
+    }
+    const group = program.command(extension.id).description(cli.summary);
+    const siblingNames = new Set<string>(['help']);
+    for (const declared of cli.commands) {
+      if (siblingNames.has(declared.name)) {
+        throw new Error(
+          `duplicate ${extension.id} extension CLI subcommand: ${declared.name}`,
+        );
+      }
+      siblingNames.add(declared.name);
+      const command = group.command(declared.name).description(declared.summary);
+      if (declared.help !== undefined) {
+        command.addHelpText('after', `\n${declared.help}\n`);
+      }
+      for (const argument of declared.arguments ?? []) {
+        const placeholder = argument.variadic === true ? `${argument.name}...` : argument.name;
+        const spec = argument.required === true ? `<${placeholder}>` : `[${placeholder}]`;
+        if (argument.description === undefined) command.argument(spec);
+        else command.argument(spec, argument.description);
+      }
+      for (const option of declared.options ?? []) {
+        if (
+          option.name === 'config' ||
+          option.name === 'help' ||
+          option.short === 'c' ||
+          option.short === 'h'
+        ) {
+          throw new Error(
+            `extension CLI option '--${option.name}' duplicates a core global option`,
+          );
+        }
+        const flags = optionFlags(option);
+        if (option.defaultValue === undefined) command.option(flags, option.description);
+        else command.option(flags, option.description, option.defaultValue);
+      }
+      command.action(async (...actionArgs: unknown[]) => {
+        const parsedCommand = actionArgs[actionArgs.length - 1];
+        if (!(parsedCommand instanceof Command)) {
+          throw new Error(`extension CLI command '${declared.name}' received no Commander command`);
+        }
+        await runExtensionCommand(declared, parsedCommand, context);
+      });
+    }
+  }
+}
+
+function createProgram(context: CliContext, loaded: LoadedCliExtensions): Command {
+  const program = new Command('luigi');
+  program
+    .description('Convert interactions on other applications into outgoing Webmentions')
+    .option('-c, --config <path>', 'path to the configuration file', DEFAULT_CONFIG_PATH)
+    .configureOutput({
+      writeOut: (text) => context.stdout(text),
+      writeErr: (text) => context.stderr(text),
+    })
+    .exitOverride()
+    .configureHelp({ showGlobalOptions: true });
+  program.addHelpText(
+    'after',
+    `\nRequired environment variables for serve: ${ADMIN_TOKEN_ENV} and ${ENCRYPTION_KEY_ENV}.\n`,
+  );
+  addServeCommand(program, context);
+  addConnectCommand(program, context);
+  addDisconnectCommand(program, context);
+  addLinkCommand(program, context);
+  addMappingsCommands(program, context);
+  addBlocklistCommands(program, context);
+  addOwnSitesCommands(program, context);
+  addLegacyAccountCommands(program, context);
+  addExtensionCommands(program, loaded.extensions, context);
+  if (loaded.configError !== undefined) {
+    program.addHelpText(
+      'after',
+      '\nNote: extension commands could not be listed because the configuration could not be read or is invalid.\n',
+    );
+  }
+  return program;
 }
 
 /**
@@ -208,88 +582,33 @@ export async function runCli(
   const cwd = dependencies.cwd ?? process.cwd();
   const stdout = dependencies.stdout ?? ((text: string) => void process.stdout.write(text));
   const stderr = dependencies.stderr ?? ((text: string) => void process.stderr.write(text));
+  const loaded = loadCliExtensions(configPathFromArgv(argv, cwd), env, dependencies);
 
   try {
-    const parsed = parseArgs(argv);
-    let command = parsed.command;
-    const positionals = [...parsed.positionals];
-    if (parsed.help || command === undefined || command === 'help') {
-      stdout(HELP);
+    const program = createProgram({ cwd, env, stdout, stderr, dependencies }, loaded);
+    if (!hasCommandToken(argv)) {
+      program.outputHelp();
       return 0;
     }
-    if (command === 'account' || command === 'accounts') {
-      command = positionals.shift();
-      if (command === undefined) {
-        throw new CliUsageError('accounts requires a subcommand: connect or disconnect');
+    const commandName = commandNameFromArgv(argv);
+    if (
+      loaded.configError !== undefined &&
+      commandName !== undefined &&
+      unlistedExtensionCommandNames().has(commandName)
+    ) {
+      // The configuration failure hides this extension command from the core
+      // command tree. Root help still falls back to core commands with the
+      // note; a concrete invocation must report why the command is missing.
+      if (requestsHelp(argv)) {
+        program.outputHelp();
+        return 0;
       }
+      throw loaded.configError;
     }
-
-    const configPath = resolve(cwd, parsed.configPath);
-
-    if (command === 'serve') {
-      if (positionals.length > 0) {
-        throw new CliUsageError(`unexpected argument for serve: ${positionals[0]}`);
-      }
-      return await runServe(configPath, env, stdout, stderr, dependencies);
-    }
-
-    if (command === 'connect') {
-      return await runConnect(
-        parsed,
-        positionals,
-        configPath,
-        stdout,
-        dependencies,
-      );
-    }
-    if (command === 'disconnect') {
-      return await runDisconnect(parsed, positionals, configPath, stdout, dependencies);
-    }
-    if (command === 'link' || command === 'url' || command === 'admin-link' || command === 'management-link') {
-      if (positionals.length > 0) {
-        throw new CliUsageError(`unexpected argument for link: ${positionals[0]}`);
-      }
-      return await runLink(configPath, stdout, dependencies);
-    }
-    if (command === 'mappings') {
-      const subcommand = positionals.shift();
-      if (subcommand === 'list') {
-        return await runListMappings(positionals, configPath, stdout, dependencies);
-      }
-      if (subcommand === 'import') {
-        return await runImportMappings(
-          positionals,
-          configPath,
-          cwd,
-          stdout,
-          dependencies,
-        );
-      }
-      throw new CliUsageError('mappings requires a subcommand: list or import');
-    }
-    if (command === 'blocklist') {
-      return await runBlocklist(positionals, configPath, stdout, dependencies);
-    }
-    if (command === 'own-sites') {
-      return await runOwnSitesList(positionals, configPath, stdout, dependencies);
-    }
-    if (command === HISTORY_IMPORT_COMMAND) {
-      const subcommand = positionals.shift();
-      if (subcommand === 'import') {
-        return await runHistoryImport(
-          positionals,
-          parsed,
-          configPath,
-          cwd,
-          stdout,
-          dependencies,
-        );
-      }
-      throw new CliUsageError(`${HISTORY_IMPORT_COMMAND} requires a subcommand: import`);
-    }
-
-    throw new CliUsageError(`unknown command: ${command}\n\n${HELP}`);
+    await program.parseAsync([...argv], { from: 'user' });
+    return 0;
   } catch (error) {
+    if (error instanceof CommanderError) return error.exitCode;
     stderr(`luigi: ${errorMessage(error)}\n`);
     return 1;
   }
@@ -406,11 +725,18 @@ class AdminClient {
   readonly #baseUrl: string;
   readonly #token: string;
   readonly #fetch: typeof globalThis.fetch;
+  readonly #signal: AbortSignal | undefined;
 
-  constructor(baseUrl: string, token: string, fetchImpl: typeof globalThis.fetch) {
+  constructor(
+    baseUrl: string,
+    token: string,
+    fetchImpl: typeof globalThis.fetch,
+    signal?: AbortSignal,
+  ) {
     this.#baseUrl = baseUrl;
     this.#token = token;
     this.#fetch = fetchImpl;
+    this.#signal = signal;
   }
 
   /** Every request carries the management token in the Authorization header. */
@@ -426,7 +752,7 @@ class AdminClient {
     );
   }
 
-  /** Upload one raw body, such as an `application/zip` history bundle. */
+  /** Upload one raw body, such as an `application/zip` bundle. */
   async requestBytes(
     method: string,
     path: string,
@@ -456,6 +782,7 @@ class AdminClient {
         method,
         headers,
         ...(body === undefined ? {} : { body }),
+        ...(this.#signal === undefined ? {} : { signal: this.#signal }),
       });
     } catch (error) {
       throw new ServiceUnreachableError(errorMessage(error));
@@ -493,6 +820,7 @@ function adminContext(
       `${baseUrl}${adminBasePath}`,
       config.adminToken,
       dependencies.fetch ?? globalThis.fetch,
+      dependencies.signal,
     ),
     baseUrl,
     adminBasePath,
@@ -756,345 +1084,21 @@ async function runOwnSitesList(
   return 0;
 }
 
-interface AdminHistoryImportRangeRequested {
-  readonly since: number | null;
-  readonly until: number | null;
-  readonly minPostId: number | null;
-  readonly maxPostId: number | null;
-}
-
-interface AdminHistoryImportRangeCoverageValues {
-  readonly complete: boolean;
-  readonly oldestPostId: number | null;
-  readonly newestPostId: number | null;
-  readonly oldestPostAt: number | null;
-  readonly newestPostAt: number | null;
-}
-
-interface AdminHistoryImportPreviewSummary {
-  readonly messages: number;
-  readonly threads: number;
-  readonly recognizedPosts: number;
-  readonly directComments: number;
-  readonly automaticForwardRoots: number;
-  readonly nestedReplies: number;
-  readonly ignored: number;
-  readonly skippedExisting: number;
-  readonly blocked: number;
-  readonly sourcePagesToCreate: number;
-  readonly targetsToCreate: number;
-  readonly rangeCoverage: {
-    readonly requested: AdminHistoryImportRangeRequested;
-    readonly coverage: AdminHistoryImportRangeCoverageValues;
-  };
-  readonly avatarAvailability: {
-    readonly available: number;
-    readonly none: number;
-    readonly unavailable: number;
-    readonly files: number;
-  };
-}
-
-interface AdminHistoryImportPreview {
-  readonly id: string;
-  readonly accountId: string;
-  readonly status: 'previewed';
-  readonly expiresAt: string;
-  readonly summary: AdminHistoryImportPreviewSummary;
-}
-
-interface AdminHistoryImportCommitSummary {
-  readonly created: number;
-  readonly skippedExisting: number;
-  readonly blocked: number;
-  readonly ignored: number;
-  readonly sourcePagesCreated: number;
-  readonly targetsQueued: number;
-}
-
-interface AdminHistoryImportCommitted {
-  readonly id: string;
-  readonly accountId: string;
-  readonly status: 'committed';
-  readonly summary: AdminHistoryImportCommitSummary;
-}
-
-function invalidHistoryImportResponse(): Error {
-  return new Error('the service returned an invalid history import response');
-}
-
-function historyImportCount(record: Record<string, unknown>, key: string): number {
-  const value = record[key];
-  if (typeof value !== 'number' || !Number.isFinite(value)) throw invalidHistoryImportResponse();
-  return value;
-}
-
-function historyImportNullableCount(
-  record: Record<string, unknown>,
-  key: string,
-): number | null {
-  const value = record[key];
-  if (value === null) return null;
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw invalidHistoryImportResponse();
-  }
-  return value;
-}
-
-function readHistoryImportPreview(payload: unknown): AdminHistoryImportPreview {
-  if (
-    !isRecord(payload) ||
-    typeof payload['id'] !== 'string' ||
-    typeof payload['accountId'] !== 'string' ||
-    payload['status'] !== 'previewed' ||
-    typeof payload['expiresAt'] !== 'string' ||
-    !isRecord(payload['summary'])
-  ) {
-    throw invalidHistoryImportResponse();
-  }
-  const summary = payload['summary'];
-  const rangeCoverage = summary['rangeCoverage'];
-  if (!isRecord(rangeCoverage)) throw invalidHistoryImportResponse();
-  const requested = rangeCoverage['requested'];
-  const coverage = rangeCoverage['coverage'];
-  const avatars = summary['avatarAvailability'];
-  if (!isRecord(requested) || !isRecord(coverage) || !isRecord(avatars)) {
-    throw invalidHistoryImportResponse();
-  }
-  if (typeof coverage['complete'] !== 'boolean') throw invalidHistoryImportResponse();
-  return {
-    id: payload['id'],
-    accountId: payload['accountId'],
-    status: 'previewed',
-    expiresAt: payload['expiresAt'],
-    summary: {
-      messages: historyImportCount(summary, 'messages'),
-      threads: historyImportCount(summary, 'threads'),
-      recognizedPosts: historyImportCount(summary, 'recognizedPosts'),
-      directComments: historyImportCount(summary, 'directComments'),
-      automaticForwardRoots: historyImportCount(summary, 'automaticForwardRoots'),
-      nestedReplies: historyImportCount(summary, 'nestedReplies'),
-      ignored: historyImportCount(summary, 'ignored'),
-      skippedExisting: historyImportCount(summary, 'skippedExisting'),
-      blocked: historyImportCount(summary, 'blocked'),
-      sourcePagesToCreate: historyImportCount(summary, 'sourcePagesToCreate'),
-      targetsToCreate: historyImportCount(summary, 'targetsToCreate'),
-      rangeCoverage: {
-        requested: {
-          since: historyImportNullableCount(requested, 'since'),
-          until: historyImportNullableCount(requested, 'until'),
-          minPostId: historyImportNullableCount(requested, 'minPostId'),
-          maxPostId: historyImportNullableCount(requested, 'maxPostId'),
-        },
-        coverage: {
-          complete: coverage['complete'],
-          oldestPostId: historyImportNullableCount(coverage, 'oldestPostId'),
-          newestPostId: historyImportNullableCount(coverage, 'newestPostId'),
-          oldestPostAt: historyImportNullableCount(coverage, 'oldestPostAt'),
-          newestPostAt: historyImportNullableCount(coverage, 'newestPostAt'),
-        },
-      },
-      avatarAvailability: {
-        available: historyImportCount(avatars, 'available'),
-        none: historyImportCount(avatars, 'none'),
-        unavailable: historyImportCount(avatars, 'unavailable'),
-        files: historyImportCount(avatars, 'files'),
-      },
-    },
-  };
-}
-
-function readHistoryImportCommitted(payload: unknown): AdminHistoryImportCommitted {
-  if (
-    !isRecord(payload) ||
-    typeof payload['id'] !== 'string' ||
-    typeof payload['accountId'] !== 'string' ||
-    payload['status'] !== 'committed' ||
-    !isRecord(payload['summary'])
-  ) {
-    throw invalidHistoryImportResponse();
-  }
-  const summary = payload['summary'];
-  return {
-    id: payload['id'],
-    accountId: payload['accountId'],
-    status: 'committed',
-    summary: {
-      created: historyImportCount(summary, 'created'),
-      skippedExisting: historyImportCount(summary, 'skippedExisting'),
-      blocked: historyImportCount(summary, 'blocked'),
-      ignored: historyImportCount(summary, 'ignored'),
-      sourcePagesCreated: historyImportCount(summary, 'sourcePagesCreated'),
-      targetsQueued: historyImportCount(summary, 'targetsQueued'),
-    },
-  };
-}
-
-function formatHistoryImportRangeValue(value: number | null): string {
-  return value === null ? 'none' : String(value);
-}
-
-function selectHistoryImportAccount(
-  accounts: readonly AdminAccount[],
-  explicitAccount: string | undefined,
-): AdminAccount {
-  const result = selectSharedHistoryImportAccount(accounts, explicitAccount, {
-    explicitOptionName: '--account',
-  });
-  if (!result.ok) throw new Error(result.message);
-  return result.account;
-}
-
-function printHistoryImportPreview(
-  stdout: (text: string) => void,
-  account: AdminAccount,
-  preview: AdminHistoryImportPreview,
-): void {
-  const summary = preview.summary;
-  stdout(
-    `${HISTORY_IMPORT_COMMAND} history import preview ${preview.id} for account ${account.id} ` +
-      `(${HISTORY_IMPORT_COMMAND} ${account.identity.accountId})\n`,
-  );
-  stdout(`messages: ${summary.messages}\n`);
-  stdout(`threads: ${summary.threads}\n`);
-  stdout(`recognized channel posts: ${summary.recognizedPosts}\n`);
-  stdout(`direct comments: ${summary.directComments}\n`);
-  stdout(`automatic forward roots: ${summary.automaticForwardRoots}\n`);
-  stdout(`nested replies: ${summary.nestedReplies}\n`);
-  stdout(`skipped existing: ${summary.skippedExisting}\n`);
-  stdout(`ignored: ${summary.ignored}\n`);
-  stdout(`blocked: ${summary.blocked}\n`);
-  stdout(`source pages to create: ${summary.sourcePagesToCreate}\n`);
-  stdout(`targets to create: ${summary.targetsToCreate}\n`);
-  const requested = summary.rangeCoverage.requested;
-  const coverage = summary.rangeCoverage.coverage;
-  stdout(
-    `requested range: since=${formatHistoryImportRangeValue(requested.since)} ` +
-      `until=${formatHistoryImportRangeValue(requested.until)} ` +
-      `minPostId=${formatHistoryImportRangeValue(requested.minPostId)} ` +
-      `maxPostId=${formatHistoryImportRangeValue(requested.maxPostId)}\n`,
-  );
-  stdout(
-    `coverage: complete=${coverage.complete ? 'yes' : 'no'} ` +
-      `oldestPostId=${formatHistoryImportRangeValue(coverage.oldestPostId)} ` +
-      `newestPostId=${formatHistoryImportRangeValue(coverage.newestPostId)} ` +
-      `oldestPostAt=${formatHistoryImportRangeValue(coverage.oldestPostAt)} ` +
-      `newestPostAt=${formatHistoryImportRangeValue(coverage.newestPostAt)}\n`,
-  );
-  const avatars = summary.avatarAvailability;
-  stdout(
-    `avatars: available=${avatars.available} none=${avatars.none} ` +
-      `unavailable=${avatars.unavailable} files=${avatars.files}\n`,
-  );
-}
-
-function printHistoryImportCommitted(
-  stdout: (text: string) => void,
-  account: AdminAccount,
-  committed: AdminHistoryImportCommitted,
-): void {
-  const summary = committed.summary;
-  stdout(
-    `${HISTORY_IMPORT_COMMAND} history import committed ${committed.id} for account ${account.id} ` +
-      `(${HISTORY_IMPORT_COMMAND} ${account.identity.accountId})\n`,
-  );
-  stdout(`created: ${summary.created}\n`);
-  stdout(`skipped existing: ${summary.skippedExisting}\n`);
-  stdout(`blocked: ${summary.blocked}\n`);
-  stdout(`ignored: ${summary.ignored}\n`);
-  stdout(`source pages created: ${summary.sourcePagesCreated}\n`);
-  stdout(`targets queued: ${summary.targetsQueued}\n`);
-}
-
-async function runHistoryImport(
-  positionals: readonly string[],
-  parsed: ParsedArgs,
-  configPath: string,
-  cwd: string,
-  stdout: (text: string) => void,
-  dependencies: CliDependencies,
-): Promise<number> {
-  const file = positionals[0];
-  if (file === undefined || file === '') {
-    throw new CliUsageError(
-      `${HISTORY_IMPORT_COMMAND} import requires a bundle ZIP file: luigi ${HISTORY_IMPORT_COMMAND} import <bundle.zip> [--account <id>]`,
-    );
-  }
-  if (positionals.length > 1) {
-    throw new CliUsageError(
-      `unexpected argument for ${HISTORY_IMPORT_COMMAND} import: ${positionals[1]}`,
-    );
-  }
-  const filePath = resolve(cwd, file);
-  let zipBytes: Buffer;
-  try {
-    zipBytes = readFileSync(filePath);
-  } catch (error) {
-    throw new Error(
-      `cannot read ${HISTORY_IMPORT_LABEL} history bundle ${filePath}: ${errorMessage(error)}`,
-    );
-  }
-
-  const context = adminContext(configPath, stdout, dependencies);
-  await requireService(context);
-  const listed = (await context.client.request('GET', '/api/silo-accounts')) as {
-    items?: unknown;
-  };
-  if (!Array.isArray(listed?.items)) {
-    throw new Error('the service returned an invalid silo account list');
-  }
-  const account = selectHistoryImportAccount(
-    listed.items as AdminAccount[],
-    parsed.values.get('account'),
-  );
-
-  const collectionPath = `/api/${HISTORY_IMPORT_COLLECTION}`;
-  const previewPayload = await context.client.requestBytes(
-    'POST',
-    `${collectionPath}?accountId=${encodeURIComponent(account.id)}`,
-    'application/zip',
-    zipBytes,
-  );
-  const preview = readHistoryImportPreview(previewPayload);
-  printHistoryImportPreview(stdout, account, preview);
-
-  if (!parsed.flags.has('yes')) {
-    const answer = await readInputLine(
-      `Commit this ${HISTORY_IMPORT_LABEL} history import? [y/N] `,
-      context.stdin,
-      context.stdout,
-      'no confirmation was provided on stdin; pass --yes to commit the import without prompting',
-    );
-    const confirmation = answer.trim().toLowerCase();
-    if (confirmation !== 'y' && confirmation !== 'yes') {
-      stdout(`${HISTORY_IMPORT_COMMAND} history import cancelled\n`);
-      return 0;
-    }
-  }
-
-  const committedPayload = await context.client.request(
-    'POST',
-    `${collectionPath}/${encodeURIComponent(preview.id)}/commits`,
-  );
-  printHistoryImportCommitted(stdout, account, readHistoryImportCommitted(committedPayload));
-  return 0;
-}
-
 async function runConnect(
-  parsed: ParsedArgs,
+  explicitExtension: string | undefined,
   positionals: readonly string[],
   configPath: string,
   stdout: (text: string) => void,
   dependencies: CliDependencies,
 ): Promise<number> {
-  const extensionId = parsed.values.get('extension') ?? positionals[0];
+  const extensionId = explicitExtension ?? positionals[0];
   if (extensionId === undefined || extensionId === '') {
     throw new CliUsageError('connect requires an extension id: luigi connect <extension>');
   }
   if (positionals.length > 1) {
     throw new CliUsageError(`unexpected argument for connect: ${positionals[1]}`);
   }
-  if (positionals.length === 1 && parsed.values.get('extension') !== undefined) {
+  if (positionals.length === 1 && explicitExtension !== undefined) {
     throw new CliUsageError(`extension named twice: ${positionals[0]}`);
   }
 
@@ -1200,18 +1204,18 @@ async function sleepBriefly(signal: AbortSignal | undefined): Promise<void> {
 }
 
 async function runDisconnect(
-  parsed: ParsedArgs,
+  options: DisconnectOptions,
   positionals: readonly string[],
   configPath: string,
   stdout: (text: string) => void,
   dependencies: CliDependencies,
 ): Promise<number> {
   const explicitId =
-    parsed.values.get('account') ??
-    parsed.values.get('account-id') ??
-    parsed.values.get('id');
-  const explicitIdentity = parsed.values.get('identity');
-  const explicitExtension = parsed.values.get('extension');
+    options.account ??
+    options.accountId ??
+    options.id;
+  const explicitIdentity = options.identity;
+  const explicitExtension = options.extension;
   if (
     positionals.length === 0 &&
     explicitId === undefined &&

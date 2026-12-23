@@ -5,12 +5,17 @@ import { readFile } from 'node:fs/promises';
 import type { RouteOptions } from 'fastify';
 
 import { stubAdminSurface } from '../support/doubles/admin-surface-double.ts';
-import { HISTORY_IMPORT_COLLECTION } from '../../src/extensions/history-import-names.ts';
+import { HISTORY_IMPORT_COLLECTION } from '../../src/extensions/telegram/admin/names.ts';
 import {
   collectProtectedAdminApiRoutes,
   isMeaningfulResponseSchema,
 } from '../support/assertions/admin-contract-coverage.ts';
 import { adminOpenApiSwaggerOptions, generateAdminOpenApiArtifacts } from '../../src/http/admin/openapi.ts';
+import { documentationAdminSurface } from '../../src/http/admin/documentation-surface.ts';
+import {
+  extensionAdminAvailabilityDescription,
+  extensionAdminOwnershipTag,
+} from '../../src/http/admin/extension-routes.ts';
 import { buildHttpApp } from '../../src/http/app.ts';
 import type { SourcePageRenderer } from '../../src/http/app.ts';
 import type { OpenApiDocument, OpenApiSchema } from '../../src/http/admin/openapi-types.ts';
@@ -227,7 +232,7 @@ test('the generated OpenAPI document and reference cover every protected /api op
   const routes: RouteOptions[] = [];
   const app = buildHttpApp({
     pipeline: missingPages,
-    admin: stubAdminSurface(),
+    admin: documentationAdminSurface(),
     onRoute(route) {
       routes.push(route);
     },
@@ -345,7 +350,7 @@ test('the committed OpenAPI document keeps JSON request bodies and declared obje
 });
 
 test('the generator stays admin-root-relative for a subdirectory deployment', async (t) => {
-  const admin = stubAdminSurface({ adminRoot: '/luigi/admin' });
+  const admin = documentationAdminSurface('/luigi/admin');
   const app = buildHttpApp({ pipeline: missingPages, admin, openapi: true });
   t.after(() => app.close());
   await app.ready();
@@ -388,4 +393,67 @@ test('the generator stays admin-root-relative for a subdirectory deployment', as
   // The pure options function applies the same rewrite for an explicit root.
   const options = adminOpenApiSwaggerOptions('/luigi/admin');
   assert.ok(typeof options === 'object');
+});
+
+test('the generated OpenAPI document marks every built-in extension admin route as owned and available while enabled', async () => {
+  const docs = documentationAdminSurface();
+  assert.deepEqual(
+    docs.navigation?.pages.map((page) => `${page.extensionId}/${page.pageId}`),
+    ['telegram/history-import'],
+    'documentation generation registers every built-in extension admin page',
+  );
+  const extensionRoutes = docs.extensionRoutes;
+  assert.ok(extensionRoutes !== undefined);
+  assert.deepEqual(
+    extensionRoutes.routes.map((route) => `${route.method} ${route.path}`),
+    [
+      'POST /api/telegram/imports',
+      'GET /api/telegram/imports/:importId',
+      'POST /api/telegram/imports/:importId/commits',
+    ],
+    'documentation generation registers every built-in extension admin route',
+  );
+
+  const { document, referenceMarkdown } = await generateAdminOpenApiArtifacts();
+  const documented = operations(document);
+  const topLevelTags = new Map(
+    (document.tags ?? []).map((tag) => [tag.name, tag.description] as const),
+  );
+  for (const route of extensionRoutes.routes) {
+    const path = route.path.replace(/:([A-Za-z0-9_]+)/g, '{$1}');
+    const method = route.method.toLowerCase();
+    const found = documented.find((entry) => entry.path === path && entry.method === method);
+    assert.ok(found !== undefined, `${route.method} ${route.path} is documented`);
+    const operation = found.operation;
+    assert.ok(
+      (operation['tags'] as readonly string[]).includes(
+        extensionAdminOwnershipTag(route.extensionId),
+      ),
+      `${route.method} ${route.path} carries its extension ownership tag`,
+    );
+    assert.equal(
+      operation['x-luigi-extension'],
+      route.extensionId,
+      `${route.method} ${route.path} marks its owning extension`,
+    );
+    assert.equal(
+      operation['x-luigi-available-when'],
+      `extension ${route.extensionId} is enabled`,
+      `${route.method} ${route.path} marks its availability condition`,
+    );
+    assert.ok(
+      String(operation['description']).includes(
+        extensionAdminAvailabilityDescription(route.extensionId),
+      ),
+      `${route.method} ${route.path} description states ownership and availability`,
+    );
+    assert.ok(
+      referenceMarkdown.includes(extensionAdminAvailabilityDescription(route.extensionId)),
+      `the generated reference states ownership and availability for ${route.method} ${route.path}`,
+    );
+    assert.match(
+      topLevelTags.get(extensionAdminOwnershipTag(route.extensionId)) ?? '',
+      new RegExp(`available while the \`${route.extensionId}\` extension is enabled`),
+    );
+  }
 });

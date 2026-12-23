@@ -26,6 +26,7 @@ import type {
 import type { ScheduledLoopWakeOptions } from '../scheduling/scheduled-loop.ts';
 import type { TaskDescriptor, TaskView } from '../scheduling/task-registry.ts';
 import { TaskRegistry, taskViews } from '../scheduling/task-registry.ts';
+import { isAccountConnected } from './admin/accounts.ts';
 import type { AdminAccountView } from './admin/accounts.ts';
 import { adminAuthorRefreshResponse, adminAuthorView } from './admin/authors.ts';
 import type {
@@ -34,16 +35,10 @@ import type {
 } from './admin/authors.ts';
 import { AdminAuthenticator } from './admin/auth.ts';
 import { AdminHttpError } from './admin/errors.ts';
-import {
-  HistoryImportPreviews,
-  isAccountConnected,
-} from './admin/history-import-previews.ts';
-import type {
-  AdminHistoryImportCommittedResource,
-  AdminHistoryImportCreateInput,
-  AdminHistoryImportPreviewResource,
-  AdminHistoryImportResource,
-} from './admin/history-imports.ts';
+import { buildExtensionAdminRoutes } from './admin/extension-routes.ts';
+import type { ExtensionAdminBoundRoutes } from './admin/extension-routes.ts';
+import { buildAdminNavigation } from './admin/navigation.ts';
+import type { AdminNavigation } from './admin/navigation.ts';
 import type {
   AdminAuthorizationFlow,
   AdminExtensionView,
@@ -66,13 +61,6 @@ export type {
 } from './admin/authors.ts';
 export { ADMIN_COOKIE_NAME } from './admin/auth.ts';
 export type { AdminExtensionView } from './admin/surface.ts';
-export type {
-  AdminHistoryImportCommitSummary,
-  AdminHistoryImportCommittedResource,
-  AdminHistoryImportCreateInput,
-  AdminHistoryImportPreviewResource,
-  AdminHistoryImportResource,
-} from './admin/history-imports.ts';
 
 /**
  * The token-guarded admin surface (ADR-0012).
@@ -107,7 +95,7 @@ export interface AdminSurfaceOptions {
   readonly onAccountsChanged?: () => void;
   /** The scheduled task registry the service filled before constructing this surface. */
   readonly tasks?: TaskRegistry;
-  /** Clock for the in-memory history import preview lifetime. Defaults to the wall clock. */
+  /** Clock handed to extension admin route contributions. Defaults to the wall clock. */
   readonly now?: () => Date;
 }
 
@@ -134,11 +122,14 @@ export class AdminSurface {
   readonly #logger: Logger;
   readonly #onAccountsChanged: (() => void) | undefined;
   readonly #tasks: TaskRegistry;
-  readonly #historyImports: HistoryImportPreviews;
   readonly #flowsById = new Map<string, RedirectFlow>();
   readonly #flowsByState = new Map<string, RedirectFlow>();
   /** Luigi's administration credential policy shared by every protected route. */
   readonly auth: AdminAuthenticator;
+  /** The ordered tabs and registered extension admin pages fixed at startup. */
+  readonly navigation: AdminNavigation;
+  /** The enabled extensions' admin JSON routes fixed at startup. */
+  readonly extensionRoutes: ExtensionAdminBoundRoutes;
 
   constructor(options: AdminSurfaceOptions) {
     this.#pipeline = options.pipeline;
@@ -148,16 +139,19 @@ export class AdminSurface {
     this.#localBaseUrl = options.localBaseUrl;
     this.#adminRoot = adminRootPath(options.basePath);
     this.auth = new AdminAuthenticator(options.token, this.#adminRoot);
-    this.#logger = options.logger ?? silentLogger;
-    this.#onAccountsChanged = options.onAccountsChanged;
-    this.#tasks = options.tasks ?? new TaskRegistry();
-    this.#historyImports = new HistoryImportPreviews({
+    this.navigation = buildAdminNavigation(this.#registry);
+    const now = options.now ?? (() => new Date());
+    this.extensionRoutes = buildExtensionAdminRoutes(this.#registry, {
+      adminRoot: this.#adminRoot,
       pipeline: this.#pipeline,
       repository: this.#repository,
       registry: this.#registry,
       ownSites: this.#ownSites,
-      now: options.now ?? (() => new Date()),
+      now,
     });
+    this.#logger = options.logger ?? silentLogger;
+    this.#onAccountsChanged = options.onAccountsChanged;
+    this.#tasks = options.tasks ?? new TaskRegistry();
   }
 
   /** The shared registered-extension rule for every blocklist add edge. */
@@ -504,34 +498,6 @@ export class AdminSurface {
     });
     descriptor.loop.wake(options);
     return descriptor;
-  }
-
-  // -- History imports ---------------------------------------------------------
-
-  /**
-   * Validate one uploaded bundle and keep its parsed snapshot and avatar bytes
-   * as an in-memory preview for ten minutes. Account selection accepts an
-   * explicit connected account id, or defaults when exactly one connected
-   * account of the importing extension exists.
-   */
-  async createHistoryImport(
-    input: AdminHistoryImportCreateInput,
-  ): Promise<AdminHistoryImportPreviewResource> {
-    return await this.#historyImports.create(input);
-  }
-
-  /** Read one still-live preview or committed history import resource. */
-  getHistoryImport(importId: string): AdminHistoryImportResource {
-    return this.#historyImports.get(importId);
-  }
-
-  /**
-   * Commit one preview once. The bound account is revalidated against current
-   * repository state, and the ordinary create-only pipeline records the
-   * bundle's observations with today's interactions, blocklist and targets.
-   */
-  async commitHistoryImport(importId: string): Promise<AdminHistoryImportCommittedResource> {
-    return await this.#historyImports.commit(importId);
   }
 
   async #accountViews(): Promise<AdminAccountView[]> {

@@ -1,22 +1,20 @@
 import { randomUUID } from 'node:crypto';
 
-import type { Pipeline } from '../../core/pipeline.ts';
+import { AdminHttpError, isAccountConnected } from '../../../extension/interface.ts';
+import type { ExtensionAdminRouteHost } from '../../../extension/interface.ts';
 import {
   HISTORY_IMPORT_COMMAND,
   HISTORY_IMPORT_EXTENSION_ID,
   HISTORY_IMPORT_LABEL,
-} from '../../extensions/history-import-names.ts';
-import { selectHistoryImportAccount } from '../../extensions/history-import-account-selection.ts';
+} from './names.ts';
+import { selectHistoryImportAccount } from './account-selection.ts';
 import {
-  HistoryImportBundleError,
-  historyImportObservations,
-  parseHistoryImportBundle,
-  previewHistoryImport,
-} from '../../extensions/history-import-runtime.ts';
-import type { ParsedHistoryImport } from '../../extensions/history-import-runtime.ts';
-import type { ExtensionRegistry } from '../../extension/registry.ts';
-import type { Repository, SiloAccountRecord } from '../../repository/interface.ts';
-import { AdminHttpError } from './errors.ts';
+  TelegramHistoryBundleError,
+  telegramHistoryObservations,
+  parseTelegramHistoryBundle,
+  previewTelegramHistoryImport,
+} from '../../telegram-history.ts';
+import type { ParsedTelegramHistoryBundle } from '../../telegram-history.ts';
 import { historyImportPlanContext } from './history-imports.ts';
 import type {
   AdminHistoryImportCommitSummary,
@@ -25,7 +23,12 @@ import type {
   AdminHistoryImportPreviewResource,
   AdminHistoryImportResource,
 } from './history-imports.ts';
-import type { HistoryImportPreviewSummary } from './schemas/history-imports.ts';
+import type { HistoryImportPreviewSummary } from './schemas.ts';
+
+type Pipeline = ExtensionAdminRouteHost['pipeline'];
+type Repository = ExtensionAdminRouteHost['repository'];
+type ExtensionRegistry = ExtensionAdminRouteHost['registry'];
+type SiloAccountRecord = NonNullable<Awaited<ReturnType<Repository['getSiloAccount']>>>;
 
 /** How long one history import preview stays usable in process memory. */
 const HISTORY_IMPORT_TTL_MS = 10 * 60 * 1000;
@@ -38,17 +41,8 @@ interface HistoryImportEntry {
   status: 'previewed' | 'committed';
   commitSummary?: AdminHistoryImportCommitSummary;
   /** Parsed snapshot and avatar bytes stay only until the one successful commit. */
-  snapshot?: ParsedHistoryImport;
+  snapshot?: ParsedTelegramHistoryBundle;
   committing: boolean;
-}
-
-/** Whether one saved silo account is currently usable for work. */
-export function isAccountConnected(account: SiloAccountRecord): boolean {
-  return (
-    account.credential !== '' &&
-    account.disabledAt === undefined &&
-    account.credentialError === undefined
-  );
 }
 
 export interface HistoryImportPreviewsOptions {
@@ -60,9 +54,10 @@ export interface HistoryImportPreviewsOptions {
 }
 
 /**
- * Owns the process-local history import preview/TTL state, account binding,
- * one-shot commit transition and public resource shapes. `AdminSurface`
- * resolves these operations and owns no preview state itself.
+ * Owns the process-local Telegram history import preview/TTL state, account
+ * binding, one-shot commit transition and public resource shapes. The
+ * Telegram admin routes construct it (or inject their own operations double)
+ * when they register; the core admin surface owns no preview state.
  */
 export class HistoryImportPreviews {
   readonly #pipeline: Pipeline;
@@ -92,11 +87,11 @@ export class HistoryImportPreviews {
     const now = this.#now();
     this.#purgeExpired(now);
     const account = await this.#selectAccount(input.accountId);
-    let parsed: ParsedHistoryImport;
+    let parsed: ParsedTelegramHistoryBundle;
     try {
-      parsed = parseHistoryImportBundle(input.zipBytes);
+      parsed = parseTelegramHistoryBundle(input.zipBytes);
     } catch (error) {
-      if (error instanceof HistoryImportBundleError) {
+      if (error instanceof TelegramHistoryBundleError) {
         throw new AdminHttpError(error.statusCode, error.message);
       }
       throw error;
@@ -108,7 +103,7 @@ export class HistoryImportPreviews {
       account,
       ownSites: this.#ownSites,
     });
-    const summary = await previewHistoryImport(
+    const summary = await previewTelegramHistoryImport(
       parsed,
       planContext,
       account.identity,
@@ -185,7 +180,7 @@ export class HistoryImportPreviews {
       }
       const result = await this.#pipeline.importObservedItems(
         entry.accountId,
-        historyImportObservations(snapshot),
+        telegramHistoryObservations(snapshot),
       );
       const summary: AdminHistoryImportCommitSummary = {
         created: result.created,

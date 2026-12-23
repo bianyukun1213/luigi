@@ -210,15 +210,6 @@ function adminStub(adminRoot = '/admin'): AdminStub {
     async resendTarget() {
       return { kind: 'not-found' as const };
     },
-    async createHistoryImport() {
-      throw new Error('unexpected history import in the blocklist route stub');
-    },
-    getHistoryImport(): never {
-      throw new Error('unexpected history import read in the blocklist route stub');
-    },
-    async commitHistoryImport() {
-      throw new Error('unexpected history import commit in the blocklist route stub');
-    },
     async tombstoneSourcePage() {
       return { kind: 'not-found' as const };
     },

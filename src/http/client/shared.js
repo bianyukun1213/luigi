@@ -5,6 +5,11 @@
  * root. Authentication is the existing HttpOnly, SameSite=Strict admin cookie:
  * these helpers never read, store or attach the management token. All
  * untrusted text is rendered through DOM text APIs; no helper uses innerHTML.
+ *
+ * Extension client modules are served from their own declared page entries
+ * and cannot reach this toolkit without widening the page contract, so an
+ * extension client that needs them keeps a deliberate self-contained copy of
+ * the generic helpers. Keep the copies in sync when changing a helper here.
  */
 
 /** The failure of one admin JSON request, carrying the standard API fields. */

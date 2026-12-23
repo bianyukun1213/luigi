@@ -1431,7 +1431,7 @@ export class Pipeline implements AuthorAvatarObserver {
 
     const normalized = extension.normalize(fetchedItem.item, account.identity);
 
-    // Shared with the history import preview so visibility, existing-record
+    // Shared with bundle-import previews so visibility, existing-record
     // and blocklist admission cannot drift. Already-recorded interactions keep
     // updating, refetching and delivering normally; the blocklist only gates a
     // new observation that would create a record. Refresh never blocklist-gates

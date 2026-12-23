@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 
 import { Type } from '@sinclair/typebox';
 
-import { HISTORY_IMPORT_COLLECTION } from '../../src/extensions/history-import-names.ts';
+import { HISTORY_IMPORT_COLLECTION } from '../../src/extensions/telegram/admin/names.ts';
 import { stubAdminSurface } from '../support/doubles/admin-surface-double.ts';
 import { CollectingLogger } from '../support/doubles/test-doubles.ts';
 import { isStandardValidationError } from '../support/assertions/standard-validation-error.ts';
 import type { TaskDescriptor, TaskView } from '../../src/scheduling/task-registry.ts';
 import { AdminHttpError } from '../../src/http/admin/errors.ts';
 import { buildHttpApp } from '../../src/http/app.ts';
+import { documentationAdminSurface } from '../../src/http/admin/documentation-surface.ts';
 import type { SourcePageRenderer } from '../../src/http/app.ts';
 
 /**
@@ -394,7 +395,12 @@ test('Tasks trigger keeps its domain outcomes and accepts an absent body, an emp
 });
 
 test('every JSON-body POST answers its declared 413 and 415 parser outcomes with the shared ErrorEnvelope', async (t) => {
-  const app = buildHttpApp({ pipeline: missingPages, admin: stubAdminSurface() });
+  const app = buildHttpApp({
+    pipeline: missingPages,
+    admin: stubAdminSurface({
+      extensionRoutes: documentationAdminSurface().extensionRoutes,
+    }),
+  });
   t.after(() => app.close());
   await app.ready();
   const limit = 1_048_576;

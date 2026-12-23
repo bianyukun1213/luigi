@@ -1,8 +1,8 @@
 /**
- * User-facing names of the bundle history import feature.
+ * User-facing names of the Telegram history import feature.
  *
- * These values live in the extensions area so the generic administration
- * surface and CLI can build their resource paths, command line and messages
+ * These values live with the Telegram extension's admin area so the generic
+ * administration surface can build resource paths, command lines and messages
  * from the same definitions without naming an application in core code.
  */
 
@@ -15,5 +15,5 @@ export const HISTORY_IMPORT_COMMAND = 'telegram';
 /** The human-facing application name used in operator messages. */
 export const HISTORY_IMPORT_LABEL = 'Telegram';
 
-/** The API collection segment under `/api/`. */
-export const HISTORY_IMPORT_COLLECTION = 'telegram-imports';
+/** The API collection path under `/api/`. */
+export const HISTORY_IMPORT_COLLECTION = 'telegram/imports';
