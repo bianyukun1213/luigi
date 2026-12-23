@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { Command, CommanderError } from 'commander';
+
 import {
   ADMIN_TOKEN_ENV,
   DEFAULT_CONFIG_PATH,
@@ -83,116 +85,250 @@ class AdminHttpError extends Error {
   }
 }
 
-const HELP = [
-  'usage: luigi <command> [options]',
-  '',
-  'commands:',
-  '  serve [--config <path>]              start the service in this process',
-  '  connect <extension> [--config <path>]',
-  '                                      connect a silo account through the',
-  "                                      extension's declared credential flow",
-  '  disconnect <account> [--config <path>]',
-  '                                      delete an account credential and stop polling it',
-  '  link [--config <path>]              print the management link for the web UI',
-  '  mappings list [--config <path>]     list syndication mappings with claims',
-  '                                      and the last discovery time',
-  '  mappings import <file> [--config <path>]',
-  '                                      import a local JSON batch of',
-  '                                      {siloCopyUrl, ownSiteUrl} syndication mappings',
-  '  blocklist add <scope> <authorIdentity> [--config <path>]',
-  '                                      block one author in one channel scope;',
-  '                                      scopes are <extensionId>:<channelKey>',
-  '  blocklist remove <scope> <authorIdentity> [--config <path>]',
-  '                                      unblock one author in one channel scope',
-  '  blocklist list [<scope>] [--config <path>]',
-  '                                      list blocklisted authors, optionally for',
-  '                                      one channel scope',
-  '  own-sites list [--config <path>]    list the configured own sites, one',
-  '                                      normalized domain per line',
-  `  ${HISTORY_IMPORT_COMMAND} import <bundle.zip> [--account <id>] [--yes] [--config <path>]`,
-  `                                      preview and commit a ${HISTORY_IMPORT_LABEL} history`,
-  '                                      bundle ZIP into a connected account',
-  '',
-  `  --config, -c defaults to ./${DEFAULT_CONFIG_PATH}`,
-  `Required environment variables for serve: ${ADMIN_TOKEN_ENV} and ${ENCRYPTION_KEY_ENV}.`,
-  '',
-].join('\n');
-
-const VALUE_OPTIONS = new Set([
-  '--config',
-  '-c',
-  '--extension',
-  '--account',
-  '--account-id',
-  '--id',
-  '--identity',
-]);
-
-const BOOLEAN_OPTIONS = new Set(['--yes']);
-
-interface ParsedArgs {
-  readonly command: string | undefined;
-  readonly configPath: string;
-  readonly positionals: readonly string[];
-  readonly values: ReadonlyMap<string, string>;
-  readonly flags: ReadonlySet<string>;
-  readonly help: boolean;
+interface CliContext {
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly stdout: (text: string) => void;
+  readonly stderr: (text: string) => void;
+  readonly dependencies: CliDependencies;
 }
 
-function parseArgs(argv: readonly string[]): ParsedArgs {
-  let command: string | undefined;
-  let configPath = DEFAULT_CONFIG_PATH;
-  let help = false;
-  const positionals: string[] = [];
-  const values = new Map<string, string>();
-  const flags = new Set<string>();
+interface ConnectOptions {
+  readonly extension?: string;
+}
 
+interface DisconnectOptions {
+  readonly account?: string;
+  readonly accountId?: string;
+  readonly id?: string;
+  readonly identity?: string;
+  readonly extension?: string;
+}
+
+interface HistoryImportOptions {
+  readonly account?: string;
+  readonly yes?: boolean;
+}
+
+function configPathFor(command: Command, cwd: string): string {
+  const config = command.optsWithGlobals()['config'];
+  return resolve(cwd, typeof config === 'string' ? config : DEFAULT_CONFIG_PATH);
+}
+
+/** A bare help request prints root help to stdout and exits 0. */
+function hasCommandToken(argv: readonly string[]): boolean {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] as string;
-    if (arg === '--help' || arg === '-h') {
-      help = true;
+    if (arg === '--help' || arg === '-h' || arg.startsWith('--config=')) continue;
+    if (arg === '--config' || arg === '-c') {
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith('-')) return true;
+      index += 1;
       continue;
     }
-    if (BOOLEAN_OPTIONS.has(arg)) {
-      flags.add(arg.slice(2));
-      continue;
-    }
-    if (arg.startsWith('-')) {
-      let name = arg;
-      let value: string | undefined;
-      const equals = arg.indexOf('=');
-      if (equals !== -1) {
-        name = arg.slice(0, equals);
-        value = arg.slice(equals + 1);
-      }
-      if (!VALUE_OPTIONS.has(name)) {
-        throw new CliUsageError(`unknown option: ${arg}`);
-      }
-      if (value === undefined) {
-        value = argv[index + 1];
-        if (value === undefined) {
-          throw new CliUsageError(`${name} requires a value`);
-        }
-        index += 1;
-      }
-      if (value === '') {
-        throw new CliUsageError(`${name} requires a value`);
-      }
-      if (name === '--config' || name === '-c') {
-        configPath = value;
-      } else {
-        values.set(name.slice(2), value);
-      }
-      continue;
-    }
-    if (command === undefined) {
-      command = arg;
-    } else {
-      positionals.push(arg);
-    }
+    return true;
   }
+  return false;
+}
 
-  return { command, configPath, positionals, values, flags, help };
+function addServeCommand(program: Command, context: CliContext): void {
+  program
+    .command('serve')
+    .description('start the service in this process')
+    .action(async (_options: unknown, command: Command) => {
+      await runServe(
+        configPathFor(command, context.cwd),
+        context.env,
+        context.stdout,
+        context.stderr,
+        context.dependencies,
+      );
+    });
+}
+
+function addConnectCommand(parent: Command, context: CliContext): Command {
+  return parent
+    .command('connect')
+    .description("connect a silo account through the extension's declared credential flow")
+    .argument('[extension]', 'extension id (alternative to --extension)')
+    .option('--extension <id>', 'extension id (alternative to the positional argument)')
+    .action(async (extension: string | undefined, options: ConnectOptions, command: Command) => {
+      await runConnect(
+        options.extension,
+        extension === undefined ? [] : [extension],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+}
+
+function addDisconnectCommand(parent: Command, context: CliContext): Command {
+  return parent
+    .command('disconnect')
+    .description('delete an account credential and stop polling it')
+    .argument('[account...]', 'account id, identity or extension to match')
+    .option('--account <id>', 'match by silo account id')
+    .option('--account-id <id>', 'match by silo account id')
+    .option('--id <id>', 'match by silo account id')
+    .option('--identity <accountId>', 'match by silo account identity')
+    .option('--extension <extensionId>', 'match by extension id')
+    .action(async (accounts: string[], options: DisconnectOptions, command: Command) => {
+      await runDisconnect(
+        options,
+        accounts ?? [],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+}
+
+function addLinkCommand(parent: Command, context: CliContext): Command {
+  return parent
+    .command('link')
+    .aliases(['url', 'admin-link', 'management-link'])
+    .description('print the management link for the web UI')
+    .action(async (_options: unknown, command: Command) => {
+      await runLink(configPathFor(command, context.cwd), context.stdout, context.dependencies);
+    });
+}
+
+function addMappingsCommands(program: Command, context: CliContext): void {
+  const mappings = program.command('mappings').description('manage syndication mappings');
+  mappings
+    .command('list')
+    .description('list syndication mappings with claims and the last discovery time')
+    .action(async (_options: unknown, command: Command) => {
+      await runListMappings(
+        [],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+  mappings
+    .command('import <file>')
+    .description('import a local JSON batch of {siloCopyUrl, ownSiteUrl} syndication mappings')
+    .action(async (file: string, _options: unknown, command: Command) => {
+      await runImportMappings(
+        [file],
+        configPathFor(command, context.cwd),
+        context.cwd,
+        context.stdout,
+        context.dependencies,
+      );
+    });
+}
+
+function addBlocklistCommands(program: Command, context: CliContext): void {
+  const blocklist = program.command('blocklist').description('manage the account blocklist');
+  blocklist
+    .command('add <scope> <authorIdentity>')
+    .description('block one author in one channel scope; scopes are <extensionId>:<channelKey>')
+    .action(async (scope: string, authorIdentity: string, _options: unknown, command: Command) => {
+      await runBlocklist(
+        ['add', scope, authorIdentity],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+  blocklist
+    .command('remove <scope> <authorIdentity>')
+    .description('unblock one author in one channel scope')
+    .action(async (scope: string, authorIdentity: string, _options: unknown, command: Command) => {
+      await runBlocklist(
+        ['remove', scope, authorIdentity],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+  blocklist
+    .command('list [scope]')
+    .description('list blocklisted authors, optionally for one channel scope')
+    .action(async (scope: string | undefined, _options: unknown, command: Command) => {
+      await runBlocklist(
+        scope === undefined ? ['list'] : ['list', scope],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+}
+
+function addOwnSitesCommands(program: Command, context: CliContext): void {
+  const ownSites = program.command('own-sites').description('manage the configured own sites');
+  ownSites
+    .command('list')
+    .description('list the configured own sites, one normalized domain per line')
+    .action(async (_options: unknown, command: Command) => {
+      await runOwnSitesList(
+        ['list'],
+        configPathFor(command, context.cwd),
+        context.stdout,
+        context.dependencies,
+      );
+    });
+}
+
+function addTelegramCommands(program: Command, context: CliContext): void {
+  const historyImport = program
+    .command(HISTORY_IMPORT_COMMAND)
+    .description(`manage the ${HISTORY_IMPORT_LABEL} extension`);
+  historyImport
+    .command('import <bundle.zip>')
+    .description(`preview and commit a ${HISTORY_IMPORT_LABEL} history bundle ZIP into a connected account`)
+    .option('--account <id>', 'silo account id to import into (required with several connected accounts)')
+    .option('--yes', 'commit the import without asking for confirmation')
+    .action(async (bundle: string, options: HistoryImportOptions, command: Command) => {
+      await runHistoryImport(
+        [bundle],
+        options,
+        configPathFor(command, context.cwd),
+        context.cwd,
+        context.stdout,
+        context.dependencies,
+      );
+    });
+}
+
+/** The old `account`/`accounts` roots were aliases for connect and disconnect. */
+function addLegacyAccountCommands(program: Command, context: CliContext): void {
+  const account = program
+    .command('account', { hidden: true })
+    .aliases(['accounts'])
+    .description('legacy account command aliases');
+  addConnectCommand(account, context);
+  addDisconnectCommand(account, context);
+}
+
+function createProgram(context: CliContext): Command {
+  const program = new Command('luigi');
+  program
+    .description('Convert interactions on other applications into outgoing Webmentions')
+    .option('-c, --config <path>', 'path to the configuration file', DEFAULT_CONFIG_PATH)
+    .configureOutput({
+      writeOut: (text) => context.stdout(text),
+      writeErr: (text) => context.stderr(text),
+    })
+    .exitOverride()
+    .configureHelp({ showGlobalOptions: true });
+  program.addHelpText(
+    'after',
+    `\nRequired environment variables for serve: ${ADMIN_TOKEN_ENV} and ${ENCRYPTION_KEY_ENV}.\n`,
+  );
+  addServeCommand(program, context);
+  addConnectCommand(program, context);
+  addDisconnectCommand(program, context);
+  addLinkCommand(program, context);
+  addMappingsCommands(program, context);
+  addBlocklistCommands(program, context);
+  addOwnSitesCommands(program, context);
+  addTelegramCommands(program, context);
+  addLegacyAccountCommands(program, context);
+  return program;
 }
 
 /**
@@ -208,88 +344,17 @@ export async function runCli(
   const cwd = dependencies.cwd ?? process.cwd();
   const stdout = dependencies.stdout ?? ((text: string) => void process.stdout.write(text));
   const stderr = dependencies.stderr ?? ((text: string) => void process.stderr.write(text));
+  const program = createProgram({ cwd, env, stdout, stderr, dependencies });
 
   try {
-    const parsed = parseArgs(argv);
-    let command = parsed.command;
-    const positionals = [...parsed.positionals];
-    if (parsed.help || command === undefined || command === 'help') {
-      stdout(HELP);
+    if (!hasCommandToken(argv)) {
+      program.outputHelp();
       return 0;
     }
-    if (command === 'account' || command === 'accounts') {
-      command = positionals.shift();
-      if (command === undefined) {
-        throw new CliUsageError('accounts requires a subcommand: connect or disconnect');
-      }
-    }
-
-    const configPath = resolve(cwd, parsed.configPath);
-
-    if (command === 'serve') {
-      if (positionals.length > 0) {
-        throw new CliUsageError(`unexpected argument for serve: ${positionals[0]}`);
-      }
-      return await runServe(configPath, env, stdout, stderr, dependencies);
-    }
-
-    if (command === 'connect') {
-      return await runConnect(
-        parsed,
-        positionals,
-        configPath,
-        stdout,
-        dependencies,
-      );
-    }
-    if (command === 'disconnect') {
-      return await runDisconnect(parsed, positionals, configPath, stdout, dependencies);
-    }
-    if (command === 'link' || command === 'url' || command === 'admin-link' || command === 'management-link') {
-      if (positionals.length > 0) {
-        throw new CliUsageError(`unexpected argument for link: ${positionals[0]}`);
-      }
-      return await runLink(configPath, stdout, dependencies);
-    }
-    if (command === 'mappings') {
-      const subcommand = positionals.shift();
-      if (subcommand === 'list') {
-        return await runListMappings(positionals, configPath, stdout, dependencies);
-      }
-      if (subcommand === 'import') {
-        return await runImportMappings(
-          positionals,
-          configPath,
-          cwd,
-          stdout,
-          dependencies,
-        );
-      }
-      throw new CliUsageError('mappings requires a subcommand: list or import');
-    }
-    if (command === 'blocklist') {
-      return await runBlocklist(positionals, configPath, stdout, dependencies);
-    }
-    if (command === 'own-sites') {
-      return await runOwnSitesList(positionals, configPath, stdout, dependencies);
-    }
-    if (command === HISTORY_IMPORT_COMMAND) {
-      const subcommand = positionals.shift();
-      if (subcommand === 'import') {
-        return await runHistoryImport(
-          positionals,
-          parsed,
-          configPath,
-          cwd,
-          stdout,
-          dependencies,
-        );
-      }
-      throw new CliUsageError(`${HISTORY_IMPORT_COMMAND} requires a subcommand: import`);
-    }
-
-    throw new CliUsageError(`unknown command: ${command}\n\n${HELP}`);
+    await program.parseAsync([...argv], { from: 'user' });
+    return 0;
   } catch (error) {
+    if (error instanceof CommanderError) return error.exitCode;
     stderr(`luigi: ${errorMessage(error)}\n`);
     return 1;
   }
@@ -1008,7 +1073,7 @@ function printHistoryImportCommitted(
 
 async function runHistoryImport(
   positionals: readonly string[],
-  parsed: ParsedArgs,
+  options: HistoryImportOptions,
   configPath: string,
   cwd: string,
   stdout: (text: string) => void,
@@ -1045,7 +1110,7 @@ async function runHistoryImport(
   }
   const account = selectHistoryImportAccount(
     listed.items as AdminAccount[],
-    parsed.values.get('account'),
+    options.account,
   );
 
   const collectionPath = `/api/${HISTORY_IMPORT_COLLECTION}`;
@@ -1058,7 +1123,7 @@ async function runHistoryImport(
   const preview = readHistoryImportPreview(previewPayload);
   printHistoryImportPreview(stdout, account, preview);
 
-  if (!parsed.flags.has('yes')) {
+  if (options.yes !== true) {
     const answer = await readInputLine(
       `Commit this ${HISTORY_IMPORT_LABEL} history import? [y/N] `,
       context.stdin,
@@ -1081,20 +1146,20 @@ async function runHistoryImport(
 }
 
 async function runConnect(
-  parsed: ParsedArgs,
+  explicitExtension: string | undefined,
   positionals: readonly string[],
   configPath: string,
   stdout: (text: string) => void,
   dependencies: CliDependencies,
 ): Promise<number> {
-  const extensionId = parsed.values.get('extension') ?? positionals[0];
+  const extensionId = explicitExtension ?? positionals[0];
   if (extensionId === undefined || extensionId === '') {
     throw new CliUsageError('connect requires an extension id: luigi connect <extension>');
   }
   if (positionals.length > 1) {
     throw new CliUsageError(`unexpected argument for connect: ${positionals[1]}`);
   }
-  if (positionals.length === 1 && parsed.values.get('extension') !== undefined) {
+  if (positionals.length === 1 && explicitExtension !== undefined) {
     throw new CliUsageError(`extension named twice: ${positionals[0]}`);
   }
 
@@ -1200,18 +1265,18 @@ async function sleepBriefly(signal: AbortSignal | undefined): Promise<void> {
 }
 
 async function runDisconnect(
-  parsed: ParsedArgs,
+  options: DisconnectOptions,
   positionals: readonly string[],
   configPath: string,
   stdout: (text: string) => void,
   dependencies: CliDependencies,
 ): Promise<number> {
   const explicitId =
-    parsed.values.get('account') ??
-    parsed.values.get('account-id') ??
-    parsed.values.get('id');
-  const explicitIdentity = parsed.values.get('identity');
-  const explicitExtension = parsed.values.get('extension');
+    options.account ??
+    options.accountId ??
+    options.id;
+  const explicitIdentity = options.identity;
+  const explicitExtension = options.extension;
   if (
     positionals.length === 0 &&
     explicitId === undefined &&

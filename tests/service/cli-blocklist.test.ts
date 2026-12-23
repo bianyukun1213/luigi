@@ -75,7 +75,7 @@ test('blocklist list on an empty blocklist says so and help lists the blocklist 
 
   let helpOut = '';
   let helpErr = '';
-  const help = await runCli(['--help'], {
+  const help = await runCli(['blocklist', '--help'], {
     stdout: (text) => {
       helpOut += text;
     },
@@ -85,10 +85,11 @@ test('blocklist list on an empty blocklist says so and help lists the blocklist 
   });
   assert.equal(help, 0);
   assert.equal(helpErr, '');
+  assert.match(helpOut, /^Usage: luigi blocklist \[options\] \[command\]$/m);
   for (const line of [
-    'blocklist add <scope> <authorIdentity> [--config <path>]',
-    'blocklist remove <scope> <authorIdentity> [--config <path>]',
-    'blocklist list [<scope>] [--config <path>]',
+    'add <scope> <authorIdentity>',
+    'remove <scope> <authorIdentity>',
+    'list [scope]',
   ]) {
     assert.ok(helpOut.includes(line), `help lists ${line}`);
   }
@@ -241,19 +242,19 @@ test('invalid scope, identity, usage and API errors exit non-zero with the probl
   );
 
   const usageCases: { readonly argv: readonly string[]; readonly pattern: RegExp }[] = [
-    { argv: ['blocklist'], pattern: /subcommand/ },
-    { argv: ['blocklist', 'add', 'chat:channel:-1001111'], pattern: /author identity/i },
-    { argv: ['blocklist', 'remove', 'chat:channel:-1001111'], pattern: /author identity/i },
+    { argv: ['blocklist'], pattern: /^Usage: luigi blocklist \[options\] \[command\]/ },
+    { argv: ['blocklist', 'add', 'chat:channel:-1001111'], pattern: /missing required argument 'authorIdentity'/ },
+    { argv: ['blocklist', 'remove', 'chat:channel:-1001111'], pattern: /missing required argument 'authorIdentity'/ },
     {
       argv: ['blocklist', 'add', 'chat:channel:-1001111', 'chat:520334623', 'extra'],
-      pattern: /unexpected argument/,
+      pattern: /too many arguments/,
     },
     {
       argv: ['blocklist', 'remove', 'chat:channel:-1001111', 'chat:520334623', 'extra'],
-      pattern: /unexpected argument/,
+      pattern: /too many arguments/,
     },
-    { argv: ['blocklist', 'list', 'chat:channel:-1001111', 'extra'], pattern: /unexpected argument/ },
-    { argv: ['blocklist', 'block', 'chat:channel:-1001111'], pattern: /subcommand/ },
+    { argv: ['blocklist', 'list', 'chat:channel:-1001111', 'extra'], pattern: /too many arguments/ },
+    { argv: ['blocklist', 'block', 'chat:channel:-1001111'], pattern: /unknown command 'block'/ },
   ];
   for (const { argv, pattern } of usageCases) {
     const result = await cli([...argv, '--config', configPath], { cwd: running.directory });
