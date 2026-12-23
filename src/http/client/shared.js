@@ -7,9 +7,9 @@
  * untrusted text is rendered through DOM text APIs; no helper uses innerHTML.
  *
  * Extension client modules are served from their own declared page entries
- * and cannot reach this toolkit without widening the page contract, so
- * `src/extensions/telegram/admin/client/history-import.js` carries a
- * deliberate self-contained copy of the generic helpers. Keep both in sync.
+ * and cannot reach this toolkit without widening the page contract, so an
+ * extension client that needs them keeps a deliberate self-contained copy of
+ * the generic helpers. Keep the copies in sync when changing a helper here.
  */
 
 /** The failure of one admin JSON request, carrying the standard API fields. */
