@@ -5,6 +5,11 @@
  * root. Authentication is the existing HttpOnly, SameSite=Strict admin cookie:
  * these helpers never read, store or attach the management token. All
  * untrusted text is rendered through DOM text APIs; no helper uses innerHTML.
+ *
+ * Extension client modules are served from their own declared page entries
+ * and cannot reach this toolkit without widening the page contract, so
+ * `src/extensions/telegram/admin/client/history-import.js` carries a
+ * deliberate self-contained copy of the generic helpers. Keep both in sync.
  */
 
 /** The failure of one admin JSON request, carrying the standard API fields. */
