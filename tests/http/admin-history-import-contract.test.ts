@@ -572,6 +572,90 @@ test('history-import domain outcomes keep their status, message and error envelo
   );
 });
 
+test('telegram history import lives only at /api/telegram/imports and the old /api/telegram-imports paths answer the standard 404', async (t) => {
+  const newCollectionUrl = '/admin/api/telegram/imports';
+  const oldCollectionUrl = '/admin/api/telegram-imports';
+  let createCalls = 0;
+  let getCalls = 0;
+  let commitCalls = 0;
+  const admin = stubAdminSurface({
+    async createHistoryImport() {
+      createCalls += 1;
+      return PREVIEW_RESOURCE;
+    },
+    getHistoryImport() {
+      getCalls += 1;
+      return PREVIEW_RESOURCE;
+    },
+    async commitHistoryImport() {
+      commitCalls += 1;
+      return COMMITTED_RESOURCE;
+    },
+  });
+  const app = buildHttpApp({ pipeline: missingPages, admin });
+  t.after(() => app.close());
+
+  const upload = await app.inject({
+    method: 'POST',
+    url: `${newCollectionUrl}?accountId=${ACCOUNT_ID}`,
+    headers: { ...AUTHORIZATION, 'content-type': ZIP_CONTENT_TYPE },
+    payload: RAW_ZIP_BYTES,
+  });
+  assert.equal(upload.statusCode, 201, upload.body);
+  assert.equal(
+    upload.headers.location,
+    `${newCollectionUrl}/${encodeURIComponent(IMPORT_ID)}`,
+    'creation advertises the new admin-root-prefixed resource address',
+  );
+  const location = upload.headers.location as string;
+  const read = await app.inject({ method: 'GET', url: location, headers: AUTHORIZATION });
+  assert.equal(read.statusCode, 200, read.body);
+  assert.deepEqual(read.json(), PREVIEW_RESOURCE);
+  const commit = await app.inject({
+    method: 'POST',
+    url: `${location}/commits`,
+    headers: AUTHORIZATION,
+  });
+  assert.equal(commit.statusCode, 200, commit.body);
+  assert.deepEqual(commit.json(), COMMITTED_RESOURCE);
+  assert.deepEqual(
+    { createCalls, getCalls, commitCalls },
+    { createCalls: 1, getCalls: 1, commitCalls: 1 },
+  );
+
+  const oldRequests = [
+    {
+      method: 'POST' as const,
+      url: `${oldCollectionUrl}?accountId=${ACCOUNT_ID}`,
+      headers: { ...AUTHORIZATION, 'content-type': ZIP_CONTENT_TYPE },
+      payload: RAW_ZIP_BYTES,
+    },
+    { method: 'GET' as const, url: oldCollectionUrl, headers: AUTHORIZATION },
+    { method: 'GET' as const, url: `${oldCollectionUrl}/missing`, headers: AUTHORIZATION },
+    {
+      method: 'POST' as const,
+      url: `${oldCollectionUrl}/missing/commits`,
+      headers: AUTHORIZATION,
+    },
+  ];
+  for (const request of oldRequests) {
+    const response = await app.inject(request);
+    assert.equal(response.statusCode, 404, `${request.method} ${request.url}: ${response.body}`);
+    assert.equal(response.headers['allow'], undefined, 'an unknown route allows no method');
+    assert.equal(response.headers.location, undefined, 'an old path never redirects to the new one');
+    assert.deepEqual(response.json(), {
+      statusCode: 404,
+      error: 'Not Found',
+      message: `Route ${request.method}:${request.url} not found`,
+    });
+  }
+  assert.deepEqual(
+    { createCalls, getCalls, commitCalls },
+    { createCalls: 1, getCalls: 1, commitCalls: 1 },
+    'requests to removed paths never reach a history-import handler',
+  );
+});
+
 function statusText(status: number): string {
   switch (status) {
     case 400:

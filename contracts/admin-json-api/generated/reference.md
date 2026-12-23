@@ -2456,7 +2456,7 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
-### `POST /api/telegram-imports`
+### `POST /api/telegram/imports`
 
 **Create a history import preview**
 
@@ -2534,7 +2534,7 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
-### `GET /api/telegram-imports/{importId}`
+### `GET /api/telegram/imports/{importId}`
 
 **Read a history import preview or committed import**
 
@@ -2625,7 +2625,7 @@ Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
 Schema: `ErrorEnvelope` (see [Schemas](#schemas)).
 
-### `POST /api/telegram-imports/{importId}/commits`
+### `POST /api/telegram/imports/{importId}/commits`
 
 **Commit a history import preview**
 

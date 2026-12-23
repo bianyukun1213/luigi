@@ -150,7 +150,7 @@ async function postBundle(
       : `?accountId=${encodeURIComponent(options.accountId)}`;
   return app.inject({
     method: 'POST',
-    url: `/admin/api/telegram-imports${query}`,
+    url: `/admin/api/telegram/imports${query}`,
     headers: {
       ...(options.authorization === false ? {} : AUTH),
       'content-type': options.contentType ?? 'application/zip',
@@ -189,7 +189,7 @@ test('telegram import previews a bundle, serves it, commits once and keeps poll 
     expiresAt: string;
     summary: Record<string, unknown>;
   };
-  const location = `/admin/api/telegram-imports/${preview.id}`;
+  const location = `/admin/api/telegram/imports/${preview.id}`;
   assert.equal(created.headers.location, location);
   assert.equal(preview.accountId, f.accountId);
   assert.equal(preview.status, 'previewed');
@@ -259,7 +259,7 @@ test('unknown and expired telegram import previews answer 404 and cannot commit'
   const f = await fixture(t);
   const unknown = await f.app.inject({
     method: 'GET',
-    url: '/admin/api/telegram-imports/missing',
+    url: '/admin/api/telegram/imports/missing',
     headers: AUTH,
   });
   assert.equal(unknown.statusCode, 404);
@@ -270,7 +270,7 @@ test('unknown and expired telegram import previews answer 404 and cannot commit'
   });
   const unknownCommit = await f.app.inject({
     method: 'POST',
-    url: '/admin/api/telegram-imports/missing/commits',
+    url: '/admin/api/telegram/imports/missing/commits',
     headers: AUTH,
   });
   assert.equal(unknownCommit.statusCode, 404);
@@ -280,7 +280,7 @@ test('unknown and expired telegram import previews answer 404 and cannot commit'
   });
   assert.equal(created.statusCode, 201);
   const preview = created.json() as { id: string };
-  const location = `/admin/api/telegram-imports/${preview.id}`;
+  const location = `/admin/api/telegram/imports/${preview.id}`;
 
   f.clock.advance(TEN_MINUTES_MS - 1);
   const stillLive = await f.app.inject({ method: 'GET', url: location, headers: AUTH });
@@ -497,7 +497,7 @@ test('authentication runs before body parsing and protects preview, read and com
   });
   const wrongToken = await f.app.inject({
     method: 'POST',
-    url: `/admin/api/telegram-imports?accountId=${encodeURIComponent(f.accountId)}`,
+    url: `/admin/api/telegram/imports?accountId=${encodeURIComponent(f.accountId)}`,
     headers: { authorization: 'Bearer wrong-token', 'content-type': 'application/zip' },
     payload: invalidBytes('not-a-zip'),
   });
@@ -507,7 +507,7 @@ test('authentication runs before body parsing and protects preview, read and com
     accountId: f.accountId,
   });
   assert.equal(created.statusCode, 201);
-  const location = `/admin/api/telegram-imports/${(created.json() as { id: string }).id}`;
+  const location = `/admin/api/telegram/imports/${(created.json() as { id: string }).id}`;
   const read = await f.app.inject({ method: 'GET', url: location });
   assert.equal(read.statusCode, 401);
   const commit = await f.app.inject({ method: 'POST', url: `${location}/commits` });
@@ -538,7 +538,7 @@ test('commit applies blocked admission to new observations only, skips existing 
   assert.equal(blockedPreview.summary['targetsToCreate'], 0);
   const blockedCommit = await commitImport(
     f.app,
-    `/admin/api/telegram-imports/${blockedPreview.id}`,
+    `/admin/api/telegram/imports/${blockedPreview.id}`,
   );
   assert.equal(blockedCommit.statusCode, 200);
   assert.deepEqual((blockedCommit.json() as { summary: unknown }).summary, {
@@ -559,7 +559,7 @@ test('commit applies blocked admission to new observations only, skips existing 
   assert.equal(firstPreview.summary['blocked'], 0);
   assert.equal(firstPreview.summary['sourcePagesToCreate'], 1);
   assert.equal(firstPreview.summary['targetsToCreate'], 2);
-  const firstLocation = `/admin/api/telegram-imports/${firstPreview.id}`;
+  const firstLocation = `/admin/api/telegram/imports/${firstPreview.id}`;
   const firstCommit = await commitImport(f.app, firstLocation);
   assert.equal(firstCommit.statusCode, 200);
   assert.deepEqual((firstCommit.json() as { summary: unknown }).summary, {
@@ -589,7 +589,7 @@ test('commit applies blocked admission to new observations only, skips existing 
   assert.equal(repeatedPreview.summary['targetsToCreate'], 0);
   const repeatedCommit = await commitImport(
     f.app,
-    `/admin/api/telegram-imports/${repeatedPreview.id}`,
+    `/admin/api/telegram/imports/${repeatedPreview.id}`,
   );
   assert.equal(repeatedCommit.statusCode, 200);
   assert.deepEqual((repeatedCommit.json() as { summary: unknown }).summary, {
@@ -616,7 +616,7 @@ test('commit applies blocked admission to new observations only, skips existing 
   assert.equal(afterTombstonePreview.summary['sourcePagesToCreate'], 0);
   const tombstoneCommit = await commitImport(
     f.app,
-    `/admin/api/telegram-imports/${afterTombstonePreview.id}`,
+    `/admin/api/telegram/imports/${afterTombstonePreview.id}`,
   );
   assert.equal(tombstoneCommit.statusCode, 200);
   assert.deepEqual((tombstoneCommit.json() as { summary: unknown }).summary, {
@@ -641,7 +641,7 @@ test('admin API import records typed shared authors for channel and anonymous-su
   assert.equal(created.statusCode, 201);
   const preview = created.json() as { id: string; summary: Record<string, unknown> };
   assert.equal(preview.summary['directComments'], 10);
-  const committed = await commitImport(f.app, `/admin/api/telegram-imports/${preview.id}`);
+  const committed = await commitImport(f.app, `/admin/api/telegram/imports/${preview.id}`);
   assert.equal(committed.statusCode, 200);
   assert.deepEqual((committed.json() as { summary: unknown }).summary, {
     created: 10,
@@ -760,7 +760,7 @@ test('commit revalidates the bound account and refuses a preview whose account w
   assert.equal(created.statusCode, 201);
   const preview = created.json() as { id: string };
   await f.pipeline.disconnectAccount(f.accountId);
-  const commit = await commitImport(f.app, `/admin/api/telegram-imports/${preview.id}`);
+  const commit = await commitImport(f.app, `/admin/api/telegram/imports/${preview.id}`);
   assert.equal(commit.statusCode, 409);
   assert.deepEqual(commit.json(), {
     statusCode: 409,
@@ -789,7 +789,7 @@ test('preview and commit target counts follow the current active syndication map
   const mappedPreview = mapped.json() as { id: string; summary: Record<string, unknown> };
   assert.equal(mappedPreview.summary['sourcePagesToCreate'], 1);
   assert.equal(mappedPreview.summary['targetsToCreate'], 3);
-  const commit = await commitImport(f.app, `/admin/api/telegram-imports/${mappedPreview.id}`);
+  const commit = await commitImport(f.app, `/admin/api/telegram/imports/${mappedPreview.id}`);
   assert.equal(commit.statusCode, 200);
   assert.deepEqual((commit.json() as { summary: unknown }).summary, {
     created: 1,
@@ -807,7 +807,7 @@ test('concurrent commits of one preview yield one success and one conflict', asy
     accountId: f.accountId,
   });
   assert.equal(created.statusCode, 201);
-  const location = `/admin/api/telegram-imports/${(created.json() as { id: string }).id}`;
+  const location = `/admin/api/telegram/imports/${(created.json() as { id: string }).id}`;
   const [first, second] = await Promise.all([
     commitImport(f.app, location),
     commitImport(f.app, location),
@@ -837,7 +837,7 @@ test('history-import request shapes answer the standard validation envelope on t
   const upload = (query: string) =>
     f.app.inject({
       method: 'POST',
-      url: `/admin/api/telegram-imports${query}`,
+      url: `/admin/api/telegram/imports${query}`,
       headers: { ...AUTH, 'content-type': 'application/zip' },
       payload: bytes,
     });
@@ -848,11 +848,11 @@ test('history-import request shapes answer the standard validation envelope on t
     '?unexpected=1',
     `?accountId=${encodeURIComponent(f.accountId)}&unexpected=1`,
   ]) {
-    assertValidation(await upload(query), `POST /api/telegram-imports${query}`);
+    assertValidation(await upload(query), `POST /api/telegram/imports${query}`);
   }
   assert.equal((await f.repo.listInteractions(f.accountId)).length, 0);
   assert.equal(
-    (await f.app.inject({ method: 'GET', url: '/admin/api/telegram-imports/missing', headers: AUTH }))
+    (await f.app.inject({ method: 'GET', url: '/admin/api/telegram/imports/missing', headers: AUTH }))
       .statusCode,
     404,
     'an invalid upload query creates no preview',
@@ -860,12 +860,12 @@ test('history-import request shapes answer the standard validation envelope on t
 
   const created = await postBundle(f.app, bytes, { accountId: f.accountId });
   assert.equal(created.statusCode, 201, created.body);
-  const location = `/admin/api/telegram-imports/${(created.json() as { id: string }).id}`;
+  const location = `/admin/api/telegram/imports/${(created.json() as { id: string }).id}`;
   for (const url of [
     `${location}?unexpected=1`,
     `${location}?accountId=${encodeURIComponent(f.accountId)}`,
     `${location}?importId=one&importId=two`,
-    '/admin/api/telegram-imports/%20',
+    '/admin/api/telegram/imports/%20',
   ]) {
     assertValidation(
       await f.app.inject({ method: 'GET', url, headers: AUTH }),
@@ -876,7 +876,7 @@ test('history-import request shapes answer the standard validation envelope on t
   for (const url of [
     `${location}/commits?unexpected=1`,
     `${location}/commits?accountId=${encodeURIComponent(f.accountId)}`,
-    '/admin/api/telegram-imports/%20/commits',
+    '/admin/api/telegram/imports/%20/commits',
   ]) {
     assertValidation(
       await f.app.inject({ method: 'POST', url, headers: AUTH }),
@@ -971,7 +971,7 @@ test('history import commit reclassifies against the current mappings after the 
   ]);
   const committed = await commitImport(
     f.app,
-    `/admin/api/telegram-imports/${preview.id}`,
+    `/admin/api/telegram/imports/${preview.id}`,
   );
   assert.equal(committed.statusCode, 200, committed.body);
   assert.deepEqual((committed.json() as { summary: unknown }).summary, {

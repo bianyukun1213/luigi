@@ -92,6 +92,8 @@ Every rule below is a top-level bullet followed by a `Tests:` line. Each link te
 
 ## Telegram history imports
 
+- The Telegram history import resource lives under `/api/telegram/imports`: `POST /api/telegram/imports` creates a preview, `GET /api/telegram/imports/{importId}` reads the preview or committed resource and `POST /api/telegram/imports/{importId}/commits` commits the preview. Creation answers with a `Location` header at `<admin root>/api/telegram/imports/{importId}`. The former `/api/telegram-imports` collection and its subresources are unregistered and answer the standard unknown-route 404 with no redirect, alias or deprecation route.
+  Tests: [`telegram history import lives only at /api/telegram/imports and the old /api/telegram-imports paths answer the standard 404`](../../tests/http/admin-history-import-contract.test.ts)
 - The history-import collection accepts only a raw `application/zip` body, handled by its dedicated content-type parser as a Buffer; another media type answers 415, and JSON schema validation does not inspect archive bytes.
   Tests: [`the route accepts only ZIP bodies and preserves domain and budget errors`](../../tests/extensions/telegram-history-import-api.test.ts); [`history-import domain outcomes keep their status, message and error envelope while ZIP handling stays in its owners`](../../tests/http/admin-history-import-contract.test.ts)
 - A preview lives only in process memory for ten minutes and is one-shot. An unknown or expired preview answers 404 and cannot commit.

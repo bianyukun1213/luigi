@@ -15,5 +15,5 @@ export const HISTORY_IMPORT_COMMAND = 'telegram';
 /** The human-facing application name used in operator messages. */
 export const HISTORY_IMPORT_LABEL = 'Telegram';
 
-/** The API collection segment under `/api/`. */
-export const HISTORY_IMPORT_COLLECTION = 'telegram-imports';
+/** The API collection path under `/api/`. */
+export const HISTORY_IMPORT_COLLECTION = 'telegram/imports';

@@ -119,6 +119,15 @@ export function historyImportHeading(label) {
 }
 
 /**
+ * The admin API collection path, keeping each configured path segment intact.
+ * @param {string} collection
+ * @returns {string}
+ */
+function collectionApiPath(collection) {
+  return `/api/${collection.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+/**
  * The empty-state message shown when the extension has no connected account.
  * @param {string} label
  * @param {string} command
@@ -675,7 +684,7 @@ export async function mountHistoryImport(options) {
     try {
       const commitsUrl = adminResourceUrl(
         adminRoot,
-        `/api/${encodeURIComponent(collection)}/${encodeURIComponent(current.id)}/commits`,
+        `${collectionApiPath(collection)}/${encodeURIComponent(current.id)}/commits`,
       );
       const payload = await fetchAdminJson(fetchImpl, commitsUrl, { method: 'POST' });
       const committed = parseCommitted(payload);
@@ -747,7 +756,7 @@ export async function mountHistoryImport(options) {
       }
       const bytes = await file.arrayBuffer();
       const uploadUrl =
-        `${adminResourceUrl(adminRoot, `/api/${encodeURIComponent(collection)}`)}` +
+        `${adminResourceUrl(adminRoot, collectionApiPath(collection))}` +
         `?accountId=${encodeURIComponent(accountId)}`;
       const result = await fetchAdminRawWithStatus(fetchImpl, uploadUrl, {
         method: 'POST',
