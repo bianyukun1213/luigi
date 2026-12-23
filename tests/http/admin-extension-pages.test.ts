@@ -75,10 +75,11 @@ async function extensionPageFixture(
       }),
     },
   ];
+  const adminContribution = { declaration: { directory, pages, routes: [], schemas: [] } };
   const extension = fakeExtension({
     id: options.extensionId ?? 'fake',
     displayName: 'Fake Application',
-    admin: { directory, pages },
+    admin: adminContribution,
   });
   const w = await walkthrough({ extension });
   for (const alias of options.aliases ?? []) {
@@ -86,7 +87,7 @@ async function extensionPageFixture(
       fakeExtension({
         id: alias,
         displayName: `Fake Application (${alias})`,
-        admin: { directory, pages },
+        admin: adminContribution,
       }),
     );
   }

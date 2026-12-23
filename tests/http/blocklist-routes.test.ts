@@ -10,6 +10,7 @@ import type {
 import { CollectingLogger } from '../support/doubles/test-doubles.ts';
 import { isStandardValidationError } from '../support/assertions/standard-validation-error.ts';
 import { AdminAuthenticator } from '../../src/http/admin/auth.ts';
+import { composeExtensionAdmin } from '../../src/http/admin/contributions.ts';
 import type { AdminRouteSurface } from '../../src/http/admin/surface.ts';
 import type { SourcePageRenderer } from '../../src/http/app.ts';
 import { buildHttpApp } from '../../src/http/app.ts';
@@ -91,6 +92,7 @@ function adminStub(adminRoot = '/admin'): AdminStub {
 
   const admin: AdminRouteSurface = {
     adminRoot,
+    extensionAdmin: composeExtensionAdmin([]),
     ownSites: [],
     auth: new AdminAuthenticator(TOKEN, adminRoot),
     async listAccountViews() {

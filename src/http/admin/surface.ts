@@ -12,7 +12,10 @@ import type { TaskDescriptor, TaskView } from '../../scheduling/task-registry.ts
 import type { AdminAuthorRefreshResponse, AdminAuthorView } from './authors.ts';
 import type { AdminAuthenticator } from './auth.ts';
 import type { AdminAccountView } from './accounts.ts';
-import type { ExtensionAdminBoundRoutes } from './extension-routes.ts';
+import type {
+  BoundExtensionAdmin,
+  ComposedExtensionAdmin,
+} from './contributions.ts';
 import type {
   AdminExaminedView,
   AdminInteractionView,
@@ -20,7 +23,6 @@ import type {
 } from './views/interactions.ts';
 import type { AuthorizationFlowResource } from './schemas/accounts.ts';
 import type { ExtensionResource } from './schemas/extensions.ts';
-import type { AdminNavigation } from './navigation.ts';
 
 /**
  * The administration surface the protected Fastify plugin depends on. The
@@ -75,15 +77,11 @@ export type AdminSourcePageTombstoneOutcome =
 export interface AdminRouteSurface {
   readonly adminRoot: string;
   /**
-   * The ordered navigation and registered extension admin pages fixed for this
-   * surface. Absent only on route-contract doubles, which render core tabs.
+   * The one composed extension admin contribution for this surface. A runtime
+   * surface carries normalized routes with their bound behavior; static
+   * documentation carries the same composition of declarations.
    */
-  readonly navigation?: AdminNavigation;
-  /**
-   * The extension-owned admin JSON routes fixed for this surface. Absent on
-   * route-contract doubles that register only core routes.
-   */
-  readonly extensionRoutes?: ExtensionAdminBoundRoutes;
+  readonly extensionAdmin: ComposedExtensionAdmin | BoundExtensionAdmin;
   /** The canonical own-site domains from configuration, shown read-only. */
   readonly ownSites: readonly string[];
   /** Luigi's administration credential policy and cookie settings. */

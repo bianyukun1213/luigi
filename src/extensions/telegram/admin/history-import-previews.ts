@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { AdminHttpError, isAccountConnected } from '../../../extension/interface.ts';
-import type { ExtensionAdminRouteHost } from '../../../extension/interface.ts';
+import type { ExtensionAdminRuntimeHost } from '../../../extension/interface.ts';
 import {
   HISTORY_IMPORT_COMMAND,
   HISTORY_IMPORT_EXTENSION_ID,
@@ -25,9 +25,9 @@ import type {
 } from './history-imports.ts';
 import type { HistoryImportPreviewSummary } from './schemas.ts';
 
-type Pipeline = ExtensionAdminRouteHost['pipeline'];
-type Repository = ExtensionAdminRouteHost['repository'];
-type ExtensionRegistry = ExtensionAdminRouteHost['registry'];
+type Pipeline = ExtensionAdminRuntimeHost['pipeline'];
+type Repository = ExtensionAdminRuntimeHost['repository'];
+type ExtensionRegistry = ExtensionAdminRuntimeHost['registry'];
 type SiloAccountRecord = NonNullable<Awaited<ReturnType<Repository['getSiloAccount']>>>;
 
 /** How long one history import preview stays usable in process memory. */

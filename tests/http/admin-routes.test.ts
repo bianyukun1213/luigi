@@ -7,6 +7,7 @@ import type { SyndicationMappingRecord } from '../../src/repository/interface.ts
 import type { TaskDescriptor } from '../../src/scheduling/task-registry.ts';
 import type { AdminAuthorView } from '../../src/http/admin/authors.ts';
 import { AdminAuthenticator, ADMIN_COOKIE_NAME } from '../../src/http/admin/auth.ts';
+import { composeExtensionAdmin } from '../../src/http/admin/contributions.ts';
 import { AdminHttpError } from '../../src/http/admin/errors.ts';
 import type { AdminResendOutcome, AdminRouteSurface } from '../../src/http/admin/surface.ts';
 import type { AdminAccountView } from '../../src/http/admin/accounts.ts';
@@ -139,6 +140,7 @@ function adminStub(
   let importSequence = 0;
   const admin = {
     adminRoot,
+    extensionAdmin: composeExtensionAdmin([]),
     ownSites: ['own.example', 'second.example'],
     auth: new AdminAuthenticator(TOKEN, adminRoot),
     async listAccountViews(): Promise<AdminAccountView[]> {

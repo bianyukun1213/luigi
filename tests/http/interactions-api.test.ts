@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { AdminAuthenticator } from '../../src/http/admin/auth.ts';
+import { composeExtensionAdmin } from '../../src/http/admin/contributions.ts';
 import { AdminHttpError } from '../../src/http/admin/errors.ts';
 import { isStandardValidationError } from '../support/assertions/standard-validation-error.ts';
 import type {
@@ -235,6 +236,7 @@ function apiStub(
   };
   const admin: AdminRouteSurface = {
     adminRoot,
+    extensionAdmin: composeExtensionAdmin([]),
     ownSites: ['own.example'],
     auth: new AdminAuthenticator(TOKEN, adminRoot),
     async listAccountViews(): Promise<AdminAccountView[]> {

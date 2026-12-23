@@ -1,37 +1,32 @@
-import type { Pipeline } from '../../core/pipeline.ts';
-import { createBuiltInExtensionRegistry } from '../../extensions/index.ts';
-import type { Repository } from '../../repository/interface.ts';
+import { builtInExtensionAdminDeclarations } from '../../extensions/index.ts';
 import { AdminAuthenticator } from './auth.ts';
-import { buildExtensionAdminRoutes } from './extension-routes.ts';
-import { buildAdminNavigation } from './navigation.ts';
+import { composeExtensionAdmin } from './contributions.ts';
+import type { ExtensionAdminDeclarationSource } from './contributions.ts';
 import type { AdminRouteSurface } from './surface.ts';
 
 /**
  * The `AdminRouteSurface` used while generating the static OpenAPI document.
  *
- * Documentation generation needs every built-in extension's admin pages and
- * routes registered, independent of any deployment's enabled set, and must
- * never call a handler. This surface belongs to that production workflow; the
- * route contract tests own their separate double.
+ * Documentation generation composes every canonical built-in extension's
+ * static admin declarations, independent of any deployment's enabled set, and
+ * must never call a handler. No extension instance is constructed and no
+ * runtime service is supplied. This surface belongs to that production
+ * workflow; the route contract tests own their separate double.
+ *
+ * The declaration list is injectable so contract tests can add a fixture
+ * declaration; production callers omit it and compose the built-ins.
  */
-export function documentationAdminSurface(adminRoot = '/admin'): AdminRouteSurface {
+export function documentationAdminSurface(
+  adminRoot = '/admin',
+  adminDeclarations: readonly ExtensionAdminDeclarationSource[] = builtInExtensionAdminDeclarations(),
+): AdminRouteSurface {
   const unavailable = (operation: string): never => {
     throw new Error(`openapi generation must not call AdminRouteSurface.${operation}`);
   };
-  const registry = createBuiltInExtensionRegistry();
-  const navigation = buildAdminNavigation(registry);
-  const extensionRoutes = buildExtensionAdminRoutes(registry, {
-    adminRoot,
-    pipeline: unavailableService<Pipeline>('pipeline'),
-    repository: unavailableService<Repository>('repository'),
-    registry,
-    ownSites: [],
-    now: () => new Date(0),
-  });
+  const extensionAdmin = composeExtensionAdmin(adminDeclarations);
   return {
     adminRoot,
-    navigation,
-    extensionRoutes,
+    extensionAdmin,
     ownSites: [],
     auth: new AdminAuthenticator('openapi-generation', adminRoot),
     async listAccountViews() {
@@ -107,15 +102,4 @@ export function documentationAdminSurface(adminRoot = '/admin'): AdminRouteSurfa
       return unavailable('triggerTask');
     },
   };
-}
-
-function unavailableService<T extends object>(service: string): T {
-  return new Proxy({} as T, {
-    get(_target, property) {
-      if (property === 'then') return undefined;
-      return (): never => {
-        throw new Error(`openapi generation must not call ${service}.${String(property)}`);
-      };
-    },
-  });
 }

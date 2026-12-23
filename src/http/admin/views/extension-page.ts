@@ -1,5 +1,5 @@
 import { renderTemplate } from '../../template-engine.ts';
-import type { AdminExtensionPageEntry } from '../navigation.ts';
+import type { AdminExtensionPageEntry } from '../contributions.ts';
 import {
   adminBrowserToolkitImportMap,
   adminPageShell,

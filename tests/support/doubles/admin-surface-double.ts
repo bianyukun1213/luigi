@@ -1,4 +1,5 @@
 import { AdminAuthenticator } from '../../../src/http/admin/auth.ts';
+import { composeExtensionAdmin } from '../../../src/http/admin/contributions.ts';
 import type { AdminRouteSurface } from '../../../src/http/admin/surface.ts';
 
 /**
@@ -17,6 +18,7 @@ export function stubAdminSurface(
   };
   const base: AdminRouteSurface = {
     adminRoot,
+    extensionAdmin: composeExtensionAdmin([]),
     ownSites: [],
     auth: new AdminAuthenticator('management-secret', adminRoot),
     async listAccountViews() {

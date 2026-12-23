@@ -1,4 +1,4 @@
-import type { ExtensionAdminRouteHost } from '../../../extension/interface.ts';
+import type { ExtensionAdminRuntimeHost } from '../../../extension/interface.ts';
 import {
   computeTargets,
   ownSiteDomainsFrom,
@@ -11,9 +11,9 @@ import type {
   HistoryImportPreviewResource,
 } from './schemas.ts';
 
-type Pipeline = ExtensionAdminRouteHost['pipeline'];
-type Repository = ExtensionAdminRouteHost['repository'];
-type ExtensionRegistry = ExtensionAdminRouteHost['registry'];
+type Pipeline = ExtensionAdminRuntimeHost['pipeline'];
+type Repository = ExtensionAdminRuntimeHost['repository'];
+type ExtensionRegistry = ExtensionAdminRuntimeHost['registry'];
 type BlocklistService = Pipeline['blocklist'];
 type SiloAccountRecord = NonNullable<Awaited<ReturnType<Repository['getSiloAccount']>>>;
 

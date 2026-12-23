@@ -10,6 +10,12 @@
  * toolkit through the `luigi-admin-toolkit` bare specifier the shared layout
  * publishes in its import map.
  *
+ * The contribution has two layers. `ExtensionAdminDeclaration` is static data:
+ * pages, route declarations and schemas, with no access to runtime services.
+ * `ExtensionAdmin.bind(host)` is the runtime layer: core calls it once for an
+ * enabled extension to attach the handlers and preparation to the declared
+ * routes. Static OpenAPI generation consumes only the declaration.
+ *
  * This module is re-exported from `interface.ts`; extensions import the contract
  * from there like every other part of the extension seam.
  */
@@ -84,7 +90,8 @@ export interface ExtensionAdminPage {
   readonly after?: ExtensionAdminCoreTab;
   /**
    * Render the page's title, body HTML fragment and client entry. The core
-   * invokes this once while building the admin surface.
+   * invokes this once while composing the admin declaration for a runtime
+   * surface or for static documentation.
    */
   render(): ExtensionAdminPageDocument;
 }
@@ -151,8 +158,14 @@ export type ExtensionAdminSwaggerTransform = (input: {
   readonly url: string;
 }) => { readonly schema: FastifySchema; readonly url: string };
 
-/** One JSON route an enabled extension contributes under its own API namespace. */
-export interface ExtensionAdminRoute {
+/**
+ * One JSON route an enabled extension contributes under its own API namespace.
+ *
+ * A route declaration carries only static metadata. Its handler and optional
+ * pre-validation preparation belong to the extension's `bind(host)` result,
+ * which core matches back to this declaration object.
+ */
+export interface ExtensionAdminRouteDeclaration {
   readonly method: ExtensionAdminRouteMethod;
   /**
    * Path relative to the core-fixed `/api/<extensionId>` namespace, such as
@@ -169,6 +182,15 @@ export interface ExtensionAdminRoute {
   readonly rawBody?: ExtensionAdminRawBody;
   /** Swagger metadata for a raw request body media type. */
   readonly swaggerTransform?: ExtensionAdminSwaggerTransform;
+}
+
+/**
+ * The runtime behavior one extension binds to a declared route. `route` must
+ * be the exact declaration object from the extension's contribution; core
+ * rejects a missing, duplicate or unknown binding at startup.
+ */
+export interface ExtensionAdminRouteBehavior {
+  readonly route: ExtensionAdminRouteDeclaration;
   /**
    * Optional pre-validation request preparation, for example accepting an
    * absent body as the schema's empty object. It runs after body parsing and
@@ -182,8 +204,27 @@ export interface ExtensionAdminRoute {
   ): unknown | Promise<unknown>;
 }
 
-/** The services and registration surface core hands to an extension's admin contribution. */
-export interface ExtensionAdminRouteHost {
+/**
+ * The static part of an extension's admin contribution. It is independent of
+ * deployment settings and runtime services, so static OpenAPI generation can
+ * compose the same declaration without constructing an extension instance.
+ */
+export interface ExtensionAdminDeclaration {
+  /**
+   * The extension's own admin directory on disk. Its `client/` subdirectory
+   * holds the browser modules the pages declare.
+   */
+  readonly directory: string;
+  /** The pages this extension contributes, in declaration order. */
+  readonly pages: readonly ExtensionAdminPage[];
+  /** The JSON routes this extension declares under its API namespace. */
+  readonly routes: readonly ExtensionAdminRouteDeclaration[];
+  /** Reusable TypeBox component schemas referenced by route schemas. */
+  readonly schemas: readonly TSchema[];
+}
+
+/** The services and context core hands to an extension's admin runtime binding. */
+export interface ExtensionAdminRuntimeHost {
   /** The registry key; core uses it as the route namespace segment. */
   readonly extensionId: string;
   /** The configured administration root, including any public base path. */
@@ -198,24 +239,17 @@ export interface ExtensionAdminRouteHost {
   readonly ownSites: readonly string[];
   /** The clock the admin surface uses for process-local preview lifetimes. */
   now(): Date;
-  /** Register one route under `/api/<extensionId>/...`; duplicates fail startup. */
-  registerRoute(route: ExtensionAdminRoute): void;
-  /** Register one reusable TypeBox component schema referenced by route schemas. */
-  addSchema(schema: TSchema): void;
 }
 
-/** An extension's optional admin contribution, invoked for enabled extensions only. */
+/** An extension's optional admin contribution, present for enabled extensions only. */
 export interface ExtensionAdmin {
+  /** Pages, routes and schemas as static data, shared with static docs. */
+  readonly declaration: ExtensionAdminDeclaration;
   /**
-   * The extension's own admin directory on disk. Its `client/` subdirectory
-   * holds the browser modules the pages declare.
+   * Attach runtime behavior to this extension's declared routes. Core invokes
+   * it once while building a runtime admin surface, for enabled extensions
+   * whose declaration has routes, and matches every returned `route` to the
+   * declaration object. Static documentation generation never calls it.
    */
-  readonly directory: string;
-  /** The pages this extension contributes, in declaration order. */
-  readonly pages: readonly ExtensionAdminPage[];
-  /**
-   * Register the extension's admin JSON routes. Core invokes this once while
-   * building the admin surface, for enabled extensions only.
-   */
-  routes?(host: ExtensionAdminRouteHost): void;
+  bind?(host: ExtensionAdminRuntimeHost): readonly ExtensionAdminRouteBehavior[];
 }

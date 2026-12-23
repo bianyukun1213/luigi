@@ -15,7 +15,7 @@ import { documentationAdminSurface } from '../../src/http/admin/documentation-su
 import {
   extensionAdminAvailabilityDescription,
   extensionAdminOwnershipTag,
-} from '../../src/http/admin/extension-routes.ts';
+} from '../../src/http/admin/contributions.ts';
 import { buildHttpApp } from '../../src/http/app.ts';
 import type { SourcePageRenderer } from '../../src/http/app.ts';
 import type { OpenApiDocument, OpenApiSchema } from '../../src/http/admin/openapi-types.ts';
@@ -398,14 +398,13 @@ test('the generator stays admin-root-relative for a subdirectory deployment', as
 test('the generated OpenAPI document marks every built-in extension admin route as owned and available while enabled', async () => {
   const docs = documentationAdminSurface();
   assert.deepEqual(
-    docs.navigation?.pages.map((page) => `${page.extensionId}/${page.pageId}`),
+    docs.extensionAdmin.navigation.pages.map((page) => `${page.extensionId}/${page.pageId}`),
     ['telegram/history-import'],
     'documentation generation registers every built-in extension admin page',
   );
-  const extensionRoutes = docs.extensionRoutes;
-  assert.ok(extensionRoutes !== undefined);
+  const { routes: extensionRoutes } = docs.extensionAdmin;
   assert.deepEqual(
-    extensionRoutes.routes.map((route) => `${route.method} ${route.path}`),
+    extensionRoutes.map((route) => `${route.method} ${route.path}`),
     [
       'POST /api/telegram/imports',
       'GET /api/telegram/imports/:importId',
@@ -419,7 +418,7 @@ test('the generated OpenAPI document marks every built-in extension admin route 
   const topLevelTags = new Map(
     (document.tags ?? []).map((tag) => [tag.name, tag.description] as const),
   );
-  for (const route of extensionRoutes.routes) {
+  for (const route of extensionRoutes) {
     const path = route.path.replace(/:([A-Za-z0-9_]+)/g, '{$1}');
     const method = route.method.toLowerCase();
     const found = documented.find((entry) => entry.path === path && entry.method === method);

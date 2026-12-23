@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 
 import type {
   ExtensionAdmin,
+  ExtensionAdminDeclaration,
   ExtensionAdminPage,
   ExtensionAdminPageDocument,
 } from '../../../extension/interface.ts';
@@ -11,19 +12,28 @@ import {
   HISTORY_IMPORT_EXTENSION_ID,
   HISTORY_IMPORT_LABEL,
 } from './names.ts';
-import { registerTelegramHistoryImportRoutes } from './routes.ts';
+import {
+  bindTelegramHistoryImportRoutes,
+  TELEGRAM_HISTORY_IMPORT_ROUTE_DECLARATIONS,
+  TELEGRAM_HISTORY_IMPORT_SCHEMAS,
+} from './routes.ts';
+import type { TelegramHistoryImportOperations } from './routes.ts';
 
 /** The fixed page id of Telegram's standalone History import admin page. */
 export const TELEGRAM_HISTORY_IMPORT_PAGE_ID = 'history-import';
 
 /**
- * Telegram's admin contribution (ADR-0042): one standalone History import page
- * after Interactions. The body holds only empty mount points; the extension's
- * browser module reads accounts and imports through the admin JSON API.
+ * Telegram's static admin declaration (ADR-0042): one standalone History
+ * import page after Interactions plus its JSON route declarations and reusable
+ * schemas. The body holds only empty mount points; the extension's browser
+ * module reads accounts and imports through the admin JSON API.
+ *
+ * This function depends only on the public extension id, so static OpenAPI
+ * generation can compose it without constructing a configured extension.
  */
-export function telegramAdmin(
+export function telegramAdminDeclaration(
   extensionId = HISTORY_IMPORT_EXTENSION_ID,
-): ExtensionAdmin {
+): ExtensionAdminDeclaration {
   const page: ExtensionAdminPage = {
     id: TELEGRAM_HISTORY_IMPORT_PAGE_ID,
     label: 'History import',
@@ -43,8 +53,23 @@ export function telegramAdmin(
   return {
     directory: fileURLToPath(new URL('./', import.meta.url)),
     pages: [page],
-    routes(host) {
-      registerTelegramHistoryImportRoutes(host);
+    routes: TELEGRAM_HISTORY_IMPORT_ROUTE_DECLARATIONS,
+    schemas: TELEGRAM_HISTORY_IMPORT_SCHEMAS,
+  };
+}
+
+/**
+ * Telegram's runtime admin contribution: the shared declaration plus the
+ * binding that constructs the preview store and attaches the handlers.
+ */
+export function telegramAdmin(
+  extensionId = HISTORY_IMPORT_EXTENSION_ID,
+  operations?: TelegramHistoryImportOperations,
+): ExtensionAdmin {
+  return {
+    declaration: telegramAdminDeclaration(extensionId),
+    bind(host) {
+      return bindTelegramHistoryImportRoutes(host, operations);
     },
   };
 }

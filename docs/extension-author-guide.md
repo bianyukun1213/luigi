@@ -185,7 +185,7 @@ Swapping in either fixture means registering it as the chosen extension. The ref
 
 ## 5. Contribute an admin page and JSON routes (optional)
 
-An extension may contribute its own admin pages and JSON routes through the optional `admin?: ExtensionAdmin` field of `SiloExtension`. The host contract lives in [`src/extension/admin.ts`](../src/extension/admin.ts) and its types are re-exported from [`src/extension/interface.ts`](../src/extension/interface.ts); import them with the rest of the seam. The core invokes the contribution once while building the admin surface, for enabled extensions only. A disabled or unregistered extension contributes no page, no client module and no JSON route; its addresses answer 404. An extension tab exists whenever its extension is enabled, independent of whether any account is connected.
+An extension may contribute its own admin pages and JSON routes through the optional `admin?: ExtensionAdmin` field of `SiloExtension`. The host contract lives in [`src/extension/admin.ts`](../src/extension/admin.ts) and its types are re-exported from [`src/extension/interface.ts`](../src/extension/interface.ts); import them with the rest of the seam. The contribution has two layers: the static `declaration` (pages, route declarations and schemas) and the optional runtime `bind(host)`. Core composes declarations for enabled extensions while building the admin surface, and composes every canonical built-in declaration for static OpenAPI generation. Static documentation never calls `bind`. A disabled or unregistered extension contributes no page, no client module and no JSON route; its addresses answer 404. An extension tab exists whenever its extension is enabled, independent of whether any account is connected.
 
 The seam also exports `isAccountConnected(account)` and `siloAccountConnection(account)` for routes that display or select saved accounts. They read stored connection state only: the credential is non-empty, the account is not disabled and it has no recorded credential error. This state stays true while the extension is disabled, and checking it never decrypts the credential. Silo-facing core work composes this fact with the enabled-extension registry and the operation's own capability and scheduling requirements.
 
@@ -194,19 +194,23 @@ import { fileURLToPath } from 'node:url';
 import type { ExtensionAdmin } from '../extension/interface.ts';
 
 const admin: ExtensionAdmin = {
-  directory: fileURLToPath(new URL('./admin/', import.meta.url)),
-  pages: [
-    {
-      id: 'history-import',
-      label: 'History import',
-      after: 'interactions',
-      render: () => ({
-        title: 'History import',
-        body: '<h1>History import</h1><section data-history-import-root></section>',
-        client: 'history-import.js',
-      }),
-    },
-  ],
+  declaration: {
+    directory: fileURLToPath(new URL('./admin/', import.meta.url)),
+    pages: [
+      {
+        id: 'history-import',
+        label: 'History import',
+        after: 'interactions',
+        render: () => ({
+          title: 'History import',
+          body: '<h1>History import</h1><section data-history-import-root></section>',
+          client: 'history-import.js',
+        }),
+      },
+    ],
+    routes: [],
+    schemas: [],
+  },
 };
 ```
 
@@ -221,66 +225,79 @@ Tests: [`admin-navigation.test.ts`](../tests/http/admin-navigation.test.ts) and 
 
 ### Contribute JSON routes
 
-The same `admin` contribution may implement `routes(host)`. Core calls it once with an `ExtensionAdminRouteHost`: the fixed `extensionId`, the configured `adminRoot`, the running `pipeline`, `repository`, enabled-extension `registry`, canonical `ownSites` and the admin clock `now()`, plus two registration operations. `host.registerRoute(route)` declares one route and `host.addSchema(schema)` registers one reusable TypeBox component referenced by `$ref`.
+The same `admin` contribution may declare JSON routes in `declaration.routes` and reusable TypeBox components in `declaration.schemas`. `bind(host)` supplies each route's runtime behavior. Core calls `bind` once for an enabled extension whose declaration has routes, with an `ExtensionAdminRuntimeHost`: the fixed `extensionId`, the configured `adminRoot`, the running `pipeline`, `repository`, enabled-extension `registry`, canonical `ownSites` and the admin clock `now()`. It returns one behavior per declared route, naming the exact route declaration object it implements. Every declared route must be bound once; a missing, duplicate or unknown binding fails startup. Static OpenAPI generation consumes the declaration alone, so declaration fields never read `host` or deployment settings.
 
 ```ts
 import { Type } from '@sinclair/typebox';
 import { AdminHttpError, EmptyQuerySchema, ErrorEnvelopeRef } from '../extension/interface.ts';
-import type { ExtensionAdmin } from '../extension/interface.ts';
+import type {
+  ExtensionAdmin,
+  ExtensionAdminRouteDeclaration,
+} from '../extension/interface.ts';
 
 const WidgetSchema = Type.Object(
   { id: Type.String() },
   { $id: 'Widget', title: 'Widget', additionalProperties: false },
 );
 
+const widgetRoute: ExtensionAdminRouteDeclaration = {
+  method: 'GET',
+  path: '/widgets/:widgetId',
+  schema: {
+    tags: ['Widgets'],
+    summary: 'Read one widget',
+    operationId: 'getWidget',
+    params: Type.Object(
+      { widgetId: Type.String({ pattern: '\\S' }) },
+      { additionalProperties: false },
+    ),
+    querystring: EmptyQuerySchema,
+    response: {
+      200: Type.Ref(WidgetSchema),
+      400: ErrorEnvelopeRef,
+      401: ErrorEnvelopeRef,
+      404: ErrorEnvelopeRef,
+      default: ErrorEnvelopeRef,
+    },
+  },
+};
+
 const admin: ExtensionAdmin = {
-  directory: fileURLToPath(new URL('./admin/', import.meta.url)),
-  pages: [],
-  routes(host) {
-    host.addSchema(WidgetSchema);
-    host.registerRoute({
-      method: 'GET',
-      path: '/widgets/:widgetId',
-      schema: {
-        tags: ['Widgets'],
-        summary: 'Read one widget',
-        operationId: 'getWidget',
-        params: Type.Object(
-          { widgetId: Type.String({ pattern: '\\S' }) },
-          { additionalProperties: false },
-        ),
-        querystring: EmptyQuerySchema,
-        response: {
-          200: Type.Ref(WidgetSchema),
-          400: ErrorEnvelopeRef,
-          401: ErrorEnvelopeRef,
-          404: ErrorEnvelopeRef,
-          default: ErrorEnvelopeRef,
+  declaration: {
+    directory: fileURLToPath(new URL('./admin/', import.meta.url)),
+    pages: [],
+    routes: [widgetRoute],
+    schemas: [WidgetSchema],
+  },
+  bind(host) {
+    return [
+      {
+        route: widgetRoute,
+        handler(request, reply) {
+          if (request.params['widgetId'] === 'missing') {
+            throw new AdminHttpError(404, 'no such widget');
+          }
+          reply.header('x-admin-root', host.adminRoot);
+          return { id: request.params['widgetId'], undeclaredField: 'stripped' };
         },
       },
-      handler(request) {
-        if (request.params['widgetId'] === 'missing') {
-          throw new AdminHttpError(404, 'no such widget');
-        }
-        return { id: request.params['widgetId'], undeclaredField: 'stripped' };
-      },
-    });
+    ];
   },
 };
 ```
 
-`route.path` is relative to the extension's own namespace: `/widgets/:widgetId` registers at `<adminRoot>/api/<extensionId>/widgets/:widgetId`. Core injects the admin root and `/api/<extensionId>` prefix and keeps the top-level `/api` namespace and every core resource family. A path must begin with `/` and must not name `/api/...`, use `.` or `..` segments, or carry a query, hash, whitespace or percent escape. Registering outside the namespace or registering the same method and path twice inside one extension fails startup; extension prefixes make collisions across extensions impossible. The handler reads `request.params`, `request.query`, `request.body` and `request.headers`, and chooses a status or response header through `reply.code()` and `reply.header()`. Throw `AdminHttpError` for a public domain failure. `prepare(request)` optionally adjusts the request after body parsing and before validation, such as accepting an absent body as `{}`.
+`route.path` is relative to the extension's own namespace: `/widgets/:widgetId` registers at `<adminRoot>/api/<extensionId>/widgets/:widgetId`. Core injects the admin root and `/api/<extensionId>` prefix and keeps the top-level `/api` namespace and every core resource family. A path must begin with `/` and must not name `/api/...`, use `.` or `..` segments, or carry a query, hash, whitespace or percent escape. Declaring outside the namespace or declaring the same method and path twice inside one extension fails startup; extension prefixes make collisions across extensions impossible. A behavior's `route` must be the declaration object from `declaration.routes`; `bind` cannot change the path or schema. The handler reads `request.params`, `request.query`, `request.body` and `request.headers`, and chooses a status or response header through `reply.code()` and `reply.header()`. Throw `AdminHttpError` for a public domain failure. A behavior's `prepare(request)` optionally adjusts the request after body parsing and before validation, such as accepting an absent body as `{}`.
 
 The extension owns the TypeBox schemas and their coverage duties:
 
 - Every route declares a `response` map with a meaningful schema for each contractual status: a success status, `400`, `401` and `default`, using the shared `ErrorEnvelopeRef` for failures. A JSON-body `POST`, `PUT` or `PATCH` also declares `413` and `415`. Path parameters declare a closed `params` schema with the non-blank `pattern: '\\S'`; every operation declares a closed `querystring` schema and any JSON body a closed `body` schema. Request validation, response serialization, the shared error envelope, and authentication are the same core Fastify gates that cover core routes; undeclared handler fields never reach the wire.
 - A raw-body route such as a ZIP upload declares `rawBody: { mediaType, bodyLimit }`, `bodyLimit` and a `swaggerTransform` describing the raw media type, and omits `body` so JSON schema validation never inspects the bytes. `request.body` then arrives as a `Buffer`.
-- The route-coverage gate walks every registered `/api/*` operation, including every built-in extension route, and a missing schema or response contract fails. OpenAPI generation registers every built-in extension's admin pages and routes through the documentation surface, independent of any deployment's enabled set. Core adds the `extension:<extensionId>` operation tag, the `x-luigi-extension` owner and `x-luigi-available-when` condition, and states in the description that the route belongs to its extension and is available while that extension is enabled.
+- The route-coverage gate walks every registered `/api/*` operation, including every built-in extension route, and a missing schema or response contract fails. OpenAPI generation composes every canonical built-in extension's static admin declaration, independent of any deployment's enabled set. Core adds the `extension:<extensionId>` operation tag, the `x-luigi-extension` owner and the `x-luigi-available-when` condition, and states in the description that the route belongs to its extension and is available while that extension is enabled.
 - Extensions import only the extension interface, the admin and CLI host contracts, and their own helpers. Generic core rules and schema pieces an admin route needs are re-exported from `interface.ts`: `computeTargets`, `resolveChannelScope`, `ownSiteDomainsFrom`, `AdminHttpError`, `EmptyQuerySchema`, `EmptyBodySchema`, `NonBlankStringSchema`, `LocationHeaderSchema` and `ErrorEnvelopeRef`. Keep application-specific preview stores, route handlers, schemas and view mappers with the extension.
 
-The Telegram extension is the worked example: its preview store, history-import routes, schemas and resource mappers live under [`src/extensions/telegram/admin/`](../src/extensions/telegram/admin/), register through the host at `/api/telegram/imports`, and keep core source free of history-import names, helpers and schemas.
+The Telegram extension is the worked example: its preview store, history-import declarations, schemas, binding and resource mappers live under [`src/extensions/telegram/admin/`](../src/extensions/telegram/admin/), declare the routes at `/api/telegram/imports`, and keep core source free of history-import names, helpers and schemas.
 
-Tests: [`admin-extension-routes.test.ts`](../tests/http/admin-extension-routes.test.ts), [`admin-openapi.test.ts`](../tests/http/admin-openapi.test.ts), and [`admin-route-coverage.test.ts`](../tests/http/admin-route-coverage.test.ts).
+Tests: [`admin-extension-routes.test.ts`](../tests/http/admin-extension-routes.test.ts), [`admin-contributions.test.ts`](../tests/http/admin-contributions.test.ts), [`admin-openapi.test.ts`](../tests/http/admin-openapi.test.ts), and [`admin-route-coverage.test.ts`](../tests/http/admin-route-coverage.test.ts).
 
 ## 6. Contribute CLI commands (optional)
 

@@ -5,12 +5,10 @@ import { tmpdir } from 'node:os';
 
 import type {
   ExtensionAdminCoreTab,
+  ExtensionAdminDeclaration,
   ExtensionAdminPage,
-  SiloExtension,
 } from '../../src/extension/interface.ts';
-import { ExtensionRegistry } from '../../src/extension/registry.ts';
-import { buildAdminNavigation } from '../../src/http/admin/navigation.ts';
-import { fakeExtension } from '../support/doubles/fake-extension.ts';
+import { composeExtensionAdmin } from '../../src/http/admin/contributions.ts';
 
 /**
  * ADR-0042: core derives the admin navigation from its fixed tabs plus the
@@ -35,36 +33,31 @@ function page(
   };
 }
 
-function extensionWithPages(
-  id: string,
-  pages: readonly ExtensionAdminPage[],
-): SiloExtension<never> {
-  const base = fakeExtension({ id, displayName: id });
-  return Object.assign(base, {
-    admin: { directory: ADMIN_DIRECTORY, pages },
-  }) as unknown as SiloExtension<never>;
+function declarationWithPages(pages: readonly ExtensionAdminPage[]): ExtensionAdminDeclaration {
+  return { directory: ADMIN_DIRECTORY, pages, routes: [], schemas: [] };
 }
 
 test('core orders extension admin tabs after their anchor, in registry order, with the default at the end', () => {
-  const registry = new ExtensionRegistry();
-  registry.register(
-    extensionWithPages('first', [
-      page('accounts-next', 'Accounts next', 'accounts'),
-      page('zeta', 'Zeta', 'interactions'),
-      page('own-next', 'Own sites next', 'own-sites'),
-      page('first-end', 'First end'),
-    ]),
-  );
-  registry.register(fakeExtension({ id: 'plain', displayName: 'Plain' }));
-  registry.register(
-    extensionWithPages('second', [
-      page('alpha', 'Alpha', 'interactions'),
-      page('authors-next', 'Authors next', 'authors'),
-      page('second-end', 'Second end'),
-    ]),
-  );
-
-  const navigation = buildAdminNavigation(registry);
+  const { navigation } = composeExtensionAdmin([
+    {
+      extensionId: 'first',
+      declaration: declarationWithPages([
+        page('accounts-next', 'Accounts next', 'accounts'),
+        page('zeta', 'Zeta', 'interactions'),
+        page('own-next', 'Own sites next', 'own-sites'),
+        page('first-end', 'First end'),
+      ]),
+    },
+    { extensionId: 'plain', declaration: declarationWithPages([]) },
+    {
+      extensionId: 'second',
+      declaration: declarationWithPages([
+        page('alpha', 'Alpha', 'interactions'),
+        page('authors-next', 'Authors next', 'authors'),
+        page('second-end', 'Second end'),
+      ]),
+    },
+  ]);
 
   assert.deepEqual(
     navigation.tabs.map((tab) => tab.label),
@@ -131,41 +124,46 @@ test('core orders extension admin tabs after their anchor, in registry order, wi
 });
 
 test('duplicate extension admin page ids or paths fail startup', () => {
-  const registry = new ExtensionRegistry();
-  registry.register(
-    extensionWithPages('dup', [page('same', 'One'), page('same', 'Two')]),
-  );
-
   assert.throws(
-    () => buildAdminNavigation(registry),
+    () =>
+      composeExtensionAdmin([
+        {
+          extensionId: 'dup',
+          declaration: declarationWithPages([page('same', 'One'), page('same', 'Two')]),
+        },
+      ]),
     /duplicate extension admin page id: dup\/same/,
   );
 });
 
 test('an extension admin page cannot follow an unknown core tab or declare an escaping client entry', () => {
-  const unknownAnchor = new ExtensionRegistry();
-  unknownAnchor.register(
-    extensionWithPages('bad-anchor', [
-      page('page', 'Page', 'not-a-core-tab' as ExtensionAdminCoreTab),
-    ]),
-  );
   assert.throws(
-    () => buildAdminNavigation(unknownAnchor),
+    () =>
+      composeExtensionAdmin([
+        {
+          extensionId: 'bad-anchor',
+          declaration: declarationWithPages([
+            page('page', 'Page', 'not-a-core-tab' as ExtensionAdminCoreTab),
+          ]),
+        },
+      ]),
     /extension admin page bad-anchor\/page follows an unknown core tab/,
   );
 
-  const escapingClient = new ExtensionRegistry();
-  escapingClient.register(
-    extensionWithPages('bad-client', [
-      {
-        id: 'page',
-        label: 'Page',
-        render: () => ({ title: 'Page', body: '', client: '../escape.js' }),
-      },
-    ]),
-  );
   assert.throws(
-    () => buildAdminNavigation(escapingClient),
+    () =>
+      composeExtensionAdmin([
+        {
+          extensionId: 'bad-client',
+          declaration: declarationWithPages([
+            {
+              id: 'page',
+              label: 'Page',
+              render: () => ({ title: 'Page', body: '', client: '../escape.js' }),
+            },
+          ]),
+        },
+      ]),
     /extension admin page bad-client\/page declares an invalid client entry/,
   );
 });

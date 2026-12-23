@@ -73,15 +73,17 @@ export { AdminHttpError } from './admin.ts';
 export type {
   ExtensionAdmin,
   ExtensionAdminCoreTab,
+  ExtensionAdminDeclaration,
   ExtensionAdminPage,
   ExtensionAdminPageDocument,
   ExtensionAdminRawBody,
   ExtensionAdminReply,
   ExtensionAdminRequest,
-  ExtensionAdminRoute,
-  ExtensionAdminRouteHost,
+  ExtensionAdminRouteBehavior,
+  ExtensionAdminRouteDeclaration,
   ExtensionAdminRouteMethod,
   ExtensionAdminRouteSchema,
+  ExtensionAdminRuntimeHost,
   ExtensionAdminSwaggerTransform,
 } from './admin.ts';
 

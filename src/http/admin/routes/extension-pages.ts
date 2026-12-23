@@ -18,8 +18,7 @@ export function registerExtensionPageRoutes(
   context: AdminRouteContext,
 ): void {
   const { admin, adminRoot } = context;
-  const navigation = admin.navigation;
-  if (navigation === undefined) return;
+  const { navigation } = admin.extensionAdmin;
   const registeredModules = new Set<string>();
   for (const page of navigation.pages) {
     plugin.get(`/${page.extensionId}/${page.pageId}`, async (_request, reply) =>

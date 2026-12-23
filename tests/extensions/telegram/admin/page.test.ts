@@ -10,7 +10,10 @@ import {
 } from '../../../../src/extensions/telegram/admin/names.ts';
 import { telegramExtension } from '../../../../src/extensions/telegram.ts';
 import { ExtensionRegistry } from '../../../../src/extension/registry.ts';
-import { buildAdminNavigation } from '../../../../src/http/admin/navigation.ts';
+import {
+  composeExtensionAdmin,
+  extensionAdminDeclarationSources,
+} from '../../../../src/http/admin/contributions.ts';
 import { renderExtensionPageShell } from '../../../../src/http/admin/views/extension-page.ts';
 import {
   renderInteractionDetailShell,
@@ -37,8 +40,8 @@ import type { HtmlElement } from '../../../support/assertions/html-dom.ts';
 
 test('Telegram declares History import after Interactions with an empty body mount', () => {
   const admin = telegramAdmin();
-  assert.equal(admin.pages.length, 1);
-  const page = admin.pages[0];
+  assert.equal(admin.declaration.pages.length, 1);
+  const page = admin.declaration.pages[0];
   assert.ok(page !== undefined);
   assert.equal(page.id, 'history-import');
   assert.equal(page.label, 'History import');
@@ -70,7 +73,7 @@ test('Telegram declares History import after Interactions with an empty body mou
 test('the core wraps the Telegram page in the shared layout with its own tab current', () => {
   const registry = new ExtensionRegistry();
   registry.register(telegramExtension({ commandMessages: REQUIRED_COMMAND_MESSAGES }));
-  const navigation = buildAdminNavigation(registry);
+  const { navigation } = composeExtensionAdmin(extensionAdminDeclarationSources(registry));
   const page = navigation.pages.find(
     (entry) => entry.extensionId === 'telegram' && entry.pageId === 'history-import',
   );

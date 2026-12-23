@@ -398,7 +398,7 @@ test('every JSON-body POST answers its declared 413 and 415 parser outcomes with
   const app = buildHttpApp({
     pipeline: missingPages,
     admin: stubAdminSurface({
-      extensionRoutes: documentationAdminSurface().extensionRoutes,
+      extensionAdmin: documentationAdminSurface().extensionAdmin,
     }),
   });
   t.after(() => app.close());

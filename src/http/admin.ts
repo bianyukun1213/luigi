@@ -35,10 +35,11 @@ import type {
 } from './admin/authors.ts';
 import { AdminAuthenticator } from './admin/auth.ts';
 import { AdminHttpError } from './admin/errors.ts';
-import { buildExtensionAdminRoutes } from './admin/extension-routes.ts';
-import type { ExtensionAdminBoundRoutes } from './admin/extension-routes.ts';
-import { buildAdminNavigation } from './admin/navigation.ts';
-import type { AdminNavigation } from './admin/navigation.ts';
+import {
+  bindExtensionAdmin,
+  extensionAdminRuntimeSources,
+} from './admin/contributions.ts';
+import type { BoundExtensionAdmin } from './admin/contributions.ts';
 import type {
   AdminAuthorizationFlow,
   AdminExtensionView,
@@ -126,10 +127,8 @@ export class AdminSurface {
   readonly #flowsByState = new Map<string, RedirectFlow>();
   /** Luigi's administration credential policy shared by every protected route. */
   readonly auth: AdminAuthenticator;
-  /** The ordered tabs and registered extension admin pages fixed at startup. */
-  readonly navigation: AdminNavigation;
-  /** The enabled extensions' admin JSON routes fixed at startup. */
-  readonly extensionRoutes: ExtensionAdminBoundRoutes;
+  /** The enabled extensions' composed pages, bound routes and schemas fixed at startup. */
+  readonly extensionAdmin: BoundExtensionAdmin;
 
   constructor(options: AdminSurfaceOptions) {
     this.#pipeline = options.pipeline;
@@ -139,9 +138,8 @@ export class AdminSurface {
     this.#localBaseUrl = options.localBaseUrl;
     this.#adminRoot = adminRootPath(options.basePath);
     this.auth = new AdminAuthenticator(options.token, this.#adminRoot);
-    this.navigation = buildAdminNavigation(this.#registry);
     const now = options.now ?? (() => new Date());
-    this.extensionRoutes = buildExtensionAdminRoutes(this.#registry, {
+    this.extensionAdmin = bindExtensionAdmin(extensionAdminRuntimeSources(this.#registry), {
       adminRoot: this.#adminRoot,
       pipeline: this.#pipeline,
       repository: this.#repository,

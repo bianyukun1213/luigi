@@ -24,8 +24,7 @@ export type AdminRouteRegistrar = (
 /**
  * Send one core admin shell page: the admin surface's ordered tabs (core tabs
  * plus registered extension pages) are handed to the view renderer, and the
- * HTML content type stays in one place. Route-contract doubles have no
- * navigation, so the views fall back to the core tabs.
+ * HTML content type stays in one place.
  */
 export function sendCoreAdminShell(
   reply: FastifyReply,
@@ -34,5 +33,5 @@ export function sendCoreAdminShell(
 ): FastifyReply {
   return reply
     .type('text/html; charset=utf-8')
-    .send(render(context.adminRoot, context.admin.navigation?.tabs));
+    .send(render(context.adminRoot, context.admin.extensionAdmin.navigation.tabs));
 }

@@ -10,12 +10,13 @@ import { walkthrough } from '../support/harness/harness.ts';
 import { isStandardValidationError } from '../support/assertions/standard-validation-error.ts';
 import { HISTORY_IMPORT_COLLECTION } from '../../src/extensions/telegram/admin/names.ts';
 import { TELEGRAM_HISTORY_MAX_COMPRESSED_BYTES as HISTORY_IMPORT_MAX_COMPRESSED_BYTES } from '../../src/extensions/telegram-history-bundle/zip-reader.ts';
-import {
-  registerTelegramHistoryImportRoutes,
-  type TelegramHistoryImportOperations,
-} from '../../src/extensions/telegram/admin/routes.ts';
+import { telegramAdmin } from '../../src/extensions/telegram/admin/index.ts';
+import type { TelegramHistoryImportOperations } from '../../src/extensions/telegram/admin/routes.ts';
 import { AdminHttpError } from '../../src/http/admin/errors.ts';
-import { buildExtensionAdminRoutes } from '../../src/http/admin/extension-routes.ts';
+import {
+  bindExtensionAdmin,
+  extensionAdminRuntimeSources,
+} from '../../src/http/admin/contributions.ts';
 import { ExtensionRegistry } from '../../src/extension/registry.ts';
 import type {
   AdminHistoryImportCommittedResource,
@@ -50,16 +51,10 @@ async function appWithHistoryImportOperations(
     fakeExtension({
       id: 'telegram',
       displayName: 'Telegram',
-      admin: {
-        directory: '/unused',
-        pages: [],
-        routes(host) {
-          registerTelegramHistoryImportRoutes(host, operations);
-        },
-      },
+      admin: telegramAdmin('telegram', operations),
     }),
   );
-  const extensionRoutes = buildExtensionAdminRoutes(registry, {
+  const extensionAdmin = bindExtensionAdmin(extensionAdminRuntimeSources(registry), {
     adminRoot: '/admin',
     pipeline: w.pipeline,
     repository: w.repo,
@@ -69,7 +64,7 @@ async function appWithHistoryImportOperations(
   });
   const app = buildHttpApp({
     pipeline: w.pipeline,
-    admin: stubAdminSurface({ extensionRoutes }),
+    admin: stubAdminSurface({ extensionAdmin }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
   });
   t.after(() => app.close());
