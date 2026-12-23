@@ -91,15 +91,6 @@ export function stubAdminSurface(
     triggerTask() {
       return unavailable('triggerTask');
     },
-    async createHistoryImport() {
-      return unavailable('createHistoryImport');
-    },
-    getHistoryImport() {
-      return unavailable('getHistoryImport');
-    },
-    async commitHistoryImport() {
-      return unavailable('commitHistoryImport');
-    },
   };
   return { ...base, ...overrides };
 }

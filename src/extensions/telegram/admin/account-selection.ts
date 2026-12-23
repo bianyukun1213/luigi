@@ -10,7 +10,7 @@ import {
   HISTORY_IMPORT_COMMAND,
   HISTORY_IMPORT_EXTENSION_ID,
   HISTORY_IMPORT_LABEL,
-} from './history-import-names.ts';
+} from './names.ts';
 
 /** The structural account fields history import selection needs. */
 export interface HistoryImportAccountCandidate {

@@ -397,6 +397,15 @@ re-read affected resources after success. A `401` shows a session-expired notice
 pointing to `luigi link`; browser modules never read or store the management
 token.
 
+Each extension owns its admin JSON routes under its own namespace,
+`<admin root>/api/<extensionId>/*`. Telegram's history import operations live
+at `<admin root>/api/telegram/imports`, not at a core path; the extension owns
+the route schemas and the core applies the same admin authentication, request
+validation, response serialization and committed contract gate as for core
+routes. The extension's page and routes exist while its extension is enabled,
+and the committed OpenAPI reference documents the owning extension and that
+availability condition independent of the deployment's enabled set.
+
 ## Account blocklist
 
 Each blocklist entry pairs one **scope** with one exact canonical **author

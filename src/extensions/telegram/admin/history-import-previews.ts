@@ -1,22 +1,22 @@
 import { randomUUID } from 'node:crypto';
 
-import type { Pipeline } from '../../core/pipeline.ts';
+import { AdminHttpError, isAccountConnected } from '../../../extension/interface.ts';
+import type { ExtensionAdminRouteHost } from '../../../extension/interface.ts';
 import {
   HISTORY_IMPORT_COMMAND,
   HISTORY_IMPORT_EXTENSION_ID,
   HISTORY_IMPORT_LABEL,
-} from '../../extensions/history-import-names.ts';
-import { selectHistoryImportAccount } from '../../extensions/history-import-account-selection.ts';
+} from './names.ts';
+import { selectHistoryImportAccount } from './account-selection.ts';
 import {
-  HistoryImportBundleError,
-  historyImportObservations,
-  parseHistoryImportBundle,
-  previewHistoryImport,
-} from '../../extensions/history-import-runtime.ts';
-import type { ParsedHistoryImport } from '../../extensions/history-import-runtime.ts';
-import type { ExtensionRegistry } from '../../extension/registry.ts';
-import type { Repository, SiloAccountRecord } from '../../repository/interface.ts';
-import { AdminHttpError } from './errors.ts';
+  TelegramHistoryBundleError as HistoryImportBundleError,
+  telegramHistoryObservations as historyImportObservations,
+  parseTelegramHistoryBundle as parseHistoryImportBundle,
+  previewTelegramHistoryImport as previewHistoryImport,
+} from '../../telegram-history.ts';
+import type {
+  ParsedTelegramHistoryBundle as ParsedHistoryImport,
+} from '../../telegram-history.ts';
 import { historyImportPlanContext } from './history-imports.ts';
 import type {
   AdminHistoryImportCommitSummary,
@@ -25,7 +25,12 @@ import type {
   AdminHistoryImportPreviewResource,
   AdminHistoryImportResource,
 } from './history-imports.ts';
-import type { HistoryImportPreviewSummary } from './schemas/history-imports.ts';
+import type { HistoryImportPreviewSummary } from './schemas.ts';
+
+type Pipeline = ExtensionAdminRouteHost['pipeline'];
+type Repository = ExtensionAdminRouteHost['repository'];
+type ExtensionRegistry = ExtensionAdminRouteHost['registry'];
+type SiloAccountRecord = NonNullable<Awaited<ReturnType<Repository['getSiloAccount']>>>;
 
 /** How long one history import preview stays usable in process memory. */
 const HISTORY_IMPORT_TTL_MS = 10 * 60 * 1000;
@@ -40,15 +45,6 @@ interface HistoryImportEntry {
   /** Parsed snapshot and avatar bytes stay only until the one successful commit. */
   snapshot?: ParsedHistoryImport;
   committing: boolean;
-}
-
-/** Whether one saved silo account is currently usable for work. */
-export function isAccountConnected(account: SiloAccountRecord): boolean {
-  return (
-    account.credential !== '' &&
-    account.disabledAt === undefined &&
-    account.credentialError === undefined
-  );
 }
 
 export interface HistoryImportPreviewsOptions {

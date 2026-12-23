@@ -1106,7 +1106,7 @@ export function mountInteractionDetailPage(options = {}) {
 }
 
 /**
- * Mount the Interactions list page. An extension's history import is its own
+ * Mount the Interactions list page. An extension's admin page is its own
  * extension admin page loaded as a separate full document, so this core page
  * neither renders an extension mount nor imports an extension browser module.
  * @param {{

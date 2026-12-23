@@ -7,9 +7,13 @@ bundle are separate surfaces.
 
 ## Authoritative source
 
-Request and response shapes come from the TypeBox route schemas in `src/http/`
-that Fastify uses at runtime for validation and serialization. `npm run openapi`
-builds the application and writes both artifacts under [`generated/`](generated/):
+Request and response shapes come from the TypeBox route schemas that Fastify
+uses at runtime for validation and serialization: core route schemas live in
+`src/http/`, and extension-owned admin route schemas live with their extension
+under `src/extensions/<extensionId>/admin/`. `npm run openapi` builds the
+application with every built-in extension's admin pages and routes registered,
+independent of any deployment's enabled set, and writes both artifacts under
+[`generated/`](generated/):
 
 - [`generated/openapi.json`](generated/openapi.json) is the OpenAPI document.
   Paths are relative to the configured admin root.
@@ -29,11 +33,12 @@ Each rule links to a test of the Admin HTTP API by exact test title.
 
 | Change | Update |
 | --- | --- |
-| Paths, fields, types, optionality, status codes, media types | Edit the route schemas in `src/http/`, run `npm run openapi`, then `npm test` |
+| Paths, fields, types, optionality, status codes, media types | Edit the core or extension admin route schemas, run `npm run openapi`, then `npm test` |
 | Behavior the schemas cannot express | Edit [`behavior.md`](behavior.md) and its linked test in the same change |
 | Extension internals, pipeline admission, scheduling policy, CLI-only output, browser UI | Keep with that area's tests and ADRs |
 
 ## Checks
 
-`npm test` runs the generated-artifact comparison, route contract coverage, the
-behavior-rule link and scope checks, and the Admin API contract tests.
+`npm test` runs the generated-artifact comparison, route contract coverage
+(including every built-in extension admin route), the behavior-rule link and
+scope checks, and the Admin API contract tests.

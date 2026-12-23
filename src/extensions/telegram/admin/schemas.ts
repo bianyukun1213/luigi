@@ -7,7 +7,7 @@ import {
   ErrorEnvelopeRef,
   LocationHeaderSchema,
   NonBlankStringSchema,
-} from './common.ts';
+} from '../../../extension/interface.ts';
 
 /**
  * The history-import family route schemas (ADR-0041).

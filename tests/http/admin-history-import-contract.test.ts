@@ -1,20 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import type { TestContext } from 'node:test';
+import type { FastifyInstance } from 'fastify';
 
 import { stubAdminSurface } from '../support/doubles/admin-surface-double.ts';
 import { CollectingLogger } from '../support/doubles/test-doubles.ts';
+import { fakeExtension } from '../support/doubles/fake-extension.ts';
+import { walkthrough } from '../support/harness/harness.ts';
 import { isStandardValidationError } from '../support/assertions/standard-validation-error.ts';
-import { HISTORY_IMPORT_COLLECTION } from '../../src/extensions/history-import-names.ts';
-import { HISTORY_IMPORT_MAX_COMPRESSED_BYTES } from '../../src/extensions/history-import-runtime.ts';
+import { HISTORY_IMPORT_COLLECTION } from '../../src/extensions/telegram/admin/names.ts';
+import { TELEGRAM_HISTORY_MAX_COMPRESSED_BYTES as HISTORY_IMPORT_MAX_COMPRESSED_BYTES } from '../../src/extensions/telegram-history-bundle/zip-reader.ts';
+import {
+  registerTelegramHistoryImportRoutes,
+  type TelegramHistoryImportOperations,
+} from '../../src/extensions/telegram/admin/routes.ts';
 import { AdminHttpError } from '../../src/http/admin/errors.ts';
+import { buildExtensionAdminRoutes } from '../../src/http/admin/extension-routes.ts';
+import { ExtensionRegistry } from '../../src/extension/registry.ts';
 import type {
   AdminHistoryImportCommittedResource,
   AdminHistoryImportCreateInput,
   AdminHistoryImportPreviewResource,
   AdminHistoryImportResource,
-} from '../../src/http/admin/history-imports.ts';
+} from '../../src/extensions/telegram/admin/history-imports.ts';
 import { buildHttpApp } from '../../src/http/app.ts';
-import type { SourcePageRenderer } from '../../src/http/app.ts';
 
 /**
  * Ticket 79: the history-import route schemas own request validation,
@@ -24,11 +33,48 @@ import type { SourcePageRenderer } from '../../src/http/app.ts';
  * with their existing owners.
  */
 
-const missingPages: SourcePageRenderer = {
-  async renderSourcePage() {
-    return undefined;
-  },
-};
+/**
+ * Build the real Telegram route contributions against fake preview-store
+ * operations, then mount those extension routes through the real assembled
+ * application. The schemas, handlers, authentication and serialization are the
+ * extension's own; only the preview store's domain operations are scripted.
+ */
+async function appWithHistoryImportOperations(
+  t: TestContext,
+  operations: TelegramHistoryImportOperations,
+  options: { readonly logger?: CollectingLogger } = {},
+): Promise<FastifyInstance> {
+  const w = await walkthrough();
+  const registry = new ExtensionRegistry();
+  registry.register(
+    fakeExtension({
+      id: 'telegram',
+      displayName: 'Telegram',
+      admin: {
+        directory: '/unused',
+        pages: [],
+        routes(host) {
+          registerTelegramHistoryImportRoutes(host, operations);
+        },
+      },
+    }),
+  );
+  const extensionRoutes = buildExtensionAdminRoutes(registry, {
+    adminRoot: '/admin',
+    pipeline: w.pipeline,
+    repository: w.repo,
+    registry,
+    ownSites: [],
+    now: () => new Date('2026-01-01T00:00:00.000Z'),
+  });
+  const app = buildHttpApp({
+    pipeline: w.pipeline,
+    admin: stubAdminSurface({ extensionRoutes }),
+    ...(options.logger === undefined ? {} : { logger: options.logger }),
+  });
+  t.after(() => app.close());
+  return app;
+}
 
 const TOKEN = 'management-secret';
 const AUTHORIZATION = { authorization: `Bearer ${TOKEN}` };
@@ -163,25 +209,23 @@ test('history-import preview, committed and live reads serialize only declared f
     committed: committedWithExtras,
   };
   let committedRead = false;
-  const admin = stubAdminSurface({
-    async createHistoryImport(input) {
+  const app = await appWithHistoryImportOperations(t, {
+    async create(input) {
       createdInputs.push(input);
       return previewWithExtras;
     },
-    getHistoryImport(importId) {
+    get(importId) {
       if (importId === 'committed') {
         committedRead = true;
         return committedWithExtras;
       }
       return reads[importId] ?? previewWithExtras;
     },
-    async commitHistoryImport() {
+    async commit() {
       committedRead = false;
       return committedWithExtras;
     },
   });
-  const app = buildHttpApp({ pipeline: missingPages, admin });
-  t.after(() => app.close());
 
   const upload = await app.inject({
     method: 'POST',
@@ -249,22 +293,24 @@ test('history-import preview, committed and live reads serialize only declared f
 test('history-import request validation returns the standard 400 envelope before any handler and writes no error log', async (t) => {
   const logger = new CollectingLogger();
   const calls: string[] = [];
-  const admin = stubAdminSurface({
-    async createHistoryImport() {
-      calls.push('createHistoryImport');
-      return PREVIEW_RESOURCE;
+  const app = await appWithHistoryImportOperations(
+    t,
+    {
+      async create() {
+        calls.push('createHistoryImport');
+        return PREVIEW_RESOURCE;
+      },
+      get() {
+        calls.push('getHistoryImport');
+        return PREVIEW_RESOURCE;
+      },
+      async commit() {
+        calls.push('commitHistoryImport');
+        return COMMITTED_RESOURCE;
+      },
     },
-    getHistoryImport() {
-      calls.push('getHistoryImport');
-      return PREVIEW_RESOURCE;
-    },
-    async commitHistoryImport() {
-      calls.push('commitHistoryImport');
-      return COMMITTED_RESOURCE;
-    },
-  });
-  const app = buildHttpApp({ pipeline: missingPages, admin, logger });
-  t.after(() => app.close());
+    { logger },
+  );
   const upload = (query: string, payload: Buffer = RAW_ZIP_BYTES) =>
     app.inject({
       method: 'POST',
@@ -355,64 +401,66 @@ test('history-import domain outcomes keep their status, message and error envelo
   const createCalls: AdminHistoryImportCreateInput[] = [];
   let getCalls = 0;
   let commitCalls = 0;
-  const admin = stubAdminSurface({
-    async createHistoryImport(input) {
-      createCalls.push(input);
-      const raw = Buffer.from(input.zipBytes);
-      if (raw.equals(MALFORMED)) {
-        throw new AdminHttpError(400, 'history bundle is not a ZIP archive');
-      }
-      if (raw.equals(OVER_BUDGET)) {
-        throw new AdminHttpError(
-          413,
-          'history bundle exceeds an archive budget: archive-manifest-limit',
-        );
-      }
-      if (input.accountId !== undefined && input.accountId.trim() === '') {
-        throw new AdminHttpError(400, 'accountId must be a non-empty string');
-      }
-      switch (input.accountId) {
-        case undefined:
+  const app = await appWithHistoryImportOperations(
+    t,
+    {
+      async create(input) {
+        createCalls.push(input);
+        const raw = Buffer.from(input.zipBytes);
+        if (raw.equals(MALFORMED)) {
+          throw new AdminHttpError(400, 'history bundle is not a ZIP archive');
+        }
+        if (raw.equals(OVER_BUDGET)) {
           throw new AdminHttpError(
-            400,
-            'multiple connected history accounts; choose one with the accountId query parameter: account-1, account-2',
+            413,
+            'history bundle exceeds an archive budget: archive-manifest-limit',
           );
-        case 'missing-account':
-          throw new AdminHttpError(404, 'no such silo account: missing-account');
-        case 'other-extension':
+        }
+        if (input.accountId !== undefined && input.accountId.trim() === '') {
+          throw new AdminHttpError(400, 'accountId must be a non-empty string');
+        }
+        switch (input.accountId) {
+          case undefined:
+            throw new AdminHttpError(
+              400,
+              'multiple connected history accounts; choose one with the accountId query parameter: account-1, account-2',
+            );
+          case 'missing-account':
+            throw new AdminHttpError(404, 'no such silo account: missing-account');
+          case 'other-extension':
+            throw new AdminHttpError(
+              400,
+              'silo account other-extension is not a history account',
+            );
+          case 'disconnected':
+            throw new AdminHttpError(400, 'silo account disconnected is not connected');
+          default:
+            return PREVIEW_RESOURCE;
+        }
+      },
+      get(importId) {
+        getCalls += 1;
+        if (importId === 'expired') {
           throw new AdminHttpError(
-            400,
-            'silo account other-extension is not a history account',
+            404,
+            'history import expired expired; upload the bundle again to preview it',
           );
-        case 'disconnected':
-          throw new AdminHttpError(400, 'silo account disconnected is not connected');
-        default:
-          return PREVIEW_RESOURCE;
-      }
+        }
+        throw new AdminHttpError(404, `no such history import: ${importId}`);
+      },
+      async commit(importId) {
+        commitCalls += 1;
+        if (importId === 'committed') {
+          throw new AdminHttpError(
+            409,
+            `history import ${importId} was already committed`,
+          );
+        }
+        throw new AdminHttpError(404, `no such history import: ${importId}`);
+      },
     },
-    getHistoryImport(importId) {
-      getCalls += 1;
-      if (importId === 'expired') {
-        throw new AdminHttpError(
-          404,
-          'history import expired expired; upload the bundle again to preview it',
-        );
-      }
-      throw new AdminHttpError(404, `no such history import: ${importId}`);
-    },
-    async commitHistoryImport(importId) {
-      commitCalls += 1;
-      if (importId === 'committed') {
-        throw new AdminHttpError(
-          409,
-          `history import ${importId} was already committed`,
-        );
-      }
-      throw new AdminHttpError(404, `no such history import: ${importId}`);
-    },
-  });
-  const app = buildHttpApp({ pipeline: missingPages, admin, logger });
-  t.after(() => app.close());
+    { logger },
+  );
   const upload = (
     bytes: Buffer,
     query = `?accountId=${ACCOUNT_ID}`,
@@ -578,22 +626,20 @@ test('telegram history import lives only at /api/telegram/imports and the old /a
   let createCalls = 0;
   let getCalls = 0;
   let commitCalls = 0;
-  const admin = stubAdminSurface({
-    async createHistoryImport() {
+  const app = await appWithHistoryImportOperations(t, {
+    async create() {
       createCalls += 1;
       return PREVIEW_RESOURCE;
     },
-    getHistoryImport() {
+    get() {
       getCalls += 1;
       return PREVIEW_RESOURCE;
     },
-    async commitHistoryImport() {
+    async commit() {
       commitCalls += 1;
       return COMMITTED_RESOURCE;
     },
   });
-  const app = buildHttpApp({ pipeline: missingPages, admin });
-  t.after(() => app.close());
 
   const upload = await app.inject({
     method: 'POST',

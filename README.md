@@ -137,7 +137,12 @@ by their `after` anchor, or the end of the core tabs by default, and keep
 registry order within one anchor. Telegram contributes **History import** after
 Interactions at `<admin root>/telegram/history-import`; it is a standalone page
 with the import form, preview, confirmation and messages. The UI and CLI share
-the RESTful Admin JSON API under `<admin root>/api/*`; the generated
+the RESTful Admin JSON API under `<admin root>/api/*`. An extension owns its
+JSON routes under its own namespace, `<admin root>/api/<extensionId>/*`: the
+Telegram extension serves history import at `<admin root>/api/telegram/imports`,
+and a disabled or unregistered extension contributes no page or route. Extension
+admin routes sit behind the same authentication, validation, response
+serialization and contract gate as core routes; the generated
 [Admin JSON API reference](contracts/admin-json-api/generated/reference.md) owns methods, paths,
 fields, types, and status codes. Operator usage is in the
 [deployment guide](docs/deployment.md).
@@ -149,7 +154,7 @@ fields, types, and status codes. Operator usage is in the
 | `src/extension/` | The extension contract and its registry |
 | `src/core/` | The pipeline: interaction types, own sites, targets, source pages, delivery policy, credential encryption |
 | `src/crawler/` `src/delivery/` `src/scheduling/` | Discovery crawler, delivery state machine, and poll cadence |
-| `src/http/` `src/service/` | HTTP listener, Admin JSON API and web UI; the single running process |
+| `src/http/` `src/service/` | HTTP listener, core Admin JSON API and web UI; the single running process |
 | `src/config/` `src/cli.ts` | Configuration loader and the `luigi` command |
 | `src/demo/` | The offline demo |
 | `tests/` | Test files mirroring `src/`, with shared support under `tests/support/` |
