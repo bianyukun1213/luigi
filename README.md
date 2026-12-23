@@ -69,8 +69,13 @@ luigi disconnect <account-id-or-identity> --config ./luigi.config.json
 
 `link` prints the admin web UI URL. `connect` follows the extension's credential
 flow, and `disconnect` deletes the stored credential and stops polling.
-`luigi help` lists the remaining client commands for own sites, mappings,
-blocklist, and Telegram history import.
+`luigi --help` (or `luigi help`) lists every command, including the client
+commands for own sites, mappings, blocklist, and Telegram history import.
+`luigi <command> --help` prints a command's generated usage, arguments, and
+options; for example `luigi telegram import --help` lists `--account <id>` and
+`--yes` alongside the global `--config` option. Unknown options, missing
+option values, and missing or unexpected arguments print a usage error to
+standard error and exit non-zero.
 
 ### Mastodon
 

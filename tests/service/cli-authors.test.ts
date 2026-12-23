@@ -35,10 +35,13 @@ test('the help text lists no Authors command and no migration hint', async () =>
   assert.equal(help.stdout.includes('authors list'), false);
   assert.equal(help.stdout.includes('authors refresh'), false);
   assert.equal(help.stdout.includes('luigi authors'), false);
-  // The unrelated blocklist wording stays, and other command entries remain.
-  assert.ok(help.stdout.includes('list blocklisted authors'));
-  assert.ok(help.stdout.includes('own-sites list [--config <path>]'));
-  assert.ok(help.stdout.includes('blocklist list [<scope>]'));
+  // The unrelated command entries remain in the generated root and command help.
+  assert.match(help.stdout, /^\s+blocklist\s+manage the account blocklist$/m);
+  assert.match(help.stdout, /^\s+own-sites\s+manage the configured own sites$/m);
+  const blocklistHelp = await runCapturing(['blocklist', '--help']);
+  assert.ok(blocklistHelp.stdout.includes('list [scope]'));
+  const ownSitesHelp = await runCapturing(['own-sites', '--help']);
+  assert.match(ownSitesHelp.stdout, /^\s+list\s+/m);
 });
 
 test('luigi authors ... exits as an unknown command for every old invocation', async () => {
@@ -54,7 +57,7 @@ test('luigi authors ... exits as an unknown command for every old invocation', a
     const result = await runCapturing(argv);
     assert.equal(result.code, 1, argv.join(' '));
     assert.equal(result.stdout, '', argv.join(' '));
-    assert.match(result.stderr, /^luigi: unknown command: authors\n\n/, argv.join(' '));
+    assert.match(result.stderr, /^error: unknown command 'authors'\n$/, argv.join(' '));
     assert.equal(result.stderr.includes('authors list [--extension'), false, argv.join(' '));
     assert.equal(result.stderr.includes('authors refresh <extension>'), false, argv.join(' '));
     assert.equal(result.stderr.includes('luigi authors'), false, argv.join(' '));
@@ -74,6 +77,6 @@ test('the removed Authors commands never reach a running service and need no con
   ]);
   assert.equal(result.code, 1);
   assert.equal(result.stdout, '');
-  assert.match(result.stderr, /^luigi: unknown command: authors\n/);
+  assert.match(result.stderr, /^error: unknown command 'authors'\n$/);
   assert.equal(/not running|rejected the request|ENOENT/.test(result.stderr), false);
 });
