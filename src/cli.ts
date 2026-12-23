@@ -27,7 +27,7 @@ import type {
 } from './extension/interface.ts';
 import type { CredentialFlow } from './extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from './extension/registry.ts';
-import { createExtensionRegistry } from './extensions/index.ts';
+import { createBuiltInExtensionRegistry, createExtensionRegistry } from './extensions/index.ts';
 import type { ServeLogger } from './service/serve-logger.ts';
 import { createServeLogger } from './service/serve-logger.ts';
 import type { ConfiguredServiceOptions } from './service/service.ts';
@@ -300,6 +300,50 @@ interface LoadedCliExtensions {
 }
 
 /**
+ * The first positional token names the command being invoked. Global options,
+ * including the `--config`/`-c` value, are skipped.
+ */
+function commandNameFromArgv(argv: readonly string[]): string | undefined {
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] as string;
+    if (arg === '--') return argv[index + 1];
+    if (arg === '--help' || arg === '-h') continue;
+    if (arg === '--config' || arg === '-c') {
+      const value = argv[index + 1];
+      if (value !== undefined && !value.startsWith('-')) index += 1;
+      continue;
+    }
+    if (arg.startsWith('--config=') || arg.startsWith('-c=')) continue;
+    if (arg.startsWith('-c') && arg.length > 2) continue;
+    if (arg.startsWith('-')) continue;
+    return arg;
+  }
+  return undefined;
+}
+
+function requestsHelp(argv: readonly string[]): boolean {
+  for (const arg of argv) {
+    if (arg === '--') break;
+    if (arg === '--help' || arg === '-h') return true;
+  }
+  return false;
+}
+
+/**
+ * Extension command names the shipped extensions can contribute. Used only
+ * when the configuration cannot be read: a concrete invocation of one of
+ * these commands is hidden by that failure, so the configuration error is
+ * what the operator needs to see.
+ */
+function unlistedExtensionCommandNames(): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const extension of extensionList(createBuiltInExtensionRegistry())) {
+    if (extension.cli !== undefined) names.add(extension.id);
+  }
+  return names;
+}
+
+/**
  * The global `--config`/`-c` option names the file that decides the enabled
  * extension set. Reading it before the command tree is built lets root help
  * follow the same registry the commands come from. The flag itself remains a
@@ -545,6 +589,21 @@ export async function runCli(
     if (!hasCommandToken(argv)) {
       program.outputHelp();
       return 0;
+    }
+    const commandName = commandNameFromArgv(argv);
+    if (
+      loaded.configError !== undefined &&
+      commandName !== undefined &&
+      unlistedExtensionCommandNames().has(commandName)
+    ) {
+      // The configuration failure hides this extension command from the core
+      // command tree. Root help still falls back to core commands with the
+      // note; a concrete invocation must report why the command is missing.
+      if (requestsHelp(argv)) {
+        program.outputHelp();
+        return 0;
+      }
+      throw loaded.configError;
     }
     await program.parseAsync([...argv], { from: 'user' });
     return 0;
