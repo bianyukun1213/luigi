@@ -88,6 +88,21 @@ test('core production source carries no history-import names, helpers, schemas o
   );
 });
 
+/**
+ * The extension namespace a production path under `src/extensions/` belongs
+ * to: the directory name or the first `-`-separated token of a file name, so
+ * `telegram/`, `telegram.ts`, `telegram-cli.ts` and `telegram-history.ts`
+ * share one owner. Shared core helpers and the composition root belong to no
+ * extension.
+ */
+function extensionOwner(path: string): string | undefined {
+  if (!path.startsWith(`${EXTENSIONS_AREA}/`)) return undefined;
+  const head = path.slice(`${EXTENSIONS_AREA}/`.length).split('/')[0] ?? '';
+  if (head === 'index.ts') return undefined;
+  const stem = head.endsWith('.ts') ? head.slice(0, -3) : head;
+  return stem.split('-')[0];
+}
+
 test('shipped extensions reach the core only through the declared extension interface', () => {
   const offenders: string[] = [];
   for (const file of sourceFiles(join(SRC, EXTENSIONS_AREA))) {
@@ -97,14 +112,17 @@ test('shipped extensions reach the core only through the declared extension inte
       const specifier = match[1] ?? '';
       if (!specifier.startsWith('..')) continue;
       const target = resolve(dirname(file), specifier);
-      const insideExtensionsArea =
-        target === join(SRC, EXTENSIONS_AREA) ||
-        target.startsWith(`${join(SRC, EXTENSIONS_AREA)}${sep}`);
+      const targetPath = relativeToSrc(target);
+      const owner = extensionOwner(path);
+      const insideOwnExtension =
+        owner !== undefined &&
+        targetPath.startsWith(`${EXTENSIONS_AREA}/`) &&
+        extensionOwner(targetPath) === owner;
       const allowed =
         target === join(SRC, 'extension', 'interface.ts') ||
         target === join(SRC, 'extension', 'admin.ts') ||
         target === join(SRC, 'extension', 'cli.ts') ||
-        insideExtensionsArea ||
+        insideOwnExtension ||
         (path === 'extensions/index.ts' && target === join(SRC, 'extension', 'registry.ts'));
       if (!allowed) offenders.push(`${path}: ${specifier}`);
     }
@@ -112,7 +130,7 @@ test('shipped extensions reach the core only through the declared extension inte
   assert.deepEqual(
     offenders,
     [],
-    'an extension imports only through the extension interface, its admin and CLI host contracts, and its own helpers',
+    'an extension imports only the extension interface, the admin and CLI host contracts, and its own modules; extensions/index.ts may import the registry',
   );
 });
 
