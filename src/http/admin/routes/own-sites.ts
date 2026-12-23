@@ -17,7 +17,9 @@ export function registerOwnSitesRoutes(
 ): void {
   const { admin, adminRoot } = context;
   plugin.get('/own-sites', async (_request, reply) =>
-    reply.type('text/html; charset=utf-8').send(renderOwnSitesShell(adminRoot)),
+    reply
+      .type('text/html; charset=utf-8')
+      .send(renderOwnSitesShell(adminRoot, admin.navigation?.tabs)),
   );
   plugin.get(
     '/api/own-sites',

@@ -344,8 +344,14 @@ keep the prefix. The unprefixed admin path `/admin` answers `404`.
 ## Admin UI and day-to-day operations
 
 The link printed by `luigi link` opens the admin web UI on the configured
-listener. Its tabs are Accounts, Interactions, Authors, Blocklist, Mappings,
-Tasks, and Own sites.
+listener. Its core tabs are Accounts, Interactions, Authors, Blocklist,
+Mappings, Tasks, and Own sites. A registered extension can contribute its own
+admin pages. Each page is a separate full HTML document at
+`<admin root>/<extensionId>/<pageId>` and gets its own tab. Core tabs keep their
+fixed order; an extension tab follows the core tab named by its `after` anchor,
+or the end of the core tabs when it names none, and multiple extension pages
+follow registry order. Telegram contributes **History import** after
+Interactions at `<admin root>/telegram/history-import`.
 
 - **Accounts** shows each silo account's identity, poll and delivery facts,
   current interval, and disabled, credential, or loss-window state. Connect
@@ -353,11 +359,17 @@ Tasks, and Own sites.
   delete its stored credential and stop polling. History and loss-window data
   stay.
 - **Interactions** lists recorded interactions and targets, the
-  examined-without-a-Webmention window, resend controls, and the Telegram
-  history-import area. A detail view offers `Resend` for `failed` and `error`
-  targets and `Re-send anyway` for `sent` targets whose receiver failed
-  verification; `skipped` and `unsent` targets cannot be resent. It also offers
-  the [operator tombstone](#source-pages-and-operator-tombstone).
+  examined-without-a-Webmention window, and resend controls. A detail view
+  offers `Resend` for `failed` and `error` targets and `Re-send anyway` for
+  `sent` targets whose receiver failed verification; `skipped` and `unsent`
+  targets cannot be resent. It also offers the
+  [operator tombstone](#source-pages-and-operator-tombstone).
+- **History import** (contributed by Telegram after Interactions, at
+  `<admin root>/telegram/history-import`) previews a Telegram history bundle for
+  a connected Telegram account and commits it after explicit confirmation. The
+  tab exists while the Telegram extension is registered; with no connected
+  Telegram account the page shows its empty state. See
+  [Telegram history import](#telegram-history-import).
 - **Authors** lists recorded authors with their profile, avatar, and refresh
   state, and offers Refresh on every row.
 - **Blocklist** lists, filters, adds, and removes channel and extension-wide
@@ -476,8 +488,9 @@ The luigi-side workflow is:
 2. Export a complete snapshot of the channel's history with the exporter, for
    example
    `telegram-history-exporter export --channel @username --output bundle.zip`.
-3. Preview and confirm the bundle from the Telegram history-import area on the
-   Admin Interactions page, or from the CLI:
+3. Preview and confirm the bundle from the **History import** admin page at
+   `<admin root>/telegram/history-import` (after Interactions in the navigation),
+   or from the CLI:
 
    ```sh
    luigi telegram import bundle.zip --account <siloAccountId> --config ./luigi.config.json

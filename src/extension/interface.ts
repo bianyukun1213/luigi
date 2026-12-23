@@ -13,6 +13,7 @@
  */
 
 import type { Classification } from '../core/interaction-types.ts';
+import type { ExtensionAdmin } from './admin.ts';
 
 /**
  * Pure avatar helpers an extension may use to choose a candidate. The core
@@ -47,6 +48,17 @@ export type {
   ObservationAdmission,
   ObservationAdmissionInput,
 } from './observation-decision.ts';
+
+/**
+ * The optional admin page contribution contract (ADR-0042). Re-exported here so
+ * an extension reaches every part of the seam through this file.
+ */
+export type {
+  ExtensionAdmin,
+  ExtensionAdminCoreTab,
+  ExtensionAdminPage,
+  ExtensionAdminPageDocument,
+} from './admin.ts';
 
 // ---------------------------------------------------------------------------
 // Identifiers
@@ -526,6 +538,13 @@ export interface SiloExtension<Item> {
    * even when it found nothing, so new work arrives on its next open request.
    */
   readonly pollingMode?: PollingMode;
+
+  /**
+   * Optional admin pages contributed while this extension is registered
+   * (ADR-0042). Core invokes the contribution once while building the admin
+   * surface; an absent contribution means the extension adds no admin pages.
+   */
+  readonly admin?: ExtensionAdmin;
 
   /** Read the authenticated account's identity. Called once per credential. */
   deriveIdentity(ctx: ExtensionContext, credential: string): Promise<SiloIdentity>;

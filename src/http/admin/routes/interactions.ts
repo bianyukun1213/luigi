@@ -53,11 +53,15 @@ export function registerInteractionsRoutes(
   const { admin, adminRoot } = context;
 
   plugin.get('/interactions', async (_request, reply) =>
-    reply.type('text/html; charset=utf-8').send(renderInteractionsShell(adminRoot)),
+    reply
+      .type('text/html; charset=utf-8')
+      .send(renderInteractionsShell(adminRoot, admin.navigation?.tabs)),
   );
 
   plugin.get('/interactions/:id', async (_request, reply) =>
-    reply.type('text/html; charset=utf-8').send(renderInteractionDetailShell(adminRoot)),
+    reply
+      .type('text/html; charset=utf-8')
+      .send(renderInteractionDetailShell(adminRoot, admin.navigation?.tabs)),
   );
 
   plugin.get(

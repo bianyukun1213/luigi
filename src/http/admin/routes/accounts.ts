@@ -41,7 +41,9 @@ export function registerAccountsRoutes(
   const { admin, adminRoot } = context;
 
   plugin.get('/', async (_request, reply) =>
-    reply.type('text/html; charset=utf-8').send(renderAccountsShell(adminRoot)),
+    reply
+      .type('text/html; charset=utf-8')
+      .send(renderAccountsShell(adminRoot, admin.navigation?.tabs)),
   );
 
   plugin.get(

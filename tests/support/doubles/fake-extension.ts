@@ -12,6 +12,7 @@ import type {
   Fetched,
   FetchResult,
   FetchStreamEntry,
+  ExtensionAdmin,
   ItemAvailability,
   PollBounds,
   SiloExtension,
@@ -53,6 +54,8 @@ export interface FakeExtensionOptions {
   readonly capabilities?: Capabilities;
   /** Whether this fixture accepts extension-wide blocklist management input. */
   readonly supportsExtensionWideBlocklist?: boolean;
+  /** Optional admin page contribution exercised by the extension-admin-page tests. */
+  readonly admin?: ExtensionAdmin;
   readonly pollBounds?: PollBounds;
   /** URLs `fetchItems` asks the injected client for. Requires an injected `fetch`. */
   readonly fetchedUrls?: readonly string[];
@@ -147,6 +150,7 @@ export function fakeExtension(options: FakeExtensionOptions = {}): FakeExtension
         : {}),
     },
     pollBounds: options.pollBounds ?? { minMs: 60_000, maxMs: 3_600_000 },
+    ...(options.admin === undefined ? {} : { admin: options.admin }),
     log,
     get items(): readonly FakeItem[] {
       return items;

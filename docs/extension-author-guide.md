@@ -2,7 +2,7 @@
 
 A new application is a new `SiloExtension<Item>` implementation. The core owns classification policy, visibility, edit detection, target computation, source pages, and delivery; an extension supplies authentication, fetching, and pure normalization. The authoritative contract is [`src/extension/interface.ts`](../src/extension/interface.ts); implement it and register the object. This guide is the worked explanation; when it and the interface differ, the interface and its tests are authoritative. No core module needs to learn the application's name.
 
-The worked example is [`reference-extension.ts`](../tests/support/doubles/reference-extension.ts). It talks to a recorded reference API over the injected HTTP client. [`hostile-extension.ts`](../tests/support/doubles/hostile-extension.ts) is the counter-example: it tries the prior art's shortcuts and must be refused. [`invariant-fixtures.test.ts`](../tests/support/doubles/invariant-fixtures.test.ts) exercises the reference fixture's core path: pure rules, credential flow, cursor, poll cadence, single-item refresh, and URL canonicalization. Optional hooks it does not implement (`fetchAvatar`, `fetchAuthorProfile`, `expandLinkUrl`, typed stream events, registration lifecycle) are covered by the extension and core tests for those features.
+The worked example is [`reference-extension.ts`](../tests/support/doubles/reference-extension.ts). It talks to a recorded reference API over the injected HTTP client. [`hostile-extension.ts`](../tests/support/doubles/hostile-extension.ts) is the counter-example: it tries the prior art's shortcuts and must be refused. [`invariant-fixtures.test.ts`](../tests/support/doubles/invariant-fixtures.test.ts) exercises the reference fixture's core path: pure rules, credential flow, cursor, poll cadence, single-item refresh, and URL canonicalization. Optional hooks it does not implement (`fetchAvatar`, `fetchAuthorProfile`, `expandLinkUrl`, typed stream events, registration lifecycle, admin pages) are covered by the extension and core tests for those features.
 
 ## 1. Model raw items and write pure rules
 
@@ -166,7 +166,40 @@ Swapping in either fixture means registering it as the chosen extension. The ref
 
 Exercised by: “no application name appears in the source tree outside the extensions area” and “the fixtures depend only on the extension seam, and no production module imports a fixture”.
 
-## 5. Check the whole path
+## 5. Contribute an admin page (optional)
+
+An extension may contribute its own admin pages through the optional `admin?: ExtensionAdmin` field of `SiloExtension`. The host contract lives in [`src/extension/admin.ts`](../src/extension/admin.ts) and its types are re-exported from [`src/extension/interface.ts`](../src/extension/interface.ts); import them with the rest of the seam. The core invokes the contribution once while building the admin surface, for registered extensions only.
+
+```ts
+import { fileURLToPath } from 'node:url';
+import type { ExtensionAdmin } from '../extension/interface.ts';
+
+const admin: ExtensionAdmin = {
+  directory: fileURLToPath(new URL('./admin/', import.meta.url)),
+  pages: [
+    {
+      id: 'history-import',
+      label: 'History import',
+      after: 'interactions',
+      render: () => ({
+        title: 'History import',
+        body: '<h1>History import</h1><section data-history-import-root></section>',
+        client: 'history-import.js',
+      }),
+    },
+  ],
+};
+```
+
+- `pages` declares one tab per page. `id` is unique within the extension, `label` is the tab text, and the optional `after` names a core tab: `accounts`, `interactions`, `authors`, `blocklist`, `mappings`, `tasks` or `own-sites`. An absent `after` puts the tab at the end of the core tabs. Core tabs keep their fixed order; extension tabs follow the chosen anchor in registry order and, within one extension, declaration order. Duplicate page ids or paths, an unknown anchor or an invalid client entry fail startup.
+- The core fixes the page address to `<adminRoot>/<extensionId>/<pageId>`; an extension never claims a top-level admin path. Each tab is a separate full HTML document loaded by ordinary navigation, so HTML `id` values are scoped to one document. Two aliases contributing the same page id still get two tabs and two documents. One page maps to one tab.
+- `render()` supplies the page `title`, the `body` HTML fragment and the `client` browser module entry. The core wraps the fragment in the shared Eta admin layout with navigation, styles, admin authentication and the module script tag. Keep the body data-free: it holds empty mount points, and the page reads its data through the Admin JSON API (ADR-0035) with the same-origin HttpOnly cookie. Telegram's History import page uses the existing `/api/telegram/imports` operations.
+- `directory` is the extension's own admin directory on disk; `client` is an entry relative to its `client/` subdirectory. The core serves a declared entry at `<adminRoot>/<extensionId>/client/<client>` behind admin authentication with the existing path-escape protection. Only client entries declared by pages of registered extensions are reachable; other files in the admin directory stay unreachable.
+- Browser modules are native ES modules and stay extension-owned. Scope the client to its own mount through `data-*` attributes such as `[data-history-import-root]`, read the configured admin root from the layout's `data-admin-root`, render untrusted text through DOM text APIs, and prefix ids of repeated components within one page. Core chrome uses data attributes and reserves no reusable id.
+
+Exercised by: “core orders extension admin tabs after their anchor, in registry order, with the default at the end”, “duplicate extension admin page ids or paths fail startup”, “a registered extension page is a full admin document at its fixed address with shared layout, navigation and client entry”, “only declared extension browser modules of registered pages are served behind admin authentication”, “two aliases contributing the same page render two separate full documents and tabs without id conflict” in [`admin-navigation.test.ts`](../tests/http/admin-navigation.test.ts) and [`admin-extension-pages.test.ts`](../tests/http/admin-extension-pages.test.ts), and “Telegram declares History import after Interactions with an empty body mount” in [`page.test.ts`](../tests/extensions/telegram/admin/page.test.ts).
+
+## 6. Check the whole path
 
 After registration, exercise the application through the core's public seams:
 
