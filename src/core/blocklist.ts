@@ -159,7 +159,7 @@ export class BlocklistService {
     let filter: ListAccountBlocklistOptions = {};
     if (scope !== undefined) {
       const parsed = parseChannelScope(scope);
-      this.#validateScopeSupport(parsed);
+      await this.#validateManageableScopeSupport(parsed);
       filter = scopeFilter(parsed);
     }
     return this.#repo.listBlocklistEntries(filter);
@@ -204,7 +204,7 @@ export class BlocklistService {
   /** Remove one entry; the result is whether a row was actually removed. */
   async remove(input: BlocklistEntryInput): Promise<boolean> {
     const key = validateEntryInput(input);
-    this.#validateScopeSupport(key.scope);
+    await this.#validateManageableScopeSupport(key.scope);
     const removed = await this.#repo.removeBlocklistEntry(key);
     if (removed) {
       this.#logger.info('account blocklist entry removed', {
@@ -301,6 +301,24 @@ export class BlocklistService {
   #validateScopeSupport(scope: ChannelScope): void {
     if (scope.channelKey !== '*') return;
     if (this.#supportsExtensionWideScope(scope.extensionId)) return;
+    this.#rejectUnsupportedScope(scope);
+  }
+
+  /**
+   * Listing and removing existing entries stays possible when the extension
+   * that once supported the extension-wide scope is absent from this start's
+   * registry (ADR-0042). A wildcard scope with no stored entries keeps the
+   * ordinary unsupported-scope rejection, and adding a new entry always goes
+   * through {@link #validateScopeSupport} unchanged.
+   */
+  async #validateManageableScopeSupport(scope: ChannelScope): Promise<void> {
+    if (scope.channelKey !== '*') return;
+    if (this.#supportsExtensionWideScope(scope.extensionId)) return;
+    if ((await this.#repo.listBlocklistEntries(scopeFilter(scope))).length > 0) return;
+    this.#rejectUnsupportedScope(scope);
+  }
+
+  #rejectUnsupportedScope(scope: ChannelScope): never {
     throw new BlocklistValidationError(
       `scope "${formatChannelScope(scope)}" is not accepted: extension "${scope.extensionId}" ` +
         'does not support extension-wide blocklist entries',

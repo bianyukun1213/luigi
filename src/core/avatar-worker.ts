@@ -244,6 +244,15 @@ async function loadCurrentJobContext(
     return undefined;
   }
 
+  // A disabled or absent extension keeps its durable avatar job untouched for a
+  // later start that registers it again. Only an extension present in this
+  // start's registry can reach the download capability check below, where a
+  // missing capability keeps its permanent-discard meaning.
+  if (context.registry !== undefined && context.registry.get(account.extensionId) === undefined) {
+    summary.skipped += 1;
+    return undefined;
+  }
+
   if (uploader === undefined) {
     // No storage configured means the pipeline creates no jobs; a stray job is
     // left untouched rather than guessed at.

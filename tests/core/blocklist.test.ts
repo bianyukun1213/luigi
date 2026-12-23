@@ -537,7 +537,7 @@ test('enableAccount removes the wildcard and every per-channel row of one exact 
   );
 });
 
-test('account-control transitions apply for a generic extension without the wildcard management capability while its wildcard management input stays rejected', async () => {
+test('account-control transitions apply for a generic extension without wildcard management capability while new wildcard additions stay rejected and existing entries remain manageable', async () => {
   const clock = new FakeClock('2026-01-01T00:00:00.000Z');
   const repo = new InMemoryRepository({ clock });
   const service = new BlocklistService({
@@ -561,19 +561,33 @@ test('account-control transitions apply for a generic extension without the wild
   // A per-channel row of the same author is an ordinary row enable removes too.
   await service.add({ scope: 'social:@alice@instance', authorIdentity: author });
 
-  // Management wildcard input for that same extension stays rejected.
-  for (const call of [
+  // New management wildcard additions for that extension stay rejected.
+  await assert.rejects(
     () => service.add({ scope: 'social:*', authorIdentity: author }),
-    () => service.remove({ scope: 'social:*', authorIdentity: author }),
-    () => service.list('social:*'),
-  ]) {
-    await assert.rejects(call, (error: unknown) => {
+    (error: unknown) => {
       assert.ok(error instanceof BlocklistValidationError);
       assert.match(error.message, /extension-wide/i);
       assert.ok(error.message.includes('social:*'));
       return true;
-    });
-  }
+    },
+  );
+  // Existing wildcard entries stay listed, removable and effective while the
+  // extension declares no management support (a disabled extension behaves the
+  // same way through the registry membership check).
+  assert.deepEqual(
+    (await service.list('social:*')).map((entry) => entry.authorIdentity),
+    [author],
+  );
+  assert.equal(await service.remove({ scope: 'social:*', authorIdentity: author }), true);
+  assert.equal(
+    (await service.list()).some(
+      (entry) => entry.scope.extensionId === 'social' && entry.scope.channelKey === '*',
+    ),
+    false,
+  );
+  const redisabled = await service.disableAccount('social', author);
+  assert.equal(redisabled.outcome, 'newlyDisabled');
+  assert.deepEqual(redisabled.entry, disabled.entry);
 
   const enabled = await service.enableAccount('social', author);
   assert.equal(enabled.outcome, 'newlyEnabled');
@@ -602,7 +616,20 @@ test('account-control transitions apply for a generic extension without the wild
     () => plain.add({ scope: 'social:*', authorIdentity: plainAuthor }),
     BlocklistValidationError,
   );
-  await assert.rejects(() => plain.list('social:*'), BlocklistValidationError);
+  assert.deepEqual(
+    (await plain.list('social:*')).map((entry) => entry.authorIdentity),
+    [plainAuthor],
+  );
+  assert.equal(await plain.remove({ scope: 'social:*', authorIdentity: plainAuthor }), true);
+  assert.equal(
+    (await plain.list()).some(
+      (entry) => entry.scope.extensionId === 'social' && entry.scope.channelKey === '*',
+    ),
+    false,
+  );
+  const plainRedisabled = await plain.disableAccount('social', plainAuthor);
+  assert.equal(plainRedisabled.outcome, 'newlyDisabled');
+  assert.deepEqual(plainRedisabled.entry, plainDisabled.entry);
   const plainEnabled = await plain.enableAccount('social', plainAuthor);
   assert.equal(plainEnabled.outcome, 'newlyEnabled');
   assert.equal(await plain.isBlocked(key('social', 'channel:-1001111', plainAuthor)), false);
