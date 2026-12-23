@@ -6466,7 +6466,7 @@
         }
       }
     },
-    "/api/telegram-imports": {
+    "/api/telegram/imports": {
       "post": {
         "operationId": "createHistoryImport",
         "summary": "Create a history import preview",
@@ -6709,7 +6709,7 @@
         }
       }
     },
-    "/api/telegram-imports/{importId}": {
+    "/api/telegram/imports/{importId}": {
       "get": {
         "operationId": "getHistoryImport",
         "summary": "Read a history import preview or committed import",
@@ -6889,7 +6889,7 @@
         }
       }
     },
-    "/api/telegram-imports/{importId}/commits": {
+    "/api/telegram/imports/{importId}/commits": {
       "post": {
         "operationId": "commitHistoryImport",
         "summary": "Commit a history import preview",

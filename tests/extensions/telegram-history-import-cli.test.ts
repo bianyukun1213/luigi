@@ -594,12 +594,12 @@ test('CLI uploads the raw ZIP with bearer auth and preserves 413 and 409 API mes
       if (method === 'GET' && url.pathname === '/admin/api/silo-accounts') {
         return Response.json({ items: [INJECTED_ACCOUNT] });
       }
-      if (method === 'POST' && url.pathname === '/admin/api/telegram-imports') {
+      if (method === 'POST' && url.pathname === '/admin/api/telegram/imports') {
         return uploadResponse();
       }
       if (
         method === 'POST' &&
-        url.pathname === '/admin/api/telegram-imports/preview-1/commits'
+        url.pathname === '/admin/api/telegram/imports/preview-1/commits'
       ) {
         return commitResponse();
       }
@@ -634,7 +634,7 @@ test('CLI uploads the raw ZIP with bearer auth and preserves 413 and 409 API mes
     'luigi: telegram history import requires an application/zip request body under 64 MiB\n',
   );
   const uploadCall = tooLarge.calls.find(
-    (call) => call.method === 'POST' && call.path === '/admin/api/telegram-imports?accountId=acc-telegram',
+    (call) => call.method === 'POST' && call.path === '/admin/api/telegram/imports?accountId=acc-telegram',
   );
   assert.ok(uploadCall !== undefined);
   assert.equal(uploadCall.authorization, `Bearer ${ADMIN_TOKEN}`);
@@ -664,7 +664,7 @@ test('CLI uploads the raw ZIP with bearer auth and preserves 413 and 409 API mes
   );
   assert.ok(!conflicted.result.stdout.includes('telegram history import committed'));
   const commitCall = conflicted.calls.find((call) =>
-    call.path.endsWith('/admin/api/telegram-imports/preview-1/commits'),
+    call.path.endsWith('/admin/api/telegram/imports/preview-1/commits'),
   );
   assert.ok(commitCall !== undefined);
   assert.equal(commitCall.authorization, `Bearer ${ADMIN_TOKEN}`);
