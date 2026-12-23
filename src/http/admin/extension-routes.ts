@@ -66,7 +66,7 @@ export function extensionAdminAvailabilityDescription(extensionId: string): stri
   return `Owned by the \`${extensionId}\` extension; available while the \`${extensionId}\` extension is enabled.`;
 }
 
-/** The operation tag core adds to every route of one extension. */
+/** The authoritative ownership tag core adds to every route of one extension. */
 export function extensionAdminOwnershipTag(extensionId: string): string {
   return `extension:${extensionId}`;
 }
@@ -174,8 +174,10 @@ function bindRoute(
     }
   }
   const ownershipTag = extensionAdminOwnershipTag(extensionId);
+  // Extension ownership is structural: a declared `extension:*` tag never gets
+  // to name another extension and misattribute the operation in OpenAPI.
   const tags = [
-    ...(declared.tags ?? []).filter((tag) => tag !== ownershipTag),
+    ...(declared.tags ?? []).filter((tag) => !tag.startsWith('extension:')),
     ownershipTag,
   ];
   const availability = extensionAdminAvailabilityDescription(extensionId);
