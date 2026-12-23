@@ -20,3 +20,4 @@ Single-context: one `GLOSSARY.md` plus `docs/adr/` at the repo root. See `docs/a
 - Application-specific code and names belong under `src/extensions/`; `src/extension/boundary.test.ts` scans the rest of `src/`, including tests.
 - Extension work: `src/extension/interface.ts` is authoritative; `docs/extension-author-guide.md` is the worked guide.
 - Run `npm test` before finishing; targeted test runs skip cross-tree checks such as the boundary and contract link checks.
+- Test conventions: before changing tests or test fixtures, read `docs/agents/testing.md` (Fetch-safe listeners, scratch cleanup, `t.after` order, flake acceptance).
