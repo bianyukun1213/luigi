@@ -328,7 +328,7 @@ export class AdminSurface {
         kind: 'result',
         statusCode: 200,
         title: 'Account connected',
-        detail: `Connected ${account.extensionId} ${account.identity.accountId}. You can return to the terminal.`,
+        detail: `Connected ${account.extensionId} ${account.identity.accountId}.`,
       };
     } catch (error) {
       flow.status = 'failed';

@@ -59,7 +59,7 @@ main { width: 100%; max-width: 40rem; margin: 0 auto; }
 }
 .dt-published { font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
 .p-author { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.1rem 0.4rem; margin: 0; }
-.p-author a { font-weight: 600; }
+.p-author a { display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 600; }
 .p-nickname { color: var(--muted); }
 .u-photo {
   width: 1.75rem;

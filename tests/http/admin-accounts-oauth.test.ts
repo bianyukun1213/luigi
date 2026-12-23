@@ -878,7 +878,7 @@ for (const basePath of [undefined, '/luigi'] as const) {
     assertResultPage(
       await callback.text(),
       'Account connected',
-      'Connected oauth @code-1@fake.example. You can return to the terminal.',
+      'Connected oauth @code-1@fake.example.',
     );
     assert.equal(fixture.wakeCount(), wakesBefore + 1, 'completing the callback wakes account work');
     const completed = await flowStatus(successFlow.id);
@@ -899,7 +899,7 @@ for (const basePath of [undefined, '/luigi'] as const) {
     assertResultPage(
       await codeOnly.text(),
       'Account connected',
-      'Connected oauth @code-2@fake.example. You can return to the terminal.',
+      'Connected oauth @code-2@fake.example.',
     );
     assert.equal((await flowStatus(singleFlow.id)).status, 'completed');
 

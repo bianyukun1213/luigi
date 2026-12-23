@@ -461,6 +461,35 @@ test('an existing author avatar is styled as a small circle while an absent avat
   assert.ok(visibleBodyTextOf(withoutAvatar).includes('Bob'), 'the author presentation stays intact');
 });
 
+test('a linked author name centers on its avatar and lines up with the handle', () => {
+  const css = styleTextOf(
+    renderSourcePage(
+      view({
+        authorDisplayName: 'Bob',
+        authorHandle: '@bob@fake.example',
+        authorProfileUrl: 'https://fake.example/@bob',
+        authorAvatarUrl: 'https://avatars.example.com/a.jpg',
+      }),
+    ),
+  );
+  const rules = parseStyleRules(css);
+
+  const author = rules.find((rule) => rule.selectors.includes('.p-author'));
+  assert.equal(
+    author?.declarations.get('align-items'),
+    'center',
+    'the handle centers vertically in the author row',
+  );
+
+  const linkedName = rules.find((rule) => rule.selectors.includes('.p-author a'));
+  assert.equal(
+    linkedName?.declarations.get('display'),
+    'inline-flex',
+    'the linked avatar and name share one centered row',
+  );
+  assert.equal(linkedName?.declarations.get('align-items'), 'center');
+});
+
 test('the stylesheet leaves visible whitespace to the browser default', () => {
   const css = styleTextOf(renderSourcePage(view()));
   const rules = parseStyleRules(css);
