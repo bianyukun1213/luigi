@@ -124,6 +124,10 @@ test('an explicit help request with an unreadable or invalid configuration lists
     ['--config', invalidPath, '--help'],
     ['--config', 'missing.json', 'telegram', '--help'],
     ['telegram', 'import', '--help', '--config', invalidPath],
+    ['telegram', 'help'],
+    ['telegram', 'help', 'import'],
+    ['help', 'telegram'],
+    ['help', 'telegram', 'import'],
   ]) {
     const result = await capture(argv, { cwd: directory, env: serviceEnvironment() });
     assert.equal(result.code, 0, argv.join(' '));
@@ -133,6 +137,22 @@ test('an explicit help request with an unreadable or invalid configuration lists
     assert.doesNotMatch(result.stdout, /^\s+telegram\b/m, argv.join(' '));
     assert.match(result.stdout, /extension commands could not be listed/i, argv.join(' '));
   }
+});
+
+test('core command help stays precise when configuration cannot be read', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-extension-core-help-'));
+  t.after(() => removeScratchDirectory(directory));
+  const invalidPath = join(directory, 'invalid.json');
+  writeFileSync(invalidPath, '{not json', 'utf8');
+
+  const result = await capture(['serve', '--help', '--config', invalidPath], {
+    cwd: directory,
+    env: serviceEnvironment(),
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  assert.match(result.stdout, /^Usage: luigi serve \[options\]$/m);
+  assert.equal(result.stdout.includes('extension commands could not be listed'), false);
 });
 
 test('a concrete extension command with an unreadable or invalid configuration surfaces the configuration error', async (t) => {

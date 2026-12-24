@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  createBuiltInExtensionRegistry,
+  builtInExtensionCliDeclarations,
   createExtensionRegistry,
 } from '../../src/extensions/index.ts';
 import { REQUIRED_COMMAND_MESSAGES, REQUIRED_EXTENSIONS } from '../support/fixtures/command-message-fixtures.ts';
@@ -11,8 +11,8 @@ import { REQUIRED_COMMAND_MESSAGES, REQUIRED_EXTENSIONS } from '../support/fixtu
  * Ticket 89: the startup registry contains exactly the enabled extensions.
  * `extensions.<id>.enabled` defaults to true, applies uniformly to `mastodon`,
  * every configured `mastodon-*` alias and `telegram`, and never creates an
- * extension that configuration keys do not name. The documentation registry is
- * independent of deployment configuration.
+ * extension that configuration keys do not name. Static admin and CLI
+ * declarations are independent of deployment configuration.
  */
 
 function mastodonSettings(name: string): Record<string, unknown> {
@@ -122,9 +122,29 @@ test('enabled Telegram still requires commandMessages and the flag does not ente
   assert.equal(telegram.credentialFlow.kind, 'pasteBotToken');
 });
 
-test('the documentation registry still registers every built-in extension regardless of deployment settings', () => {
-  const registry = createBuiltInExtensionRegistry();
-  assert.deepEqual(registry.ids(), ['mastodon', 'telegram']);
-  assert.ok(registry.get('telegram')?.admin !== undefined);
-  assert.ok(registry.get('mastodon') !== undefined);
+test('the static built-in CLI declarations match the configured runtime contributions', () => {
+  const declarations = builtInExtensionCliDeclarations();
+  const registry = createExtensionRegistry(REQUIRED_EXTENSIONS);
+  const runtime = registry.ids().flatMap((id) => {
+    const extension = registry.get(id);
+    return extension?.cli === undefined
+      ? []
+      : [{ extensionId: id, cli: extension.cli }];
+  });
+  const shape = (
+    entries: readonly {
+      readonly extensionId: string;
+      readonly cli: { readonly commands: readonly { readonly name: string }[] };
+    }[],
+  ): unknown =>
+    entries.map(({ extensionId, cli }) => ({
+      extensionId,
+      commands: cli.commands.map((command) => command.name),
+    }));
+  assert.deepEqual(shape(declarations), shape(runtime));
+  assert.ok(declarations.length > 0);
+  assert.equal(runtime.length, declarations.length);
+  for (const [index, declaration] of declarations.entries()) {
+    assert.equal(runtime[index]?.cli, declaration.cli);
+  }
 });

@@ -1,4 +1,4 @@
-import type { ExtensionAdmin, SiloExtension } from '../extension/interface.ts';
+import type { ExtensionAdmin, ExtensionCli, SiloExtension } from '../extension/interface.ts';
 import { ExtensionRegistry } from '../extension/registry.ts';
 import {
   MASTODON_DISPLAY_NAME,
@@ -10,9 +10,9 @@ import type { MastodonExtensionOptions } from './mastodon.ts';
 import { extensionEnabled, settingsRecord } from './configuration.ts';
 import { telegramAdmin } from './telegram/admin/index.ts';
 import { telegramExtension } from './telegram.ts';
+import { telegramCli } from './telegram-cli.ts';
 import type { TelegramExtensionOptions } from './telegram.ts';
 import { parseTelegramCommandMessages } from './command-messages.ts';
-import type { TelegramCommandMessages } from './command-messages.ts';
 
 export {
   TelegramHistoryBundleError,
@@ -35,15 +35,17 @@ export type {
 /**
  * One canonical built-in extension definition.
  *
- * The same table entry supplies the runtime admin contribution, whose static
- * declaration is used by OpenAPI generation, and the hook that creates a
- * configured runtime instance. The declaration depends only on the canonical
- * extension id and static content.
+ * The same table entry supplies the static admin and CLI contributions, their
+ * runtime wiring, and the hook that creates a configured runtime instance.
+ * Both contributions depend only on the canonical extension id and static
+ * content.
  */
 interface BuiltInExtensionDefinition {
   readonly id: string;
   /** The admin contribution for a canonical or alias instance of this extension. */
   readonly admin?: (extensionId: string) => ExtensionAdmin;
+  /** The CLI contribution for a canonical or alias instance of this extension. */
+  readonly cli?: ExtensionCli;
   /** Construct one enabled runtime instance for this configured id. */
   // The registry erases the item type once an extension is registered.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -65,6 +67,7 @@ const MASTODON_DEFINITION: BuiltInExtensionDefinition = {
 const TELEGRAM_DEFINITION: BuiltInExtensionDefinition = {
   id: 'telegram',
   admin: telegramAdmin,
+  cli: telegramCli,
   create(_extensionId, settings) {
     return telegramExtension(telegramSettings(settings['telegram']));
   },
@@ -102,7 +105,11 @@ export function createExtensionRegistry(
       if (!extensionEnabled(extensionId, settings[extensionId])) continue;
       const extension = definition.create(extensionId, settings);
       const admin = definition.admin?.(extensionId);
-      registry.register(admin === undefined ? extension : { ...extension, admin });
+      registry.register({
+        ...extension,
+        ...(admin === undefined ? {} : { admin }),
+        ...(definition.cli === undefined ? {} : { cli: definition.cli }),
+      });
     }
   }
   return registry;
@@ -136,42 +143,21 @@ export function builtInExtensionAdminDeclarations(): readonly {
 }
 
 /**
- * Every built-in extension, regardless of deployment configuration or the
- * enabled set, for the CLI fallback that names built-in extension commands
- * when configuration cannot be read.
- *
- * Its synthetic command-message block exists only to construct the Telegram
- * extension object; this registry is not used for admin composition or static
- * documentation, which read `builtInExtensionAdminDeclarations()` instead.
+ * The static CLI contributions of every canonical built-in extension, for the
+ * invocation resolver's configuration-failure path. These declarations are
+ * pure data: they never construct a configured extension instance and come
+ * from the same built-in definition table as the runtime registry.
  */
-export function createBuiltInExtensionRegistry(): ExtensionRegistry {
-  const registry = new ExtensionRegistry();
-  registry.register(mastodonExtension({}));
-  registry.register(telegramExtension({ commandMessages: documentationCommandMessages() }));
-  return registry;
-}
-
-function documentationCommandMessages(): TelegramCommandMessages {
-  const text = 'Documentation placeholder.';
-  return {
-    default: {
-      menuDescriptions: {
-        webmentionOff: 'Stop sending Webmentions.',
-        webmentionOn: 'Start sending Webmentions.',
-        webmentionStatus: 'Show Webmention status.',
-        help: 'Show help.',
-      },
-      helpText: text,
-      replies: {
-        webmentionDisabled: text,
-        webmentionAlreadyDisabled: text,
-        webmentionEnabled: text,
-        webmentionAlreadyEnabled: text,
-        webmentionStatusDisabled: text,
-        webmentionStatusEnabled: text,
-      },
-    },
-  };
+export function builtInExtensionCliDeclarations(): readonly {
+  readonly extensionId: string;
+  readonly cli: ExtensionCli;
+}[] {
+  const declarations: Array<{ readonly extensionId: string; readonly cli: ExtensionCli }> = [];
+  for (const definition of BUILT_IN_EXTENSION_DEFINITIONS) {
+    if (definition.cli === undefined) continue;
+    declarations.push({ extensionId: definition.id, cli: definition.cli });
+  }
+  return declarations;
 }
 
 function mastodonSettings(value: unknown): MastodonExtensionOptions {

@@ -5,7 +5,10 @@
 Accepted. Extends ADR-0035's CLI as a client of the admin JSON API and
 ADR-0042's enabled extension and contribution model. The CLI framework
 choice is Commander. Implementation, tests and documentation moves are
-separate follow-up work.
+separate follow-up work. Extended by ADR-0046: the invocation resolver owns
+CLI startup classification, static built-in CLI declarations replace the
+synthetic registry, and explicit help forms share one configuration-failure
+rule.
 
 ## Context
 

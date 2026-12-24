@@ -81,12 +81,19 @@ default config path.
    when it is stopped.
 
    `luigi --help` lists the core commands plus those contributed by enabled
-   extensions, and `luigi <command> --help` shows a command's usage, arguments,
-   and options, including the global `--config`/`-c`. Help reads the
-   configuration named by `--config`; an explicit root help request with an
-   invalid configuration still prints the core commands and exits 0. Executing
-   a concrete command with an invalid configuration, or with invalid usage,
-   exits non-zero.
+   extensions, and `luigi <command> --help` (also `help <command>` or
+   `<command> help [subcommand]`) shows a command's usage, arguments, and
+   options, including the global `--config`/`-c`. Help reads the configuration
+   named by `--config`. When that configuration is invalid, help aimed at a
+   core command still prints that command's own help. `--help`/`-h` for a
+   hidden extension command or an unknown top-level token, and `help`,
+   `help <extension>` or `<extension> help [subcommand]` aimed at an extension
+   command, print the core root help with a note and exit 0. `help <unknown
+   target>` follows Commander's existing error path. Executing a concrete
+   built-in extension command with an invalid configuration reports the
+   configuration error; an unknown command, including a configured alias whose
+   id cannot be read, exits non-zero as an unknown command. Executing a command
+   with invalid usage exits non-zero.
 
 6. Connect an account from the terminal while the service is running; see
    [Connecting accounts](#connecting-accounts).

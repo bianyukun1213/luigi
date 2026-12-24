@@ -72,9 +72,10 @@ static table lists only canonical built-ins.
 Documentation composition runs the full declaration entry point and validates
 pages, tabs, routes and schemas before serializing only route contracts. It no
 longer uses `createBuiltInExtensionRegistry()`, placeholder Telegram settings or
-service proxies. That fallback registry remains for the CLI path that names
-built-in extension commands when configuration cannot be read; cleaning up that
-use is outside this decision.
+service proxies. The CLI briefly kept that fallback registry for naming built-in
+extension commands when configuration could not be read; ADR-0046 replaces the
+CLI path with static CLI declarations and removes the registry and its
+placeholder command messages.
 
 ### One Fastify registration adapter, explicit documentation guard
 
@@ -101,5 +102,5 @@ Extension authors write static declarations beside their admin pages and put
 handler construction in `bind`. The extension guide shows the two-layer form.
 Runtime and documentation share validation and route normalization, and static
 generation no longer depends on a synthetic extension registry. The CLI's
-built-in fallback still uses placeholder command messages until its own
-contribution declaration is refactored.
+built-in fallback kept placeholder command messages until ADR-0046 moved CLI
+contributions onto the definition table and removed them.

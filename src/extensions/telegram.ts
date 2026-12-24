@@ -41,7 +41,6 @@ import type {
   TelegramCommandMessages,
   TelegramCommandVerb,
 } from './command-messages.ts';
-import { telegramCli } from './telegram-cli.ts';
 
 /**
  * The built-in Telegram extension.
@@ -386,7 +385,6 @@ export function telegramExtension(
     pollBounds: TELEGRAM_POLL_BOUNDS,
     pollingMode: 'long-poll',
     admin: telegramAdmin(id),
-    cli: telegramCli,
 
     async deriveIdentity(ctx: ExtensionContext, credential: string): Promise<SiloIdentity> {
       const result = await telegramCall(ctx, apiBase, credential, 'getMe');

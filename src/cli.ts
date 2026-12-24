@@ -27,12 +27,18 @@ import type {
 } from './extension/interface.ts';
 import type { CredentialFlow } from './extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from './extension/registry.ts';
-import { createBuiltInExtensionRegistry, createExtensionRegistry } from './extensions/index.ts';
 import type { ServeLogger } from './service/serve-logger.ts';
 import { createServeLogger } from './service/serve-logger.ts';
 import type { ConfiguredServiceOptions } from './service/service.ts';
 import { startConfiguredService, startService } from './service/service.ts';
 import type { ConfiguredService } from './service/service.ts';
+import {
+  resolveInvocation,
+  type CliInvocationResolution,
+  type LoadedCliExtensions,
+} from './cli/invocation.ts';
+
+export type { CliInvocationResolution } from './cli/invocation.ts';
 
 /**
  * The `luigi` command.
@@ -115,22 +121,6 @@ interface DisconnectOptions {
 function configPathFor(command: Command, cwd: string): string {
   const config = command.optsWithGlobals()['config'];
   return resolve(cwd, typeof config === 'string' ? config : DEFAULT_CONFIG_PATH);
-}
-
-/** A bare help request prints root help to stdout and exits 0. */
-function hasCommandToken(argv: readonly string[]): boolean {
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index] as string;
-    if (arg === '--help' || arg === '-h' || arg.startsWith('--config=')) continue;
-    if (arg === '--config' || arg === '-c') {
-      const value = argv[index + 1];
-      if (value === undefined || value.startsWith('-')) return true;
-      index += 1;
-      continue;
-    }
-    return true;
-  }
-  return false;
 }
 
 function addServeCommand(program: Command, context: CliContext): void {
@@ -283,114 +273,6 @@ function addLegacyAccountCommands(program: Command, context: CliContext): void {
     .description('legacy account command aliases');
   addConnectCommand(account, context);
   addDisconnectCommand(account, context);
-}
-
-function extensionList(registry: ExtensionRegistry): readonly AnyExtension[] {
-  const extensions: AnyExtension[] = [];
-  for (const id of registry.ids()) {
-    const extension = registry.get(id);
-    if (extension !== undefined) extensions.push(extension);
-  }
-  return extensions;
-}
-
-interface LoadedCliExtensions {
-  readonly extensions: readonly AnyExtension[];
-  readonly configError?: unknown;
-}
-
-/**
- * The first positional token names the command being invoked. Global options,
- * including the `--config`/`-c` value, are skipped.
- */
-function commandNameFromArgv(argv: readonly string[]): string | undefined {
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index] as string;
-    if (arg === '--') return argv[index + 1];
-    if (arg === '--help' || arg === '-h') continue;
-    if (arg === '--config' || arg === '-c') {
-      const value = argv[index + 1];
-      if (value !== undefined && !value.startsWith('-')) index += 1;
-      continue;
-    }
-    if (arg.startsWith('--config=') || arg.startsWith('-c=')) continue;
-    if (arg.startsWith('-c') && arg.length > 2) continue;
-    if (arg.startsWith('-')) continue;
-    return arg;
-  }
-  return undefined;
-}
-
-function requestsHelp(argv: readonly string[]): boolean {
-  for (const arg of argv) {
-    if (arg === '--') break;
-    if (arg === '--help' || arg === '-h') return true;
-  }
-  return false;
-}
-
-/**
- * Extension command names the shipped extensions can contribute. Used only
- * when the configuration cannot be read: a concrete invocation of one of
- * these commands is hidden by that failure, so the configuration error is
- * what the operator needs to see.
- */
-function unlistedExtensionCommandNames(): ReadonlySet<string> {
-  const names = new Set<string>();
-  for (const extension of extensionList(createBuiltInExtensionRegistry())) {
-    if (extension.cli !== undefined) names.add(extension.id);
-  }
-  return names;
-}
-
-/**
- * The global `--config`/`-c` option names the file that decides the enabled
- * extension set. Reading it before the command tree is built lets root help
- * follow the same registry the commands come from. The flag itself remains a
- * core global option handled by Commander; extension handlers never see it.
- */
-function configPathFromArgv(argv: readonly string[], cwd: string): string {
-  let configured: string | undefined;
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index] as string;
-    if (arg === '--') break;
-    if (arg === '--config' || arg === '-c') {
-      const value = argv[index + 1];
-      if (value !== undefined && !value.startsWith('-')) {
-        configured = value;
-        index += 1;
-      }
-      continue;
-    }
-    if (arg.startsWith('--config=')) {
-      configured = arg.slice('--config='.length);
-      continue;
-    }
-    if (arg.startsWith('-c=')) {
-      configured = arg.slice('-c='.length);
-      continue;
-    }
-    if (arg.startsWith('-c') && arg.length > 2) {
-      configured = arg.slice(2);
-    }
-  }
-  return resolve(cwd, configured ?? DEFAULT_CONFIG_PATH);
-}
-
-function loadCliExtensions(
-  configPath: string,
-  env: Readonly<Record<string, string | undefined>>,
-  dependencies: CliDependencies,
-): LoadedCliExtensions {
-  if (dependencies.registry !== undefined) {
-    return { extensions: extensionList(dependencies.registry) };
-  }
-  try {
-    const config = loadConfiguration(configPath, env);
-    return { extensions: extensionList(createExtensionRegistry(config.extensions)) };
-  } catch (error) {
-    return { extensions: [], configError: error };
-  }
 }
 
 function camelCaseOptionName(name: string): string {
@@ -570,6 +452,38 @@ function createProgram(context: CliContext, loaded: LoadedCliExtensions): Comman
 }
 
 /**
+ * Classify one invocation before Commander parses anything. The resolver owns
+ * configuration loading, enabled-command discovery and startup classification;
+ * callers render the outcome. `runCli` is the rendering caller.
+ */
+function cliContext(dependencies: CliDependencies): CliContext {
+  return {
+    cwd: dependencies.cwd ?? process.cwd(),
+    env: dependencies.env ?? process.env,
+    stdout: dependencies.stdout ?? ((text: string) => void process.stdout.write(text)),
+    stderr: dependencies.stderr ?? ((text: string) => void process.stderr.write(text)),
+    dependencies,
+  };
+}
+
+function resolveInContext(argv: readonly string[], context: CliContext): CliInvocationResolution {
+  return resolveInvocation({
+    argv,
+    cwd: context.cwd,
+    env: context.env,
+    registry: context.dependencies.registry,
+    composeProgram: (loaded) => createProgram(context, loaded),
+  });
+}
+
+export function resolveCliInvocation(
+  argv: readonly string[],
+  dependencies: CliDependencies = {},
+): CliInvocationResolution {
+  return resolveInContext(argv, cliContext(dependencies));
+}
+
+/**
  * Run one command and return the process exit code. `serve` resolves after a
  * SIGINT/SIGTERM (or the injected signal) and a clean shutdown; startup
  * failures and failed client commands return 1 with a message naming what to fix.
@@ -578,35 +492,25 @@ export async function runCli(
   argv: readonly string[],
   dependencies: CliDependencies = {},
 ): Promise<number> {
-  const env = dependencies.env ?? process.env;
-  const cwd = dependencies.cwd ?? process.cwd();
-  const stdout = dependencies.stdout ?? ((text: string) => void process.stdout.write(text));
-  const stderr = dependencies.stderr ?? ((text: string) => void process.stderr.write(text));
-  const loaded = loadCliExtensions(configPathFromArgv(argv, cwd), env, dependencies);
+  const context = cliContext(dependencies);
+  const { stderr } = context;
 
   try {
-    const program = createProgram({ cwd, env, stdout, stderr, dependencies }, loaded);
-    if (!hasCommandToken(argv)) {
-      program.outputHelp();
-      return 0;
-    }
-    const commandName = commandNameFromArgv(argv);
-    if (
-      loaded.configError !== undefined &&
-      commandName !== undefined &&
-      unlistedExtensionCommandNames().has(commandName)
-    ) {
-      // The configuration failure hides this extension command from the core
-      // command tree. Root help still falls back to core commands with the
-      // note; a concrete invocation must report why the command is missing.
-      if (requestsHelp(argv)) {
-        program.outputHelp();
+    const resolution = resolveInContext(argv, context);
+    switch (resolution.kind) {
+      case 'configuration-error':
+        stderr(`luigi: ${errorMessage(resolution.error)}\n`);
+        return 1;
+      case 'help':
+        resolution.program.outputHelp();
         return 0;
-      }
-      throw loaded.configError;
+      case 'unknown-command':
+        stderr(`error: unknown command '${resolution.name}'\n`);
+        return 1;
+      case 'runnable':
+        await resolution.program.parseAsync([...resolution.argv], { from: 'user' });
+        return 0;
     }
-    await program.parseAsync([...argv], { from: 'user' });
-    return 0;
   } catch (error) {
     if (error instanceof CommanderError) return error.exitCode;
     stderr(`luigi: ${errorMessage(error)}\n`);
