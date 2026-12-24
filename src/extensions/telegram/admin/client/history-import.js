@@ -762,7 +762,7 @@ export async function mountHistoryImport(options) {
       attributes: { type: 'button' },
     });
     const cancel = createTextElement(document, 'button', 'Cancel', {
-      className: 'history-import-cancel',
+      className: 'history-import-cancel button-secondary',
       attributes: { type: 'button' },
     });
     confirm.addEventListener('click', () => confirmAction());

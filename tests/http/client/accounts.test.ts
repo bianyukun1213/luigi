@@ -250,6 +250,10 @@ test('the accounts module shows loading, fetches accounts and extensions, and re
   const disconnectButton = first.querySelector('button');
   assert.ok(disconnectButton !== null);
   assert.equal(disconnectButton.textContent.trim(), 'Disconnect');
+  assert.ok(
+    disconnectButton.getAttribute('class')?.split(/\s+/).includes('button-danger'),
+    'disconnect uses the destructive button style',
+  );
   assert.equal(
     disconnectButton.getAttribute('aria-label'),
     'Disconnect @alice@fake.example',

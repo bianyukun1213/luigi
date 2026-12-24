@@ -767,6 +767,7 @@ function renderDetailContent(document, content, detail, onResend, onTombstoneCon
     const queuedTargets = detail.targets.length;
     const actions = createTextElement(document, 'div', '', { className: 'tombstone-actions' });
     const trigger = createTextElement(document, 'button', 'Tombstone source page', {
+      className: 'button-danger',
       attributes: { type: 'submit' },
     });
     trigger.addEventListener('click', () => {
@@ -782,9 +783,11 @@ function renderDetailContent(document, content, detail, onResend, onTombstoneCon
         ),
       );
       const confirmButton = createTextElement(document, 'button', 'Confirm', {
+        className: 'button-danger',
         attributes: { type: 'submit' },
       });
       const cancelButton = createTextElement(document, 'button', 'Cancel', {
+        className: 'button-secondary',
         attributes: { type: 'submit' },
       });
       cancelButton.addEventListener('click', () => {

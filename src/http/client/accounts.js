@@ -434,7 +434,7 @@ function renderAccountRow(document, page, account, extensionsById) {
 
   const actionsCell = createTextElement(document, 'td', '', { className: 'actions' });
   const disconnectButton = createTextElement(document, 'button', 'Disconnect', {
-    className: 'disconnect-button',
+    className: 'disconnect-button button-danger',
     attributes: {
       type: 'button',
       'aria-label': `Disconnect ${account.identity.accountId}`,

@@ -250,6 +250,14 @@ test('the Blocklist module shows loading, lists entries with creation times, fil
 
   const rows = byClass(container, 'blocklist-entry');
   assert.equal(rows.length, 3);
+  const removeButtons = rows
+    .flatMap((row) => byClass(row, 'remove-entry'))
+    .flatMap((form) => byTag(form, 'button'));
+  assert.equal(removeButtons.length, 3);
+  assert.ok(
+    removeButtons.every((button) => button.className.split(/\s+/).includes('button-danger')),
+    'removing blocklist entries uses the destructive button style',
+  );
   assert.deepEqual(
     rows.map((row) => {
       const scope = descendants(row).find((node) => node.className === 'blocklist-scope');
@@ -338,6 +346,7 @@ test('the Blocklist module shows loading, lists entries with creation times, fil
   assert.equal(scopeLabel?.textContent, 'Channel scope');
   const authorLabel = byTag(form, 'label').find((label) => label.getAttribute('for') === 'blocklist-author');
   assert.equal(authorLabel?.textContent, 'Author identity');
+  assert.equal(byTag(form, 'br').length, 0, 'labels sit above their controls without extra line breaks');
   const scopeInput = inputNamed(form, 'scope');
   assert.equal(scopeInput.getAttribute('type'), 'text');
   assert.equal(scopeInput.getAttribute('list'), 'blocklist-scopes');

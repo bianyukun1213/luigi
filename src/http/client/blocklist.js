@@ -286,6 +286,7 @@ export function renderBlocklistView(document, container, state, onAdd, onRemove)
     const removeCell = element(document, 'td', { className: 'remove' });
     const removeForm = element(document, 'form', { className: 'remove-entry' });
     const removeButton = createTextElement(document, 'button', 'Remove', {
+      className: 'button-danger',
       attributes: { type: 'submit' },
     });
     removeButton.disabled = state.busy;
@@ -319,7 +320,6 @@ export function renderBlocklistView(document, container, state, onAdd, onRemove)
   });
   scopeInput.value = state.submittedScope;
   scopeParagraph.appendChild(scopeLabel);
-  scopeParagraph.appendChild(document.createElement('br'));
   scopeParagraph.appendChild(scopeInput);
   addForm.appendChild(scopeParagraph);
 
@@ -344,7 +344,6 @@ export function renderBlocklistView(document, container, state, onAdd, onRemove)
   });
   authorInput.value = state.submittedAuthorIdentity;
   authorParagraph.appendChild(authorLabel);
-  authorParagraph.appendChild(document.createElement('br'));
   authorParagraph.appendChild(authorInput);
   addForm.appendChild(authorParagraph);
 

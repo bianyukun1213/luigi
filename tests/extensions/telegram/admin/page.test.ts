@@ -25,6 +25,7 @@ import {
   descendantElements,
   elementsOf,
   elementsOfTag,
+  styleTextOf,
   textOf,
   titleOf,
   visibleBodyTextOf,
@@ -114,6 +115,11 @@ test('the core wraps the Telegram page in the shared layout with its own tab cur
   assert.equal(attributeOf(modules[0] as HtmlElement, 'type'), 'module');
   assert.equal(attributeOf(modules[0] as HtmlElement, 'src'), '/luigi/admin/telegram/client/history-import.js');
   assert.equal(elementsOfTag(html, 'style').length, 1);
+  assert.equal(
+    styleTextOf(html),
+    styleTextOf(renderInteractionsShell('/luigi/admin')),
+    'extension pages receive the same shared admin stylesheet as core pages',
+  );
   const visible = visibleBodyTextOf(html);
   assert.match(visible, /History import/);
   assert.equal(visible.includes(HISTORY_IMPORT_COLLECTION), false, 'the collection stays in attributes');

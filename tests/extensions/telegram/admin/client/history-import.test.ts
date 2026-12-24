@@ -659,6 +659,7 @@ test('Preview uploads the raw zip with the same-origin cookie and renders the fu
   const cancel = oneByClass(fixture.container, 'history-import-cancel', 'cancel button');
   assert.equal(confirm.getAttribute('disabled'), null);
   assert.equal(cancel.getAttribute('disabled'), null);
+  assert.ok(cancel.className.split(/\s+/).includes('button-secondary'));
   assert.equal(previewButton.getAttribute('disabled'), null);
   assert.equal(select.getAttribute('disabled'), null);
   assert.equal(fileInput.getAttribute('disabled'), null);

@@ -207,6 +207,98 @@ test('the Accounts page is an Eta shell with navigation, an empty mount and a na
   assert.equal(elementsOfTag(html, 'img').length, 0);
 });
 
+test('the shared admin stylesheet themes controls with colored rounded buttons and accessible states', () => {
+  const css = styleTextOf(renderMappingsShell('/admin'));
+  const ruleFor = (selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = new RegExp(`(?:^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+    assert.ok(match !== null, `the stylesheet has a ${selector} rule`);
+    return match[1] ?? '';
+  };
+  const declaration = (rule: string, property: string): string | undefined =>
+    new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+)`).exec(rule)?.[1]?.trim();
+  const expectDeclaration = (
+    selector: string,
+    property: string,
+    pattern: RegExp,
+    message: string,
+  ): void => {
+    const value = declaration(ruleFor(selector), property);
+    assert.ok(value !== undefined, `${message}: ${selector} declares ${property}`);
+    assert.match(value, pattern, `${message}: ${selector} ${property}`);
+  };
+
+  const tokens = ruleFor(':root');
+  for (const token of [
+    '--accent',
+    '--secondary-border',
+    '--danger',
+    '--success',
+    '--warning',
+    '--border',
+    '--radius',
+  ]) {
+    assert.ok(declaration(tokens, token) !== undefined, `the theme defines ${token}`);
+  }
+
+  expectDeclaration('button', 'border', /^1px solid var\(--button-border\)$/, 'buttons have colored borders');
+  expectDeclaration('button', 'border-radius', /^var\(--radius\)$/, 'buttons have rounded corners');
+  assert.match(declaration(ruleFor('button'), 'margin') ?? '', /[1-9]/, 'buttons carry spacing');
+  expectDeclaration(
+    '.button-secondary',
+    '--button-border',
+    /^var\(--secondary-border\)$/,
+    'secondary button uses the neutral border',
+  );
+  expectDeclaration(
+    '.button-danger',
+    '--button-border',
+    /^var\(--danger\)$/,
+    'danger button uses the red border',
+  );
+  expectDeclaration('button:focus-visible', 'outline', /^2px solid var\(--accent\)$/, 'buttons show a focus ring');
+  expectDeclaration('button:disabled', 'cursor', /^not-allowed$/, 'disabled buttons keep a clear disabled state');
+  expectDeclaration('button:disabled', 'opacity', /^\.55$/, 'disabled buttons keep their color hierarchy');
+
+  expectDeclaration('label', 'display', /^block$/, 'labels sit above their controls');
+  expectDeclaration('.task-force', 'display', /^inline-flex$/, 'inline checkbox labels stay beside their controls');
+  expectDeclaration(
+    'input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),select,textarea',
+    'border-radius',
+    /^var\(--radius\)$/,
+    'form controls share the rounded border treatment',
+  );
+  expectDeclaration(
+    'input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),select,textarea',
+    'box-sizing',
+    /^border-box$/,
+    'form controls keep their padding inside the available width',
+  );
+  expectDeclaration(
+    'input:focus-visible,select:focus-visible,textarea:focus-visible',
+    'outline',
+    /^2px solid var\(--accent\)$/,
+    'controls show a focus ring',
+  );
+  expectDeclaration('input[type="file"]', 'display', /^block$/, 'file inputs occupy their own row');
+  expectDeclaration('input[type="file"]', 'padding', /^\.4rem \.55rem$/, 'file inputs share the control padding');
+  expectDeclaration(
+    'input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):disabled,select:disabled,textarea:disabled',
+    'cursor',
+    /^not-allowed$/,
+    'disabled form controls stay visibly disabled',
+  );
+  expectDeclaration(
+    'input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):disabled,select:disabled,textarea:disabled',
+    'background',
+    /^var\(--disabled-bg\)$/,
+    'disabled form controls override the enabled control surface',
+  );
+  assert.match(declaration(ruleFor('input[type="file"]'), 'margin') ?? '', /[1-9]/, 'file inputs carry spacing');
+  expectDeclaration('textarea', 'display', /^block$/, 'textareas occupy their own row');
+  expectDeclaration('textarea', 'width', /^100%$/, 'textareas fill the available width');
+});
+
 test('the own-sites page is an Eta shell with navigation and a module entry and carries no data', () => {
   const html = renderOwnSitesShell('/admin');
   assertNavigation(html, 'Own sites');

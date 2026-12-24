@@ -1255,6 +1255,7 @@ test('Tombstone source page shows an inline 410 confirmation with the historical
   assert.equal(fetched.requests.length, 1);
   const trigger = buttonWithText(container, 'Tombstone source page');
   assert.ok(trigger !== undefined);
+  assert.ok(trigger.className.split(/\s+/).includes('button-danger'));
 
   await trigger.click();
   assert.equal(fetched.requests.length, 1, 'opening the confirmation issues no request');
@@ -1265,6 +1266,8 @@ test('Tombstone source page shows an inline 410 confirmation with the historical
   const confirm = buttonWithText(actions, 'Confirm');
   const cancel = buttonWithText(actions, 'Cancel');
   assert.ok(confirm !== undefined && cancel !== undefined);
+  assert.ok(confirm.className.split(/\s+/).includes('button-danger'));
+  assert.ok(cancel.className.split(/\s+/).includes('button-secondary'));
   assert.equal(confirm.getAttribute('type'), 'submit');
   assert.equal(cancel.getAttribute('type'), 'submit');
   assert.equal(buttonWithText(actions, 'Tombstone source page'), undefined);
