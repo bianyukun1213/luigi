@@ -18,7 +18,7 @@ export const EXAMPLE_COMMAND_MESSAGES: TelegramCommandMessages = {
       'Use /webmention_off to stop sending Webmentions for your comments.\n' +
       'Use /webmention_on to start sending them again.\n' +
       'Use /webmention_status to check whether they are on or off.\n' +
-      'Use /help to show this message.',
+      'Use /help or /start to show this message.',
     replies: {
       webmentionDisabled: 'Webmentions are now off for your comments.',
       webmentionAlreadyDisabled: 'Webmentions are already off for your comments.',

@@ -30,6 +30,7 @@ import type {
 } from '../extension/interface.ts';
 import {
   TELEGRAM_COMMANDS,
+  TELEGRAM_RECOGNIZED_COMMANDS,
   TELEGRAM_COMMAND_REPLY_KEY_BY_OUTCOME,
   TELEGRAM_COMMAND_STATUS_REPLY_KEY_BY_STATUS,
   parseTelegramCommandMessages,
@@ -1200,9 +1201,10 @@ function telegramCommandTokens(text: string): readonly string[] {
   return trimmed === '' ? [] : trimmed.split(/\s+/);
 }
 
-function commandTokenMayCarryBotUsername(token: string): boolean {
+function commandTokenMayCarryBotUsername(token: string, tokenCount: number): boolean {
   const lowered = asciiLowercase(token);
-  return TELEGRAM_COMMANDS.some((entry) => {
+  return TELEGRAM_RECOGNIZED_COMMANDS.some((entry) => {
+    if (tokenCount !== 1 && !entry.ignoresTrailingText) return false;
     const command = `/${entry.command}`;
     return lowered.startsWith(`${command}@`) && lowered.length > command.length + 1;
   });
@@ -1212,10 +1214,11 @@ function recognizedTelegramCommandVerb(
   tokens: readonly string[],
   botUsername: string | undefined,
 ): TelegramCommandVerb | undefined {
-  if (tokens.length !== 1) return undefined;
   const commandToken = tokens[0] ?? '';
   const loweredCommand = asciiLowercase(commandToken);
-  for (const entry of TELEGRAM_COMMANDS) {
+  for (const entry of TELEGRAM_RECOGNIZED_COMMANDS) {
+    // Only the hidden commands accept text after the command token.
+    if (tokens.length !== 1 && !entry.ignoresTrailingText) continue;
     const command = `/${entry.command}`;
     if (loweredCommand === command) return entry.verb;
     if (!loweredCommand.startsWith(`${command}@`)) continue;
@@ -1236,10 +1239,10 @@ async function telegramCommandRequest(
 ): Promise<TelegramCommandStreamEntry | undefined> {
   if (!isEligibleCommandMessage(message)) return undefined;
   const tokens = telegramCommandTokens(message.text);
-  // Only a single command token can carry a bot username suffix. Everything
-  // else is invalid regardless of the suffix, so no `getMe` lookup is wasted.
-  if (tokens.length !== 1) return undefined;
-  const needsUsername = commandTokenMayCarryBotUsername(tokens[0] ?? '');
+  if (tokens.length === 0) return undefined;
+  // Only the command token can carry a bot username suffix. Text after it is
+  // considered only for the hidden commands that ignore trailing text.
+  const needsUsername = commandTokenMayCarryBotUsername(tokens[0] ?? '', tokens.length);
   const username = needsUsername ? await botUsername() : undefined;
   const verb = recognizedTelegramCommandVerb(tokens, username);
   if (verb === undefined) return undefined;

@@ -879,6 +879,100 @@ test('a recognized /help is a configured-reply stream entry at its ascending upd
   );
 });
 
+test('a recognized /start with ignored trailing text is a configured-reply stream entry with replyKind help', async (t) => {
+  const fake = await startFakeTelegram(t, {
+    updates: [
+      {
+        update_id: 111,
+        message: {
+          message_id: 530,
+          date: 1_004,
+          chat: { id: 501, type: 'private' },
+          from: { ...BOB, language_code: 'zh-hans' },
+          text: '/start deep-link_payload',
+        },
+      },
+      {
+        update_id: 112,
+        message: {
+          message_id: 531,
+          date: 1_005,
+          chat: { id: 502, type: 'private' },
+          from: { ...CAROL, language_code: 'en-GB' },
+          text: '/START@luigi_test_bot a b',
+        },
+      },
+      {
+        update_id: 113,
+        message: {
+          message_id: 532,
+          date: 1_006,
+          chat: { id: 505, type: 'private' },
+          from: { ...NINA, language_code: 'en' },
+          text: '/start@other_bot payload',
+        },
+      },
+      {
+        update_id: 114,
+        message: {
+          message_id: 533,
+          date: 1_007,
+          chat: { id: 506, type: 'private' },
+          from: { ...NINA, language_code: 'en' },
+          text: '/help extra',
+        },
+      },
+    ],
+  });
+  const extension = localExtension(fake);
+  const identity: SiloIdentity = await extension.deriveIdentity(context(), TOKEN);
+  const getMeAfterConnect = fake.calls.filter((call) => call.method === 'getMe').length;
+  assert.equal(getMeAfterConnect, 1);
+
+  const fetched = await extension.fetchItems(context(), identity, TOKEN);
+  assert.deepEqual(
+    (fetched.stream ?? []).map((entry) => entry.kind),
+    ['configured-reply', 'configured-reply'],
+    'each recognized /start keeps its own stream entry; wrong suffixes and extra-text /help stay silent',
+  );
+  assert.deepEqual(fetched.items, [], 'recognized /start commands never appear in the ordinary item list');
+  assert.equal(
+    fake.calls.filter((call) => call.method === 'getMe').length,
+    getMeAfterConnect + 1,
+    'the payload-bearing bare /start makes no getMe call; the suffixed token fetches the username once',
+  );
+  const firstReply = fetched.stream?.[0];
+  assert.ok(firstReply !== undefined && firstReply.kind === 'configured-reply');
+  assert.equal(firstReply.request.authorIdentity, 'telegram:private:501');
+  assert.equal(firstReply.request.replyKind, 'help');
+  assert.deepEqual(JSON.parse(firstReply.request.replyRef ?? '{}'), {
+    chatId: 501,
+    languageCode: 'zh-hans',
+  });
+  const secondReply = fetched.stream?.[1];
+  assert.ok(secondReply !== undefined && secondReply.kind === 'configured-reply');
+  assert.equal(secondReply.request.authorIdentity, 'telegram:private:502');
+  assert.equal(secondReply.request.replyKind, 'help');
+  assert.deepEqual(JSON.parse(secondReply.request.replyRef ?? '{}'), {
+    chatId: 502,
+    languageCode: 'en-GB',
+  });
+
+  await extension.writeConfiguredReply?.(context(), identity, firstReply.request, TOKEN);
+  await extension.writeConfiguredReply?.(context(), identity, secondReply.request, TOKEN);
+  const sends = fake.calls.filter((call) => call.method === 'sendMessage');
+  assert.equal(sends.length, 2);
+  for (const send of sends) {
+    assert.deepEqual([...send.params.keys()].sort(), ['chat_id', 'text']);
+    assert.equal(send.params.get('text'), REQUIRED_COMMAND_MESSAGES.default.helpText);
+    assert.equal(send.params.has('parse_mode'), false);
+  }
+  assert.deepEqual(
+    sends.map((send) => send.params.get('chat_id')),
+    ['501', '502'],
+  );
+});
+
 test('a recognized /webmention_status is an account-status stream entry and its write-back sends the configured status reply', async (t) => {
   const fake = await startFakeTelegram(t, {
     updates: [

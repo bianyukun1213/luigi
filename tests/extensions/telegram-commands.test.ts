@@ -210,6 +210,27 @@ function acceptedCommandForms(
   ];
 }
 
+/**
+ * The trailing-text forms `/start` ignores: any content after the command
+ * token, including Telegram deep-link payloads, multiple words and newlines.
+ */
+function acceptedStartTrailingTextForms(firstId: number): readonly CommandMessageCase[] {
+  return [
+    { text: '/start abc', id: firstId },
+    { text: '/start a b', id: firstId + 1 },
+    { text: '/start  spaced\tpayload', id: firstId + 2 },
+    { text: '/start\nnew line\npayload', id: firstId + 3 },
+    { text: '  /START  multi-line\npayload  ', id: firstId + 4 },
+    { text: '\t/StArT\t47\t--flag=1', id: firstId + 5 },
+    { text: '/start 你好', id: firstId + 6 },
+    { text: '/start https://example.com/x?y=1', id: firstId + 7 },
+    { text: '/start@luigi_test_bot deep-link_payload', id: firstId + 8 },
+    { text: '/START@Luigi_Test_Bot a b c', id: firstId + 9 },
+    { text: '  /start@LUIGI_TEST_BOT  x-y_z  ', id: firstId + 10 },
+    { text: '\n/start@Luigi_Test_Bot\npayload with spaces and /help\n', id: firstId + 11 },
+  ];
+}
+
 function pushPrivateMessages(
   api: FakeTelegramBotApi,
   cases: readonly CommandMessageCase[],
@@ -232,6 +253,8 @@ interface AcceptedCommandGrammarSpec {
   readonly firstId: number;
   readonly reply: string;
   readonly effect: 'disables' | 'enables' | 'reports-status' | 'no-blocklist-change';
+  /** Adds the leading command's ignored trailing-text forms to the batch. */
+  readonly acceptsIgnoredTrailingText?: boolean;
 }
 
 async function runAcceptedCommandGrammar(
@@ -244,7 +267,12 @@ async function runAcceptedCommandGrammar(
   const api = running.api;
   const started = await running.start();
   const account = await running.connect(TOKEN);
-  const cases = acceptedCommandForms(spec.command, spec.mixedCase, spec.firstId);
+  const cases = [
+    ...acceptedCommandForms(spec.command, spec.mixedCase, spec.firstId),
+    ...(spec.acceptsIgnoredTrailingText === true
+      ? acceptedStartTrailingTextForms(spec.firstId + 100)
+      : []),
+  ];
   if (spec.effect === 'enables' || spec.effect === 'reports-status') {
     for (const entry of cases) {
       await started.repo.addBlocklistEntry({
@@ -788,7 +816,7 @@ test('bots, edits, forwards, group and channel command lookalikes and non-messag
   assert.equal(sendMessageCalls(api).length, 0);
 });
 
-test('the bot username is fetched lazily only for a single command token carrying a non-empty @ suffix', async (t) => {
+test('the bot username is fetched lazily only for a command token carrying a non-empty @ suffix', async (t) => {
   const running = await startTelegramAcceptance(t, {
     mode: 'memory',
   });
@@ -2596,6 +2624,168 @@ test('every accepted ASCII case, whitespace and matching bot-username spelling o
     reply: HELP_TEXT,
     effect: 'no-blocklist-change',
   });
+});
+
+test('every accepted ASCII case, whitespace, bot-username and trailing-text spelling of /start sends the same configured help reply and changes no blocklist state', async (t) => {
+  await runAcceptedCommandGrammar(t, {
+    command: 'start',
+    mixedCase: 'StArT',
+    firstId: 4001,
+    reply: HELP_TEXT,
+    effect: 'no-blocklist-change',
+    acceptsIgnoredTrailingText: true,
+  });
+});
+
+test('texts without a closed /start command token, wrong suffixes and punctuation-heavy spellings of /start stay silent, change nothing and are consumed', async (t) => {
+  await runInvalidCommandGrammar(t, {
+    commandLabel: '/start lookalikes',
+    firstId: 4400,
+    seedEntries: [{ scope: 'telegram:*', authorIdentity: DAVE_IDENTITY }],
+    texts: [
+      'start',
+      'start abc',
+      '/startfoo',
+      '/startfoo abc',
+      '/start_extra',
+      '/start_extra abc',
+      '/starting',
+      '/start-extra',
+      '/start!',
+      '/start! payload',
+      '/start.',
+      '/start,',
+      '/start:',
+      '/start?',
+      '/start/start',
+      '/start/payload',
+      '/StartMe',
+      '/START!',
+      '/start@',
+      '/start@@luigi_test_bot',
+      '/start@luigi_test_bot@luigi_test_bot',
+      '/start@luigi_test_bot@luigi_test_bot payload',
+      '/start@other_bot',
+      '/start@other_bot payload',
+      '/start@luigi_test_bot_extra',
+      '/start@luigi_test_bot_extra payload',
+      'foo /start',
+      'foo /start payload',
+      '/webmention_off /start',
+      '/help start',
+      '/help /start',
+      '/help@luigi_test_bot /start',
+      '/帮助',
+      '/начать',
+      'PRIVATE-SECRET-PHRASE /start payload',
+      '',
+      '   ',
+      '\n\t\n',
+    ],
+  });
+});
+
+test('edited, forwarded, bot, group and channel /start payload lookalikes never receive help while group and private non-command text stays ordinary items', async (t) => {
+  const running = await startTelegramAcceptance(t, {
+    mode: 'memory',
+  });
+  const api = running.api;
+  const started = await running.start();
+  const account = await running.connect(TOKEN);
+  const a = CHANNEL_FIXTURES.a;
+  api.push({ channel_post: a.post });
+  // Group lookalike stays an ordinary direct comment.
+  api.push({ message: directComment(a, 970, BOB, '/start payload') });
+  // Channel post lookalike stays an ordinary silo post.
+  api.push({
+    channel_post: { ...CHANNEL_FIXTURES.b.post, text: '/start payload' },
+  });
+  // A private non-command message replying to the tracked post keeps the ordinary comment path.
+  api.push({
+    message: {
+      message_id: 971,
+      date: 1_002,
+      chat: { id: CAROL.id, type: 'private' },
+      from: CAROL,
+      text: 'A private note, not a command.',
+      reply_to_message: a.post,
+      message_thread_id: 500,
+    },
+  });
+  // A recognized /start with trailing text replying to the tracked post is still only a help request.
+  api.push({
+    message: {
+      message_id: 972,
+      date: 1_002,
+      chat: { id: CAROL.id, type: 'private' },
+      from: CAROL,
+      text: '/start payload',
+      reply_to_message: a.post,
+      message_thread_id: 500,
+    },
+  });
+  // An edited private message never becomes a help request.
+  api.push({
+    edited_message: privateMessage(
+      { id: 4601, is_bot: false, first_name: 'Edited' },
+      '/start payload',
+      { message_id: 4601 },
+    ),
+  });
+  // A forwarded copy with payload is ignored.
+  api.push({
+    message: privateMessage(
+      { id: 4602, is_bot: false, first_name: 'Forwarded' },
+      '/start payload',
+      {
+        forward_origin: { type: 'user', date: 1_000, sender_user: BOB },
+        message_id: 4602,
+      },
+    ),
+  });
+  // A bot sender is never eligible.
+  api.push({
+    message: privateMessage(
+      { id: 4603, is_bot: true, first_name: 'Other bot', username: 'other_bot' },
+      '/start payload',
+      { message_id: 4603 },
+    ),
+  });
+  // Other update kinds never become help requests.
+  api.push({ callback_query: { id: 'start-callback', from: BOB, data: '/start payload' } });
+  api.push({ my_chat_member: { chat: { id: BOB.id, type: 'private' }, from: BOB } });
+  // A synthetic private message without a real from user is not eligible.
+  api.push({
+    message: {
+      message_id: 973,
+      date: 1_003,
+      chat: { id: 4604, type: 'private' },
+      text: '/start payload',
+    },
+  });
+
+  const poll = await started.pipeline.recordPoll(account.id);
+  assert.equal(poll.siloPosts, 2, 'both channel lookalikes are ordinary silo posts');
+  assert.equal(
+    poll.created,
+    2,
+    'the group lookalike and the private non-command comment are admitted as ordinary comments',
+  );
+  assert.equal(poll.suppressed, 0);
+  assert.equal(poll.fetched, 4, 'two comments and two channel posts are fetched items');
+  const sends = sendMessageCalls(api);
+  assert.equal(sends.length, 1, 'only the eligible private /start receives a reply');
+  assert.equal(sends[0]?.params.get('chat_id'), String(CAROL.id));
+  assert.equal(sends[0]?.params.get('text'), HELP_TEXT);
+  const bodies = (await started.repo.listInteractions(account.id))
+    .map((interaction) => interaction.body)
+    .sort();
+  assert.deepEqual(
+    bodies,
+    ['/start payload', 'A private note, not a command.'].sort(),
+    'group text stays an ordinary comment and the recognized private command never becomes one',
+  );
+  assert.deepEqual(await started.repo.listBlocklistEntries(), []);
 });
 
 test('wrong suffixes, extra tokens, punctuation, abbreviations, translated and hyphen spellings of /help stay silent, change nothing and are consumed', async (t) => {

@@ -7,6 +7,10 @@ private-chat command and its required configured text, and extends the menu to
 four commands. Amends ADR-0008 with a read-only account-status stream event and
 an optional extension write-back.
 
+Amended by ADR-0047: a hidden `/start` command replies with the configured
+`helpText`, ignores trailing text, and is never part of the managed menu. The
+managed menu stays the four ordered commands described below.
+
 ## Context
 
 Telegram authors can turn Webmentions for their future comments off with

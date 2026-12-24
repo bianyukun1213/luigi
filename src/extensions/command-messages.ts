@@ -3,8 +3,9 @@ import type { AccountControlOutcome, AccountStatus } from '../extension/interfac
 /**
  * Operator-configured text for the Telegram private-chat commands: the menu
  * descriptions for `/webmention_off`, `/webmention_on`, `/webmention_status`
- * and `/help`, the read-only help reply, the two read-only status replies and
- * the four blocklist-command confirmations.
+ * and `/help`, the read-only help reply (also sent by the hidden `/start`
+ * command), the two read-only status replies and the four blocklist-command
+ * confirmations.
  *
  * `default` is required. Beside it, an operator may supply complete blocks
  * keyed by any two-letter lowercase ISO 639-1 language code. Every block is
@@ -26,10 +27,10 @@ export const TELEGRAM_COMMAND_REPLY_KEYS = [
 export type TelegramCommandReplyKey = (typeof TELEGRAM_COMMAND_REPLY_KEYS)[number];
 
 /**
- * The single ordered Telegram private-chat command vocabulary: the Bot API
- * command name without its slash, the menu-description configuration key and
- * the recognized verb. Parsing, recognition and menu registration all iterate
- * this table in this order.
+ * The managed Telegram private-chat command menu in registration order: the
+ * Bot API command name without its slash, the menu-description configuration
+ * key and the recognized verb. Menu registration and the required
+ * menu-description keys iterate this table in this order.
  */
 export const TELEGRAM_COMMANDS = [
   { command: 'webmention_off', descriptionKey: 'webmentionOff', verb: 'off' },
@@ -39,6 +40,32 @@ export const TELEGRAM_COMMANDS = [
 ] as const;
 
 export type TelegramCommandVerb = (typeof TELEGRAM_COMMANDS)[number]['verb'];
+
+/**
+ * The recognized private-chat commands that are never registered in a
+ * Telegram menu. `/start` is the message a Telegram client sends when the
+ * user first opens the bot; it behaves exactly as `/help` and ignores all
+ * trailing text (such as a t.me deep-link payload). Its reply text and any
+ * menu wording come from the existing `help` fields, so it adds no
+ * configuration.
+ */
+export const TELEGRAM_HIDDEN_COMMANDS = [
+  { command: 'start', verb: 'help', ignoresTrailingText: true },
+] as const;
+
+/**
+ * The complete recognized private-chat command vocabulary: the managed menu
+ * commands followed by the hidden commands. Command recognition iterates only
+ * this table; `TELEGRAM_COMMANDS` alone drives menu registration.
+ */
+export const TELEGRAM_RECOGNIZED_COMMANDS = [
+  ...TELEGRAM_COMMANDS.map((entry) => ({
+    command: entry.command,
+    verb: entry.verb,
+    ignoresTrailingText: false,
+  })),
+  ...TELEGRAM_HIDDEN_COMMANDS,
+] as const;
 
 export type TelegramCommandMenuDescriptionKey =
   (typeof TELEGRAM_COMMANDS)[number]['descriptionKey'];

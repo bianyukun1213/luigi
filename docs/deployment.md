@@ -260,6 +260,13 @@ rejected. Missing, partial, blank, wrongly typed, unknown, or overlong values
 fail startup naming the complete setting path, for example
 `extensions.telegram.commandMessages.zh.menuDescriptions.webmentionOn`.
 
+Telegram clients send `/start` when a user first opens the bot. Luigi
+recognizes `/start` as a hidden command and keeps it out of the menu: it
+replies with the same selected block's `helpText` as `/help` and ignores any
+trailing text, such as a deep-link payload. The menu still lists the four
+commands above, `/start` adds no configuration field, and `/help` still
+requires a single command token.
+
 For each connected bot, luigi registers the private-chat commands through
 `setMyCommands` at startup and after connect, reconnect, or token replacement.
 Changing text or adding or removing a language takes effect after restart.
@@ -486,9 +493,10 @@ non-forwarded private message to turn off Webmentions for their own future
 Telegram comments. `/webmention_on` restores them. `/webmention_off` adds the
 extension-wide `telegram:*` entry; `/webmention_on` removes that entry together
 with the same author's per-channel Telegram entries. `/webmention_status` and
-`/help` only read state. Other private text, forwarded messages, group
-messages, and the old two-token `/webmention` forms are ignored by these
-commands.
+`/help` only read state. The hidden `/start` command replies with the same
+help text as `/help` and ignores any trailing text, such as a deep-link
+payload. Other private text, forwarded messages, group messages, and the old
+two-token `/webmention` forms are ignored by these commands.
 
 Commands stay English in every language; menu descriptions, help, and replies
 come from the configured language block selected by the sender's Telegram

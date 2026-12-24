@@ -20,7 +20,7 @@
             "webmentionStatus": "Check whether Webmentions are on or off for your comments.",
             "help": "Show the available commands."
           },
-          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /webmention_status to check whether they are on or off.\nUse /help to show this message.",
+          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /webmention_status to check whether they are on or off.\nUse /help or /start to show this message.",
           "replies": {
             "webmentionDisabled": "Webmentions are now off for your comments.",
             "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
@@ -37,7 +37,7 @@
             "webmentionStatus": "Check whether Webmentions are on or off for your comments.",
             "help": "Show the available commands."
           },
-          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /webmention_status to check whether they are on or off.\nUse /help to show this message.",
+          "helpText": "Use /webmention_off to stop sending Webmentions for your comments.\nUse /webmention_on to start sending them again.\nUse /webmention_status to check whether they are on or off.\nUse /help or /start to show this message.",
           "replies": {
             "webmentionDisabled": "Webmentions are now off for your comments.",
             "webmentionAlreadyDisabled": "Webmentions are already off for your comments.",
@@ -54,7 +54,7 @@
             "webmentionStatus": "查询你的评论是否开启 Webmention。",
             "help": "查看可用的命令。"
           },
-          "helpText": "使用 /webmention_off 停止为你的评论发送 Webmention。\n使用 /webmention_on 重新开启。\n使用 /webmention_status 查询当前状态。\n使用 /help 显示这条说明。",
+          "helpText": "使用 /webmention_off 停止为你的评论发送 Webmention。\n使用 /webmention_on 重新开启。\n使用 /webmention_status 查询当前状态。\n使用 /help 或 /start 显示这条说明。",
           "replies": {
             "webmentionDisabled": "现在开始，你的评论不会发送 Webmention。",
             "webmentionAlreadyDisabled": "你的评论已经停止发送 Webmention。",
@@ -71,7 +71,7 @@
             "webmentionStatus": "Проверьте, включены или выключены веб-упоминания для ваших комментариев.",
             "help": "Показать доступные команды."
           },
-          "helpText": "Используйте /webmention_off, чтобы прекратить отправку Webmention для ваших комментариев.\nИспользуйте /webmention_on, чтобы начать отправку их снова.\nИспользуйте /webmention_status, чтобы проверить, включены они или нет.\nИспользуйте /help, чтобы показать это сообщение.",
+          "helpText": "Используйте /webmention_off, чтобы прекратить отправку Webmention для ваших комментариев.\nИспользуйте /webmention_on, чтобы начать отправку их снова.\nИспользуйте /webmention_status, чтобы проверить, включены они или нет.\nИспользуйте /help или /start, чтобы показать это сообщение.",
           "replies": {
             "webmentionDisabled": "Веб-упоминания для ваших комментариев теперь отключены.",
             "webmentionAlreadyDisabled": "Веб-упоминания для ваших комментариев уже отключены.",

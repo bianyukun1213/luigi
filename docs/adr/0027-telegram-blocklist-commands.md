@@ -29,6 +29,12 @@ four commands with `webmention_status` before `help`. References below to a
 three-command menu, three descriptions or four configured replies are
 superseded by ADR-0031.
 
+Amended by ADR-0047: the private-chat vocabulary also recognizes the hidden
+read-only `/start` command, which replies with the same configured `helpText`
+as `/help` and ignores any trailing text. It is never registered in the
+managed menu, adds no configuration, and leaves the four-command menu and the
+single-token `/help` grammar below unchanged.
+
 ## Context
 
 The **account blocklist** exists for the Telegram case: an author should be

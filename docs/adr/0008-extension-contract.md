@@ -56,6 +56,10 @@ limits still use the ordinary backoff.
 Amended by ADR-0040: when the connected silo account can appear as an author,
 its account identity equals that account's canonical author identity.
 
+Amended by ADR-0047: the Telegram extension recognizes the hidden `/start`
+command and reports it through the existing configured-reply stream entry with
+`replyKind` `help`; the contract shape is unchanged.
+
 ## Context
 
 ADR-0002 fixed the split — the extension normalizes, the core interprets and delivers. This records the contract's actual shape, which was settled by five follow-on decisions about where individual judgements live.
