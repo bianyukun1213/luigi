@@ -16,7 +16,9 @@ Single-context: one `GLOSSARY.md` plus `docs/adr/` at the repo root. See `docs/a
 
 ## Repository layout
 
-**README FILES ARE CONCISE ENTRY POINTS**: purpose, quick start, and next links. Keep detailed behavior and implementation notes in `docs/` or a contract specification, and link them from the README.
+**README FILES ARE CONCISE ENTRY POINTS**: A README tells a newcomer what the project does, how to get started, and where to read next. Focus on what a newcomer needs to know; keep low-level implementation details in code, contracts, or ADRs, and feature usage guides in their own docs. Link the docs from the README.
+
+**DEPLOYMENT DOCS SERVE DEPLOYERS**: `docs/deployment.md` tells an operator how to install, configure, deploy, and run the service. Focus on what a deployer needs to know; keep low-level implementation details in code, contracts, or ADRs, and feature usage guides in their own docs.
 
 - Contracts start at `contracts/README.md`; tests live under `tests/` and mirror `src/`. Shared test code lives under `tests/support/`.
 - Application-specific production code and names belong under `src/extensions/`; `tests/extension/boundary.test.ts` scans production `src/` only. `tests/structure.test.ts` keeps tests and support code under `tests/` and prevents production code from importing them.

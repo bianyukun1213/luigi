@@ -33,14 +33,14 @@ node src/cli.ts link --config ./luigi.config.json
 
 The [deployment guide](docs/deployment.md) covers the full procedure: every
 setting and secret, [connecting accounts](docs/deployment.md#connecting-accounts),
-Mastodon and Telegram setup, history import, and enabling or disabling
+Mastodon and Telegram setup, reverse proxy, logging, and enabling or disabling
 extensions.
 
 ## Documentation
 
 | Read | For |
 | --- | --- |
-| [`docs/deployment.md`](docs/deployment.md) | Installation, configuration, deployment, admin UI, logs, and the local demo |
+| [`docs/deployment.md`](docs/deployment.md) | Installation, configuration, deployment, reverse proxy, and logging |
 | [`docs/extension-author-guide.md`](docs/extension-author-guide.md) | Adding an application through the extension interface |
 | [`contracts/`](contracts/README.md) | Admin JSON API and Telegram history bundle contracts |
 | [`docs/reverse-proxy/`](docs/reverse-proxy/) | Caddy and nginx samples for root and subdirectory hosting |
