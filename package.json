@@ -22,10 +22,10 @@
     "demo": "node src/demo/local-demo.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1193.0",
+    "@aws-sdk/client-s3": "^3.1197.0",
     "@fastify/cookie": "^11.1.6",
     "@fastify/swagger": "^9.10.0",
-    "@fastify/type-provider-typebox": "^5.2.0",
+    "@fastify/type-provider-typebox": "^6.3.1",
     "@sinclair/typebox": "^0.34.52",
     "commander": "^15.1.0",
     "croner": "^11.2.0",
@@ -33,15 +33,15 @@
     "fast-xml-parser": "^5.12.1",
     "fastify": "^5.12.10",
     "html-to-text": "^10.0.1",
-    "microformats-parser": "^2.0.6",
+    "microformats-parser": "^2.0.0",
     "parse5": "^8.1.1",
     "winston": "^3.19.0",
     "winston-daily-rotate-file": "^5.0.0"
   },
   "devDependencies": {
     "@types/html-to-text": "^9.0.4",
-    "@types/node": "^24.10.1",
+    "@types/node": "^26.6.12",
     "ajv": "^8.20.0",
-    "typescript": "^5.9.3"
+    "typescript": "^7.1.2"
   }
 }
