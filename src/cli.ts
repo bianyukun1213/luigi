@@ -1259,7 +1259,7 @@ function readInputLine(
   if (stdin !== undefined && 'readableEnded' in stdin && stdin.readableEnded) {
     return Promise.reject(new Error(emptyMessage));
   }
-  const input = stdin ?? process.stdin;
+  const input: NodeJS.ReadableStream = stdin ?? process.stdin;
   return new Promise<string>((resolveLine, reject) => {
     let buffer = '';
     let finished = false;

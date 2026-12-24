@@ -74,7 +74,7 @@ export class WorkerFeedParser implements FeedDocumentParser {
     worker.on('error', (error) => {
       if (this.#worker !== worker) return;
       this.#worker = undefined;
-      this.#rejectPending(error);
+      this.#rejectPending(error instanceof Error ? error : new Error(String(error)));
     });
     worker.on('exit', (code) => {
       if (this.#worker !== worker) return;
