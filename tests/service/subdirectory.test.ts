@@ -8,6 +8,7 @@ import { runCli } from '../../src/cli.ts';
 import { parseConfiguration } from '../../src/config/configuration.ts';
 import { ExtensionRegistry } from '../../src/extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../support/fixtures/command-message-fixtures.ts';
+import { PACKAGE_VERSION } from '../support/fixtures/package-version.ts';
 import { fakeExtension } from '../support/doubles/fake-extension.ts';
 import { adminEnvironment, item, link, testCredentialCipher } from '../support/harness/harness.ts';
 import { removeScratchDirectory } from '../support/harness/scratch-directory.ts';
@@ -263,7 +264,10 @@ test('a publicUrl subdirectory prefixes delivered source URLs, served pages, man
 
   const prefixedHealth = await fetch(`${base}/luigi/admin/api/health`, { headers: { cookie } });
   assert.equal(prefixedHealth.status, 200);
-  assert.deepEqual(await prefixedHealth.json(), { status: 'ok' });
+  assert.deepEqual(await prefixedHealth.json(), {
+    status: 'ok',
+    version: PACKAGE_VERSION,
+  });
   const unprefixedHealth = await fetch(`${base}/admin/api/health`, { headers: { cookie } });
   assert.equal(unprefixedHealth.status, 404, 'the JSON routes keep the configured prefix');
 

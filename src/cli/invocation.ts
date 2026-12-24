@@ -20,13 +20,15 @@ export interface LoadedCliExtensions {
  * `configuration-error` carries the original error from reading the enabled
  * extension set. `help` carries the composed program whose root help is the
  * available help. `unknown-command` names a top-level token that matches no
- * command. `runnable` hands the composed program to Commander for option and
- * subcommand parsing, dispatch and command-level help.
+ * command. `version` asks only for the running build's version. `runnable`
+ * hands the composed program to Commander for option and subcommand parsing,
+ * dispatch and command-level help.
  */
 export type CliInvocationResolution =
   | { readonly kind: 'configuration-error'; readonly error: unknown }
   | { readonly kind: 'help'; readonly program: Command }
   | { readonly kind: 'unknown-command'; readonly name: string }
+  | { readonly kind: 'version' }
   | { readonly kind: 'runnable'; readonly program: Command; readonly argv: readonly string[] };
 
 export interface ResolveInvocationOptions {
@@ -41,6 +43,8 @@ interface ArgvScan {
   readonly configPath: string;
   readonly positionals: readonly string[];
   readonly helpFlag: boolean;
+  /** A top-level `-V`/`--version` before any command word. */
+  readonly versionFlag: boolean;
   /** A malformed global option or an unknown root option; Commander owns its usage error. */
   readonly globalOptionError: boolean;
   readonly sawTerminator: boolean;
@@ -57,6 +61,7 @@ function scanArgv(argv: readonly string[], cwd: string): ArgvScan {
   const positionals: string[] = [];
   let configured: string | undefined;
   let helpFlag = false;
+  let versionFlag = false;
   let globalOptionError = false;
   let sawTerminator = false;
   let terminated = false;
@@ -74,6 +79,10 @@ function scanArgv(argv: readonly string[], cwd: string): ArgvScan {
     }
     if (arg === '--help' || arg === '-h') {
       helpFlag = true;
+      continue;
+    }
+    if ((arg === '--version' || arg === '-V') && positionals.length === 0) {
+      versionFlag = true;
       continue;
     }
     if (arg === '--config' || arg === '-c') {
@@ -109,6 +118,7 @@ function scanArgv(argv: readonly string[], cwd: string): ArgvScan {
     configPath: resolve(cwd, configured ?? DEFAULT_CONFIG_PATH),
     positionals,
     helpFlag,
+    versionFlag,
     globalOptionError,
     sawTerminator,
   };
@@ -152,6 +162,11 @@ function topLevelCommandNames(program: Command): ReadonlySet<string> {
  */
 export function resolveInvocation(options: ResolveInvocationOptions): CliInvocationResolution {
   const scan = scanArgv(options.argv, options.cwd);
+  // Version needs only the manifest read in package-version.ts. It resolves
+  // before configuration and extension discovery, just as it exits without
+  // requiring a deployment to be configured. Help keeps precedence when both
+  // root information flags are present.
+  if (!scan.globalOptionError && !scan.helpFlag && scan.versionFlag) return { kind: 'version' };
   const loaded = loadCliExtensions(scan.configPath, options.env, options.registry);
   const program = options.composeProgram(loaded);
   const runnable = (): CliInvocationResolution => ({

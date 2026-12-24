@@ -1533,12 +1533,14 @@ Operation ID: `getHealth` · Tags: `Health`
 | Field | Type | Required | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `status` | `"ok"` | yes |  |  |
+| `version` | `string \| null` | yes |  |  |
 
 Example:
 
 ```json
 {
-  "status": "ok"
+  "status": "ok",
+  "version": "string"
 }
 ```
 

@@ -77,6 +77,32 @@ test('a readable configuration resolves core, extension, help and unknown top-le
   assert.equal(bogusHelp.kind, 'help');
 });
 
+test('the top-level version flags resolve before configuration and stay Commander-owned below a command', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-invocation-version-'));
+  t.after(() => removeScratchDirectory(directory));
+  const dependencies: CliDependencies = { cwd: directory, env: {} };
+
+  for (const argv of [
+    ['--version'],
+    ['-V'],
+    ['--config', 'missing.json', '--version'],
+    ['--version', 'serve'],
+  ]) {
+    assert.equal(resolveCliInvocation(argv, dependencies).kind, 'version', argv.join(' '));
+  }
+
+  for (const argv of [['serve', '--version'], ['serve', '-V'], ['link', '--version']]) {
+    const resolution = resolveCliInvocation(argv, dependencies);
+    assert.equal(resolution.kind, 'runnable', argv.join(' '));
+  }
+
+  assert.equal(
+    resolveCliInvocation(['--help', '--version'], dependencies).kind,
+    'help',
+    'help keeps precedence when both root information flags are present',
+  );
+});
+
 test('a disabled or unregistered extension command is unknown under a readable configuration', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'luigi-cli-invocation-disabled-'));
   t.after(() => removeScratchDirectory(directory));

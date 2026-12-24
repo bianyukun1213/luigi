@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { CollectingLogger, fields } from '../support/doubles/test-doubles.ts';
+import { PACKAGE_VERSION } from '../support/fixtures/package-version.ts';
 import { MappingImportError } from '../../src/core/syndication-mappings.ts';
 import type { SyndicationMappingRecord } from '../../src/repository/interface.ts';
 import type { TaskDescriptor } from '../../src/scheduling/task-registry.ts';
@@ -343,7 +344,7 @@ test('registered administration routes run through the protected Fastify plugin'
   });
   assert.equal(health.statusCode, 200);
   assert.match(health.headers['content-type'] ?? '', /^application\/json; charset=utf-8$/);
-  assert.deepEqual(health.json(), { status: 'ok' });
+  assert.deepEqual(health.json(), { status: 'ok', version: PACKAGE_VERSION });
   const healthHead = await app.inject({
     method: 'HEAD',
     url: '/admin/api/health',
@@ -870,7 +871,7 @@ test('a prefixed administration root keeps its paths on the Fastify routes and c
     headers: { cookie },
   });
   assert.equal(health.statusCode, 200);
-  assert.deepEqual(health.json(), { status: 'ok' });
+  assert.deepEqual(health.json(), { status: 'ok', version: PACKAGE_VERSION });
 
   const mappingsPage = await app.inject({
     method: 'GET',

@@ -11,6 +11,9 @@ import { renderBlocklistShell } from '../../src/http/admin/views/blocklist.ts';
 import { renderMappingsShell } from '../../src/http/admin/views/mappings-shell.ts';
 import { renderOAuthResultPage } from '../../src/http/admin/views/oauth-result.ts';
 import { renderOwnSitesShell } from '../../src/http/admin/views/own-sites-shell.ts';
+import { adminPageShell } from '../../src/http/admin/shell.ts';
+import { renderTemplate } from '../../src/http/template-engine.ts';
+import { PACKAGE_VERSION } from '../support/fixtures/package-version.ts';
 import type { HtmlElement } from '../support/assertions/html-dom.ts';
 import { removeScratchDirectory } from '../support/harness/scratch-directory.ts';
 import {
@@ -132,6 +135,10 @@ test('the shared shell renders its document, navigation and inline style for eve
     assert.equal(elementsOfTag(page.html, 'main').length, 1);
     assert.equal(elementsOfTag(page.html, 'header').length, 1);
     assertNavigation(page.html, page.tab, '/luigi/admin');
+    assert.equal(
+      elementsWithClass(page.html, 'admin-version').map((element) => textOf(element)).join(''),
+      `luigi ${PACKAGE_VERSION}`,
+    );
 
     const styles = elementsOfTag(page.html, 'style');
     assert.equal(styles.length, 1, 'styles are inline');
@@ -169,6 +176,39 @@ test('the shared shell renders its document, navigation and inline style for eve
 
   assert.equal(styleTextOf(pages[0]!.html), styleTextOf(pages[1]!.html), 'one shared stylesheet');
   assert.equal(styleTextOf(pages[0]!.html), styleTextOf(pages[2]!.html), 'one shared stylesheet');
+});
+
+test('the version label sits after the shared navigation and is omitted when the manifest has no version', () => {
+  const html = renderAccountsShell('/admin');
+  const header = elementsOfTag(html, 'header')[0] as HtmlElement;
+  assert.equal(hasClass(header, 'admin-header'), true, 'the shared header owns the row layout');
+  const version = elementsWithClass(html, 'admin-version');
+  assert.equal(version.length, 1);
+  assert.equal(textOf(version[0] as HtmlElement), `luigi ${PACKAGE_VERSION}`);
+  assert.equal(
+    descendantElements(navigation(html).element).some((element) =>
+      hasClass(element, 'admin-version'),
+    ),
+    false,
+    'the version label is outside the navigation landmark',
+  );
+  const headerHtml = textOf(header);
+  assert.ok(
+    headerHtml.indexOf('Accounts') < headerHtml.indexOf(`luigi ${PACKAGE_VERSION}`),
+    'the server-rendered version follows the navigation in document order',
+  );
+
+  const unavailable = renderTemplate(
+    'admin/accounts-shell',
+    adminPageShell({
+      title: 'Accounts',
+      adminRoot: '/admin',
+      activeTab: 'accounts',
+      version: null,
+    }),
+  );
+  assert.equal(elementsWithClass(unavailable, 'admin-version').length, 0);
+  assert.equal(elementsOfTag(unavailable, 'header').length, 1);
 });
 
 test('the Accounts page is an Eta shell with navigation, an empty mount and a native module entry and carries no data', () => {
@@ -243,7 +283,18 @@ test('the shared admin stylesheet themes controls with colored rounded buttons a
 
   expectDeclaration('button', 'border', /^1px solid var\(--button-border\)$/, 'buttons have colored borders');
   expectDeclaration('button', 'border-radius', /^var\(--radius\)$/, 'buttons have rounded corners');
-  assert.match(declaration(ruleFor('button'), 'margin') ?? '', /[1-9]/, 'buttons carry spacing');
+  expectDeclaration('button', 'margin-block', /^\.25rem$/, 'buttons carry vertical spacing');
+  expectDeclaration(
+    'button',
+    'margin-inline-end',
+    /^\.5rem$/,
+    'buttons carry spacing on their inline end',
+  );
+  assert.equal(
+    declaration(ruleFor('button'), 'margin'),
+    undefined,
+    'button spacing uses logical rather than physical axes',
+  );
   expectDeclaration(
     '.button-secondary',
     '--button-border',
@@ -283,6 +334,30 @@ test('the shared admin stylesheet themes controls with colored rounded buttons a
   expectDeclaration('input[type="file"]', 'display', /^block$/, 'file inputs occupy their own row');
   expectDeclaration('input[type="file"]', 'padding', /^\.4rem \.55rem$/, 'file inputs share the control padding');
   expectDeclaration(
+    'input[type="file"]::file-selector-button',
+    'margin-inline-end',
+    /^\.6rem$/,
+    'the file selector button keeps its gap on the inline end',
+  );
+  expectDeclaration(
+    'th,td',
+    'text-align',
+    /^start$/,
+    'table cell text follows the document direction',
+  );
+  expectDeclaration(
+    '.tasks .state,.tasks .pending-force',
+    'margin-inline-end',
+    /^\.4rem$/,
+    'task state labels keep their spacing on the inline end',
+  );
+  expectDeclaration(
+    '.task-force',
+    'margin-inline-start',
+    /^\.25rem$/,
+    'the force label keeps its spacing on the inline start',
+  );
+  expectDeclaration(
     'input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):disabled,select:disabled,textarea:disabled',
     'cursor',
     /^not-allowed$/,
@@ -297,6 +372,38 @@ test('the shared admin stylesheet themes controls with colored rounded buttons a
   assert.match(declaration(ruleFor('input[type="file"]'), 'margin') ?? '', /[1-9]/, 'file inputs carry spacing');
   expectDeclaration('textarea', 'display', /^block$/, 'textareas occupy their own row');
   expectDeclaration('textarea', 'width', /^100%$/, 'textareas fill the available width');
+});
+
+test('the shared header and every spacing rule use logical direction properties', () => {
+  const css = styleTextOf(renderAccountsShell('/admin'));
+  const ruleFor = (selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = new RegExp(`(?:^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+    assert.ok(match !== null, `the stylesheet has a ${selector} rule`);
+    return match[1] ?? '';
+  };
+  const declaration = (rule: string, property: string): string | undefined =>
+    new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+)`).exec(rule)?.[1]?.trim();
+
+  assert.match(ruleFor('.admin-header'), /display\s*:\s*flex/);
+  assert.match(ruleFor('.admin-header'), /flex-wrap\s*:\s*wrap/);
+  assert.match(ruleFor('.admin-header'), /align-items\s*:\s*center/);
+  assert.equal(declaration(ruleFor('.admin-version'), 'margin-inline-start'), 'auto');
+  assert.equal(
+    /(?:^|[;{])\s*(?:margin|padding|border)-(?:left|right)\s*:/.test(css),
+    false,
+    'the stylesheet uses no physical horizontal longhands',
+  );
+  assert.equal(
+    /text-align\s*:\s*(?:left|right)\b/.test(css),
+    false,
+    'text alignment follows the element direction',
+  );
+  assert.equal(
+    /float\s*:\s*(?:left|right)\b/.test(css),
+    false,
+    'the stylesheet does not float content to a physical side',
+  );
 });
 
 test('the own-sites page is an Eta shell with navigation and a module entry and carries no data', () => {

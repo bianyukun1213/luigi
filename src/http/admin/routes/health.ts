@@ -1,4 +1,5 @@
 import type { LuigiFastifyInstance } from '../../fastify-instance.ts';
+import { luigiVersion } from '../../../package-version.ts';
 import { EmptyQuerySchema, ErrorEnvelopeRef } from '../schemas/common.ts';
 import { HealthResponseSchema } from '../schemas/health.ts';
 import type { HealthResponse } from '../schemas/health.ts';
@@ -8,8 +9,8 @@ import type { AdminRouteContext } from './context.ts';
  * The read-only health check: the management client probes it before acting.
  *
  * Its route schema (ADR-0041) owns the closed empty query string, the fixed
- * `status: "ok"` response and the shared error envelopes. The protected plugin
- * authenticates before the handler runs.
+ * `status: "ok"` plus the running build's version, and the shared error
+ * envelopes. The protected plugin authenticates before the handler runs.
  */
 export function registerHealthRoutes(
   plugin: LuigiFastifyInstance,
@@ -32,6 +33,6 @@ export function registerHealthRoutes(
         },
       },
     },
-    async (): Promise<HealthResponse> => ({ status: 'ok' }),
+    async (): Promise<HealthResponse> => ({ status: 'ok', version: luigiVersion }),
   );
 }

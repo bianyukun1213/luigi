@@ -28,12 +28,13 @@ startup rules were spread across scans and Commander's own parsing.
 and the startup-level classification of one invocation, and drives command-tree
 composition through the composer supplied in its options. `src/cli.ts` wires
 that composer to the core command registrations and exports
-`resolveCliInvocation(argv, dependencies)`, which returns a four-way
+`resolveCliInvocation(argv, dependencies)`, which returns a five-way
 discriminated union:
 
 - `configuration-error` carries the original configuration error.
 - `help` carries the composed Commander program whose root help is available.
 - `unknown-command` carries the unmatched top-level token.
+- `version` asks for the version read from the running build's package.json.
 - `runnable` carries the composed program and argv for Commander.
 
 The resolver returns data and writes no output. `runCli` renders the outcome,
@@ -63,6 +64,14 @@ an unknown option before the command token, are handed to Commander as
 `runnable` so it reports the existing usage error. Options after a command
 token belong to that command and remain Commander's concern; the global config
 option is still recognised there for discovery.
+
+A top-level `-V`/`--version` before any command token becomes `version` before
+configuration or extension discovery, so it needs no readable configuration.
+An explicit help flag keeps precedence when both root information flags appear.
+Commander still owns the version flag below a command: for example
+`serve --version` remains `runnable` and Commander reports the unknown option.
+The root help advertises `-V, --version`; it is not registered as a Commander
+global option, so subcommand help does not advertise it.
 
 The resolver's configuration load serves discovery and classification only.
 Its `runnable` result carries no configuration; command handlers and `serve`
@@ -105,10 +114,11 @@ Commander's existing error path.
 
 ### Acceptance
 
-Resolver tests cover the four outcomes for readable and failed configurations,
+Resolver tests cover the five outcomes for readable and failed configurations,
 disabled extensions, configured aliases on the failed path, the explicit help
-spellings and malformed root options. Existing `runCli` output and exit-code
-tests remain acceptance for rendering. A guard compares the static CLI
+spellings, top-level version requests and malformed root options. Existing
+`runCli` output and exit-code tests remain acceptance for rendering. A guard
+compares the static CLI
 declarations derived from the built-in definition table with the contributions
 on `createExtensionRegistry` instances so the two sources cannot drift.
 

@@ -634,7 +634,7 @@ test('empty profile values are stored as absent and fall back to the identity on
   assert.ok(page !== undefined);
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(rendered !== undefined);
-  assert.ok(rendered.html.includes('<span class="p-name">@bob@fake.example</span>'));
+  assert.ok(rendered.html.includes('<span class="p-name" dir="auto">@bob@fake.example</span>'));
   assert.equal(hasElementWithClass(rendered.html, 'p-nickname'), false);
   assert.equal(
     elementsOfTag(rendered.html, 'a').some(
@@ -787,7 +787,7 @@ test('a later observation without profile fields clears the snapshot and falls b
 
   const rendered = await w.pipeline.renderSourcePage(page.opaqueId);
   assert.ok(rendered !== undefined);
-  assert.ok(rendered.html.includes('<span class="p-name">@bob@fake.example</span>'));
+  assert.ok(rendered.html.includes('<span class="p-name" dir="auto">@bob@fake.example</span>'));
   assert.equal(rendered.html.includes('Bob'), false);
   assert.equal(hasElementWithClass(rendered.html, 'p-nickname'), false);
   assert.equal(first.updated, 0);

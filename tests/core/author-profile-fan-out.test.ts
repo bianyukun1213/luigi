@@ -361,7 +361,7 @@ test('cleared profile fields render through the handle then identity fallback on
     assert.equal(rendered.html.includes('Bob B.'), false);
     assert.equal(hasElementWithClass(rendered.html, 'p-nickname'), false, 'the handle becomes the visible name');
     assert.ok(
-      rendered.html.includes('<span class="p-name">@bobby@instance.example</span>'),
+      rendered.html.includes('<span class="p-name" dir="auto">@bobby@instance.example</span>'),
       'the handle is the fallback',
     );
   }
@@ -388,7 +388,7 @@ test('cleared profile fields render through the handle then identity fallback on
   assert.ok(replyRender !== undefined && likeRender !== undefined);
   for (const rendered of [replyRender, likeRender]) {
     assert.ok(
-      rendered.html.includes(`<span class="p-name">${IDENTITY}</span>`),
+      rendered.html.includes(`<span class="p-name" dir="auto">${IDENTITY}</span>`),
       'the author identity is the last fallback',
     );
     assert.equal(rendered.html.includes('@bobby@instance.example'), false);

@@ -8,6 +8,7 @@
  */
 
 import type { ExtensionAdminCoreTab } from '../../extension/admin.ts';
+import { luigiVersion } from '../../package-version.ts';
 
 /** The admin tabs the shell can mark as current: core tabs or extension page paths. */
 export type AdminTabKey = string;
@@ -88,6 +89,8 @@ export interface AdminPageShell {
   readonly adminRoot: string;
   readonly activeTab: AdminTabKey;
   readonly tabs: readonly AdminNavItem[];
+  /** The running build's package.json version, or null when unavailable. */
+  readonly version: string | null;
   /** The admin-root-prefixed URL of the page's native browser ES module entry. */
   readonly clientModule?: string;
 }
@@ -102,6 +105,8 @@ export function adminPageShell(options: {
   readonly adminRoot: string;
   readonly activeTab: AdminTabKey;
   readonly clientModule?: string;
+  /** Defaults to the cached package.json version shared by every consumer. */
+  readonly version?: string | null;
   /** The full ordered tab list; defaults to the core tabs. */
   readonly tabs?: readonly AdminTab[];
 }): AdminPageShell {
@@ -110,6 +115,7 @@ export function adminPageShell(options: {
     title: options.title,
     adminRoot: options.adminRoot,
     activeTab: options.activeTab,
+    version: options.version === undefined ? luigiVersion : options.version,
     tabs: tabs.map((tab) => ({
       key: tab.key,
       label: tab.label,

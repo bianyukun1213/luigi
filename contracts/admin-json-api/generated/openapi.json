@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Luigi Admin JSON API",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "description": "The JSON management API for Luigi. Every path is written relative to the configured admin root (`/api/...`); the admin root and the public base path are deployment configuration. Every protected operation accepts either the `luigi_admin` administration cookie or an `Authorization: Bearer` token. Generated from the Admin JSON API route schemas by `npm run openapi`; do not edit by hand."
   },
   "components": {
@@ -4758,7 +4758,8 @@
                   "additionalProperties": false,
                   "type": "object",
                   "required": [
-                    "status"
+                    "status",
+                    "version"
                   ],
                   "properties": {
                     "status": {
@@ -4766,11 +4767,16 @@
                       "enum": [
                         "ok"
                       ]
+                    },
+                    "version": {
+                      "type": "string",
+                      "nullable": true
                     }
                   }
                 },
                 "example": {
-                  "status": "ok"
+                  "status": "ok",
+                  "version": "string"
                 }
               }
             }

@@ -1643,7 +1643,7 @@ test('plain and Instant View links to the same own-site post merge into one targ
   assert.equal(captionedTargets[0]?.state, 'sent');
   const captionedHtml = (await pipeline.renderSourcePage(captionedPage.opaqueId))?.html ?? '';
   assert.ok(captionedHtml.includes(`href="${destination}"`));
-  assert.ok(captionedHtml.includes(`<div class="e-content">${caption.replaceAll('&', '&amp;')}</div>`));
+  assert.ok(captionedHtml.includes(`<div class="e-content" dir="auto">${caption.replaceAll('&', '&amp;')}</div>`));
 
   const foreign = await repo.findInteractionBySiloItem(account.id, 'comment:-1002222:502');
   assert.ok(foreign !== undefined);
@@ -2549,7 +2549,7 @@ test('Telegram admits direct bot-authored comments with text, caption or no cont
     assert.ok(hasElementWithClass(rendered?.html ?? '', 'u-in-reply-to'));
     assert.ok((rendered?.html ?? '').includes(interaction.body));
     if (interaction.siloItemId === 'comment:-1002222:508') {
-      assert.ok(rendered?.html.includes('<div class="e-content"></div>'));
+      assert.ok(rendered?.html.includes('<div class="e-content" dir="auto"></div>'));
     }
   }
 
@@ -4073,7 +4073,7 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   const directPage = await page(direct.id);
   assert.ok(
     directPage.rendered.html.includes(
-      '<a class="u-url p-name" href="https://t.me/dana_dee">Dana Dee</a> <span class="p-nickname">@dana_dee</span>',
+      '<a class="u-url p-name" href="https://t.me/dana_dee" dir="auto">Dana Dee</a> <span class="p-nickname">@dana_dee</span>',
     ),
   );
   assert.ok(directPage.rendered.html.includes('<title>Interaction from Dana Dee</title>'));
@@ -4082,7 +4082,7 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   const carolPage = await page(carol.id);
   assert.ok(
     carolPage.rendered.html.includes(
-      '<a class="u-url p-name" href="https://t.me/carol">Carol</a> <span class="p-nickname">@carol</span>',
+      '<a class="u-url p-name" href="https://t.me/carol" dir="auto">Carol</a> <span class="p-nickname">@carol</span>',
     ),
   );
   assert.ok(carolPage.rendered.html.includes('<span class="p-nickname">@carol</span>'));
@@ -4090,14 +4090,14 @@ test('Telegram comments render text profiles and sender_chat attribution on the 
   const handleOnlyPage = await page(handleOnly.id);
   assert.ok(
     handleOnlyPage.rendered.html.includes(
-      '<a class="u-url p-name" href="https://t.me/justhandle">@justhandle</a>',
+      '<a class="u-url p-name" href="https://t.me/justhandle" dir="auto">@justhandle</a>',
     ),
     'a username-only author falls back to the handle as visible name',
   );
   assert.equal(hasElementWithClass(handleOnlyPage.rendered.html, 'p-nickname'), false);
 
   const namelessPage = await page(nameless.id);
-  assert.ok(namelessPage.rendered.html.includes('<span class="p-name">telegram:private:704</span>'));
+  assert.ok(namelessPage.rendered.html.includes('<span class="p-name" dir="auto">telegram:private:704</span>'));
   assert.ok(namelessPage.rendered.html.includes('<title>Interaction from telegram:private:704</title>'));
   assert.equal(hasElementWithClass(namelessPage.rendered.html, 'p-nickname'), false);
 
@@ -4370,7 +4370,7 @@ test('Telegram live comments from channels, supergroups, basic groups and users 
   assert.ok(userHtml.includes('Eve'));
   assert.equal(userHtml.includes('<img'), false, 'a user without a photo keeps a text-only page');
   const unknownHtml = await pageFor(missingSender.id);
-  assert.ok(unknownHtml.includes('<span class="p-name">telegram:unknown</span>'));
+  assert.ok(unknownHtml.includes('<span class="p-name" dir="auto">telegram:unknown</span>'));
 
   const chatLookups = [
     ...new Set(
@@ -4991,7 +4991,7 @@ test('a sender_chat with no chat photo leaves the text profile, no avatar, and n
   assert.ok(rendered !== undefined);
   assert.equal(rendered.html.includes('<img'), false);
   assert.ok(
-    rendered.html.includes('<a class="u-url p-name" href="https://t.me/announce">Announcements</a>'),
+    rendered.html.includes('<a class="u-url p-name" href="https://t.me/announce" dir="auto">Announcements</a>'),
   );
   assert.ok(rendered.html.includes('<span class="p-nickname">@announce</span>'));
 });
@@ -5976,7 +5976,7 @@ test('a Telegram image-only comment becomes an in-reply-to interaction with an e
   assert.ok(transport.requests[0]?.source.endsWith(`/i/${page.opaqueId}`));
   const firstRendered = await pipeline.renderSourcePage(page.opaqueId);
   assert.equal(firstRendered?.statusCode, 200);
-  assert.ok(firstRendered?.html.includes('<div class="e-content"></div>'));
+  assert.ok(firstRendered?.html.includes('<div class="e-content" dir="auto"></div>'));
   assert.ok(
     firstRendered?.html.includes(`<a class="u-in-reply-to" href="${OWN_POST_URL}">`),
   );
@@ -6018,7 +6018,7 @@ test('a Telegram image-only comment becomes an in-reply-to interaction with an e
   assert.ok(transport.requests[1]?.source.endsWith(`/i/${updatedPage.opaqueId}`));
   const rendered = await pipeline.renderSourcePage(updatedPage.opaqueId);
   assert.equal(rendered?.statusCode, 200);
-  assert.ok(rendered?.html.includes(`<div class="e-content">${editedText}</div>`));
+  assert.ok(rendered?.html.includes(`<div class="e-content" dir="auto">${editedText}</div>`));
 });
 
 test('polling a Telegram photo-only comment records an in-reply-to interaction with an empty body and no target, and fetches no attachment', async (t) => {
@@ -6142,7 +6142,7 @@ test('a captioned Telegram photo comment renders its caption as the source page 
   const rendered = await pipeline.renderSourcePage(page.opaqueId);
   assert.equal(rendered?.statusCode, 200);
   const html = rendered?.html ?? '';
-  assert.ok(html.includes(`<div class="e-content">${caption}</div>`));
+  assert.ok(html.includes(`<div class="e-content" dir="auto">${caption}</div>`));
   assert.ok(html.includes(`<a class="u-in-reply-to" href="${OWN_POST_URL}">`));
   assert.equal(hasElementWithClass(html, 'u-mention'), false);
   assert.equal(html.includes('<img'), false, 'the photo is not archived or rendered');
@@ -7195,7 +7195,7 @@ test('admin API refresh of a Telegram user author updates every live page and up
     assert.ok(page !== undefined);
     const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
     assert.ok(rendered !== undefined);
-    assert.ok(rendered.html.includes('<a class="u-url p-name" href="https://t.me/bob">Bob</a>'));
+    assert.ok(rendered.html.includes('<a class="u-url p-name" href="https://t.me/bob" dir="auto">Bob</a>'));
     assert.equal(rendered.html.includes('<img'), false, 'the initial poll had no avatar photo');
     before.set(interaction.id, { html: rendered.html, etag: rendered.etag });
   }
@@ -7665,7 +7665,7 @@ test('admin API refresh of Telegram chat authors updates every live page without
     const rendered = await service.pipeline.renderSourcePage(page.opaqueId);
     assert.ok(rendered !== undefined);
     assert.ok(
-      rendered.html.includes('<a class="u-url p-name" href="https://t.me/announce">Announcements</a>'),
+      rendered.html.includes('<a class="u-url p-name" href="https://t.me/announce" dir="auto">Announcements</a>'),
     );
     assert.ok(rendered.html.includes('<span class="p-nickname">@announce</span>'));
     assert.equal(rendered.html.includes('<img'), false, 'the initial poll had no chat photo');

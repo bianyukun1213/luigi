@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { STATUS_CODES } from 'node:http';
 
+import { luigiVersion } from '../../package-version.ts';
 import { ADMIN_COOKIE_NAME } from './auth.ts';
 import { attachSchemaExamples } from './openapi-examples.ts';
 import type {
@@ -34,12 +34,6 @@ export function adminOpenApiDescription(): string {
     `\`${ADMIN_COOKIE_NAME}\` administration cookie or an \`Authorization: Bearer\` token. ` +
     GENERATED_NOTICE
   );
-}
-
-function packageVersion(): string {
-  const raw = readFileSync(new URL('../../../package.json', import.meta.url), 'utf8');
-  const parsed = JSON.parse(raw) as { readonly version?: unknown };
-  return typeof parsed.version === 'string' ? parsed.version : '0.0.0';
 }
 
 function normalizeAdminRoot(adminRoot: string): string {
@@ -155,7 +149,9 @@ export function adminOpenApiSwaggerOptions(adminRoot: string): Record<string, un
     openapi: {
       info: {
         title: ADMIN_OPENAPI_TITLE,
-        version: packageVersion(),
+        // OpenAPI requires a version string; keep the historical placeholder
+        // when the manifest is unavailable while health and pages report null.
+        version: luigiVersion ?? '0.0.0',
         description: adminOpenApiDescription(),
       },
       components: {

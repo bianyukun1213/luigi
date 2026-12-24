@@ -108,6 +108,27 @@ test('an avatar is visually separated from the author name in profile-link and p
   }
 });
 
+test('the source page scopes dir=auto to the body and the author name', () => {
+  for (const profileUrl of ['https://fake.example/@layla', undefined]) {
+    const html = renderSourcePageHtml(
+      sourcePagePresentation(
+        view({
+          authorDisplayName: 'ليلى',
+          ...(profileUrl === undefined ? {} : { authorProfileUrl: profileUrl }),
+        }),
+      ),
+    );
+
+    const content = elementsWithClass(html, 'e-content')[0];
+    const name = elementsWithClass(html, 'p-name')[0];
+    assert.ok(content !== undefined, 'the rendered body is present');
+    assert.ok(name !== undefined, 'the rendered author name is present');
+    assert.equal(attributeOf(content, 'dir'), 'auto');
+    assert.equal(attributeOf(name, 'dir'), 'auto');
+    assert.equal(html.includes('dir="rtl"'), false, 'the surrounding English page stays in its own direction');
+  }
+});
+
 test('hostile presentation text and attributes stay escaped and inject no markup', () => {
   const attack = `"><script>alert("x")</script><img src=x onerror=alert(1)>&'`;
   const presentation: SourcePagePresentation = {

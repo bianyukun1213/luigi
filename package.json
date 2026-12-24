@@ -1,6 +1,6 @@
 {
   "name": "luigi",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Convert interactions on other applications into outgoing Webmentions",
   "type": "module",

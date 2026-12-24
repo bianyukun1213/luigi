@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-import { Command, CommanderError } from 'commander';
+import { Command, CommanderError, Help } from 'commander';
 
 import {
   ADMIN_TOKEN_ENV,
@@ -27,6 +27,7 @@ import type {
 } from './extension/interface.ts';
 import type { CredentialFlow } from './extension/interface.ts';
 import type { AnyExtension, ExtensionRegistry } from './extension/registry.ts';
+import { luigiVersion } from './package-version.ts';
 import type { ServeLogger } from './service/serve-logger.ts';
 import { createServeLogger } from './service/serve-logger.ts';
 import type { ConfiguredServiceOptions } from './service/service.ts';
@@ -64,6 +65,8 @@ export interface CliDependencies {
   readonly stdin?: NodeJS.ReadableStream | string;
   /** Defaults to the process's global fetch. */
   readonly fetch?: typeof globalThis.fetch;
+  /** Defaults to the package.json version read once when this module loads. */
+  readonly version?: string | null;
   /** Injectable service seams, used by tests to register fixture extensions. */
   readonly serviceOptions?: Omit<ConfiguredServiceOptions, 'configPath' | 'env'>;
   /**
@@ -420,6 +423,7 @@ function addExtensionCommands(
 
 function createProgram(context: CliContext, loaded: LoadedCliExtensions): Command {
   const program = new Command('luigi');
+  const defaultHelp = new Help();
   program
     .description('Convert interactions on other applications into outgoing Webmentions')
     .option('-c, --config <path>', 'path to the configuration file', DEFAULT_CONFIG_PATH)
@@ -428,7 +432,26 @@ function createProgram(context: CliContext, loaded: LoadedCliExtensions): Comman
       writeErr: (text) => context.stderr(text),
     })
     .exitOverride()
-    .configureHelp({ showGlobalOptions: true });
+    .configureHelp({
+      showGlobalOptions: true,
+      // Version resolves before Commander parses argv, so it is advertised in
+      // root help without becoming a global option that Commander would accept
+      // below a command. Below a command it remains Commander's unknown option.
+      formatHelp: (command, helper) => {
+        const text = defaultHelp.formatHelp(command, helper);
+        if (command !== program) return text;
+        const helpLine = /(^|\n)([ \t]*-h, --help\b)/.exec(text);
+        if (helpLine === null) return text;
+        const versionItem = helper.formatItem(
+          '-V, --version',
+          defaultHelp.padWidth(command, helper),
+          'output the version number',
+          helper,
+        );
+        const insertAt = helpLine.index + (helpLine[1] ?? '').length;
+        return `${text.slice(0, insertAt)}${versionItem}\n${text.slice(insertAt)}`;
+      },
+    });
   program.addHelpText(
     'after',
     `\nRequired environment variables for serve: ${ADMIN_TOKEN_ENV} and ${ENCRYPTION_KEY_ENV}.\n`,
@@ -493,7 +516,7 @@ export async function runCli(
   dependencies: CliDependencies = {},
 ): Promise<number> {
   const context = cliContext(dependencies);
-  const { stderr } = context;
+  const { stdout, stderr } = context;
 
   try {
     const resolution = resolveInContext(argv, context);
@@ -507,6 +530,18 @@ export async function runCli(
       case 'unknown-command':
         stderr(`error: unknown command '${resolution.name}'\n`);
         return 1;
+      case 'version': {
+        const version =
+          context.dependencies.version === undefined
+            ? luigiVersion
+            : context.dependencies.version;
+        if (version === null) {
+          stderr('luigi: cannot read the version from package.json\n');
+          return 1;
+        }
+        stdout(`${version}\n`);
+        return 0;
+      }
       case 'runnable':
         await resolution.program.parseAsync([...resolution.argv], { from: 'user' });
         return 0;

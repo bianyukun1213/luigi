@@ -16,11 +16,11 @@
 <article class="h-entry card">
 <header class="entry-header">
 <time class="dt-published" datetime="<%= it.publishedAt %>"><%= it.publishedAt %></time>
-<p class="p-author h-card"><% if (it.author.profileUrl) { %><a class="u-url p-name" href="<%= it.author.profileUrl %>"><% if (it.author.avatarUrl) { %><img class="u-photo" src="<%= it.author.avatarUrl %>" alt=""> <% } %><%= it.author.name %></a><% } else { %><% if (it.author.avatarUrl) { %><img class="u-photo" src="<%= it.author.avatarUrl %>" alt=""> <% } %><span class="p-name"><%= it.author.name %></span><% } %><% if (it.author.nickname) { %> <span class="p-nickname"><%= it.author.nickname %></span><% } %></p>
+<p class="p-author h-card"><% if (it.author.profileUrl) { %><a class="u-url p-name" href="<%= it.author.profileUrl %>" dir="auto"><% if (it.author.avatarUrl) { %><img class="u-photo" src="<%= it.author.avatarUrl %>" alt=""> <% } %><%= it.author.name %></a><% } else { %><% if (it.author.avatarUrl) { %><img class="u-photo" src="<%= it.author.avatarUrl %>" alt=""> <% } %><span class="p-name" dir="auto"><%= it.author.name %></span><% } %><% if (it.author.nickname) { %> <span class="p-nickname"><%= it.author.nickname %></span><% } %></p>
 <% if (!it.refresh) { %><a class="u-url" href="<%= it.destinationUrl %>"><%= it.destinationHost %></a>
 <% } %></header>
 <% if (it.state === 'tombstone') { %><p class="e-content">This interaction was deleted on the application it came from.</p>
-<% } else { %><div class="e-content"><%= it.body %></div>
+<% } else { %><div class="e-content" dir="auto"><%= it.body %></div>
 <footer class="entry-footer">
 <% if (it.refresh) { %><p>Happened on <a class="u-url" href="<%= it.destinationUrl %>" rel="nofollow"><%= it.destinationHost %></a>.</p>
 <% } %><% if (it.targets.length === 0) { %><p>This interaction names no page on your own sites.</p>

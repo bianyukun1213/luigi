@@ -14,6 +14,7 @@ import { ENCRYPTION_KEY_ENV } from '../../src/core/credential-cipher.ts';
 import { Pipeline } from '../../src/core/pipeline.ts';
 import { ExtensionRegistry } from '../../src/extension/registry.ts';
 import { REQUIRED_EXTENSIONS } from '../support/fixtures/command-message-fixtures.ts';
+import { PACKAGE_VERSION } from '../support/fixtures/package-version.ts';
 import { fakeExtension } from '../support/doubles/fake-extension.ts';
 import { removeScratchDirectory } from '../support/harness/scratch-directory.ts';
 import {
@@ -180,7 +181,7 @@ test('a wildcard listener serves LAN clients and gives local clients a loopback 
     headers: { authorization: 'management-secret' },
   });
   assert.equal(health.status, 200);
-  assert.deepEqual(await health.json(), { status: 'ok' });
+  assert.deepEqual(await health.json(), { status: 'ok', version: PACKAGE_VERSION });
 
   const configPath = join(directory, 'luigi.config.json');
   writeFileSync(
